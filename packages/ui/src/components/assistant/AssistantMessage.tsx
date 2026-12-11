@@ -12,6 +12,8 @@ export type AssistantMessageProps = Omit<ComponentProps<"article">, "children"> 
   author: "owner" | "alpha";
   /** What it says. */
   text: string;
+  /** Draws the text verbatim when its words came from the phone. */
+  literal?: true;
   /** The message this one quotes. */
   quote?: string;
   /** What went with the owner's message. */
@@ -193,12 +195,12 @@ function ActionsRow({ rowId, owner, open, setOpen, close, pick, pressMenu, onQuo
  * (spec/app/assistant/reply.md).
  * @model spec/app/assistant/chats.md
  */
-export function AssistantMessage({ author, text, quote, attachments = [], children, onPreview, onQuote, onCopy, onUseInEmail, onEditAgain, onFork, onReadAloud, readAloudActive = false, hold, onOpenLink, streaming = false, className, ...props }: AssistantMessageProps) {
+export function AssistantMessage({ author, text, literal, quote, attachments = [], children, onPreview, onQuote, onCopy, onUseInEmail, onEditAgain, onFork, onReadAloud, readAloudActive = false, hold, onOpenLink, streaming = false, className, ...props }: AssistantMessageProps) {
   const owner = author === "owner";
-  const shown = useMemo(() => owner
+  const shown = useMemo(() => owner || literal
     ? <span className="wrap-anywhere whitespace-pre-line">{text}</span>
     : <span className="flex flex-col gap-3 wrap-anywhere"><ReplyBlocks blocks={replyMarkdown(text, streaming)} onOpenLink={onOpenLink} /></span>,
-  [onOpenLink, owner, streaming, text]);
+  [literal, onOpenLink, owner, streaming, text]);
   const bubble = cn("max-w-full text-left text-base", owner ? "rounded-tile rounded-br-box bg-alpha px-4 py-2.75 leading-normal text-alpha-foreground" : "text-body leading-chat");
   const actions = Boolean(onQuote || onCopy || onUseInEmail || onEditAgain || onFork || onReadAloud);
   const [open, setOpen] = useState<Open>(false);

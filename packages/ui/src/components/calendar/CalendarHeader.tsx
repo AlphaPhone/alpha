@@ -11,6 +11,8 @@ export type CalendarHeaderProps = Omit<ComponentProps<"header">, "title"> & {
   onTitle?: () => void;
   /** The month dialog returns focus to this button when it closes. */
   titleRef?: ComponentProps<"button">["ref"];
+  /** Standalone screen scope opened by the month button. */
+  titleLayer?: string;
   /** The control that leaves Calendar, usually the shell's back button. */
   leading?: ReactNode;
   /** Calendar's own actions, at the end: Today, search, a new event. */
@@ -25,13 +27,13 @@ const launcherHeader = "in-data-[alpha-launcher]:min-h-14 in-data-[alpha-launche
  * (`data-alpha-launcher`, the phone's Home) the month is the serif display title. The actions move to the
  * next row when the whole title needs more room. At large text sizes the month gets a row below the controls.
  */
-export function CalendarHeader({ title, expanded = false, onTitle, titleRef, leading, className, children, ...props }: CalendarHeaderProps) {
+export function CalendarHeader({ title, expanded = false, onTitle, titleRef, titleLayer, leading, className, children, ...props }: CalendarHeaderProps) {
   const Chevron = expanded ? ChevronUp : ChevronDown;
   return (
     <header data-host-chrome="" className={cn("flex min-h-13 shrink-0 flex-wrap items-center gap-x-0.5 gap-y-1 px-2 in-data-[alpha-title-row]:in-data-[alpha-launcher]:@container", launcherHeader, className)} {...props}>
       {leading}
       <h1 className="m-0 flex min-w-0 max-w-full grow items-center text-xl leading-plain font-semibold wrap-anywhere in-data-[alpha-launcher]:font-display in-data-[alpha-launcher]:text-3xl in-data-[alpha-launcher]:font-light in-data-[alpha-title-row]:order-last in-data-[alpha-title-row]:basis-full in-data-[alpha-title-row]:in-data-[alpha-launcher]:[font-size:min(var(--text-3xl),calc((100cqi_-_30px)/4.4*var(--alpha-own-text-scale,1)/var(--alpha-text-scale,1)))]">
-        <button ref={titleRef} type="button" aria-label={`Choose date: ${title}`} aria-expanded={expanded} disabled={!onTitle} onClick={onTitle}
+        <button ref={titleRef} type="button" aria-label={`Choose date: ${title}`} aria-expanded={expanded} disabled={!onTitle} onClick={onTitle} data-alpha-thin-control={titleLayer}
           className={cn(focusRing, "flex min-h-12 min-w-0 max-w-full grow items-center gap-1.5 rounded-lg text-left disabled:cursor-default")}>
           <span className="min-w-0">{title}</span>
           <Chevron aria-hidden className="mt-1 size-4.5 shrink-0 text-muted-foreground" />

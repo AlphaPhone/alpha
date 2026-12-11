@@ -31,7 +31,9 @@ function holdMovesBack(page: HTMLElement) {
 
 holdMovesBack(document.documentElement);
 
-const root = createRoot(document.getElementById("root")!);
+const rootElement = document.getElementById("root");
+if (!rootElement) throw new Error("Missing #root element");
+const root = createRoot(rootElement);
 
 /** Alpha's code, fetched once the mark is drawn: what the page loads before anything else shows is only the mark. */
 const opening = () => Promise.all([import("./App.tsx"), import("./boot.tsx"), import("./platform/device.vibe"), import("./platform/platform.vibe")]);
@@ -61,13 +63,17 @@ async function show([{ App }, { boot }, { native }, { browserPlatform, phonePlat
 import.meta.hot?.accept(["./App.tsx", "./boot.tsx", "./platform/device.vibe", "./platform/platform.vibe"], (saved) => {
   if (code === undefined) return;
   const next = code.map((module, at) => saved[at] ?? module) as Code;
-  if (typeof next[0].App !== "function" || typeof next[1].boot !== "function") return import.meta.hot!.invalidate("App.tsx or boot.tsx no longer exports App or boot");
+  if (typeof next[0].App !== "function" || typeof next[1].boot !== "function") return import.meta.hot?.invalidate("App.tsx or boot.tsx no longer exports App or boot");
   code = next;
   void show(next);
 });
 
-root.render(<StrictMode><StartupMark className="fixed inset-0 z-sheet" /></StrictMode>);
-if (await single()) {
+const core = new URLSearchParams(location.search).get("surface") === "core-screen" && Capacitor.isPluginAvailable("AlphaCoreScreen");
+if (!core) root.render(<StrictMode><StartupMark className="fixed inset-0 z-sheet" /></StrictMode>);
+if (core) {
+  const { attachCoreScreen } = await import("./assistant/core-screen.vibe");
+  await attachCoreScreen();
+} else if (await single()) {
   try {
     code = await opening();
     await show(code);

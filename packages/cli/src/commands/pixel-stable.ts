@@ -1,4 +1,5 @@
 // spec/release/os.md, "Story: Publish a signed OS update"
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
 export const stableOsTag = "os-stable";
@@ -21,6 +22,7 @@ export type PixelPublication = {
   readonly delivery: Readonly<Record<string, unknown>>;
   readonly build: Readonly<Record<string, unknown>>;
   readonly sign: Readonly<Record<string, unknown>>;
+  readonly suite?: Readonly<Record<string, unknown>>;
 };
 
 type Claim = { readonly schema: 1; readonly parent: string; readonly publication: PixelPublication };
@@ -59,7 +61,7 @@ function claimFor(value: unknown, parent: string): Claim {
   if (raw.schema !== 1 || raw.parent !== parent || (parent !== genesis && !digest.test(parent))) throw mismatch();
   const receipt = object(raw.publication);
   const publication = { pins: object(receipt.pins), delivery: object(receipt.delivery), build: object(receipt.build),
-    sign: object(receipt.sign), manifest: object(receipt.manifest) };
+    sign: object(receipt.sign), ...(receipt.suite === undefined ? {} : { suite: object(receipt.suite) }), manifest: object(receipt.manifest) };
   if (ota(publication) === parent) throw mismatch();
   return { schema: 1, parent, publication };
 }
@@ -68,6 +70,32 @@ function link(value: unknown) {
   const { parent } = object(value);
   if (typeof parent !== "string" || (parent !== genesis && !digest.test(parent))) throw mismatch();
   return parent;
+}
+
+async function completedPublication(receipts: Pick<Receipts, "read">, sha: string) {
+  const parent = link(await receipts.read("parent/" + sha));
+  const claim = claimFor(await receipts.read("next/" + parent), parent);
+  if (ota(claim.publication) !== sha || link(await receipts.read("published/" + sha)) !== parent) throw mismatch();
+  return claim.publication;
+}
+
+/** The manifest encoding whose digest identifies the pointer that was observed on GitHub. */
+export const formatManifest = (manifest: Readonly<Record<string, unknown>>) => Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
+
+/** Resolves only the armed, incomplete publication for the exact requested stable pointer change. */
+export async function reservedStablePublication(receipts: Pick<Receipts, "read">, manifest: PixelPublication["manifest"], expectedPointer: string) {
+  const target = manifest.sha256;
+  if (typeof target !== "string" || !digest.test(target) || (expectedPointer !== genesis && !digest.test(expectedPointer))) throw mismatch();
+  const parent = link(await receipts.read("parent/" + target));
+  const claim = claimFor(await receipts.read("next/" + parent), parent);
+  if (!isDeepStrictEqual(claim.publication.manifest, manifest) || await receipts.read("published/" + target) !== undefined) throw mismatch();
+  if (parent === genesis) {
+    if (expectedPointer !== genesis) throw mismatch();
+  } else {
+    const predecessor = await completedPublication(receipts, parent);
+    if (expectedPointer !== genesis && expectedPointer !== createHash("sha256").update(formatManifest(predecessor.manifest)).digest("hex")) throw mismatch();
+  }
+  return claim.publication;
 }
 
 /** Completes a reserved rollout, including downloaded assets, before another green build may take its place. */
@@ -82,13 +110,6 @@ export async function publishStable(incoming: PixelPublication, port: Port) {
     if (value === undefined) return false;
     if (link(value) !== claim.parent) throw mismatch();
     return true;
-  };
-  const priorOf = async (sha: string) => {
-    if (sha === genesis) return undefined;
-    const parent = link(await receipts.read("parent/" + sha));
-    const prior = await readNext(parent);
-    if (!prior || ota(prior.publication) !== sha || !await completed(prior)) throw mismatch();
-    return prior.publication;
   };
   let verified: string | undefined;
   const finish = async (claim: Claim, prior?: PixelPublication) => {
@@ -116,7 +137,7 @@ export async function publishStable(incoming: PixelPublication, port: Port) {
     const parent = link(await receipts.read("parent/" + live.ota));
     const claim = await readNext(parent);
     if (!claim || ota(claim.publication) !== live.ota || !isDeepStrictEqual(claim.publication.manifest, live.manifest)) throw mismatch();
-    if (!await completed(claim)) await finish(claim, await priorOf(parent));
+    if (!await completed(claim)) await finish(claim, parent === genesis ? undefined : await completedPublication(receipts, parent));
     current = claim.publication;
   }
   let parent = current ? ota(current) : genesis;

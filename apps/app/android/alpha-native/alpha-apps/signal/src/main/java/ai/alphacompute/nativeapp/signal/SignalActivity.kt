@@ -1,0 +1,344 @@
+package ai.alphacompute.nativeapp.signal
+
+import ai.alphacompute.nativeapp.chatkit.AlphaCommsTheme
+import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
+import ai.alphacompute.nativeapp.chatkit.ResidentAgentClient
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
+import ai.alphacompute.nativeapp.common.ipc.TransportMode
+import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
+import java.io.ByteArrayOutputStream
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
+    private lateinit var agentClient: ResidentAgentClient
+    private lateinit var contextPublisher: AlphaContextPublisher
+    private lateinit var store: SignalStore
+    private val frameCache = SignalScreenFrameCache()
+    private var renderedState: SignalUiState? = null
+    private var isActivityResumed by mutableStateOf(false)
+    private var pendingIntent: Intent? = null
+    private var pendingSaveBytes: ByteArray? = null
+    private var pendingSaveName: String = "signal-attachment"
+
+    private val photoPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            importAttachmentFromUri(uri, fallbackContentType = "image/jpeg")
+        }
+    }
+
+    private val fallbackImagePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            importAttachmentFromUri(uri, fallbackContentType = "image/jpeg")
+        }
+    }
+
+    private val filePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            importAttachmentFromUri(uri, fallbackContentType = "application/octet-stream")
+        }
+    }
+
+    private val saveAttachmentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*"),
+    ) { uri ->
+        val bytes = pendingSaveBytes
+        val name = pendingSaveName
+        pendingSaveBytes = null
+        if (uri != null && bytes != null) {
+            exportAttachmentToUri(uri, name, bytes)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableAlphaEdgeToEdge()
+
+        agentClient = BinderResidentAgentClient.create(applicationContext, "signal")
+        contextPublisher = AlphaContextPublisher.create(applicationContext, "signal")
+        store = SignalStore(SignalApiClient(agentClient))
+        pendingIntent = intent
+
+        setContent {
+            AlphaCommsTheme {
+                val uiState by store.uiState.collectAsState()
+                val connectionState by agentClient.connectionState.collectAsState()
+                val contextSnapshot = remember(uiState) { SignalContextBuilder.fromState(uiState) }
+
+                LaunchedEffect(connectionState.mode) {
+                    if (connectionState.mode == TransportMode.BINDER_LIVE) {
+                        store.refreshStatusAndData()
+                        pendingIntent?.let { queued ->
+                            pendingIntent = null
+                            handleIntent(queued)
+                        }
+                    }
+                }
+
+                LaunchedEffect(isActivityResumed, connectionState.mode, uiState.isLinkingFlow, uiState.isLinked) {
+                    if (!isActivityResumed || connectionState.mode != TransportMode.BINDER_LIVE) return@LaunchedEffect
+                    val intervalMs = when {
+                        uiState.isLinkingFlow -> 2_000L
+                        uiState.isLinked -> 5_000L
+                        else -> return@LaunchedEffect
+                    }
+                    while (isActive) {
+                        delay(intervalMs)
+                        store.refreshStatusAndData()
+                    }
+                }
+
+                LaunchedEffect(isActivityResumed, contextSnapshot) {
+                    if (isActivityResumed) {
+                        contextPublisher.publish(contextSnapshot)
+                    }
+                }
+
+                BackHandler(enabled = uiState.activeChatId != null) {
+                    lifecycleScope.launch { store.closeChat() }
+                }
+
+                SignalScreen(
+                    uiState = uiState,
+                    onRetryStatus = { lifecycleScope.launch { store.refreshStatusAndData() } },
+                    onDeviceNameChange = store::updateDeviceName,
+                    onStartLink = { lifecycleScope.launch { store.startDeviceLinking() } },
+                    onPollLinkStatus = { lifecycleScope.launch { store.pollLinkStatus() } },
+                    onFilterChange = { filter -> lifecycleScope.launch { store.setFilter(filter) } },
+                    onSearchChange = store::updateSearchQuery,
+                    onRunSearch = { lifecycleScope.launch { store.runSearch() } },
+                    onOpenChat = { chatId -> lifecycleScope.launch { store.openChat(chatId) } },
+                    onCloseChat = { lifecycleScope.launch { store.closeChat() } },
+                    onComposerChange = store::updateComposer,
+                    onSendMessage = { lifecycleScope.launch { store.sendMessage(userInitiatedTap = true) } },
+                    onRequestAiDraft = { lifecycleScope.launch { store.generateAiDraftReply() } },
+                    onPickPhoto = ::launchPhotoPicker,
+                    onPickFile = ::launchFilePicker,
+                    onRemovePendingAttachment = store::removePendingAttachment,
+                    onLoadAttachment = { id -> lifecycleScope.launch { store.loadAttachment(id) } },
+                    onSaveAttachment = ::launchSaveAttachment,
+                    onInChatSearchToggle = store::setInChatSearchOpen,
+                    onInChatSearchQueryChange = store::updateInChatSearchQuery,
+                    onRunInChatSearch = { lifecycleScope.launch { store.runInChatSearch() } },
+                    onApproveProposal = { lifecycleScope.launch { store.approvePendingProposal() } },
+                    onDeclineProposal = { lifecycleScope.launch { store.declinePendingProposal() } },
+                    onUnlinkConfirmChange = store::setUnlinkConfirmOpen,
+                    onConfirmUnlink = { lifecycleScope.launch { store.unlinkDevice(wipe = true) } },
+                    onDismissBanner = store::dismissBanner,
+                )
+
+                SideEffect {
+                    renderedState = uiState
+                    currentScreen()
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        lifecycleScope.launch { handleIntent(intent) }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        agentClient.connect()
+        contextPublisher.connect()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isActivityResumed = true
+        lifecycleScope.launch { store.refreshStatusAndData() }
+    }
+
+    override fun onPause() {
+        isActivityResumed = false
+        contextPublisher.clear()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        contextPublisher.disconnect()
+        agentClient.disconnect()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        contextPublisher.close()
+        super.onDestroy()
+    }
+
+    override fun currentScreen(): SignalScreenFrame? {
+        return frameCache.frame(store.uiState.value.takeIf { it === renderedState }).also(::screenRendered)
+    }
+
+    override fun describeScreen(state: SignalScreenFrame) = store.signalScreenSurface(state)
+
+    private fun launchPhotoPicker() {
+        val launched = runCatching {
+            if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(this)) {
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+            } else {
+                fallbackImagePickerLauncher.launch(arrayOf("image/*"))
+            }
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            store.reportError("Photo picker is unavailable on this device.")
+        }
+    }
+
+    private fun launchFilePicker() {
+        val launched = runCatching {
+            filePickerLauncher.launch(arrayOf("*/*"))
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            store.reportError("File picker is unavailable on this device.")
+        }
+    }
+
+    private fun launchSaveAttachment(attachment: SignalAttachment, bytes: ByteArray) {
+        pendingSaveBytes = bytes
+        pendingSaveName = attachment.displayName
+        val launched = runCatching {
+            saveAttachmentLauncher.launch(attachment.displayName)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            pendingSaveBytes = null
+            store.reportError("Document saver is unavailable on this device.")
+        }
+    }
+
+    private fun importAttachmentFromUri(uri: Uri, fallbackContentType: String) {
+        lifecycleScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                readBoundedAttachmentFromUri(uri, fallbackContentType)
+            }
+            loaded.onSuccess { pending ->
+                store.addPendingAttachment(pending)
+            }.onFailure { err ->
+                store.reportError(err.message ?: "Could not read selected file.")
+            }
+        }
+    }
+
+    private fun exportAttachmentToUri(uri: Uri, name: String, bytes: ByteArray) {
+        lifecycleScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    } ?: error("Unable to open destination file.")
+                }
+            }
+            saved.onSuccess {
+                store.reportStatusMessage("Saved $name.")
+            }.onFailure { err ->
+                store.reportError(err.message ?: "Failed to save $name.")
+            }
+        }
+    }
+
+    private fun readBoundedAttachmentFromUri(uri: Uri, fallbackContentType: String): Result<PendingSignalAttachment> =
+        runCatching {
+            val mime = contentResolver.getType(uri)?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackContentType
+            val fileName = resolveDisplayName(uri) ?: if (mime.startsWith("image/", ignoreCase = true)) {
+                "photo.jpg"
+            } else {
+                "attachment"
+            }
+            val limit = SignalStore.MAX_MESSAGE_ATTACHMENT_BYTES
+            val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8_192)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    total += read
+                    if (total > limit) {
+                        error("Selected file exceeds the 4 MiB Signal message limit.")
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            } ?: error("Unable to open selected file.")
+            if (bytes.isEmpty()) error("Selected file is empty.")
+
+            var width = 0
+            var height = 0
+            if (mime.startsWith("image/", ignoreCase = true)) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                    width = bounds.outWidth
+                    height = bounds.outHeight
+                }
+            }
+            PendingSignalAttachment(
+                localId = "local-${UUID.randomUUID()}",
+                contentType = mime,
+                fileName = fileName.take(180),
+                bytes = bytes,
+                width = width,
+                height = height,
+            )
+        }
+
+    private fun resolveDisplayName(uri: Uri): String? = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) cursor.getString(idx)?.trim()?.takeIf { it.isNotEmpty() } else null
+            } else {
+                null
+            }
+        }
+    }.getOrNull()
+
+    private suspend fun handleIntent(intent: Intent?) {
+        if (intent == null) return
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+            SignalAgentOpenHandler.apply(store, verified)
+            return
+        }
+        val parsed = SignalIntentParser.parse(intent.action, intent.dataString) ?: return
+        store.handleDeepLink(parsed)
+    }
+}

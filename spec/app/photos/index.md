@@ -32,6 +32,19 @@ screen or a spinner.
 
 Dismissing the review returns to the same library. The image is only used in the [scan review](../files/scan.md) unless the owner explicitly saves something from it.
 
+Once the owner has picked an image, Ask Alpha sees the Scan text review.
+It can use its visible Read text or Cancel scan controls. Cancelling
+returns to the same Photos library or album, including an empty library.
+The chooser, filename, image and recognized words stay with the owner.
+Returning to Photos and delivering the chosen file can happen in either
+order. Photos reads the selected file once when the same view is in front.
+A routine refresh keeps that visit. Leaving Photos, locking the phone,
+or changing to another view or permission scope retires it.
+The Photos app carries the offline OCR worker and model. Ask Alpha can
+open Searchable PDF, fill its labeled text lines and cancel the review
+back to the same selected image. Filled values stay in the review until
+the owner keeps the text or saves a PDF.
+
 ```quint
 pure def photoImageScanAdmitted(ownerSelected: bool, onDevice: bool, explicitSave: bool): bool =
   ownerSelected and onDevice and not(explicitSave)
@@ -122,6 +135,17 @@ type Photos = {
 }
 
 type Done = { state: Photos, out: List[Effect] }
+
+pure def sameImageScanRoute(before: Photos, after: Photos): bool =
+  after.visible and not(after.secure) and not(after.locked)
+    and sameImageScanScope(before, after.access.grant, after.videos)
+    and after.tab == before.tab and after.album == before.album
+    and after.filter == before.filter and after.query == before.query and after.memory == before.memory
+    and not(after.selecting) and not(after.choosingImage) and after.shelf.dialog == AL::NoDialog and after.cameraAlbum == 0
+
+pure def sameImageScanScope(before: Photos, grant: P::Grant, videos: bool): bool =
+  (grant == before.access.grant or (before.access.grant == P::Unasked and grant == P::Denied))
+    and before.videos == (videos and P::allows({ ...before.access, grant: grant }))
 
 pure val initial: Photos = {
   access: P::unasked, videos: false, visible: true, secure: false, only: Set(),
@@ -395,6 +419,12 @@ pure def sometimesOwnBeforeAsking(s: Photos): bool =
 > told when they are loading, empty, locked, or could not be read, with a
 > way to try again.
 
+In standalone Photos, Ask Alpha can press **Clear filter** on the current
+unlocked Library, including an empty filtered result. Photos confirms it
+when the next unfiltered read appears in the same Library. Changing the
+filter or leaving the Library retires the action. The offer carries the
+control label without the search words, photos or filenames.
+
 ### Only the newest read's answer is shown, only while Photos is showing, and a further page only adds older items
 
 An answer to an older read is refused. An album list answers the Albums
@@ -578,6 +608,15 @@ pure def narrow(s: Photos, narrowing: Filter, query: str, by: Actor): Done =
 
 ### An album opens from the albums listed, and closes back to them
 
+In standalone Photos, Ask Alpha can open a fully visible built-in
+Favorites, Videos, Camera or Screenshots album. Photos checks the still
+mounted card and its built-in identity, then confirms when that album's
+grid or empty result appears. The offer carries only the fixed control
+name and leaves library contents on the phone.
+Back to albums leaves the exact album showing and reads the Albums list
+again. Ask Alpha waits for that read's list to appear before confirming
+the return.
+
 ```quint
 pure def canOpenAlbum(s: Photos, album: int, by: Actor): bool =
   by == Owner and unlocked(s) and s.tab == Albums and s.album == 0 and s.albums.contains(album) and s.shelf.dialog == AL::NoDialog
@@ -708,6 +747,16 @@ pure def alwaysSelectionIsListed(s: Photos): bool =
 
 Select all takes every item listed in that grid. When all are already
 selected, Deselect all clears the selection and keeps selection mode open.
+
+In standalone Photos, Ask Alpha can press Photos tools and Select in
+the loaded, unlocked Library or an open album. It confirms the empty
+Select items view when the same grid and rows are showing. It can press
+Cancel selection with an empty selection or with items selected,
+including after returning from Add to album. It confirms the same grid
+with selection mode off and no items selected. Changing the displayed
+read, changing the selected items or opening the chooser retires the
+earlier offer. Only the fixed controls and title leave these views
+through the screen interface. These presses do not change any photo.
 
 ```quint
 pure def canStartSelect(s: Photos, by: Actor): bool =
@@ -894,7 +943,23 @@ pure def sometimesWaitingForReadBack(s: Photos): bool = s.job.request.outcome ==
 > over the album I am looking at or the photos I selected, and to change
 > exactly those.
 
+Ask Alpha is available in the album chooser and the name sheet. It can
+open New album and fill Album name. Saving that name or choosing an
+existing album to add photos to requires the owner's review.
+In standalone Photos, Ask Alpha can press Photos tools, open New album
+from the current Albums list or Rename album over the owned album showing,
+fill the local Album name and Cancel back to the same list or album.
+Renaming uses the displayed owned album and its current read. The offer
+uses fixed labels and keeps the existing and draft names private. Save
+remains an owner action.
+
 ### A new album opens over the Albums tab or from "Add to album"; Rename and Delete open over the album showing; "Add to album" opens over a selection
+
+In standalone Photos, Ask Alpha can press Add to album over the owner's
+nonempty grid selection, then press the chooser's Cancel to return to that
+same grid and selection. Opening only reads the available albums. The
+screen offer gives the fixed action labels and keeps the photos, album
+names and album choices with the owner.
 
 ```quint
 pure def canNewAlbum(s: Photos, by: Actor): bool =

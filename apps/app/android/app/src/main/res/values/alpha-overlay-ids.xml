@@ -5,7 +5,32 @@
     <item type="id" name="alpha_overlay_input" />
     <item type="id" name="alpha_overlay_send" />
     <item type="id" name="alpha_overlay_mic" />
+    <item type="id" name="alpha_overlay_type" />
     <item type="id" name="alpha_overlay_see_screen" />
     <item type="id" name="alpha_overlay_messages" />
     <item type="id" name="alpha_overlay_cancel_control" />
+    <item type="id" name="alpha_overlay_waveform" />
+    <item type="id" name="alpha_overlay_pause" />
+    <item type="id" name="alpha_overlay_keyboard" />
+    <item type="id" name="alpha_overlay_mute" />
+    <item type="id" name="alpha_overlay_screen_chip" />
+    <item type="id" name="alpha_overlay_grabber" />
+    <item type="id" name="alpha_overlay_expand" />
+    <item type="id" name="alpha_overlay_minimize" />
+    <item type="id" name="alpha_overlay_privacy_badge" />
+    <item type="id" name="alpha_overlay_attach" />
+    <item type="id" name="alpha_overlay_attach_sheet" />
+    <item type="id" name="alpha_overlay_attachments_strip" />
+    <item type="id" name="alpha_overlay_quote_bar" />
+    <item type="id" name="alpha_overlay_voice_strip" />
+    <item type="id" name="alpha_overlay_voice_waveform" />
+    <item type="id" name="alpha_overlay_voice_mute" />
+    <item type="id" name="alpha_overlay_voice_pause" />
+    <item type="id" name="alpha_overlay_voice_stop" />
+    <item type="id" name="alpha_overlay_search_bar" />
+    <item type="id" name="alpha_overlay_search_input" />
+    <item type="id" name="alpha_overlay_search_count" />
+    <item type="id" name="alpha_overlay_search_prev" />
+    <item type="id" name="alpha_overlay_search_next" />
+    <item type="id" name="alpha_overlay_search_close" />
 </resources>

@@ -2,8 +2,11 @@ package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.overlay.AlphaOverlayHostPlugin;
 import ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService;
+import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.IAlphaActionCallback;
+import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
 import ai.alphacompute.localllm.AlphaLocalLlmCatalog;
 import ai.alphacompute.localllm.AlphaLocalLlmPlugin;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
@@ -193,7 +196,7 @@ public final class AlphaCorePluginDispatch {
         return sub::close;
     }
 
-    /** Launches an allowlisted sibling thin Alpha app with verified AlphaCore signing certificate. */
+    /** Launches an allowlisted sibling thin or pure-native Alpha app with verified AlphaCore signing certificate. */
     public static boolean launchSiblingApp(
         Context context,
         AlphaSuitePolicy policy,
@@ -204,38 +207,93 @@ public final class AlphaCorePluginDispatch {
         if (context == null || policy == null || targetPackageOrView == null || targetPackageOrView.isBlank()) {
             return false;
         }
-        AlphaSuitePolicy.AppRule rule = resolveRule(policy, targetPackageOrView.trim());
-        if (rule == null) return false;
-        String pkg = rule.applicationId();
-        if (!AlphaIpcContract.hasCoreSignature(context, pkg)) return false;
-        Intent intent;
+        List<AlphaSuitePolicy.AppRule> candidates = resolveLaunchCandidates(policy, targetPackageOrView);
+        if (candidates.isEmpty()) return false;
+        Uri parsedUri = null;
         if (rawUri != null && !rawUri.isBlank()) {
-            Uri uri = Uri.parse(rawUri);
-            if (!AlphaIpcContract.SCHEME_ALPHA.equals(uri.getScheme())) return false;
-            intent = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, uri)
-                .setPackage(pkg)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        } else {
-            intent = context.getPackageManager().getLaunchIntentForPackage(pkg);
+            parsedUri = Uri.parse(rawUri);
+            if (!AlphaIpcContract.SCHEME_ALPHA.equals(parsedUri.getScheme())
+                || AlphaCameraCaptureHandoff.URI.equals(rawUri)) return false;
+        }
+        if (extrasJson != null && !extrasJson.isBlank()
+            && extrasJson.getBytes(StandardCharsets.UTF_8).length > AlphaIpcContract.MAX_INTENT_PAYLOAD_BYTES) {
+            return false;
+        }
+        PackageManager packages = context.getPackageManager();
+        AlphaHeadlessViewOpenHandler.ViewTarget viewRoute =
+            AlphaHeadlessViewOpenHandler.resolveViewRoute(targetPackageOrView);
+        for (AlphaSuitePolicy.AppRule rule : candidates) {
+            String pkg = rule.applicationId();
+            if (!AlphaIpcContract.hasCoreSignature(context, pkg)) continue;
+            Intent intent = null;
+            if (parsedUri != null) {
+                Intent agentOpen = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, parsedUri)
+                    .setPackage(pkg)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (extrasJson != null && !extrasJson.isBlank()) {
+                    agentOpen.putExtra(AlphaIpcContract.EXTRA_PAYLOAD, extrasJson);
+                }
+                if (packages == null || packages.resolveActivity(agentOpen, 0) != null) {
+                    intent = agentOpen;
+                }
+            }
+            if (intent == null && AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(pkg)) {
+                Intent settingsOpen = new Intent(AlphaHeadlessViewOpenHandler.OS_SETTINGS_OPEN_ACTION)
+                    .setPackage(pkg)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (viewRoute != null && viewRoute.settingsRoute() != null && !viewRoute.settingsRoute().isBlank()) {
+                    settingsOpen.putExtra(AlphaHeadlessViewOpenHandler.OS_SETTINGS_EXTRA_ROUTE, viewRoute.settingsRoute());
+                }
+                if (packages != null && packages.resolveActivity(settingsOpen, 0) != null) {
+                    intent = settingsOpen;
+                }
+            }
             if (intent == null) {
-                intent = new Intent(Intent.ACTION_MAIN)
-                    .addCategory(Intent.CATEGORY_LAUNCHER)
-                    .setPackage(pkg);
+                intent = packages == null ? null : packages.getLaunchIntentForPackage(pkg);
+                if (intent == null) {
+                    intent = new Intent(Intent.ACTION_MAIN)
+                        .addCategory(Intent.CATEGORY_LAUNCHER)
+                        .setPackage(pkg);
+                }
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (extrasJson != null && !extrasJson.isBlank()) {
+                    intent.putExtra(AlphaIpcContract.EXTRA_PAYLOAD, extrasJson);
+                }
             }
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        }
-        if (extrasJson != null && !extrasJson.isBlank()) {
-            if (extrasJson.getBytes(StandardCharsets.UTF_8).length > AlphaIpcContract.MAX_INTENT_PAYLOAD_BYTES) {
-                return false;
+            if (candidates.size() > 1 && packages != null && packages.resolveActivity(intent, 0) == null) {
+                continue;
             }
-            intent.putExtra(AlphaIpcContract.EXTRA_PAYLOAD, extrasJson);
+            try {
+                Bundle options = null;
+                if (Build.VERSION.SDK_INT >= 34) {
+                    options = ActivityOptions.makeBasic().setShareIdentityEnabled(true).toBundle();
+                }
+                context.startActivity(intent, options);
+                return true;
+            } catch (RuntimeException unavailable) {
+            }
         }
+        return false;
+    }
+
+    public static boolean launchCameraCapture(Context context, String claim, String kind, IAlphaCameraCaptureSource source,
+        IAlphaActionCallback callback) {
+        if (!AlphaCameraCaptureHandoff.validClaim(claim) || !AlphaCameraCaptureHandoff.validKind(kind)
+            || source == null || callback == null || Build.VERSION.SDK_INT < 34
+            || !AlphaIpcContract.CORE_PACKAGE.equals(context.getPackageName())
+            || !AlphaIpcContract.hasCoreSignature(context, AlphaCameraCaptureHandoff.PHOTOS_PACKAGE)) return false;
+        Bundle holders = new Bundle();
+        holders.putBinder(AlphaCameraCaptureHandoff.SOURCE, source.asBinder());
+        holders.putBinder(AlphaIpcContract.EXTRA_CALLBACK, callback.asBinder());
+        Intent intent = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, Uri.parse(AlphaCameraCaptureHandoff.URI))
+            .setComponent(new ComponentName(AlphaCameraCaptureHandoff.PHOTOS_PACKAGE, "ai.alphacompute.runtime.AlphaAgentOpenActivity"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(AlphaIpcContract.EXTRA_CLAIM_ID, claim)
+            .putExtra(AlphaIpcContract.EXTRA_NONCE, claim)
+            .putExtra(AlphaCameraCaptureHandoff.KIND, kind)
+            .putExtras(holders);
         try {
-            Bundle options = null;
-            if (Build.VERSION.SDK_INT >= 34) {
-                options = ActivityOptions.makeBasic().setShareIdentityEnabled(true).toBundle();
-            }
-            context.startActivity(intent, options);
+            context.startActivity(intent, ActivityOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
             return true;
         } catch (RuntimeException unavailable) {
             return false;
@@ -259,6 +317,22 @@ public final class AlphaCorePluginDispatch {
         );
         watch.ensure();
         return watch::stop;
+    }
+
+    /** Reports only whether Core's earlier encrypted Messages slot is present. */
+    public static String legacyMessagesDraftPresence(Context context, String raw) throws JSONException {
+        if (raw == null || raw.length() > 128) throw new IllegalArgumentException();
+        JSONObject options = new JSONObject(raw);
+        if (options.length() != 1 || !options.has("threadId")) throw new IllegalArgumentException();
+        Object thread = options.get("threadId");
+        AlphaLegacySms.draftSlot(thread);
+        if (!AlphaAssistActivity.unlocked(context)) return jsonPair("status", "unavailable").toString();
+        try {
+            boolean present = AlphaLegacySms.readDraft(context, thread) != null;
+            return jsonPair("status", !AlphaAssistActivity.unlocked(context) ? "unavailable" : present ? "present" : "absent").toString();
+        } catch (Exception unreadable) {
+            return jsonPair("status", "unavailable").toString();
+        }
     }
 
     /** Synchronously executes a core plugin call and returns an encoded JSON envelope {@code { ok, result?, error?, message? }}. */
@@ -512,9 +586,9 @@ public final class AlphaCorePluginDispatch {
                     reject.accept("UNAVAILABLE", "Update unavailable");
                 }
             }
-            case "installUpdate" -> resolve.accept(jsonPair("status", "unsupported"));
+            case "installUpdate" -> AlphaDevicePlugin.installUpdateHeadless(context, options, resolve, reject);
             case "activateUpdate" -> resolve.accept(new JSONObject());
-            case "continueUpdate" -> reject.accept("UNAVAILABLE", "Update confirmation unavailable");
+            case "continueUpdate" -> reject.accept("UNAVAILABLE", "Continue the update in Alpha Settings");
             case "openUpdatePermissionSettings" -> {
                 try {
                     resolve.accept(AlphaDevicePlugin.openUpdatePermissionSettingsHeadless(context));
@@ -1608,12 +1682,49 @@ public final class AlphaCorePluginDispatch {
         }
     }
 
-    private static AlphaSuitePolicy.AppRule resolveRule(AlphaSuitePolicy policy, String key) {
-        AlphaSuitePolicy.AppRule byPkg = policy.ruleForPackage(key);
-        if (byPkg != null) return byPkg;
-        AlphaSuitePolicy.AppRule byView = policy.ruleForView(key);
-        if (byView != null) return byView;
-        return policy.ruleForId(key.toLowerCase(java.util.Locale.ROOT));
+    /**
+     * Resolves ordered candidate suite rules for {@code key}: explicit package IDs return an exact
+     * single match, while logical views/IDs prefer an installed pure-native flagship APK before
+     * falling back to the matching thin app.
+     */
+    public static List<AlphaSuitePolicy.AppRule> resolveLaunchCandidates(AlphaSuitePolicy policy, String key) {
+        if (policy == null || key == null || key.isBlank()) return List.of();
+        String trimmed = key.trim();
+        AlphaSuitePolicy.AppRule byPkg = policy.ruleForPackage(trimmed);
+        if (byPkg != null) return List.of(byPkg);
+        String normalized = trimmed.toLowerCase(java.util.Locale.ROOT);
+        String aliasedAppKey = AlphaHeadlessViewOpenHandler.resolveAppKeyForView(normalized);
+        String canonicalKey = aliasedAppKey != null ? aliasedAppKey : normalized;
+        java.util.ArrayList<AlphaSuitePolicy.AppRule> ordered = new java.util.ArrayList<>(2);
+        if ("settings".equals(canonicalKey) || "os_settings".equals(normalized)) {
+            AlphaSuitePolicy.AppRule osSettings = policy.ruleForId("os_settings");
+            if (osSettings != null) ordered.add(osSettings);
+        }
+        AlphaSuitePolicy.AppRule nativeRule = canonicalKey.startsWith("native_")
+            ? policy.ruleForId(canonicalKey)
+            : policy.ruleForId("native_" + canonicalKey);
+        if (nativeRule != null && !containsApplicationId(ordered, nativeRule.applicationId())) {
+            ordered.add(nativeRule);
+        }
+        AlphaSuitePolicy.AppRule byView = policy.ruleForView(trimmed);
+        if (byView == null && aliasedAppKey != null) {
+            byView = policy.ruleForView(aliasedAppKey);
+        }
+        if (byView != null && !containsApplicationId(ordered, byView.applicationId())) {
+            ordered.add(byView);
+        }
+        AlphaSuitePolicy.AppRule byId = policy.ruleForId(canonicalKey);
+        if (byId != null && !containsApplicationId(ordered, byId.applicationId())) {
+            ordered.add(byId);
+        }
+        return List.copyOf(ordered);
+    }
+
+    private static boolean containsApplicationId(List<AlphaSuitePolicy.AppRule> rules, String applicationId) {
+        for (AlphaSuitePolicy.AppRule existing : rules) {
+            if (existing.applicationId().equals(applicationId)) return true;
+        }
+        return false;
     }
 
     private static String interruptionWord(int filter) {

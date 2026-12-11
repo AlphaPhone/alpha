@@ -4,14 +4,22 @@ import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaCoreSignInHost;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
+import ai.alphacompute.alphaphone.AlphaGoogleReturnActivity;
+import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.BillingReturn;
 import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService;
+import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.IAlphaActionCallback;
+import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
 import ai.alphacompute.ipc.IAlphaCloudCallback;
 import ai.alphacompute.ipc.IAlphaEventCallback;
 import ai.alphacompute.ipc.IAlphaPlatformBroker;
+import ai.alphacompute.ipc.IAlphaSavedNoteVisit;
 import ai.alphacompute.ipc.PfdStreams;
+import ai.alphacompute.ipc.SavedNoteSpeech;
 import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.plugins.securestore.nativeonly.SecureSlotPolicy.Caller;
 import ai.eliza.plugins.securestore.nativeonly.SecureSlotPolicy.ExchangeOutcome;
@@ -20,20 +28,25 @@ import ai.eliza.plugins.signin.CloudRequestPolicy;
 import ai.eliza.plugins.signin.CloudRequests;
 import ai.eliza.plugins.signin.DeviceCustody;
 import ai.eliza.plugins.signin.LargeBodyGrant;
+import android.Manifest;
 import android.app.Service;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
+import android.provider.Settings;
+import androidx.core.content.ContextCompat;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -42,12 +55,11 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -57,16 +69,17 @@ public final class AlphaPlatformBrokerService extends Service {
     private static final String CAPACITOR_CONFIG = "capacitor.config.json";
     private static final int MAX_CLOUD_REPLY_BYTES = 64 * 1024 * 1024;
     private static final long CORE_SPEECH_TIMEOUT_MS = 15_000L;
+    private static final int MAX_CAPTURED_SPEECH_EVENTS = 256;
 
     private volatile AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
-    private final ExecutorService workers = Executors.newFixedThreadPool(4, task -> {
-        Thread thread = new Thread(task, "AlphaPlatformBroker");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private volatile boolean destroyed;
+    private final ExecutorService workers = PfdStreams.newBoundedDaemonPool(4, 64, "AlphaPlatformBroker");
     private final RemoteCallbackList<IAlphaEventCallback> signInObservers = new RemoteCallbackList<>();
+    private final RemoteCallbackList<IAlphaEventCallback> speechObservers = new RemoteCallbackList<>();
     private final AtomicLong signInEventSeq = new AtomicLong();
-    private final AtomicReference<SpeechCapture> activeSpeechCapture = new AtomicReference<>();
+    private final AtomicLong speechEventSeq = new AtomicLong();
+    private final List<SpeechCapture> activeSpeechCaptures = new CopyOnWriteArrayList<>();
+    private final AtomicBoolean recognizingSavedNote = new AtomicBoolean(false);
 
     private LargeBodyGrant grants;
     private CloudRequests cloudRequests;
@@ -77,8 +90,13 @@ public final class AlphaPlatformBrokerService extends Service {
     private AutoCloseable localLlmProgressSubscription;
 
     private static final class SpeechCapture {
+        final String pluginName;
         final List<JSONObject> events = new CopyOnWriteArrayList<>();
         final AtomicBoolean playbackStopped = new AtomicBoolean(false);
+
+        SpeechCapture(String pluginName) {
+            this.pluginName = pluginName;
+        }
     }
 
     private final IAlphaPlatformBroker.Stub binder = new IAlphaPlatformBroker.Stub() {
@@ -96,6 +114,11 @@ public final class AlphaPlatformBrokerService extends Service {
         ) {
             if (cb == null) {
                 closeQuietly(bodyFd);
+                return;
+            }
+            if (destroyed) {
+                closeQuietly(bodyFd);
+                notifyCloudError(cb, callId, "network", "Broker shutting down");
                 return;
             }
             String callingPkg = verifyPackageOrNull();
@@ -122,12 +145,19 @@ public final class AlphaPlatformBrokerService extends Service {
             }
             if (path.startsWith("/api/v1/subscriptions/checkout") || path.startsWith("/api/v1/subscriptions/portal")) {
                 BillingReturn.recordCheckoutCaller(callingPkg);
+            } else if (path.startsWith("/api/v1/eliza/google/connect/initiate")) {
+                AlphaGoogleReturnActivity.recordConnectCaller(callingPkg);
             }
             Map<String, String> headers = parseStringMap(headersJson);
             boolean billingSession = expectedSessionCredentialId != null && !expectedSessionCredentialId.isBlank();
             String bindingId = billingSession ? expectedSessionCredentialId : expectedCredentialId;
+            Runnable task = PfdStreams.pfdTask(
+                bodyFd,
+                () -> executeCloud(callId, method, target, headers, inlineBody, bodyFd, bindingId, billingSession, cb),
+                () -> notifyCloudError(cb, callId, "network", "Broker shutting down")
+            );
             try {
-                workers.execute(() -> executeCloud(callId, method, target, headers, inlineBody, bodyFd, bindingId, billingSession, cb));
+                workers.execute(task);
             } catch (RejectedExecutionException shuttingDown) {
                 closeQuietly(bodyFd);
                 notifyCloudError(cb, callId, "network", "Broker shutting down");
@@ -163,20 +193,7 @@ public final class AlphaPlatformBrokerService extends Service {
 
         @Override public String diagnosticsFactsJson() {
             requireAuthorizedPackage();
-            JSONObject facts = new JSONObject();
-            try {
-                facts.put("appVersion", BuildConfig.VERSION_NAME)
-                    .put("versionCode", BuildConfig.VERSION_CODE)
-                    .put("variant", "core")
-                    .put("buildType", BuildConfig.BUILD_TYPE)
-                    .put("testMocks", false)
-                    .put("sdkInt", Build.VERSION.SDK_INT)
-                    .put("androidRelease", Build.VERSION.RELEASE)
-                    .put("securityPatch", Build.VERSION.SECURITY_PATCH);
-            } catch (JSONException impossible) {
-                throw new IllegalStateException(impossible);
-            }
-            return facts.toString();
+            return buildDiagnosticsFactsJson();
         }
 
         @Override public String corePluginCall(String pluginName, String method, String argsJson) {
@@ -184,14 +201,50 @@ public final class AlphaPlatformBrokerService extends Service {
             if (pluginName == null || pluginName.isBlank() || method == null || method.isBlank()) {
                 return pluginErrorEnvelope("INVALID", "Plugin name and method are required");
             }
+            if (AlphaIpcContract.LEGACY_MESSAGES_DRAFT_PLUGIN.equals(pluginName)) {
+                if (!policy.isLegacyMessagesDraftPresenceAllowed(callingPkg, method)) {
+                    return pluginErrorEnvelope("UNAUTHORIZED", "Installed Messages draft check not permitted");
+                }
+                try {
+                    return AlphaCorePluginDispatch.legacyMessagesDraftPresence(AlphaPlatformBrokerService.this, argsJson);
+                } catch (JSONException | IllegalArgumentException invalid) {
+                    return pluginErrorEnvelope("INVALID", "Invalid installed Messages draft check");
+                }
+            }
             if ("AlphaDevice".equals(pluginName) && "setAgentGoogleConsent".equals(method)
                 && !policy.isGoogleConsentAllowed(callingPkg)) {
                 return pluginErrorEnvelope("UNAUTHORIZED", "Google consent change not permitted for " + callingPkg);
+            }
+            if ("AlphaDevice".equals(pluginName)
+                && ("installUpdate".equals(method) || "continueUpdate".equals(method))
+                && !isUpdateControlAllowed(callingPkg)) {
+                return pluginErrorEnvelope("UNAUTHORIZED", "App update controls are restricted to Alpha Settings");
+            }
+            if ("AlphaVoiceCloud".equals(pluginName) && "transcribeSavedNote".equals(method)) {
+                return pluginErrorEnvelope("UNAUTHORIZED", "A saved note must supply its owned audio window");
             }
             if ("AlphaVoiceCloud".equals(pluginName) || "ElizaCloudSpeech".equals(pluginName)) {
                 return invokeSpeechPluginSync(pluginName, method, argsJson);
             }
             return AlphaCorePluginDispatch.invokeSyncJson(AlphaPlatformBrokerService.this, policy, pluginName, method, argsJson);
+        }
+
+        @Override public String transcribeSavedNoteWindow(String request, ParcelFileDescriptor audio, int bytes, IAlphaSavedNoteVisit visit) {
+            try (audio) {
+                if (!SavedNoteSpeech.admits(verifyPackageOrNull(), request, bytes) || audio == null || visit == null) {
+                    return pluginErrorEnvelope("UNAUTHORIZED", "The Notes recording window was refused");
+                }
+                if (!recognizingSavedNote.compareAndSet(false, true)) {
+                    return pluginErrorEnvelope("BUSY", "A Notes recording is already being transcribed");
+                }
+                try {
+                    return recognizeSavedNoteWindow(request, audio, bytes, visit);
+                } finally {
+                    recognizingSavedNote.set(false);
+                }
+            } catch (IOException unavailable) {
+                return pluginErrorEnvelope("UNAVAILABLE", "The Notes recording window is unavailable");
+            }
         }
 
         @Override public void registerSignInObserver(IAlphaEventCallback cb) {
@@ -208,6 +261,20 @@ public final class AlphaPlatformBrokerService extends Service {
             }
         }
 
+        @Override public void registerSpeechObserver(IAlphaEventCallback cb) {
+            requireAuthorizedPackage();
+            if (cb != null) {
+                speechObservers.register(cb);
+            }
+        }
+
+        @Override public void unregisterSpeechObserver(IAlphaEventCallback cb) {
+            requireAuthorizedPackage();
+            if (cb != null) {
+                speechObservers.unregister(cb);
+            }
+        }
+
         @Override public boolean launchSiblingApp(String targetPackage, String uri, String extrasJson) {
             requireAuthorizedPackage();
             return AlphaCorePluginDispatch.launchSiblingApp(
@@ -219,6 +286,15 @@ public final class AlphaPlatformBrokerService extends Service {
             );
         }
 
+        @Override public boolean openCameraCapture(String claim, String kind, IAlphaCameraCaptureSource source) {
+            if (destroyed || !AlphaCameraCaptureHandoff.signedOnlyPackage(
+                AlphaPlatformBrokerService.this, Binder.getCallingUid(), AlphaCameraCaptureHandoff.CAMERA_PACKAGE)) return false;
+            return AlphaCorePluginDispatch.launchCameraCapture(AlphaPlatformBrokerService.this, claim, kind, source,
+                new IAlphaActionCallback.Stub() {
+                    @Override public void onResult(String id, boolean switched, String result, String error) {}
+                });
+        }
+
         @Override public boolean openAlphaOverlay(String entrySource, String initialQuery, boolean startVoice) {
             requireAuthorizedPackage();
             return AlphaCorePluginDispatch.openAlphaOverlay(
@@ -228,7 +304,44 @@ public final class AlphaPlatformBrokerService extends Service {
                 startVoice
             );
         }
+
+        @Override public boolean openAlphaQuickSettingsAssist() {
+            if (!AlphaIpcContract.OS_OVERLAY_PACKAGE.equals(requireAuthorizedPackage())) {
+                throw new SecurityException("Only the OS overlay can open Quick Settings assist");
+            }
+            return !destroyed && AlphaVoiceInteractionService.requestQuickSettingsAssist(AlphaPlatformBrokerService.this);
+        }
     };
+
+    public static boolean isUpdateControlAllowed(String callingPkg) {
+        return AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(callingPkg)
+            || "ai.alphacompute.settings".equals(callingPkg)
+            || AlphaIpcContract.CORE_PACKAGE.equals(callingPkg);
+    }
+
+    String buildDiagnosticsFactsJson() {
+        JSONObject facts = new JSONObject();
+        try {
+            boolean overlayGranted = Settings.canDrawOverlays(this);
+            boolean micGranted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED;
+            facts.put("appVersion", BuildConfig.VERSION_NAME)
+                .put("versionCode", BuildConfig.VERSION_CODE)
+                .put("variant", "core")
+                .put("buildType", BuildConfig.BUILD_TYPE)
+                .put("testMocks", false)
+                .put("sdkInt", Build.VERSION.SDK_INT)
+                .put("androidRelease", Build.VERSION.RELEASE)
+                .put("securityPatch", Build.VERSION.SECURITY_PATCH)
+                .put("overlayPermissionGranted", overlayGranted)
+                .put("recordAudioPermissionGranted", micGranted);
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+        return facts.toString();
+    }
 
     @Override public void onCreate() {
         super.onCreate();
@@ -251,6 +364,7 @@ public final class AlphaPlatformBrokerService extends Service {
     }
 
     @Override public void onDestroy() {
+        destroyed = true;
         closeAutoQuietly(signInSubscription);
         signInSubscription = null;
         closeAutoQuietly(signInHostSubscription);
@@ -260,11 +374,10 @@ public final class AlphaPlatformBrokerService extends Service {
         closeAutoQuietly(localLlmProgressSubscription);
         localLlmProgressSubscription = null;
         signInObservers.kill();
-        if (speechHost != null) {
-            speechHost.close();
-            speechHost = null;
-        }
-        workers.shutdownNow();
+        speechObservers.kill();
+        closeSpeechHost();
+        activeSpeechCaptures.clear();
+        PfdStreams.shutdownAndClosePending(workers);
         if (grants != null) grants.clear();
         super.onDestroy();
     }
@@ -282,7 +395,9 @@ public final class AlphaPlatformBrokerService extends Service {
     ) {
         byte[] requestBytes;
         try {
-            requestBytes = PfdStreams.unpack(inlineBody, bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES);
+            requestBytes = normalizeCloudRequestBody(
+                PfdStreams.unpack(inlineBody, bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES)
+            );
         } catch (IOException failed) {
             String code = failed instanceof PfdStreams.PayloadTooLargeException ? "body-too-large" : "network";
             notifyCloudError(cb, callId, code, failed.getMessage());
@@ -342,32 +457,46 @@ public final class AlphaPlatformBrokerService extends Service {
     }
 
     private synchronized AlphaCoreSpeechHost ensureSpeechHost() {
+        if (destroyed) return null;
         if (speechHost == null) {
             speechHost = new AlphaCoreSpeechHost(this, this::handleSpeechEvent);
         }
         return speechHost;
     }
 
+    private synchronized void closeSpeechHost() {
+        if (speechHost != null) {
+            speechHost.close();
+            speechHost = null;
+        }
+    }
+
     private void handleSpeechEvent(String pluginName, String eventName, JSONObject data) {
+        String resolvedPlugin = (pluginName == null || pluginName.isBlank()) ? "AlphaVoiceCloud" : pluginName;
         String name = eventName == null ? "" : eventName;
         JSONObject payload = data == null ? new JSONObject() : data;
-        SpeechCapture capture = activeSpeechCapture.get();
-        if (capture != null && !name.isEmpty()) {
+        if (!name.isEmpty() && !activeSpeechCaptures.isEmpty()) {
+            JSONObject captured = null;
             try {
-                capture.events.add(new JSONObject().put("name", name).put("payload", payload));
+                captured = new JSONObject().put("name", name).put("payload", payload);
             } catch (JSONException ignored) {
             }
-            if ("playbackStopped".equals(name) || "playbackEnded".equals(name) || "playbackFailed".equals(name)) {
-                capture.playbackStopped.set(true);
+            boolean stopped = "playbackStopped".equals(name) || "playbackEnded".equals(name) || "playbackFailed".equals(name);
+            for (SpeechCapture capture : activeSpeechCaptures) {
+                if (!resolvedPlugin.equals(capture.pluginName)) continue;
+                if (captured != null && capture.events.size() < MAX_CAPTURED_SPEECH_EVENTS) {
+                    capture.events.add(captured);
+                }
+                if (stopped) {
+                    capture.playbackStopped.set(true);
+                }
             }
         }
         if (!name.isEmpty()) {
-            broadcastSignInEvent(name, payload);
             try {
-                broadcastSignInEvent(
-                    "speechEvent",
+                broadcastSpeechEvent(
                     new JSONObject()
-                        .put("plugin", pluginName == null ? "AlphaVoiceCloud" : pluginName)
+                        .put("plugin", resolvedPlugin)
                         .put("name", name)
                         .put("payload", payload)
                 );
@@ -376,18 +505,38 @@ public final class AlphaPlatformBrokerService extends Service {
         }
     }
 
+    private void broadcastSpeechEvent(JSONObject wrapper) {
+        long seq = speechEventSeq.incrementAndGet();
+        String payload = wrapper == null ? "{}" : wrapper.toString();
+        int count = speechObservers.beginBroadcast();
+        try {
+            for (int index = 0; index < count; index++) {
+                try {
+                    speechObservers.getBroadcastItem(index).onEvent("speechEvent", seq, payload);
+                } catch (RemoteException ignored) {
+                }
+            }
+        } finally {
+            speechObservers.finishBroadcast();
+        }
+    }
+
     private String invokeSpeechPluginSync(String pluginName, String method, String argsJson) {
+        AlphaCoreSpeechHost host = ensureSpeechHost();
+        if (host == null) {
+            return pluginErrorEnvelope("UNAVAILABLE", "Core speech service is shutting down");
+        }
         JSONObject options;
         try {
             options = argsJson == null || argsJson.isBlank() ? new JSONObject() : new JSONObject(argsJson);
         } catch (JSONException malformed) {
             options = new JSONObject();
         }
-        SpeechCapture capture = new SpeechCapture();
-        SpeechCapture previous = activeSpeechCapture.getAndSet(capture);
+        SpeechCapture capture = new SpeechCapture(pluginName);
+        activeSpeechCaptures.add(capture);
         CompletableFuture<String> pending = new CompletableFuture<>();
         try {
-            ensureSpeechHost().dispatch(
+            host.dispatch(
                 pluginName,
                 method,
                 "broker-" + System.nanoTime(),
@@ -416,7 +565,48 @@ public final class AlphaPlatformBrokerService extends Service {
         } catch (Exception timedOut) {
             return pluginErrorEnvelope("TIMEOUT", "Core speech request timed out");
         } finally {
-            activeSpeechCapture.compareAndSet(capture, previous);
+            activeSpeechCaptures.remove(capture);
+        }
+    }
+
+    private String recognizeSavedNoteWindow(String request, ParcelFileDescriptor audio, int bytes, IAlphaSavedNoteVisit visit) {
+        var pending = new CompletableFuture<String>();
+        BooleanSupplier current = () -> {
+            try {
+                return !pending.isDone() && visit.current();
+            } catch (RemoteException lost) {
+                return false;
+            }
+        };
+        try {
+            if (!current.getAsBoolean()) return pluginErrorEnvelope("RETIRED", "The Notes view changed");
+            ensureSpeechHost().transcribeSavedNoteWindow(request, cancelled -> {
+                if (cancelled.getAsBoolean() || !current.getAsBoolean()) throw new IOException();
+                try (var input = new ParcelFileDescriptor.AutoCloseInputStream(audio)) {
+                    byte[] wav = input.readNBytes(bytes);
+                    if (wav.length == bytes && !cancelled.getAsBoolean() && current.getAsBoolean()) return wav;
+                    Arrays.fill(wav, (byte) 0);
+                    throw new IOException();
+                }
+            }, data -> {
+                if (!current.getAsBoolean()) {
+                    pending.complete(pluginErrorEnvelope("RETIRED", "The Notes view changed"));
+                    return;
+                }
+                try {
+                    pending.complete(new JSONObject().put("ok", true).put("result", data).toString());
+                } catch (JSONException invalid) {
+                    pending.complete(pluginErrorEnvelope("INVALID", "The transcript was unavailable"));
+                }
+            }, (code, reason) -> pending.complete(pluginErrorEnvelope(code, reason)));
+            return pending.get(SavedNoteSpeech.TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return pluginErrorEnvelope("RETIRED", "The Notes request was interrupted");
+        } catch (Exception unavailable) {
+            return pluginErrorEnvelope("UNAVAILABLE", "The Notes transcript was unavailable");
+        } finally {
+            pending.cancel(false);
         }
     }
 
@@ -559,16 +749,26 @@ public final class AlphaPlatformBrokerService extends Service {
         return pkg;
     }
 
-    private static String buildTarget(String path, String queryJson) {
-        if (path == null || !path.startsWith("/") || path.contains("?") || path.contains("#")) return null;
-        if (queryJson == null || queryJson.isBlank() || "{}".equals(queryJson.trim())) return path;
+    static byte[] normalizeCloudRequestBody(byte[] body) {
+        return body == null || body.length == 0 ? null : body;
+    }
+
+    static String buildTarget(String path, String queryJson) {
+        if (path == null || path.contains("?") || path.contains("#")) return null;
+        String normalized = AlphaSuitePolicy.normalizePath(path);
+        if (normalized == null || !normalized.equals(path)) return null;
+        if (queryJson == null || queryJson.isBlank() || "{}".equals(queryJson.trim())) return normalized;
         try {
             JSONObject query = new JSONObject(queryJson);
-            StringBuilder builder = new StringBuilder(path);
+            StringBuilder builder = new StringBuilder(normalized);
             char separator = '?';
             for (Iterator<String> keys = query.keys(); keys.hasNext(); ) {
                 String key = keys.next();
-                String val = query.optString(key, "");
+                Object raw = query.opt(key);
+                if (raw == null || raw == JSONObject.NULL || raw instanceof JSONObject || raw instanceof JSONArray) {
+                    return null;
+                }
+                String val = String.valueOf(raw);
                 builder.append(separator)
                     .append(URLEncoder.encode(key, StandardCharsets.UTF_8))
                     .append('=')

@@ -1,9 +1,19 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Rect
+import android.net.Uri
+import android.view.View
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +24,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -33,14 +44,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledIconButton
@@ -58,58 +71,93 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun MessagesScreen(
+internal fun MessagesScreen(
     uiState: MessagesUiState,
+    mounts: MessagesScreenMounts,
     onSearchChange: (String) -> Unit,
+    onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onOpenThread: (String) -> Unit,
     onCloseThread: () -> Unit,
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
-    onSendAttachmentCaption: (String) -> Unit,
+    onRequestReplyDraft: () -> Unit = {},
+    onDismissReplyDraftStatus: () -> Unit = {},
+    onDismissSendError: () -> Unit = {},
     onDismissDigest: () -> Unit,
     onNewChatDialogChange: (Boolean) -> Unit,
+    onNewChatDraftChange: (NewChatField, String) -> Unit,
     onAttachSheetChange: (Boolean) -> Unit,
     onStartChat: (name: String, phone: String, initialMessage: String) -> Unit,
+    onRequestPermissions: () -> Unit = {},
 ) {
     val activeThread = uiState.activeThread
     if (activeThread == null) {
         ConversationListScreen(
             uiState = uiState,
+            mounts = mounts,
             onSearchChange = onSearchChange,
+            onSearchPillPlaced = onSearchPillPlaced,
             onOpenThread = onOpenThread,
             onDismissDigest = onDismissDigest,
             onNewChatClick = { onNewChatDialogChange(true) },
+            onRequestPermissions = onRequestPermissions,
         )
     } else {
         ConversationThreadScreen(
             thread = activeThread,
+            readVisit = uiState.readConversationVisit,
             composerText = uiState.composerText,
-            showAttachSheet = uiState.showAttachSheet,
+            attachmentVisit = uiState.attachmentVisit,
+            mounts = mounts,
+            hasSendSmsPermission = uiState.permissions.sendSms,
+            lastSendError = uiState.lastSendError,
+            isDraftingReply = uiState.isDraftingReply,
+            replyDraftStatus = uiState.replyDraftStatus,
             onBack = onCloseThread,
             onComposerChange = onComposerChange,
             onSendMessage = onSendMessage,
+            onRequestReplyDraft = onRequestReplyDraft,
+            onDismissReplyDraftStatus = onDismissReplyDraftStatus,
+            onDismissSendError = onDismissSendError,
             onAttachSheetChange = onAttachSheetChange,
-            onSendAttachmentCaption = onSendAttachmentCaption,
+            onRequestPermissions = onRequestPermissions,
         )
     }
 
-    if (uiState.showNewChatDialog) {
+    uiState.newChatDraft?.let { draft ->
         NewChatDialog(
+            draft = draft,
+            mounts = mounts,
+            onDraftChange = onNewChatDraftChange,
             onDismiss = { onNewChatDialogChange(false) },
             onCreate = onStartChat,
         )
@@ -119,11 +167,27 @@ fun MessagesScreen(
 @Composable
 private fun ConversationListScreen(
     uiState: MessagesUiState,
+    mounts: MessagesScreenMounts,
     onSearchChange: (String) -> Unit,
+    onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onOpenThread: (String) -> Unit,
     onDismissDigest: () -> Unit,
     onNewChatClick: () -> Unit,
+    onRequestPermissions: () -> Unit,
 ) {
+    val view = LocalView.current
+    val layout = remember(view) { MessageListLayout(view) }
+    fun report() {
+        if (layout.attached) mounts.list(DrawnMessageList(layout.mount, uiState.searchQuery))
+    }
+    DisposableEffect(layout, mounts) {
+        layout.attached = true
+        onDispose {
+            layout.attached = false
+            mounts.retireList(layout.mount)
+        }
+    }
+    SideEffect { report() }
     val visibleThreads = remember(uiState.threads, uiState.searchQuery) {
         MessagesOrganizer.filterThreads(uiState.threads, uiState.searchQuery)
     }
@@ -139,12 +203,17 @@ private fun ConversationListScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .onGloballyPositioned {
+                        layout.content.coordinates = it
+                        report()
+                    },
             ) {
                 MaterialPillSearchBar(
                     query = uiState.searchQuery,
                     onQueryChange = onSearchChange,
-                    placeholder = "Search messages",
+                    placeholder = MESSAGES_SEARCH_LABEL,
+                    onPlaced = onSearchPillPlaced,
                 )
             }
         },
@@ -153,23 +222,58 @@ private fun ConversationListScreen(
                 onClick = onNewChatClick,
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.navigationBarsPadding(),
+                modifier = Modifier.navigationBarsPadding()
+                    .semantics { contentDescription = MESSAGES_START_CHAT_LABEL }
+                    .onGloballyPositioned {
+                        layout.startChat.coordinates = it
+                        report()
+                    },
                 icon = {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.Chat,
                         contentDescription = null,
                     )
                 },
-                text = { Text("Start chat") },
+                text = { Text(MESSAGES_START_CHAT_LABEL) },
             )
         },
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .onGloballyPositioned { layout.viewport = it },
             contentPadding = PaddingValues(bottom = 96.dp),
         ) {
+            if (!uiState.permissions.readSms && uiState.searchQuery.isBlank()) {
+                item(key = "sms-perm-row") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Allow SMS access to show device conversations",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onRequestPermissions) {
+                                Text("Allow")
+                            }
+                        }
+                    }
+                }
+            }
+
             if (digestSubtitle != null && uiState.searchQuery.isBlank()) {
                 item(key = "notification-digest") {
                     Surface(
@@ -216,10 +320,38 @@ private fun ConversationListScreen(
                 }
             }
 
-            itemsIndexed(visibleThreads, key = { _, thread -> thread.id }) { _, thread ->
+            if (visibleThreads.isEmpty()) {
+                item(key = "messages-empty") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (uiState.searchQuery.isBlank()) "No conversations yet" else "No matching messages",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            itemsIndexed(visibleThreads, key = { _, thread -> thread.id }) { index, thread ->
+                val row = remember(layout, thread, index) { MessageRowLayout(layout, thread, index + 1) }
+                DisposableEffect(row, mounts) {
+                    onDispose {
+                        row.coordinates = null
+                        mounts.row(row.mount, false)
+                    }
+                }
                 ConversationRow(
                     thread = thread,
                     onClick = { onOpenThread(thread.id) },
+                    modifier = Modifier.onGloballyPositioned {
+                        row.coordinates = it
+                        if (thread.canOpenReadConversation()) mounts.row(row.mount, true)
+                    },
                 )
             }
         }
@@ -230,10 +362,11 @@ private fun ConversationListScreen(
 private fun ConversationRow(
     thread: MessageThread,
     onClick: () -> Unit,
+    modifier: Modifier,
 ) {
     val isUnread = thread.unreadCount > 0
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -325,15 +458,42 @@ private fun ConversationRow(
 @Composable
 private fun ConversationThreadScreen(
     thread: MessageThread,
+    readVisit: ReadConversationVisit?,
     composerText: String,
-    showAttachSheet: Boolean,
+    attachmentVisit: MessageAttachmentVisit?,
+    mounts: MessagesScreenMounts,
+    hasSendSmsPermission: Boolean,
+    lastSendError: String?,
+    isDraftingReply: Boolean,
+    replyDraftStatus: String?,
     onBack: () -> Unit,
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
+    onRequestReplyDraft: () -> Unit,
+    onDismissReplyDraftStatus: () -> Unit,
+    onDismissSendError: () -> Unit,
     onAttachSheetChange: (Boolean) -> Unit,
-    onSendAttachmentCaption: (String) -> Unit,
+    onRequestPermissions: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
     val listState = rememberLazyListState()
+    val readLayout = remember(readVisit, view, listState) {
+        readVisit?.let { ReadThreadLayout(it, view) { listState.layoutInfo.visibleItemsInfo.isNotEmpty() } }
+    }
+    fun reportReadThread() {
+        if (readLayout != null && readLayout.attached) mounts.readThread(DrawnReadThread(readLayout.mount))
+    }
+    if (readLayout != null) {
+        DisposableEffect(readLayout, mounts) {
+            readLayout.attached = true
+            onDispose {
+                readLayout.attached = false
+                mounts.retireReadThread(readLayout.mount)
+            }
+        }
+        SideEffect { reportReadThread() }
+    }
     LaunchedEffect(thread.messages.size) {
         if (thread.messages.isNotEmpty()) {
             listState.animateScrollToItem(thread.messages.lastIndex)
@@ -350,10 +510,16 @@ private fun ConversationThreadScreen(
                     scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ),
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = if (readLayout == null) Modifier else Modifier.onGloballyPositioned {
+                            readLayout.back.coordinates = it
+                            reportReadThread()
+                        },
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = MESSAGES_BACK_LABEL,
                         )
                     }
                 },
@@ -372,9 +538,9 @@ private fun ConversationThreadScreen(
                             )
                             Text(
                                 text = if (thread.transport == MessageTransportKind.RCS) {
-                                    "RCS · End-to-end encrypted"
+                                    "RCS - End-to-end encrypted"
                                 } else {
-                                    "SMS · ${thread.phoneNumber}"
+                                    "SMS - ${thread.phoneNumber}"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -383,24 +549,144 @@ private fun ConversationThreadScreen(
                         }
                     }
                 },
+                actions = {
+                    if (thread.phoneNumber.any(Char::isDigit)) {
+                        IconButton(onClick = { openDialer(context, thread.phoneNumber) }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Call,
+                                contentDescription = "Call ${thread.senderName}",
+                            )
+                        }
+                    }
+                },
             )
         },
         bottomBar = {
             // Pure native Material 3 SMS/RCS composer - ZERO cheesy AI reply chips!
-            MessageComposerBar(
-                value = composerText,
-                transport = thread.transport,
-                onValueChange = onComposerChange,
-                onAttachClick = { onAttachSheetChange(true) },
-                onSend = onSendMessage,
-            )
+            DisposableEffect(thread.id) {
+                onDispose { mounts.composer(thread.id, false) }
+            }
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (lastSendError != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = lastSendError,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (composerText.isNotBlank()) {
+                                TextButton(onClick = onSendMessage) {
+                                    Text("Retry")
+                                }
+                            }
+                            IconButton(
+                                onClick = onDismissSendError,
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Dismiss error",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                } else if (replyDraftStatus != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = replyDraftStatus,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = onDismissReplyDraftStatus,
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Dismiss draft notice",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                } else if (!hasSendSmsPermission && thread.transport == MessageTransportKind.SMS) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Allow SMS send permission to send over carrier",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onRequestPermissions) {
+                                Text("Allow")
+                            }
+                        }
+                    }
+                }
+                MessageComposerBar(
+                    value = composerText,
+                    thread = thread,
+                    readVisit = readVisit,
+                    mounts = mounts,
+                    attachModifier = Modifier.onGloballyPositioned { mounts.composer(thread.id, it.fullyVisible()) },
+                    canDraftReply = composerText.isBlank() && MessagesReplyDraftCodec.canDraftForThread(thread),
+                    isDraftingReply = isDraftingReply,
+                    onValueChange = onComposerChange,
+                    onAttachClick = { onAttachSheetChange(true) },
+                    onRequestReplyDraft = onRequestReplyDraft,
+                    onSend = onSendMessage,
+                )
+            }
         },
     ) { innerPadding ->
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .then(if (readLayout == null) Modifier else Modifier.onGloballyPositioned {
+                    readLayout.body.coordinates = it
+                    reportReadThread()
+                }),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         ) {
             itemsIndexed(thread.messages, key = { _, msg -> msg.id }) { index, msg ->
@@ -437,7 +723,10 @@ private fun ConversationThreadScreen(
         }
     }
 
-    if (showAttachSheet) {
+    if (attachmentVisit != null) {
+        DisposableEffect(attachmentVisit) {
+            onDispose { mounts.attachment(attachmentVisit, false) }
+        }
         ModalBottomSheet(
             onDismissRequest = { onAttachSheetChange(false) },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -448,26 +737,83 @@ private fun ConversationThreadScreen(
                     .navigationBarsPadding()
                     .padding(bottom = 16.dp),
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(MESSAGES_ATTACHMENTS_TITLE, style = MaterialTheme.typography.titleMedium)
+                    IconButton(
+                        onClick = { onAttachSheetChange(false) },
+                        modifier = Modifier.onGloballyPositioned { mounts.attachment(attachmentVisit, it.fullyVisible()) },
+                    ) {
+                        Icon(Icons.Outlined.Close, contentDescription = MESSAGES_CLOSE_ATTACHMENTS_LABEL)
+                    }
+                }
                 ListItem(
-                    leadingContent = { Icon(Icons.Outlined.Image, contentDescription = null) },
-                    headlineContent = { Text("Photo") },
-                    modifier = Modifier.clickable { onSendAttachmentCaption("Shared a photo") },
+                    leadingContent = { Icon(Icons.Outlined.ContentPaste, contentDescription = null) },
+                    headlineContent = { Text("Paste from clipboard") },
+                    modifier = Modifier.clickable {
+                        val clip = readClipboardText(context)
+                        if (!clip.isNullOrBlank()) {
+                            val next = if (composerText.isBlank()) clip else "$composerText $clip"
+                            onComposerChange(next)
+                        }
+                        onAttachSheetChange(false)
+                    },
                 )
-                ListItem(
-                    leadingContent = { Icon(Icons.Outlined.LocationOn, contentDescription = null) },
-                    headlineContent = { Text("Current location") },
-                    modifier = Modifier.clickable { onSendAttachmentCaption("Shared location · San Francisco, CA") },
-                )
-                ListItem(
-                    leadingContent = { Icon(Icons.Outlined.Person, contentDescription = null) },
-                    headlineContent = { Text("Contact card") },
-                    modifier = Modifier.clickable { onSendAttachmentCaption("Shared contact card") },
-                )
+                if (thread.phoneNumber.any(Char::isDigit)) {
+                    ListItem(
+                        leadingContent = { Icon(Icons.Outlined.Call, contentDescription = null) },
+                        headlineContent = { Text("Call ${thread.senderName}") },
+                        modifier = Modifier.clickable {
+                            onAttachSheetChange(false)
+                            openDialer(context, thread.phoneNumber)
+                        },
+                    )
+                    ListItem(
+                        leadingContent = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                        headlineContent = { Text("Copy phone number") },
+                        supportingContent = { Text(thread.phoneNumber) },
+                        modifier = Modifier.clickable {
+                            copyToClipboard(context, "Phone number", thread.phoneNumber)
+                            onAttachSheetChange(false)
+                        },
+                    )
+                }
             }
         }
     }
 }
 
+private fun LayoutCoordinates.fullyVisible(): Boolean {
+    if (!isAttached) return false
+    val bounds = boundsInWindow()
+    return !bounds.isEmpty && bounds.width + 1 >= size.width && bounds.height + 1 >= size.height
+}
+
+private fun openDialer(context: Context, phoneNumber: String) {
+    val dialable = phoneNumber.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+    if (dialable.isEmpty()) return
+    val intent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", dialable, null))
+    runCatching { context.startActivity(intent) }
+}
+
+private fun copyToClipboard(context: Context, label: String, text: String) {
+    val manager = context.getSystemService(ClipboardManager::class.java) ?: return
+    runCatching { manager.setPrimaryClip(ClipData.newPlainText(label, text)) }
+}
+
+private fun readClipboardText(context: Context): String? {
+    val manager = context.getSystemService(ClipboardManager::class.java) ?: return null
+    return runCatching {
+        val clip = manager.primaryClip ?: return@runCatching null
+        if (clip.itemCount <= 0) return@runCatching null
+        clip.getItemAt(0)?.coerceToText(context)?.toString()
+    }.getOrNull()
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubbleItem(
     message: MessageBubble,
@@ -475,6 +821,8 @@ private fun MessageBubbleItem(
     groupedWithNext: Boolean,
     showDeliveryMeta: Boolean,
 ) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val shape = if (message.fromMe) {
         RoundedCornerShape(
             topStart = 20.dp,
@@ -507,7 +855,16 @@ private fun MessageBubbleItem(
             } else {
                 MaterialTheme.colorScheme.onSurface
             },
-            modifier = Modifier.widthIn(max = 296.dp),
+            modifier = Modifier
+                .widthIn(max = 296.dp)
+                .clip(shape)
+                .combinedClickable(
+                    onClick = {},
+                    onLongClick = {
+                        copyToClipboard(context, "Message", message.body)
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    },
+                ),
         ) {
             Text(
                 text = message.body,
@@ -535,11 +892,34 @@ private fun MessageBubbleItem(
 @Composable
 private fun MessageComposerBar(
     value: String,
-    transport: MessageTransportKind,
+    thread: MessageThread,
+    readVisit: ReadConversationVisit?,
+    mounts: MessagesScreenMounts,
+    attachModifier: Modifier,
+    canDraftReply: Boolean = false,
+    isDraftingReply: Boolean = false,
     onValueChange: (String) -> Unit,
     onAttachClick: () -> Unit,
+    onRequestReplyDraft: () -> Unit = {},
     onSend: () -> Unit,
 ) {
+    val transport = thread.transport
+    val view = LocalView.current
+    val currentValue by rememberUpdatedState(value)
+    val layout = remember(thread.id, transport, readVisit, view) {
+        MessageReplyLayout(thread.id, transport, readVisit, view) { currentValue }
+    }
+    fun reportReply() {
+        if (layout.attached) mounts.reply(DrawnMessageReply(layout.mount))
+    }
+    DisposableEffect(layout, mounts) {
+        layout.attached = true
+        onDispose {
+            layout.attached = false
+            mounts.retireReply(layout.mount)
+        }
+    }
+    SideEffect { reportReply() }
     Surface(
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
@@ -560,11 +940,11 @@ private fun MessageComposerBar(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 ),
-                modifier = Modifier.size(44.dp),
+                modifier = attachModifier.size(44.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
-                    contentDescription = "Attach",
+                    contentDescription = MESSAGES_ATTACH_LABEL,
                 )
             }
 
@@ -573,12 +953,12 @@ private fun MessageComposerBar(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp),
+                    .heightIn(min = 48.dp, max = 120.dp),
             ) {
                 Row(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = 16.dp, end = 6.dp),
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
@@ -587,7 +967,11 @@ private fun MessageComposerBar(
                     ) {
                         if (value.isEmpty()) {
                             Text(
-                                text = if (transport == MessageTransportKind.RCS) "RCS message" else "Text message",
+                                text = transport.composerLabel,
+                                modifier = Modifier.clearAndSetSemantics {}.onGloballyPositioned {
+                                    layout.placeholder = it
+                                    reportReply()
+                                },
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -597,7 +981,11 @@ private fun MessageComposerBar(
                         BasicTextField(
                             value = value,
                             onValueChange = onValueChange,
-                            singleLine = true,
+                            onTextLayout = {
+                                layout.laidOutText = it.layoutInput.text.text
+                                reportReply()
+                            },
+                            maxLines = 4,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
                             ),
@@ -606,8 +994,35 @@ private fun MessageComposerBar(
                             keyboardActions = KeyboardActions(
                                 onSend = { if (value.isNotBlank()) onSend() },
                             ),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth()
+                                .onGloballyPositioned {
+                                    layout.field = it
+                                    reportReply()
+                                }
+                                .semantics { contentDescription = transport.composerLabel },
                         )
+                    }
+
+                    if (canDraftReply) {
+                        IconButton(
+                            onClick = onRequestReplyDraft,
+                            enabled = !isDraftingReply,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            if (isDraftingReply) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.AutoAwesome,
+                                    contentDescription = "Draft reply with Alpha",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
                     }
 
                     FilledIconButton(
@@ -635,50 +1050,153 @@ private fun MessageComposerBar(
 
 @Composable
 private fun NewChatDialog(
+    draft: NewChatDraft,
+    mounts: MessagesScreenMounts,
+    onDraftChange: (NewChatField, String) -> Unit,
     onDismiss: () -> Unit,
     onCreate: (name: String, phone: String, initialMessage: String) -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("") }
-    var firstMessage by remember { mutableStateOf("") }
-
+    val layouts = remember(draft.visit) { mutableMapOf<View, NewChatLayout>() }
+    fun layoutOf(view: View) = layouts.getOrPut(view) { NewChatLayout(draft.visit, view) }
+    fun report(layout: NewChatLayout) {
+        if (layout.attached) mounts.newChat(layout.drawn(draft))
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New conversation") },
+        title = {
+            val view = LocalView.current
+            val layout = layoutOf(view)
+            DisposableEffect(layout, mounts) {
+                layout.attached = true
+                onDispose {
+                    layout.attached = false
+                    layouts.remove(view, layout)
+                    mounts.retireNewChat(layout.mount)
+                }
+            }
+            SideEffect { report(layout) }
+            Text("New conversation", modifier = Modifier.onGloballyPositioned {
+                layout.title.coordinates = it
+                report(layout)
+            })
+        },
         text = {
+            val layout = layoutOf(LocalView.current)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Recipient") },
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    value = phone,
-                    onValueChange = { phone = it },
-                    label = { Text("Phone number") },
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    value = firstMessage,
-                    onValueChange = { firstMessage = it },
-                    label = { Text("Message (optional)") },
-                    maxLines = 3,
-                )
+                for (field in NewChatField.entries) {
+                    val multiline = field == NewChatField.MESSAGE
+                    OutlinedTextField(
+                        value = draft.value(field),
+                        onValueChange = { onDraftChange(field, it) },
+                        label = { Text(field.label) },
+                        singleLine = !multiline,
+                        maxLines = if (multiline) 3 else 1,
+                        modifier = Modifier.onGloballyPositioned {
+                            layout.fields.getValue(field).coordinates = it
+                            report(layout)
+                        },
+                    )
+                }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onCreate(name, phone, firstMessage) },
-                enabled = name.isNotBlank() || phone.isNotBlank(),
+                onClick = { onCreate(draft.recipient, draft.phoneNumber, draft.message) },
+                enabled = draft.recipient.isNotBlank() || draft.phoneNumber.isNotBlank(),
             ) {
                 Text("Start")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
+            val layout = layoutOf(LocalView.current)
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.onGloballyPositioned {
+                    layout.cancel.coordinates = it
+                    report(layout)
+                },
+            ) {
+                Text(MESSAGES_CANCEL_NEW_CHAT_LABEL)
             }
         },
     )
+}
+
+private class MessageListLayout(private val view: View) {
+    var attached = false
+    var viewport: LayoutCoordinates? = null
+    val content = MessageControlLayout(view, LayoutCoordinates::fullyVisible) { attached }
+    val startChat = MessageControlLayout(view, LayoutCoordinates::fullyVisible) { attached }
+    val mount = MountedMessageList(content.mount, startChat.mount)
+
+    fun showsRow(row: LayoutCoordinates): Boolean {
+        if (!attached || !view.isAttachedToWindow || !view.isShown || !row.fullyVisible()) return false
+        val bounds = row.boundsInWindow()
+        val window = viewport?.takeIf { it.isAttached }?.boundsInWindow() ?: return false
+        val button = startChat.coordinates?.takeIf { it.isAttached }?.boundsInWindow()
+        return bounds.left >= window.left - 1 && bounds.top >= window.top - 1 &&
+            bounds.right <= window.right + 1 && bounds.bottom <= window.bottom + 1 &&
+            (button == null || !button.overlaps(bounds))
+    }
+}
+
+private class MessageRowLayout(list: MessageListLayout, thread: MessageThread, position: Int) {
+    var coordinates: LayoutCoordinates? = null
+    val mount = MountedMessageRow(list.mount, thread, position) { coordinates?.let(list::showsRow) == true }
+}
+
+private class ReadThreadLayout(visit: ReadConversationVisit, view: View, hasDrawnMessages: () -> Boolean) {
+    var attached = false
+    val back = MessageControlLayout(view, LayoutCoordinates::fullyVisible) { attached }
+    val body = MessageControlLayout(view, { !it.boundsInWindow().isEmpty && hasDrawnMessages() }) { attached }
+    val mount = MountedReadThread(visit, back.mount, body.mount)
+}
+
+private class MessageReplyLayout(
+    threadId: String,
+    transport: MessageTransportKind,
+    visit: ReadConversationVisit?,
+    view: View,
+    currentValue: () -> String,
+) {
+    var attached = false
+    var field: LayoutCoordinates? = null
+    var placeholder: LayoutCoordinates? = null
+    var laidOutText: String? = null
+    val mount = MountedMessageReply(threadId, transport, visit) {
+        laidOutText?.takeIf { text ->
+            attached && view.isAttachedToWindow && view.isShown && text == currentValue() &&
+                field?.fullyVisible() == true && (text.isNotEmpty() || placeholder?.fullyVisible() == true)
+        }
+    }
+}
+
+private class NewChatLayout(visit: NewChatVisit, private val view: View) {
+    var attached = false
+    val title = control()
+    val fields = NewChatField.entries.associateWith { control() }
+    val cancel = control()
+    val mount = MountedNewChat(visit, title.mount)
+
+    private fun control() = MessageControlLayout(view, { it.fullyVisibleIn(view) }) { attached }
+
+    fun drawn(draft: NewChatDraft) = DrawnNewChat(mount, draft, fields.mapValues { it.value.mount }, cancel.mount)
+}
+
+private class MessageControlLayout(view: View, visible: (LayoutCoordinates) -> Boolean, attached: () -> Boolean) {
+    var coordinates: LayoutCoordinates? = null
+    val mount = MountedMessageControl {
+        attached() && view.isAttachedToWindow && view.isShown && coordinates?.let(visible) == true
+    }
+}
+
+private fun LayoutCoordinates.fullyVisibleIn(view: View): Boolean {
+    if (!fullyVisible()) return false
+    val window = Rect()
+    view.getWindowVisibleDisplayFrame(window)
+    if (window.isEmpty) return false
+    val start = localToScreen(Offset.Zero)
+    val end = localToScreen(Offset(size.width.toFloat(), size.height.toFloat()))
+    return start.x >= window.left - 1 && start.y >= window.top - 1 &&
+        end.x <= window.right + 1 && end.y <= window.bottom + 1
 }

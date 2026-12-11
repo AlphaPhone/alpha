@@ -20,6 +20,7 @@ export type InboxComposerProps = Pick<InboxDraftStatusProps, "keeping" | "gmail"
   Partial<Pick<InboxDraftClashProps, "onRestoreMine" | "onUseSaved">> & {
     /** How the draft began, which is the screen's one title. */
     kind: keyof typeof titles;
+    thin?: { readonly backLayer?: string };
     /** The accounts the message may be sent from. */
     accounts: InboxAccount[];
     /** The account it is sent from. */
@@ -93,7 +94,7 @@ export type InboxComposerProps = Pick<InboxDraftStatusProps, "keeping" | "gmail"
  * @model spec/app/inbox/drafts.md
  */
 export function InboxComposer({
-  kind, accounts, from, onFromChange, to, suggestions = [], onContacts, contactsOpen = false, contactsStatus, onMoreContacts, cc, bcc, subject, onSubjectChange, text, onTextChange, attachments, onRemoveAttachment, onAttach, clash = false,
+  kind, thin, accounts, from, onFromChange, to, suggestions = [], onContacts, contactsOpen = false, contactsStatus, onMoreContacts, cc, bcc, subject, onSubjectChange, text, onTextChange, attachments, onRemoveAttachment, onAttach, clash = false,
   onRestoreMine, onUseSaved, notice, onNoticeAction, onTurnOnSending, outcome, storage, onReloadStorage, keeping, gmail, sent, onKeepAgain, onSend, onSaveToGmail, onCheckCopy, onDeleteGmailCopy, onSetAside, onDiscard,
 }: InboxComposerProps) {
   const [more, setMore] = useState(false);
@@ -101,7 +102,7 @@ export function InboxComposer({
   const menu = onSaveToGmail || onCheckCopy || onDeleteGmailCopy || onDiscard;
   return (
     <div className="flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-base text-foreground motion-safe:animate-rise">
-      <InboxHeader leading={<button type="button" aria-label="Back from draft" disabled={!onSetAside} onClick={onSetAside} className={inboxHeaderButton}><ChevronLeft aria-hidden className="size-5.5!" /></button>}>
+      <InboxHeader leading={<button type="button" aria-label="Back from draft" data-alpha-thin-control={thin?.backLayer} disabled={!onSetAside} onClick={onSetAside} className={inboxHeaderButton}><ChevronLeft aria-hidden className="size-5.5!" /></button>}>
         <h1 className="min-w-0 flex-1 truncate text-md font-semibold">{titles[kind]}</h1>
         {menu ? (
           <Menu>
@@ -168,6 +169,7 @@ export function InboxComposer({
             <InboxDraftStatus keeping={keeping} gmail={gmail} sent={sent} onRetry={onKeepAgain} />
             <input
               aria-label="Subject"
+              data-alpha-thin-control={thin ? "" : undefined}
               placeholder="Subject"
               value={subject}
               onChange={(event) => onSubjectChange(event.target.value)}
@@ -187,6 +189,7 @@ export function InboxComposer({
             <div className="flex min-h-41 flex-1 flex-col">
               <textarea
                 aria-label="Message"
+                data-alpha-thin-control={thin ? "" : undefined}
                 placeholder="Message"
                 value={text}
                 onChange={(event) => onTextChange(event.target.value)}

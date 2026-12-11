@@ -45,15 +45,16 @@ import { isIOS, native } from "./platform/device.vibe";
 import type { Alpha } from "./runtime/area.tsx";
 import { shallow } from "./runtime/ui.tsx";
 import { versions } from "./settings/build.ts";
-import { AppBack } from "./shell/AppBack.tsx";
+import { AppBack, SurfaceProvider } from "./shell/AppBack.tsx";
 import { measureChrome, watchChrome } from "./shell/chrome.vibe";
 import { launcherHeaderTop } from "./shell/launcherFrame.ts";
-import { exposeThinNotesScreen } from "./assistant/thin-notes-screen.ts";
+import { cameraCaptureDrawn } from "./assistant/screen-dom.ts";
+import { exposeThinWebScreen } from "./assistant/thin-web-screen.ts";
 import { AssistantHost, ShellLayerHost } from "./shell/ShellLayerHost.tsx";
-import { home } from "./shell/shell.vibe";
+import { home, taking } from "./shell/shell.vibe";
 import { followFront } from "./shell/tasks.vibe";
 import { isCommsView, viewHasHeader, views } from "./shell/views.tsx";
-import { type AlphaSurface, currentSurface, drawnView } from "./surface.ts";
+import { StandaloneView, type AlphaSurface, currentSurface, drawnView } from "./surface.ts";
 import { canLeaveSignInStep, SignIn, useFirstRun } from "./startup/SignIn.tsx";
 import { AccessWalkthrough } from "./startup/SettingsAccess.tsx";
 import { firstFrame } from "./startup/cover.vibe";
@@ -191,8 +192,8 @@ function useShellSwipe(alpha: Alpha, blocked: boolean, launcher: boolean, owner:
     if (from.owner !== owner || from.touch?.scrolled()) return;
     const box = element.getBoundingClientRect();
     if (element.offsetWidth !== from.width || element.offsetHeight !== from.height) return;
-    const dx = (clientX - box.left) * from.across - from.x;
-    const dy = (clientY - box.top) * from.down - from.y;
+    const dx = Math.round((clientX - box.left) * from.across) - from.x;
+    const dy = Math.round((clientY - box.top) * from.down) - from.y;
     const went = swipe(launcher, from.width, from.height, from.x, from.y, dx, dy);
     if (went === "SwipeBack") {
       suppressClickRef.current = true;
@@ -220,8 +221,8 @@ function useShellSwipe(alpha: Alpha, blocked: boolean, launcher: boolean, owner:
       if (box.width <= 0 || box.height <= 0 || width <= 0 || height <= 0) return;
       const across = width / box.width;
       const down = height / box.height;
-      const x = (event.clientX - box.left) * across;
-      const y = (event.clientY - box.top) * down;
+      const x = Math.round((event.clientX - box.left) * across);
+      const y = Math.round((event.clientY - box.top) * down);
       if (x >= edge && x <= width - edge && (!launcher || y <= height - barHeight)) return;
       const from: StartedSwipe = { id: event.pointerId, x, y, width, height, across, down, owner };
       if (event.pointerType === "touch" && target instanceof Element) {
@@ -370,10 +371,52 @@ function parseIntentPayload(raw: string): Record<string, unknown> {
   }
 }
 
+async function handleSettingsViewIntent(
+  alpha: Alpha,
+  detail: AlphaIntentDetail,
+  payload: Record<string, unknown>,
+): Promise<AlphaIntentResult> {
+  if (payload.chats === true) {
+    const [{ default: assistant }, { listedChats }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/views.vibe")]);
+    const listed = await assistant.runtime(alpha).runPromise(listedChats());
+    return { switched: listed, result: { view: "Settings", uri: detail.uri, chats: listed } };
+  }
+  if (payload.updates === true) {
+    const [{ settingsSection }, { checkFromAgent }] = await Promise.all([import("./assistant/views.vibe"), import("./update/agent.vibe")]);
+    const opened = await alpha.runtime.runPromise(Effect.andThen(settingsSection(undefined), checkFromAgent()));
+    return opened
+      ? { switched: true, result: { view: "Settings", uri: detail.uri, updates: true } }
+      : { switched: false, errorCode: "UpdatesUnavailable" };
+  }
+  const accountView = typeof payload.accountView === "string" ? payload.accountView : undefined;
+  const accountSection = accountView === undefined ? undefined : accountSections.get(accountView);
+  if (accountSection !== undefined) {
+    const [{ accountRuntime }, { showSection }] = await Promise.all([import("./account/index.tsx"), import("./account/agent.vibe")]);
+    const opened = await accountRuntime(alpha).runPromise(showSection(accountSection));
+    return { switched: opened, result: { view: "Settings", uri: detail.uri, opened, accountView } };
+  }
+  const section = typeof payload.section === "string" ? payload.section : undefined;
+  if (section !== undefined && section.length > 0) {
+    const parsed = Pages.parseEvent({ type: "openSection", page: section });
+    if (parsed?.type !== "openSection") return { switched: false, errorCode: "SettingsSectionUnavailable" };
+    const { settingsSection } = await import("./assistant/views.vibe");
+    const opened = await alpha.runtime.runPromise(settingsSection(parsed.page));
+    return opened
+      ? { switched: true, result: { view: "Settings", uri: detail.uri, section: parsed.page } }
+      : { switched: false, errorCode: "SettingsSectionUnavailable" };
+  }
+  if (payload.plainSettings === true) {
+    const { settingsSection } = await import("./assistant/views.vibe");
+    await alpha.runtime.runPromise(settingsSection(undefined));
+  }
+  return { switched: true, result: { view: "Settings", uri: detail.uri } };
+}
+
 async function handleAppViewIntent(
   alpha: Alpha,
   view: View,
   detail: AlphaIntentDetail,
+  surface: HTMLElement,
 ): Promise<AlphaIntentResult> {
   const payload = parseIntentPayload(detail.payloadJson);
   if (view === "Clock" && payload.clockTab !== undefined) {
@@ -383,12 +426,14 @@ async function handleAppViewIntent(
     }
     return { switched: false, errorCode: "ClockTabUnavailable" };
   }
-  if (view === "Reminders" && payload.reminderForm === "new") {
-    const { agentNewReminder } = await import("./reminders/agent.vibe");
-    if (await alpha.runtime.runPromise(agentNewReminder())) {
-      return { switched: true, result: { view, uri: detail.uri, reminderForm: "new" } };
+  if (view === "Reminders" && (payload.reminderForm === "new" || payload.reminderForm === "lists")) {
+    const { agentNewReminder, agentReminderLists } = await import("./reminders/agent.vibe");
+    const reminderForm = payload.reminderForm;
+    const opened = await alpha.runtime.runPromise(reminderForm === "new" ? agentNewReminder() : agentReminderLists());
+    if (opened) {
+      return { switched: true, result: { view, uri: detail.uri, reminderForm } };
     }
-    return { switched: false, errorCode: "ReminderFormUnavailable" };
+    return { switched: false, errorCode: reminderForm === "new" ? "ReminderFormUnavailable" : "ReminderListsUnavailable" };
   }
   if (view === "Notes") {
     const target = typeof payload.target === "object" && payload.target !== null
@@ -446,6 +491,23 @@ async function handleAppViewIntent(
     const switched = await browser.runtime(alpha).runPromise(showLibrary(section, Effect.succeed(true)));
     return { switched, result: { view, uri: detail.uri, ...(switched ? { browserLibrary: payload.browserLibrary } : {}) } };
   }
+  if (view === "Photos" && detail.uri === "alpha://photos/camera-capture") {
+    if (detail.claimId.length === 0 || detail.claimId !== detail.nonce) {
+      return { switched: false, errorCode: "CameraCaptureUnavailable" };
+    }
+    const [{ default: photos }, { drawBorrowedCameraCapture }] = await Promise.all([
+      import("./photos/index.tsx"),
+      import("./photos/viewer.vibe"),
+    ]);
+    const drawn = await photos.runtime(alpha).runPromise(drawBorrowedCameraCapture(
+      detail.claimId, (kind, source) => surface.isConnected
+        && surface.ownerDocument.visibilityState === "visible"
+        && cameraCaptureDrawn(surface, kind === "video" ? "Clip" : "Still", source),
+    ));
+    return drawn
+      ? { switched: true, result: { cameraCapture: "drawn" } }
+      : { switched: false, errorCode: "CameraCaptureUnavailable" };
+  }
   if (view === "Photos" && Object.hasOwn(payload, "photoTab")) {
     const photoTab = payload.photoTab;
     if (payload.view !== view || detail.claimId.length === 0 || typeof photoTab !== "string") {
@@ -467,6 +529,12 @@ async function handleAppViewIntent(
     );
     return shown ? { switched: true, result: { filesPlace: place } } : { switched: false, errorCode: "FilesPlaceUnavailable" };
   }
+  if (view === "Files" && detail.uri === "alpha://files/downloads" && payload.section === "downloads") {
+    const shown = await alpha.runtime.runPromise(
+      Effect.flatMap(FilesPlaces, (files) => files.show("Downloads", Effect.succeed(true))),
+    );
+    return shown ? { switched: true, result: { filesPlace: "Downloads" } } : { switched: false, errorCode: "FilesPlaceUnavailable" };
+  }
   if (view === "Maps" && Object.hasOwn(payload, "mapsDirections")) {
     const directions = parseMapsDirections(payload.mapsDirections);
     if (payload.view !== view || detail.uri !== "alpha://maps/" || detail.claimId.length === 0 || detail.nonce.length === 0 || directions === undefined) {
@@ -480,27 +548,7 @@ async function handleAppViewIntent(
     }
     return { switched: false, errorCode: "MapsDirectionsUnavailable" };
   }
-  if (view === "Settings" && payload.chats === true) {
-    const [{ default: assistant }, { listedChats }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/views.vibe")]);
-    const listed = await assistant.runtime(alpha).runPromise(listedChats());
-    return { switched: listed, result: { view, uri: detail.uri, chats: listed } };
-  }
-  if (view === "Settings") {
-    const accountView = typeof payload.accountView === "string" ? payload.accountView : undefined;
-    const accountSection = accountView === undefined ? undefined : accountSections.get(accountView);
-    if (accountSection !== undefined) {
-      const [{ accountRuntime }, { showSection }] = await Promise.all([import("./account/index.tsx"), import("./account/agent.vibe")]);
-      const opened = await accountRuntime(alpha).runPromise(showSection(accountSection));
-      return { switched: opened, result: { view, uri: detail.uri, opened, accountView } };
-    }
-    const section = typeof payload.section === "string" ? payload.section : undefined;
-    if (section !== undefined && section.length > 0) {
-      const parsed = Pages.parseEvent({ type: "openSection", page: section });
-      if (parsed?.type === "openSection") {
-        await alpha.runtime.runPromiseExit(Effect.flatMap(Pages.Machine, (pages) => pages.send(parsed)));
-      }
-    }
-  }
+  if (view === "Settings") return handleSettingsViewIntent(alpha, detail, payload);
   return { switched: true, result: { view, uri: detail.uri } };
 }
 
@@ -514,17 +562,22 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
   const appRef = useCallback((node: HTMLElement | null) => {
     if (!node) return;
     const entered = send({ type: "openView", view });
-    const stopThinNotes = view === "Notes" ? exposeThinNotesScreen(node) : undefined;
+    const stopThinScreen = exposeThinWebScreen(node, view);
     const stopChrome = watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
     const stopApp = watchAppSurface(view, async (detail) => {
       await entered;
       node.ownerDocument.defaultView?.dispatchEvent(new CustomEvent("alpha-view-intent", { detail }));
-      return handleAppViewIntent(alpha, view, detail);
+      return handleAppViewIntent(alpha, view, detail, node);
     });
     const appFiber = alpha.runtime.runFork(Effect.gen(function* () {
       const shell = yield* ShellMachine;
       const pages = yield* Pages.Machine;
       const bridge = yield* MessagingBridge;
+      if (phone) yield* taking(`standalone:${view}`, () => {
+        const doc = node.ownerDocument;
+        return node.isConnected && doc.visibilityState === "visible" && doc.documentElement.dataset.alphaCanGoBack === "false"
+          ? finishAppTask() : Promise.resolve(false);
+      });
       const syncSibling = Stream.runForEach(shell.changes, (state) => Effect.gen(function* () {
         const active = state.trail.at(-1);
         if (active === undefined || active === view) return;
@@ -534,7 +587,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
       const publishContext = Effect.gen(function* () {
         const pageState = yield* pages.get();
         const msgSnap = bridge.snapshot();
-        const platform = view === "Telegram" ? "Telegram" : view === "Slack" ? "Slack" : undefined;
+        const platform = view === "Telegram" ? "Telegram" : view === "Slack" ? "Slack" : view === "Signal" ? "Signal" : undefined;
         const msgCtx = platform === undefined ? undefined : msgSnap.contexts[platform];
         const sensitive = (view === "Settings" && Pages.sensitive(pageState))
           || (platform !== undefined && (msgCtx?.sensitive === true || msgCtx?.pane === "auth"));
@@ -565,19 +618,13 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
       );
       yield* Effect.all([syncSibling, syncContext], { concurrency: "unbounded" });
     }));
-    const win = node.ownerDocument.defaultView;
-    const onRootBack = () => {
-      if (node.ownerDocument.documentElement.dataset.alphaCanGoBack !== "true") finishAppTask();
-    };
-    win?.addEventListener("alpha-back", onRootBack);
     return () => {
-      win?.removeEventListener("alpha-back", onRootBack);
       appFiber.interruptUnsafe();
-      stopThinNotes?.();
+      stopThinScreen?.();
       stopApp();
       stopChrome();
     };
-  }, [alpha, send, view]);
+  }, [alpha, phone, send, view]);
   return (
     <ShellLayerHost alpha={alpha} portalContainer={portalNode}>
       <main
@@ -604,7 +651,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
             leading={hasStepBack && <AppBack alpha={alpha} />}
             className={launcherHeaderTop}
           />}
-          {alpha.slot(`view:${view}`)}
+          <StandaloneView value={view}>{alpha.slot(`view:${view}`)}</StandaloneView>
         </div>
         <SurfaceChrome alpha={alpha} setPortalNode={setPortalNode} canGoBack={canGoBack} />
       </main>
@@ -625,15 +672,20 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
  */
 export function App({ alpha, surface }: AppProps) {
   const resolved = surface ?? currentSurface();
+  let content: ReactNode;
   switch (resolved.mode) {
     case "overlay":
-      return <OverlaySurface alpha={alpha} />;
+      content = <OverlaySurface alpha={alpha} />;
+      break;
     case "app":
-      return <AppSurface alpha={alpha} view={resolved.view} />;
+      content = <AppSurface alpha={alpha} view={resolved.view} />;
+      break;
     case "monolith":
     case "launcher":
-      return <MonolithApp alpha={alpha} surface={resolved} />;
+      content = <MonolithApp alpha={alpha} surface={resolved} />;
+      break;
   }
+  return <SurfaceProvider surface={resolved}>{content}</SurfaceProvider>;
 }
 
 function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonly surface: AlphaSurface }) {
@@ -805,7 +857,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
           hidden={assistantHidden}
           ref={assistantHidden ? undefined : pageMark("alpha-assistant-shown")}
           className={cn(
-            "in-data-[alpha-notes-trash-sheet]:invisible in-data-[alpha-photos-clip-editor]:invisible in-data-[alpha-covers-assistant]:invisible",
+            "in-data-[alpha-notes-trash-sheet]:invisible in-data-[alpha-covers-assistant]:invisible",
             comms && "shrink-0",
             sheetBeside && "[&>[data-alpha-chat-scrim]]:hidden",
             !comms && "[&>:is([data-alpha-detent],[data-alpha-ghost])]:absolute [&>:is([data-alpha-detent],[data-alpha-ghost])]:inset-x-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:bottom-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:max-w-none",

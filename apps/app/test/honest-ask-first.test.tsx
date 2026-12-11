@@ -9,10 +9,11 @@ import { Machine as NotesList } from "../gen/app__notes.effect.vibe";
 import { Machine as NotesVoice } from "../gen/app__notes__voice.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import * as Shell from "../gen/app__shell.effect.vibe";
+import { isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
 import browser from "../src/browser/index.tsx";
 import { decodeReadingOverlay } from "../src/browser/reading.vibe";
 import notes from "../src/notes/index.tsx";
-import { closeAll, drawn, later, only, open, press, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, later, only, open, press, underAct, until } from "./alpha.tsx";
 import { note } from "./fakes/notes.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
@@ -104,7 +105,7 @@ describe("Honest Ask before Alpha acts, Notes transcript Sheet, and BrowserReadi
     expect(dialog?.className).not.toContain("-translate-1/2");
   });
 
-  it("bridges native Browser readingOverlay events into BrowserReadingSheet and sends respondReading", async () => {
+  it('Withholds the native reading review and lets the owner approve or stop reading (spec/app/browser/reading.md, "Story: Review an excerpt to ask about"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     expect(decodeReadingOverlay({ session: "wrong", active: true, kind: "speaking", requestId: "r1", onDevice: true }, "s1")).toBeUndefined();
     expect(decodeReadingOverlay({ session: "s1", active: true, kind: "review", requestId: "r1", question: true, source: "example.com", text: "Hello page", truncated: false }, "s1")).toEqual({
       active: true,
@@ -117,6 +118,7 @@ describe("Honest Ask before Alpha acts, Notes transcript Sheet, and BrowserReadi
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.send({ type: "openView", view: "Browser" }))));
     await until(alpha, browserRuntime, BrowserTabs, (s) => s.hydrated);
     await drawn(() => vi.waitFor(() => expect(world.browser.emitReadingOverlay).toBeTypeOf("function")));
+    expect(seeScreen(document)?.controls.map(({ control }) => control.label)).toContain("Menu");
 
     await drawn(() => {
       world.browser.emitReadingOverlay?.({
@@ -132,6 +134,10 @@ describe("Honest Ask before Alpha acts, Notes transcript Sheet, and BrowserReadi
 
     await drawn(() => vi.waitFor(() => expect(document.querySelector("[data-alpha-browser-reading-sheet='review']")?.textContent).toContain("Ask about this page?")));
     expect(document.querySelector("[data-alpha-browser-reading-sheet='review']")?.textContent).toContain("Alpha runs your personal assistant locally.");
+    expect(seeScreen(document)).toBeUndefined();
+    const approve = button("Review question");
+    if (approve === undefined) throw new Error("The owner cannot review the Browser question");
+    expect(isScreenTargetProtected(approve)).toBe(true);
 
     await press("Review question");
     await drawn(() => vi.waitFor(() => expect(world.browser.calls).toContain("respondReading:req-42:approve")));
@@ -146,6 +152,7 @@ describe("Honest Ask before Alpha acts, Notes transcript Sheet, and BrowserReadi
       });
     });
     await drawn(() => vi.waitFor(() => expect(document.querySelector("[data-alpha-browser-reading-sheet='speaking']")?.textContent).toContain("Reading aloud on this phone")));
+    expect(seeScreen(document)?.controls.map(({ control }) => control.label)).toContain("Stop reading");
     await press("Stop reading");
     await drawn(() => vi.waitFor(() => expect(world.browser.calls).toContain("respondReading:speak-9:cancel")));
     expect(document.querySelector("[data-alpha-browser-reading-sheet]")).toBeNull();

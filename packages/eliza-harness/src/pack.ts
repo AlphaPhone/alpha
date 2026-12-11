@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { Schema } from "effect";
-import { alone, alphaCacheDir, checkout, checkoutSource, headCommit, repository, run } from "./checkout.ts";
+import { pathToFileURL } from "node:url";
+import { Effect, Schema } from "effect";
+import { alone, alphaCacheDir, checkout, checkoutSource, headCommit, repository, run, runWithEnv } from "./checkout.ts";
 
 /**
  * A private clone of the pinned eliza that the agent pack is built from, as Alpha's old phone build prepared its own
@@ -20,7 +21,11 @@ export interface Pack {
 export const packEntryName = "@repo/agent-pack-entry";
 
 const always = ["@elizaos/core", "@elizaos/core-node", "@elizaos/cloud", "@elizaos/agent", "@elizaos/os-bridges", "@elizaos/os", "@elizaos/agent-host"];
-const worktreeKey = createHash("sha256").update(repository).digest("hex").slice(0, 12);
+const workflowPlugin = "@elizaos/plugin-workflow";
+const workerBuilder = "@elizaos/plugin-workflow-worker";
+export const workerBuilderEntry = "packages/plugin-workflow-worker/dist/src/index.js";
+const sha256Of = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+const worktreeKey = sha256Of(repository).slice(0, 12);
 
 /** Where the pack's clone for `commit` lives, shared across worktrees like `.eliza`, outside `node_modules` and outside the repo. @throws {never} */
 export function packRoot(commit = checkout().commit): string {
@@ -48,6 +53,7 @@ export function packReady(plugins: readonly string[], commit = checkout().commit
   const stamp = stamped(root);
   return stamp.commit === commit
     && plugins.every((name) => stamp.plugins?.includes(name) === true)
+    && (!plugins.includes(workflowPlugin) || fs.existsSync(path.join(root, workerBuilderEntry)))
     && headCommit(root) === commit;
 }
 
@@ -63,13 +69,51 @@ function workspace(root: string): Map<string, string> {
   return found;
 }
 
-async function install(root: string) {
+async function install(root: string, skipPrepare = false) {
   const args = ["install", "--frozen-lockfile", "--package-import-method=copy"];
+  const env = skipPrepare ? { VIBESTACK_SKIP_PREPARE: "1" } : {};
   try {
-    await run(root, "pnpm", ...args, "--offline");
+    await runWithEnv(root, env, "pnpm", ...args, "--offline");
   } catch {
-    await run(root, "pnpm", ...args, "--prefer-offline");
+    await runWithEnv(root, env, "pnpm", ...args, "--prefer-offline");
   }
+}
+
+function copyTreeIfPresent(from: string, to: string): boolean {
+  if (!fs.existsSync(from)) return false;
+  fs.rmSync(to, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  fs.cpSync(from, to, { recursive: true, force: true });
+  return true;
+}
+
+export function seedPreparedArtifacts(shared: string, root: string, commit: string): boolean {
+  if (path.resolve(shared) === path.resolve(root)) return false;
+  const readyFile = path.join(shared, ".alpha/ready.json");
+  if (!fs.existsSync(readyFile) || !fs.existsSync(path.join(shared, "dist/spec.js")) || !fs.existsSync(path.join(shared, "gen"))) {
+    return false;
+  }
+  let readyCommit: string | undefined;
+  try {
+    readyCommit = (JSON.parse(fs.readFileSync(readyFile, "utf8")) as { commit?: string }).commit;
+  } catch {
+    return false;
+  }
+  if (readyCommit !== commit || headCommit(shared) !== commit) return false;
+  copyTreeIfPresent(path.join(shared, "dist"), path.join(root, "dist"));
+  copyTreeIfPresent(path.join(shared, "gen"), path.join(root, "gen"));
+  copyTreeIfPresent(path.join(shared, "vibestack/studio/gen"), path.join(root, "vibestack/studio/gen"));
+  copyTreeIfPresent(path.join(shared, "vibestack/studio/dist"), path.join(root, "vibestack/studio/dist"));
+  copyTreeIfPresent(path.join(shared, "packages/design-system/generated"), path.join(root, "packages/design-system/generated"));
+  for (const scope of ["packages", "apps"]) {
+    const scopeDir = path.join(shared, scope);
+    if (!fs.existsSync(scopeDir)) continue;
+    for (const entry of fs.readdirSync(scopeDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      copyTreeIfPresent(path.join(scopeDir, entry.name, "gen"), path.join(root, scope, entry.name, "gen"));
+    }
+  }
+  return true;
 }
 
 function seedSpecCache(shared: string, root: string) {
@@ -91,13 +135,14 @@ async function prepare(root: string, commit: string, plugins: readonly string[])
   await checkoutSource({ root, commit }, source);
   const before = stamped(root);
   if (before.commit !== commit) {
-    seedSpecCache(shared, root);
-    await install(root);
+    const seeded = seedPreparedArtifacts(shared, root, commit);
+    if (!seeded) seedSpecCache(shared, root);
+    await install(root, seeded);
   }
   const names = workspace(root);
   const unknown = plugins.filter((name) => !names.has(name));
   if (unknown.length > 0) throw new Error(`eliza ${commit.slice(0, 12)} has no package ${unknown.join(", ")}`);
-  const built = [...always, ...plugins];
+  const built = [...always, ...plugins, ...(plugins.includes(workflowPlugin) ? [workerBuilder] : [])];
   await run(root, "pnpm", "-r", "--workspace-concurrency=2", ...built.flatMap((name) => ["--filter", `${name}...`]), "run", "build");
   fs.mkdirSync(path.dirname(stampOf(root)), { recursive: true });
   fs.writeFileSync(stampOf(root), JSON.stringify({ commit, plugins: [...new Set([...(before.commit === commit ? before.plugins ?? [] : []), ...plugins])].sort() }));
@@ -140,7 +185,7 @@ export function isAlphaPackManifest(name: string, digest: string, productPlugin?
     : productPlugin !== undefined && name === productPlugin
       ? productManifest(productPlugin)
       : undefined;
-  return expected !== undefined && createHash("sha256").update(expected).digest("hex") === digest;
+  return expected !== undefined && sha256Of(expected) === digest;
 }
 
 /**
@@ -197,7 +242,15 @@ export function stagePackEntry(pack: Pack, source: string, product?: ProductPack
 
 /** The pack `pnpm --filter @repo/agent build` wrote: its bundle, and the policy its launch carries. */
 export const packDist = path.join(repository, "apps/agent/dist");
-export const packWorkerDir = path.join(packDist, "workflow-worker");
+
+/** The same pinned source and lock are checked before and after building the worker artifact. */
+export function workerSourceIdentity({ root, commit }: { readonly root: string; readonly commit: string }) {
+  if (headCommit(root) !== commit) throw new Error("the workflow worker source changed from the pinned commit");
+  return {
+    sourceStampSha256: sha256Of(commit),
+    lockSha256: sha256Of(fs.readFileSync(path.join(root, "pnpm-lock.yaml"))),
+  };
+}
 
 const decodeWorker = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
   executable: Schema.Trimmed.check(Schema.isMinLength(1)),
@@ -211,19 +264,65 @@ function workflowWorkerIn(runtimeDir: string) {
   if (path.isAbsolute(executable) || relative === "" || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     throw new Error("the workflow worker executable is outside its directory");
   }
-  const actualSha256 = createHash("sha256").update(fs.readFileSync(executablePath)).digest("hex");
+  const actualSha256 = sha256Of(fs.readFileSync(executablePath));
   if (actualSha256 !== sha256) throw new Error(`workflow worker digest mismatch: expected ${sha256}, got ${actualSha256}`);
   return { runtimeDir, executable, sha256: actualSha256 };
 }
 
-/** The workflow worker carried in the built agent pack, with the digest measured from its executable. */
-export const packagedWorkflowWorker = () => workflowWorkerIn(packWorkerDir);
+/** Restoring the manifest selects one complete worker generation, even when the cache overlays an older pack. */
+export function workflowWorkers(dist: string, sourceCommit: string) {
+  const source = path.join(dist, "workers", sha256Of(sourceCommit));
+  const manifest = path.join(source, "manifest.json");
+  const directory = (bytes: Buffer) => path.join(source, sha256Of(bytes));
+  return {
+    async publish(build: (output: string) => Promise<unknown>, verifyExisting: (output: string) => Promise<unknown>) {
+      const staging = fs.mkdtempSync(path.join(dist, ".worker-"));
+      try {
+        const output = path.join(staging, "worker");
+        await build(output);
+        const bytes = fs.readFileSync(path.join(output, "manifest.json"));
+        const target = directory(bytes);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        try {
+          fs.renameSync(output, target);
+        } catch (cause) {
+          if (!(cause instanceof Error && "code" in cause && (cause.code === "EEXIST" || cause.code === "ENOTEMPTY"))) throw cause;
+          if (!fs.readFileSync(path.join(target, "manifest.json")).equals(bytes)) throw new Error("The existing workflow worker manifest differs from its generation", { cause });
+          await verifyExisting(target);
+        }
+        const next = path.join(staging, "manifest.json");
+        fs.writeFileSync(next, bytes);
+        fs.renameSync(next, manifest);
+      } finally {
+        fs.rmSync(staging, { recursive: true, force: true });
+      }
+    },
+    read() {
+      const bytes = fs.readFileSync(manifest);
+      const target = directory(bytes);
+      if (!fs.readFileSync(path.join(target, "manifest.json")).equals(bytes)) throw new Error("The packaged workflow worker manifest differs from its generation");
+      return workflowWorkerIn(target);
+    },
+  };
+}
+
+const defaultWorkflowWorkers = workflowWorkers(packDist, checkout().commit);
+export const publishWorkflowWorker = (...args: Parameters<typeof defaultWorkflowWorkers.publish>) => defaultWorkflowWorkers.publish(...args);
+
+/** The current source's SDK verifies the full selected worker before a Node launch or Android staging. */
+export async function packagedWorkflowWorker(dist = packDist) {
+  const at = checkout();
+  const worker = workflowWorkers(dist, at.commit).read();
+  const sdk = await import(pathToFileURL(path.join(at.root, workerBuilderEntry)).href) as {
+    verifyWorkerArtifact: (directory: string, expected: ReturnType<typeof workerSourceIdentity>) => Effect.Effect<unknown, unknown>;
+  };
+  await Effect.runPromise(sdk.verifyWorkerArtifact(worker.runtimeDir, workerSourceIdentity(at)));
+  return worker;
+}
 
 /**
  * What a launch of the built pack names: the bundle, the phone's character, the policy's allowed actions and plugins (load list and product), the workflow
- * worker the bundle pinned, where the pack's clone built it, as the phone stages it beside the bundle, and the host context
- * revision and the views the phone's launch carries (host.json). A pack restored from a build cache comes without its clone, so the
- * clone is prepared here where it is not.
+ * worker artifact the phone stages beside the bundle, and the host context revision and views the phone's launch carries.
  * @throws {Error} where the pack is not built
  */
 export async function builtPack() {
@@ -237,12 +336,10 @@ export async function builtPack() {
   const manifest = read("bundle/manifest.json") as { workflowWorkerSha256?: string };
   const host = read("host/host.json") as { hostContextRevision?: number; views?: unknown[] };
   const policy = read("host/policy.json") as { actions: { allowed: string[] }; plugins: { load: string[]; product?: string } };
-  const clone = await packCheckout(policy.plugins.load.filter((name) => name.startsWith("@elizaos/plugin-")));
-  const workflow = clone.packages.get("@elizaos/plugin-workflow");
-  if (workflow === undefined || typeof manifest.workflowWorkerSha256 !== "string" || manifest.workflowWorkerSha256 === "") {
+  if (typeof manifest.workflowWorkerSha256 !== "string" || manifest.workflowWorkerSha256 === "") {
     throw new Error("the agent pack pins no workflow worker");
   }
-  const workflowWorker = workflowWorkerIn(path.join(workflow, "dist"));
+  const workflowWorker = await packagedWorkflowWorker();
   if (workflowWorker.sha256 !== manifest.workflowWorkerSha256) {
     throw new Error(`workflow worker digest mismatch: expected ${manifest.workflowWorkerSha256}, got ${workflowWorker.sha256}`);
   }

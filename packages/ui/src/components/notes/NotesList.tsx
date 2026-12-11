@@ -15,6 +15,11 @@ export type NotesListProps = Omit<ComponentProps<"div">, "children"> & {
   filter?: string;
   /** Clears the folder the list is narrowed to. */
   onClearFilter?: () => void;
+  /** Screen-action props for the clear button of the current folder chip. */
+  clearFilterButtonProps?: Pick<ComponentProps<"button">, "ref"> & {
+    readonly "data-alpha-thin-control": string;
+    readonly "data-consequence": "none";
+  };
   /** Why the notes are out of reach. */
   message?: string;
   /** Reads the notes again while they are out of reach. */
@@ -26,7 +31,7 @@ export type NotesListProps = Omit<ComponentProps<"div">, "children"> & {
 const heading = "px-2 pt-2 pb-0.5 text-caption font-semibold text-muted-foreground";
 
 /** The Notes list: the pinned notes first, then the rest, narrowed to a folder when asked, or why there are none. */
-export function NotesList({ state, pinned = [], others = [], filter, onClearFilter, message = "Agent offline", onRetry, emptyActions, className, ...props }: NotesListProps) {
+export function NotesList({ state, pinned = [], others = [], filter, onClearFilter, clearFilterButtonProps, message = "Agent offline", onRetry, emptyActions, className, ...props }: NotesListProps) {
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col", className)} {...props}>
       {filter !== undefined && (
@@ -34,7 +39,7 @@ export function NotesList({ state, pinned = [], others = [], filter, onClearFilt
           <span role="status" className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full bg-secondary pr-1 pl-3 text-meta font-semibold">
             <Search aria-hidden className="size-3.5 shrink-0" />
             <span className="truncate">{filter}</span>
-            <button type="button" aria-label="Clear filter" onClick={onClearFilter} className={cn(focusRing, "-my-2 flex size-12 items-center justify-center rounded-full")}>
+            <button {...clearFilterButtonProps} type="button" aria-label="Clear filter" onClick={onClearFilter} className={cn(focusRing, "-my-2 flex size-12 items-center justify-center rounded-full")}>
               <X aria-hidden className="size-3.5" />
             </button>
           </span>

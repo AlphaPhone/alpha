@@ -15,7 +15,7 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Machine as Layers, pageInert } from "../../gen/app__shell__layers.effect.vibe"
 import { Machine as Toasts, duration } from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, offer, say, withdraw } from "../notices/index.vibe"
-import { Agent, Device, NoteStore, withDomainRefreshes, isIOS, noteStore, ownerAt } from "../platform/index.vibe"
+import { Agent, Device, NoteStore, withDomainRefreshes, forgetOwner, isIOS, noteStore, ownerAt, residentServingEpochs } from "../platform/index.vibe"
 import { type Job, answer, reacting, run, started, stream, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { actions } from "./actions.vibe"
@@ -254,14 +254,16 @@ export effect function discardNote(id: number, revision: number, recording: numb
   return true
 }
 
-export effect function enter() {
+export effect function enter<R = never>(sameVisit?: () => boolean!!R) {
   const content = try NoteContent
   const list = try Notes.Machine
   const editor = try Editor.Machine
   const trash = try Trash.Machine
   const link = try Link.Machine
   const voice = try Voice.Machine
+  try forgetOwner()
   const identity = ownerAt() catch () => ""
+  if (sameVisit !== undefined && (identity === "" || (try list.get()).owner !== 0 || !(try sameVisit()))) return
   const owner = identity === "" ? 0 : numberOf("owner", identity)
   if ((try list.get()).owner !== owner) {
     try (try NoteEditor).keep()
@@ -280,6 +282,7 @@ export effect function enter() {
   try ignore((try Transfer.Machine).send({ type: "ownerChanged", owner }, phone))
   if (owner === 0) return
   const recovered = try exit(content.readDraft(identity))
+  if (sameVisit !== undefined && !(try sameVisit())) return
   const held = try editor.get()
   const draft = Exit.isSuccess(recovered) ? recovered.value : undefined
   if (Exit.isFailure(recovered)) {
@@ -331,8 +334,18 @@ const opening = started(effect {
   const device = try Device
   const changes = Stream.changes(Stream.map(shell.changes, (state) => showing(state, "Notes")))
   const visible = Stream.changes(Stream.concat(Stream.fromEffect(device.showing()), device.visible))
+  const visit = Stream.map(Stream.zipLatest(changes, visible), ([shown, front]) => ({ kind: "visit" as const, shown, front }))
+  const serving = Stream.as(residentServingEpochs((try Agent).life), { kind: "serving" as const })
   let wasFront = false
-  try Stream.runForEach(Stream.zipLatest(changes, visible), effect ([shown, front]) => {
+  try Stream.runForEach(Stream.merge(visit, serving), effect (event) => {
+    if (event.kind === "serving") {
+      const list = try Notes.Machine
+      if (!wasFront || (try list.get()).owner !== 0 || !(try inFront())) return
+      const visitTrail = (try shell.get()).trail
+      try enter(() => effect { return (try shell.get()).trail === visitTrail && (try inFront()) })
+      return
+    }
+    const { shown, front } = event
     if (shown && front) {
       wasFront = true
       try enter()

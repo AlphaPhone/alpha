@@ -1,50 +1,92 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.ipc.ForegroundAppBar
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
-import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
+import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import android.Manifest
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 
-class MessagesActivity : ComponentActivity() {
+class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
+    private val foregroundAppBar by lazy(LazyThreadSafetyMode.NONE) { ForegroundAppBar(this) }
+    private val mounts = MessagesScreenMounts()
+    private var renderedState: MessagesUiState? = null
     private lateinit var transport: AlphaAgentTransport
+    private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: MessagesStore
+    private var isActivityResumed by mutableStateOf(false)
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        store.refreshFromSystemTelephony()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        transport = AlphaAgentTransportFactory.create(applicationContext)
-        store = MessagesStore(smsProvider = AndroidSmsSystemProvider(applicationContext))
+        val brokerProbe = AndroidBinderBrokerProbe(applicationContext)
+        transport = ResilientAlphaAgentTransport(probe = brokerProbe)
+        contextPublisher = AlphaContextPublisher.create(applicationContext, "messages")
+        store = MessagesStore(
+            smsProvider = AndroidSmsSystemProvider(applicationContext),
+            replyDraftClient = BinderMessagesReplyDraftClient(probe = brokerProbe),
+        )
         store.refreshFromSystemTelephony()
         handleIntent(intent)
 
         setContent {
             AlphaAppTheme {
                 val uiState by store.uiState.collectAsState()
+                val contextSnapshot = remember(uiState) { MessagesContextBuilder.fromState(uiState) }
 
-                BackHandler(enabled = uiState.activeThreadId != null) {
+                LaunchedEffect(isActivityResumed, contextSnapshot) {
+                    if (isActivityResumed) {
+                        contextPublisher.publish(contextSnapshot)
+                    }
+                }
+
+                BackHandler(enabled = uiState.activeThreadId != null && uiState.attachmentVisit == null) {
                     store.closeThread()
                 }
 
                 MessagesScreen(
                     uiState = uiState,
+                    mounts = mounts,
                     onSearchChange = store::updateSearch,
+                    onSearchPillPlaced = { pill, visible ->
+                        mounts.searchPills.placed(pill, visible)
+                        currentScreen()
+                    },
                     onOpenThread = store::openThread,
                     onCloseThread = store::closeThread,
                     onComposerChange = store::updateComposer,
                     onSendMessage = { store.sendMessage(userInitiatedTap = true) },
-                    onSendAttachmentCaption = { caption ->
-                        store.sendMessage(explicitBody = caption, userInitiatedTap = true)
-                    },
+                    onRequestReplyDraft = { lifecycleScope.launch { store.generateAiReplyDraft() } },
+                    onDismissReplyDraftStatus = store::dismissReplyDraftStatus,
+                    onDismissSendError = store::dismissSendError,
                     onDismissDigest = store::dismissDigest,
                     onNewChatDialogChange = store::setNewChatDialogOpen,
+                    onNewChatDraftChange = { field, value -> store.updateNewChatDraft(field, value) },
                     onAttachSheetChange = store::setAttachSheetOpen,
                     onStartChat = { name, phone, firstMsg ->
                         store.startOrOpenChat(
@@ -54,7 +96,20 @@ class MessagesActivity : ComponentActivity() {
                             userInitiatedSend = true,
                         )
                     },
+                    onRequestPermissions = {
+                        permissionLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.READ_SMS,
+                                Manifest.permission.SEND_SMS,
+                                Manifest.permission.READ_CONTACTS,
+                            ),
+                        )
+                    },
                 )
+                SideEffect {
+                    renderedState = uiState
+                    currentScreen()
+                }
             }
         }
     }
@@ -68,34 +123,67 @@ class MessagesActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         transport.connect()
+        contextPublisher.connect()
     }
 
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
         store.refreshFromSystemTelephony()
     }
 
+    override fun onPause() {
+        isActivityResumed = false
+        contextPublisher.clear()
+        super.onPause()
+    }
+
     override fun onStop() {
+        contextPublisher.disconnect()
         transport.disconnect()
         super.onStop()
     }
 
+    override fun onDestroy() {
+        contextPublisher.close()
+        super.onDestroy()
+    }
+
+    override fun currentScreen(): MessagesScreenFrame? {
+        return mounts.frame(store.uiState.value.takeIf { it === renderedState }).also(::screenRendered)
+    }
+
+    protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        mounts.foregroundChanged(topResumed)
+        foregroundAppBar.setTopResumed(topResumed)
+    }
+
+    override fun describeScreen(state: MessagesScreenFrame) = store.messagesScreenSurface(state, mounts)
+
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        if (intent.action == Intent.ACTION_SENDTO || intent.action == Intent.ACTION_SEND) {
-            val number = intent.data?.schemeSpecificPart?.trim().orEmpty()
-            val draftBody = intent.getStringExtra("sms_body")
-                ?: intent.getStringExtra(Intent.EXTRA_TEXT)
-                ?: ""
-            if (number.isNotEmpty()) {
-                // Strictly pre-fills draft only; NEVER auto-sends on intent launch!
-                store.startOrOpenChat(
-                    recipientName = number,
-                    phoneNumber = number,
-                    initialMessage = draftBody,
-                    userInitiatedSend = false,
-                )
-            }
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+            MessagesAgentOpenHandler.apply(store, verified)
+            return
+        }
+        val parsed = SmsIntentParser.parse(
+            action = intent.action,
+            dataUri = intent.dataString,
+            smsBodyExtra = intent.getStringExtra("sms_body"),
+            extraText = intent.getStringExtra(Intent.EXTRA_TEXT),
+        ) ?: return
+
+        val recipient = parsed.primaryRecipient
+        if (recipient != null) {
+            // Strictly pre-fills draft only; NEVER auto-sends on intent launch!
+            store.startOrOpenChat(
+                recipientName = "",
+                phoneNumber = recipient,
+                initialMessage = parsed.body,
+                userInitiatedSend = false,
+            )
+        } else if (parsed.body.isNotEmpty()) {
+            store.openNewChatWithDraft(message = parsed.body)
         }
     }
 }

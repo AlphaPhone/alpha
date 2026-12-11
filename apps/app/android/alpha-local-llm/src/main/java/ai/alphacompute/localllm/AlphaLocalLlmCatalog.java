@@ -18,6 +18,16 @@ public final class AlphaLocalLlmCatalog {
     public static final long STANDARD_RAM_THRESHOLD_MB = 7168L;
     /** Minimum usable RAM (MiB) for high-memory 12 GB+ devices. */
     public static final long HIGH_RAM_THRESHOLD_MB = 11264L;
+    /** Live available RAM floor (MiB, ~2.8 GiB) below which KV context is capped to 4096 tokens. */
+    public static final long TIGHT_AVAILABLE_RAM_MB = 2_867L;
+    /** Live available RAM threshold (MiB, ~3.2 GiB) at or above which full tier KV context is allowed. */
+    public static final long COMFORTABLE_AVAILABLE_RAM_MB = 3_277L;
+    /** Compact KV context window used under constrained total or tight live available RAM. */
+    public static final int TIGHT_CONTEXT_TOKENS = 4096;
+    /** Standard KV context window used on 8 GB phones with comfortable memory headroom. */
+    public static final int STANDARD_CONTEXT_TOKENS = 8192;
+    /** Extended KV context window used on 12 GB+ phones with comfortable memory headroom. */
+    public static final int HIGH_CONTEXT_TOKENS = 16384;
     /** Extra disk headroom (MiB) required beyond raw GGUF bytes for safe staging and runtime files. */
     public static final long DISK_HEADROOM_MB = 512L;
 
@@ -218,19 +228,56 @@ public final class AlphaLocalLlmCatalog {
 
     /** Computes recommended resident LLM context tokens for the device RAM tier. */
     public static int recommendedContextTokens(ModelEntry entry, long totalRamMb) {
+        return recommendedContextTokens(entry, totalRamMb, -1L, 0);
+    }
+
+    /** Computes recommended LLM context tokens factoring in live available RAM (MiB, or -1 when unknown). */
+    public static int recommendedContextTokens(ModelEntry entry, long totalRamMb, long availableRamMb) {
+        return recommendedContextTokens(entry, totalRamMb, availableRamMb, 0);
+    }
+
+    /**
+     * Computes live KV-context tokens with a 2.8 GiB..3.2 GiB hysteresis band so active streams do not
+     * thrash when available RAM hovers around 3 GiB on 8 GB phones.
+     */
+    public static int recommendedContextTokens(
+        ModelEntry entry,
+        long totalRamMb,
+        long availableRamMb,
+        int currentContextTokens
+    ) {
+        if (entry == null) return TIGHT_CONTEXT_TOKENS;
         if ("embedding".equals(entry.role())) return entry.contextLength();
-        int byTier = totalRamMb < STANDARD_RAM_THRESHOLD_MB ? 4096
-            : totalRamMb < HIGH_RAM_THRESHOLD_MB ? 8192 : 16384;
-        return Math.min(entry.contextLength(), byTier);
+        int byTier = totalRamMb < STANDARD_RAM_THRESHOLD_MB ? TIGHT_CONTEXT_TOKENS
+            : totalRamMb < HIGH_RAM_THRESHOLD_MB ? STANDARD_CONTEXT_TOKENS : HIGH_CONTEXT_TOKENS;
+        int ceiling = Math.min(entry.contextLength(), byTier);
+        if (availableRamMb < 0L) {
+            return ceiling;
+        }
+        if (availableRamMb < TIGHT_AVAILABLE_RAM_MB) {
+            return Math.min(ceiling, TIGHT_CONTEXT_TOKENS);
+        }
+        if (availableRamMb >= COMFORTABLE_AVAILABLE_RAM_MB) {
+            return ceiling;
+        }
+        if (currentContextTokens > 0) {
+            return Math.min(ceiling, Math.max(TIGHT_CONTEXT_TOKENS, currentContextTokens));
+        }
+        return Math.min(ceiling, TIGHT_CONTEXT_TOKENS);
     }
 
     /** Evaluates whether {@code entry} fits safely on a device with the given RAM and free disk (MiB). */
     public static DeviceFit deviceFit(ModelEntry entry, long totalRamMb, long freeDiskMb) {
+        return deviceFit(entry, totalRamMb, -1L, freeDiskMb);
+    }
+
+    /** Evaluates hardware fit using both static total RAM and live available RAM (MiB, or -1 when unknown). */
+    public static DeviceFit deviceFit(ModelEntry entry, long totalRamMb, long availableRamMb, long freeDiskMb) {
         boolean fitsRam = totalRamMb >= entry.minRamMb();
         long requiredDiskMb = entry.requiredDiskMb();
         boolean fitsDisk = freeDiskMb >= requiredDiskMb;
         String tier = ramTier(totalRamMb);
-        int ctx = recommendedContextTokens(entry, totalRamMb);
+        int ctx = recommendedContextTokens(entry, totalRamMb, availableRamMb);
         String reason;
         if (!fitsRam && !fitsDisk) {
             reason = "Requires at least " + entry.minRamMb() + " MB RAM and " + requiredDiskMb + " MB free storage";

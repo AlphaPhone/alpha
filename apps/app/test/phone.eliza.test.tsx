@@ -3,10 +3,71 @@ import type { DeviceOperation } from "@elizaos/agent";
 import { Effect } from "effect";
 import { expect, it } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { attachCoreScreen } from "../src/assistant/core-screen.vibe";
+import { fresh } from "../src/platform/preferenceDocuments.vibe";
 import { button, press } from "./alpha.tsx";
-import { askOnPhone, bareHome, elizaOwner, finishTurn, onScreen, raiseConversation } from "./eliza/conversation.ts";
+import { askOnPhone, bareHome, createResidentConversation, elizaOwner, finishTurn, onScreen, raiseConversation } from "./eliza/conversation.ts";
+import { forward } from "./eliza/forward.ts";
+import { plugIn } from "./fakes/phone.ts";
+import { plugins } from "./fakes/plugins.ts";
 
 const owner = elizaOwner("phone");
+
+it('Fills the current native contact draft through Core (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const mine = owner();
+  const { world, exchanges, agent, conversation } = await createResidentConversation(mine);
+  const lease = crypto.randomUUID();
+  const label = "Label (optional)";
+  const previousLabel = "Existing contact label kept on the phone";
+  const value = "After hours";
+  const prompt = `Fill ${label} with ${value}`;
+  const operation = { type: "screen_fill", label, value } satisfies DeviceOperation;
+  let draftLabel = previousLabel;
+  let sendEvent: ((name: string, value: unknown) => void) | undefined;
+  const actions: unknown[] = [];
+  const replies: { id: string; kind: string; text?: string }[] = [];
+  const unplug = plugIn({
+    ...plugins(world, { agent, cloud: forward(mine.cloud.local, mine.key.token) }),
+    AlphaPreferences: () => ({ get: () => Promise.resolve({ found: true, value: JSON.stringify({ ...fresh, askFirst: false }) }) }),
+    AlphaCoreScreen: (emit) => {
+      sendEvent = emit;
+      return {
+        ready: () => Promise.resolve(undefined),
+        current: ({ lease: asked }: { lease: string }) => Promise.resolve({ current: asked === lease }),
+        review: () => Promise.resolve({ approved: false }),
+        reply: (entry: { id: string; kind: string; text?: string }) => Promise.resolve(void replies.push(entry)),
+      };
+    },
+    AlphaOverlayHost: () => ({
+      getNativeScreen: () => Promise.resolve({ screen: {
+        view: "phone", layer: "phone-new-contact", revision: 1, lease, actionable: [0],
+        controls: [{ role: "field", label }],
+      } }),
+      performNativeScreenAction: (asked: { lease: string; role: string; label: string; value?: string }) => {
+        actions.push(asked);
+        if (asked.lease !== lease || asked.role !== "field" || asked.label !== label || asked.value === undefined) return Promise.resolve({ applied: false });
+        draftLabel = asked.value;
+        return Promise.resolve({ applied: true });
+      },
+    }),
+  });
+  try {
+    await attachCoreScreen();
+    await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation } }, prompt);
+    await mine.script({ kind: "text", parts: ["[answer] I can fill the label."] }, prompt);
+    sendEvent?.("turn", { id: "contact-label", text: prompt, conversation });
+    const result = () => replies.find(({ id, kind }) => id === "contact-label" && kind !== "preview");
+    await onScreen(() => expect(result()).toBeDefined(), 60_000);
+    expect(result()).toEqual({ id: "contact-label", kind: "finished", text: "Done." });
+    expect(actions).toEqual([{ lease, role: "field", label, value }]);
+    expect(draftLabel).toBe(value);
+    const turn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(prompt));
+    expect(turn?.asked).toContain("phone-new-contact");
+    expect(turn?.asked).not.toContain(previousLabel);
+  } finally {
+    unplug();
+  }
+}, 300_000);
 
 it('Open Phone, Contacts and the empty dial pad through Ask Alpha (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"; spec/app/phone/index.md, "Story: Type a number")', async () => {
   const mine = owner();

@@ -1,5 +1,9 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease"; spec/app/control/index.md, "Story: Enforce formal safety guarantees over external app control"
-import { turnNotes } from "@elizaos/agent-host";
+import { readTurnContext, turnNotes } from "@elizaos/agent-host";
+import {
+  evaluateOwnerExclusiveDisclosure, OWNER_EXCLUSIVE_DISCLOSURE_GATE, OWNER_PRIVATE_DESTINATION_DISCLOSURE_BASIS,
+  trustedDeliveryAudienceIsBoundToRuntime,
+} from "@elizaos/core";
 import { Effect, Option } from "effect";
 import {
   type AgentAction, type AgentProvider, type AgentRoute,
@@ -87,6 +91,11 @@ export const BLOCKED_PACKAGES: ReadonlySet<string> = new Set([
   "com.google.android.permissioncontroller",
   "com.android.packageinstaller",
   "com.google.android.packageinstaller",
+  "com.android.credentialmanager",
+  "com.android.vpndialogs",
+  "com.android.certinstaller",
+  "com.android.keychain",
+  "com.android.managedprovisioning",
   "com.android.systemui",
   "com.android.settings",
   "com.google.android.apps.walletnfcrel",
@@ -95,13 +104,27 @@ export const BLOCKED_PACKAGES: ReadonlySet<string> = new Set([
   "com.onepassword.android",
   "com.agilebits.onepassword",
   "keepass2android.keepass2android",
+  "org.keepassxc.android",
+  "com.kunzisoft.keepass.free",
+  "com.kunzisoft.keepass.libre",
+  "com.lastpass.lpandroid",
+  "com.dashlane",
+  "com.nordpass.android.app.password.manager",
   "com.google.android.apps.authenticator2",
   "com.authy.authy",
+  "com.azure.authenticator",
+  "com.yubico.yubioath",
+  "com.beemdevelopment.aegis",
   "ai.alphacompute.alphaphone",
   "ai.alphacompute.calendar",
   "ai.alphacompute.workflows",
   "ai.alphacompute.wallet",
   "ai.alphacompute.settings",
+  "ai.alphacompute.native.assistant",
+  "ai.alphacompute.native.workflows",
+  "ai.alphacompute.native.wallet",
+  "ai.alphacompute.os.overlay",
+  "ai.alphacompute.os.settings",
 ]);
 
 /** Sensitive activity substrings blocked within otherwise installable packages such as Play Store and GMS. */
@@ -144,19 +167,17 @@ export type ControlOpPayload =
     readonly type: "ui_click";
     readonly snapshotId: number;
     readonly expectedPackage: string;
-    readonly nodeId?: string;
-    readonly x?: number;
-    readonly y?: number;
     readonly longClick?: boolean;
     readonly displayId?: number;
-  }
+  } & ({ readonly nodeId: string; readonly x?: never; readonly y?: never }
+    | { readonly nodeId?: never; readonly x: number; readonly y: number })
   | {
     readonly type: "ui_set_text";
     readonly snapshotId: number;
     readonly expectedPackage: string;
     readonly nodeId: string;
     readonly text: string;
-    readonly submit?: boolean;
+    readonly submit?: false;
   }
   | {
     readonly type: "ui_scroll";
@@ -275,6 +296,8 @@ export interface ControlReceiptRecord {
   readonly outcome: ExecutionOutcome;
   readonly refusalCode?: string;
   readonly postSnapshotId?: number;
+  readonly textVerified?: true;
+  readonly pressAccepted?: true;
   readonly result?: Record<string, unknown>;
   readonly receivedAtMs: number;
 }
@@ -285,6 +308,17 @@ export interface ControlLeaseRequest {
   readonly requestedOp: ControlOpPayload["type"];
   readonly requestedAt: number;
 }
+
+type NamedControlTarget = { readonly packageName: string; readonly label: string; readonly kind: "press" | "fill"; readonly snapshotId: number };
+type NamedControlProbe = NamedControlTarget & { readonly phase: "probe" };
+type NamedControlBinding = NamedControlTarget & { readonly leaseId: number; readonly nodeId: string };
+type NamedControlAct = NamedControlBinding & { readonly phase: "act" } & (
+  { readonly kind: "press" } | { readonly kind: "fill"; readonly text: string }
+);
+type ControlRefusal = { readonly ok: false; readonly code: string; readonly status: number };
+type NamedControlProbeResult = ControlRefusal
+  | { readonly status: "approval-required"; readonly request: ControlLeaseRequest }
+  | { readonly status: "ready"; readonly snapshotId: number; readonly leaseId: number; readonly nodeId: string };
 
 /** Public control snapshot returned to the overlay and agent provider. */
 export interface ControlCoordinatorState {
@@ -320,6 +354,14 @@ const PROFILE_SETTING_KEYS: ReadonlySet<string> = new Set([
 ]);
 const MAX_PROFILE_SETTINGS = 6;
 const MAX_PROFILE_DURATION_MS = 86_400_000;
+const MAX_NAMED_CONTROL_LABEL_LENGTH = 120;
+const NAMED_CONTROL_MAX_BODY_BYTES = 32 * 1024;
+const NAMED_CONTROL_RECEIPT_TIMEOUT_MS = 10_000;
+const NAMED_CONTROL_RECEIPT_CODES: ReadonlySet<string> = new Set([
+  "BLOCKED_PACKAGE", "EXECUTION_FAILED", "NAMED_PRESS_INTERRUPTED", "NAMED_PRESS_UNCONFIRMED",
+  "NODE_CLICK_FAILED", "SCREEN_PROTECTED", "SECURITY_EXCEPTION", "SERVICE_DISCONNECTED", "SET_TEXT_FAILED",
+  "STALE_SNAPSHOT", "TAKEOVER_PAUSED", "TEXT_FILL_INTERRUPTED", "TEXT_FILL_UNCONFIRMED",
+]);
 const TIER_SET: ReadonlySet<string> = new Set(["TierNone", "TierAccessibility", "TierPrivileged"]);
 const MODE_SET: ReadonlySet<string> = new Set(["ModeForeground", "ModeVirtualDisplay"]);
 const PROTECTION_SET: ReadonlySet<string> = new Set(["ScreenClear", "ScreenLocked", "SecureFlag", "PrivateTab", "SensitiveView"]);
@@ -340,9 +382,9 @@ export function isBlockedTarget(packageName: string, activityName?: string): boo
   if (pkg === "" || BLOCKED_PACKAGES.has(pkg)) return true;
   const restrictedActivities = BLOCKED_ACTIVITY_SUBSTRINGS.get(pkg);
   if (restrictedActivities === undefined) return false;
-  const activity = (activityName ?? "").trim();
+  const activity = (activityName ?? "").trim().toLowerCase();
   if (activity === "") return false;
-  return restrictedActivities.some((marker) => activity.includes(marker));
+  return restrictedActivities.some((marker) => activity.includes(marker.toLowerCase()));
 }
 
 /** Whether `op` requires a live matching foreground snapshot before dispatch. */
@@ -370,6 +412,32 @@ function parsePositiveInt(value: unknown): number | undefined {
 
 function parseIntInRange(value: unknown, min: number, max: number): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max ? value : undefined;
+}
+
+function parseNamedControlRequest(input: unknown): NamedControlProbe | NamedControlAct | undefined {
+  const record = asRecord(input);
+  const { phase, packageName, kind, label } = record;
+  if (typeof packageName !== "string" || !isValidPackageName(packageName) || (kind !== "press" && kind !== "fill")
+    || typeof label !== "string" || label.length > MAX_NAMED_CONTROL_LABEL_LENGTH || label.trim() === ""
+    || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(label)) return undefined;
+  const snapshotId = parsePositiveInt(record.snapshotId);
+  if (snapshotId === undefined) return undefined;
+  const target = { packageName, label: label.trim(), snapshotId };
+  const fieldCount = Object.keys(record).length;
+  if (phase === "probe") return fieldCount === 5 ? { phase, ...target, kind } : undefined;
+  if (phase !== "act" || fieldCount !== (kind === "fill" ? 8 : 7)) return undefined;
+  const leaseId = parsePositiveInt(record.leaseId);
+  const nodeId = record.nodeId;
+  if (leaseId === undefined || typeof nodeId !== "string" || !NODE_ID_PATTERN.test(nodeId)) return undefined;
+  const binding = { ...target, leaseId, nodeId };
+  if (kind === "press") return { phase, ...binding, kind };
+  const text = record.text;
+  return typeof text === "string" && text.length <= MAX_SET_TEXT_LENGTH && text.trim() !== ""
+    && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(text) ? { phase, ...binding, kind, text } : undefined;
+}
+
+function namedControlLabel(node: ObservedUiNode): string | undefined {
+  return (!node.editable && node.text?.trim()) || node.contentDescription?.trim() || node.hintText?.trim();
 }
 
 function parseOptionalDisplayId(value: unknown): number | undefined | null {
@@ -472,20 +540,17 @@ export function parseControlOp(input: unknown): ControlOpPayload | undefined {
       const x = rec.x === undefined ? undefined : parseIntInRange(rec.x, 0, 10_000);
       const y = rec.y === undefined ? undefined : parseIntInRange(rec.y, 0, 10_000);
       if ((rec.x !== undefined && x === undefined) || (rec.y !== undefined && y === undefined)) return undefined;
-      const hasCoords = x !== undefined && y !== undefined;
-      if ((x !== undefined) !== (y !== undefined)) return undefined;
-      if (nodeId === undefined && !hasCoords) return undefined;
       const longClick = readBoolean(rec, "longClick");
       if (rec.longClick !== undefined && longClick === undefined) return undefined;
       const displayId = parseOptionalDisplayId(rec.displayId);
       if (displayId === null) return undefined;
-      return {
-        type, snapshotId, expectedPackage,
-        ...(nodeId === undefined ? {} : { nodeId }),
-        ...(hasCoords ? { x, y } : {}),
+      const click = {
+        type: "ui_click" as const, snapshotId, expectedPackage,
         ...(longClick === undefined ? {} : { longClick }),
         ...(displayId === undefined ? {} : { displayId }),
       };
+      if (nodeId !== undefined) return x === undefined && y === undefined ? { ...click, nodeId } : undefined;
+      return x !== undefined && y !== undefined ? { ...click, x, y } : undefined;
     }
     case "ui_set_text": {
       const snapshotId = parsePositiveInt(rec.snapshotId);
@@ -497,8 +562,8 @@ export function parseControlOp(input: unknown): ControlOpPayload | undefined {
         || nodeId === undefined || !NODE_ID_PATTERN.test(nodeId)
         || text === undefined || text.length > MAX_SET_TEXT_LENGTH || text.includes("\0")
       ) return undefined;
-      const submit = readBoolean(rec, "submit");
-      if (rec.submit !== undefined && submit === undefined) return undefined;
+      const submit = rec.submit;
+      if (submit !== undefined && submit !== false) return undefined;
       return { type, snapshotId, expectedPackage, nodeId, text, ...(submit === undefined ? {} : { submit }) };
     }
     case "ui_scroll": {
@@ -825,6 +890,8 @@ export class AlphaControlCoordinator {
     displayId: 0,
   };
   private leaseRequest: ControlLeaseRequest | null = null;
+  private namedControlBinding: NamedControlBinding | undefined;
+  private lastLeaseRequestAt = 0;
   private pending: PendingControlOp | null = null;
   private lastResult: ExecutionOutcome = "done";
   private lastOpId = 0;
@@ -948,6 +1015,7 @@ export class AlphaControlCoordinator {
     if (this.lease.status !== "LeaseActive" || nowMs < this.lease.expiresAtMs) {
       return { ok: false, code: "LEASE_NOT_EXPIRED", status: 409 };
     }
+    this.namedControlBinding = undefined;
     const hadPending = this.pending !== null;
     const releaseVd = this.lease.mode === "ModeVirtualDisplay" && this.lease.displayId > 0;
     const prevDisplayId = this.lease.displayId;
@@ -974,6 +1042,7 @@ export class AlphaControlCoordinator {
   }
 
   private revokeLeaseAndPreempt(reason: string, nowMs: number, updateLastResult: boolean): void {
+    this.namedControlBinding = undefined;
     if (this.lease.status === "LeaseActive") {
       this.lease = { ...this.lease, status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 };
     }
@@ -1030,6 +1099,7 @@ export class AlphaControlCoordinator {
       mode,
       displayId,
     };
+    this.namedControlBinding = undefined;
     this.leaseRequest = null;
     this.killed = false;
     this.takeover = "TakeoverNone";
@@ -1151,6 +1221,7 @@ export class AlphaControlCoordinator {
       this.leaseRequest = null;
     }
     const nextSnapId = explicitSnapId ?? (this.foreground.snapId + 1);
+    this.namedControlBinding = undefined;
     this.foreground = {
       snapId: nextSnapId,
       packageName,
@@ -1194,6 +1265,81 @@ export class AlphaControlCoordinator {
     };
   }
 
+  private issueLeaseRequest(packageName: string, requestedOp: ControlOpPayload["type"], nowMs: number): ControlLeaseRequest {
+    const requestedAt = Math.max(nowMs, this.lastLeaseRequestAt + 1);
+    this.lastLeaseRequestAt = requestedAt;
+    const request = { packageName, requestedOp, requestedAt };
+    this.leaseRequest = request;
+    return request;
+  }
+
+  private namedControlTarget(target: NamedControlTarget): ControlRefusal | { readonly ok: true; readonly nodeId: string } {
+    if (this.tier === "TierNone") return { ok: false, code: "CONTROL_TIER_UNAVAILABLE", status: 409 };
+    const idle = this.checkClearIdleForeground();
+    if (idle !== undefined) return idle;
+    if (this.takeover !== "TakeoverNone") return { ok: false, code: "TAKEOVER_PAUSED", status: 409 };
+    if (isBlockedTarget(target.packageName) || target.packageName.startsWith("ai.alphacompute.")) {
+      return { ok: false, code: "BLOCKED_PACKAGE", status: 403 };
+    }
+    const { nodes, packageName, snapId, targetKind } = this.foreground;
+    if (snapId !== target.snapshotId || targetKind !== "AllowedApp" || packageName !== target.packageName) {
+      return { ok: false, code: "STALE_SNAPSHOT", status: 409 };
+    }
+    const candidates = nodes.filter((node) => !node.sensitive && (target.kind === "fill" ? node.editable : node.clickable)
+      && node.bounds.left < node.bounds.right && node.bounds.top < node.bounds.bottom && namedControlLabel(node) === target.label);
+    const [candidate] = candidates;
+    if (candidate === undefined || candidates.length !== 1 || nodes.filter(({ nodeId }) => nodeId === candidate.nodeId).length !== 1) {
+      return { ok: false, code: "NAMED_TARGET_UNAVAILABLE", status: 409 };
+    }
+    return { ok: true, nodeId: candidate.nodeId };
+  }
+
+  /** Resolve an exact native owner request against the current acknowledged screen. */
+  probeNamedControl(target: NamedControlProbe, nowMs: number): NamedControlProbeResult {
+    this.expireIfDue(nowMs);
+    this.namedControlBinding = undefined;
+    const selected = this.namedControlTarget(target);
+    if (!selected.ok) return selected;
+    if (this.lease.status !== "LeaseActive") {
+      const request = this.issueLeaseRequest(target.packageName, target.kind === "press" ? "ui_click" : "ui_set_text", nowMs);
+      return { status: "approval-required", request };
+    }
+    if (this.killed) return { ok: false, code: "KILL_SWITCH_ACTIVE", status: 409 };
+    if (this.lease.packageName !== target.packageName) return { ok: false, code: "STALE_LEASE", status: 409 };
+    if (this.lease.mode !== "ModeForeground" || this.lease.displayId !== 0) {
+      return { ok: false, code: "NAMED_CONTROL_REQUIRES_FOREGROUND", status: 409 };
+    }
+    if (this.lease.usedOps >= this.lease.maxOps) return { ok: false, code: "LEASE_EXHAUSTED", status: 403 };
+    const { kind, label, packageName, snapshotId } = target;
+    const { nodeId } = selected;
+    const leaseId = this.lease.leaseId;
+    this.namedControlBinding = { kind, label, packageName, snapshotId, leaseId, nodeId };
+    return { status: "ready", snapshotId, leaseId, nodeId };
+  }
+
+  /** Consume one ready binding while enqueuing on the existing Phone Use lane. */
+  actOnNamedControl(act: NamedControlAct, nowMs: number): ReturnType<AlphaControlCoordinator["dispatch"]> {
+    this.expireIfDue(nowMs);
+    const selected = this.namedControlTarget(act);
+    if (!selected.ok) return selected;
+    if (this.killed) return { ok: false, code: "KILL_SWITCH_ACTIVE", status: 409 };
+    if (this.lease.status !== "LeaseActive" || this.lease.leaseId !== act.leaseId || this.lease.packageName !== act.packageName) {
+      return { ok: false, code: "STALE_LEASE", status: 409 };
+    }
+    const binding = this.namedControlBinding;
+    if (binding === undefined || binding.leaseId !== act.leaseId || binding.snapshotId !== act.snapshotId
+      || binding.packageName !== act.packageName || binding.label !== act.label || binding.kind !== act.kind
+      || binding.nodeId !== act.nodeId || selected.nodeId !== act.nodeId) {
+      return { ok: false, code: "NAMED_TARGET_UNAVAILABLE", status: 409 };
+    }
+    const target = { snapshotId: act.snapshotId, expectedPackage: act.packageName, nodeId: act.nodeId };
+    const dispatched = this.dispatch(act.kind === "press"
+      ? { type: "ui_click", ...target }
+      : { type: "ui_set_text", ...target, text: act.text }, nowMs);
+    if (dispatched.ok) this.namedControlBinding = undefined;
+    return dispatched;
+  }
+
   /** Validate and enqueue one typed operation if every safety invariant permits it. */
   dispatch(
     op: ControlOpPayload,
@@ -1217,12 +1363,19 @@ export class AlphaControlCoordinator {
       return { ok: false, code: "BLOCKED_PACKAGE", status: 403 };
     }
     if (this.lease.status !== "LeaseActive" || this.lease.packageName !== targetPackage) {
-      this.leaseRequest = { packageName: targetPackage, requestedOp: op.type, requestedAt: nowMs };
+      this.issueLeaseRequest(targetPackage, op.type, nowMs);
       return { ok: false, code: "LEASE_REQUIRED", status: 403 };
     }
     if (this.killed) return { ok: false, code: "KILL_SWITCH_ACTIVE", status: 409 };
     if (!isLeaseModeValid(this.tier, this.lease.mode, this.lease.displayId)) {
       return { ok: false, code: "INVALID_EXECUTION_MODE", status: 409 };
+    }
+    if (op.type === "ui_set_text" && this.lease.mode !== "ModeForeground") {
+      return { ok: false, code: "TEXT_FILL_REQUIRES_FOREGROUND", status: 409 };
+    }
+    if (op.type === "ui_click" && op.nodeId !== undefined
+      && (this.lease.mode !== "ModeForeground" || (op.displayId ?? 0) !== 0)) {
+      return { ok: false, code: "NAMED_PRESS_REQUIRES_FOREGROUND", status: 409 };
     }
     if (this.lease.usedOps >= this.lease.maxOps || nowMs >= this.lease.expiresAtMs) {
       return { ok: false, code: "LEASE_EXHAUSTED", status: 403 };
@@ -1241,6 +1394,12 @@ export class AlphaControlCoordinator {
         const targetNode = this.foreground.nodes.find((node) => node.nodeId === op.nodeId);
         if (targetNode?.sensitive === true) {
           return { ok: false, code: "SENSITIVE_VIEW", status: 403 };
+        }
+        if (op.type === "ui_set_text" && targetNode?.editable !== true) {
+          return { ok: false, code: "TEXT_FIELD_NOT_OBSERVED", status: 409 };
+        }
+        if (op.type === "ui_click" && targetNode?.clickable !== true) {
+          return { ok: false, code: "NAMED_PRESS_TARGET_NOT_OBSERVED", status: 409 };
         }
       }
     }
@@ -1289,19 +1448,32 @@ export class AlphaControlCoordinator {
     if (rawPostSnap !== undefined && postSnapshotId === undefined) {
       return { ok: false, code: "INVALID_RECEIPT", status: 400 };
     }
-    if (
-      outcomeRaw === "done"
-      && opRequiresSnapshot(this.pending.op)
-      && (postSnapshotId === undefined || postSnapshotId <= this.pending.boundSnapId)
-    ) {
+    const completedOp = this.pending.op;
+    const completedPkg = this.pending.expectedPackage;
+    const textFill = completedOp.type === "ui_set_text";
+    const namedPress = completedOp.type === "ui_click" && completedOp.nodeId !== undefined;
+    const textFillUnconfirmed = refusalCode === "TEXT_FILL_UNCONFIRMED";
+    const namedPressUnconfirmed = refusalCode === "NAMED_PRESS_UNCONFIRMED";
+    if ((textFillUnconfirmed && (!textFill || outcomeRaw !== "refused"))
+      || (namedPressUnconfirmed && (!namedPress || outcomeRaw !== "refused"))
+      || (input.textVerified !== undefined && (!textFill || outcomeRaw !== "done"))
+      || (input.pressAccepted !== undefined && (!namedPress || outcomeRaw !== "done"))) {
+      return { ok: false, code: "INVALID_RECEIPT", status: 400 };
+    }
+    const textVerified = textFill && outcomeRaw === "done" && input.textVerified === true;
+    const pressAccepted = namedPress && outcomeRaw === "done" && input.pressAccepted === true;
+    const missingReadback = opRequiresSnapshot(completedOp) && (postSnapshotId === undefined || postSnapshotId <= this.pending.boundSnapId);
+    const fixedReceipt = textFill || namedPress;
+    const missingExactReadback = fixedReceipt && (!(textVerified || pressAccepted) || postSnapshotId !== this.foreground.snapId
+      || completedPkg !== this.foreground.packageName || this.foreground.targetKind !== "AllowedApp"
+      || this.foreground.protection !== "ScreenClear");
+    if (outcomeRaw === "done" && (missingReadback || missingExactReadback)) {
       return { ok: false, code: "READBACK_REQUIRED", status: 409 };
     }
-    const result = typeof input.result === "object" && input.result !== null && !Array.isArray(input.result)
+    const result = !fixedReceipt && typeof input.result === "object" && input.result !== null && !Array.isArray(input.result)
       ? (input.result as Record<string, unknown>)
       : undefined;
 
-    const completedOp = this.pending.op;
-    const completedPkg = this.pending.expectedPackage;
     const record: ControlReceiptRecord = {
       opId,
       leaseId: this.pending.leaseId,
@@ -1309,6 +1481,8 @@ export class AlphaControlCoordinator {
       outcome: outcomeRaw,
       ...(refusalCode === undefined ? {} : { refusalCode }),
       ...(postSnapshotId !== undefined && postSnapshotId > 0 ? { postSnapshotId } : {}),
+      ...(textVerified ? { textVerified: true } : {}),
+      ...(pressAccepted ? { pressAccepted: true } : {}),
       ...(result === undefined ? {} : { result }),
       receivedAtMs: nowMs,
     };
@@ -1336,6 +1510,8 @@ export class AlphaControlCoordinator {
           this.registerDiscoveredFunctions(pkg, discovered);
         }
       }
+    } else if (textFillUnconfirmed || namedPressUnconfirmed) {
+      this.needsReconcile = true;
     }
     this.pushReceipt(record);
     return {
@@ -1424,35 +1600,41 @@ function clampText(text: string, maxLen: number): string {
   return normalized.length <= maxLen ? normalized : `${normalized.slice(0, maxLen - 1)}…`;
 }
 
-function formatControlContext(state: ControlCoordinatorState): string {
-  if (state.tier === "TierNone") {
-    return "";
+const controlReadiness = "External app control requires an owner-approved Phone Use lease for the target app.";
+
+function turnControlPackage(message: Parameters<AgentAction["handler"]>[1]): string | undefined {
+  if (readTurnContext(message).observation?.sensitive === true) return undefined;
+  const metadata = asRecord(message.content.metadata);
+  const packageName = readRawString(asRecord(metadata.overlayContext), "packageName");
+  return packageName !== undefined && isValidPackageName(packageName) ? packageName : undefined;
+}
+
+function formatControlContext(state: ControlCoordinatorState, turnPackage: string | undefined): string {
+  if (state.tier === "TierNone") return "";
+  if (turnPackage === undefined || state.foreground.packageName !== turnPackage
+    || state.foreground.targetKind !== "AllowedApp" || state.foreground.protection !== "ScreenClear") return controlReadiness;
+  const remaining = state.lease.maxOps - state.lease.usedOps;
+  if (state.lease.status !== "LeaseActive" || state.lease.packageName !== turnPackage || state.lease.mode !== "ModeForeground"
+    || state.lease.displayId !== 0 || remaining <= 0 || state.killed || state.needsReconcile || state.takeover !== "TakeoverNone") {
+    return `External app control: package=${turnPackage}\n${controlReadiness}`;
   }
-  if (state.foreground.protection !== "ScreenClear") {
-    return `External app control: screen protected (${state.foreground.protection}); observation withheld.`;
-  }
-  if (state.foreground.targetKind === "BlockedApp") {
-    return `External app control: foreground package ${state.foreground.packageName} is blocked from automation.`;
-  }
-  const remaining = state.lease.status === "LeaseActive" ? state.lease.maxOps - state.lease.usedOps : 0;
-  const activePkg = state.foreground.packageName || state.lease.packageName;
-  const lines: string[] = [
-    `External app control: tier=${state.tier}, package=${state.foreground.packageName || "none"}, snapshotId=${state.foreground.snapId}, mode=${state.lease.mode}, displayId=${state.lease.displayId}`,
-    `Lease: status=${state.lease.status}, target=${state.lease.packageName || "none"}, remainingOps=${remaining}, killed=${state.killed}, needsReconcile=${state.needsReconcile}, takeover=${state.takeover}`,
+  const lines = [
+    `External app control: package=${turnPackage}, snapshotId=${state.foreground.snapId}`,
+    `Lease: status=LeaseActive, remainingOps=${remaining}`,
   ];
   if (state.foreground.webUri !== null) {
     lines.push(`Active web URL: ${clampText(state.foreground.webUri, 256)}`);
   }
-  const scopedFunctions = state.appFunctions.filter((fn) => fn.packageName === activePkg).slice(0, MAX_SCOPED_APP_FUNCTIONS);
+  const scopedFunctions = state.appFunctions.filter((fn) => fn.packageName === turnPackage).slice(0, MAX_SCOPED_APP_FUNCTIONS);
   if (scopedFunctions.length > 0) {
-    lines.push(`AppFunctions (${activePkg}):`);
+    lines.push(`AppFunctions (${turnPackage}):`);
     for (const fn of scopedFunctions) {
       const desc = fn.description === undefined ? "" : ` - ${clampText(fn.description, 80)}`;
       lines.push(`- ${fn.functionId}(${fn.parameters.slice(0, 8).join(", ")})${desc}`);
     }
   }
   const interactive = state.foreground.nodes
-    .filter((node) => node.clickable || node.editable || node.scrollable)
+    .filter((node) => !node.sensitive && (node.clickable || node.editable || node.scrollable))
     .slice(0, MAX_CONTEXT_UI_NODES);
   if (interactive.length > 0) {
     lines.push("Visible interactive elements:");
@@ -1464,15 +1646,22 @@ function formatControlContext(state: ControlCoordinatorState): string {
   return lines.join("\n");
 }
 
-/** Provider exposing compact, dynamically-scoped foreground context, active AppFunctions, and lease state. */
+/** Provider exposing owner-only foreground context while the turn and lease name the same app. */
 export function controlProvider(
   coordinator: AlphaControlCoordinator,
   now: () => number = () => Date.now(),
 ): AgentProvider {
   return {
     name: "alpha_device_control",
-    description: "Compact foreground Android app summary, scoped AppFunctions, active browser URL, snapshot id, and external control lease state.",
-    get: () => Promise.resolve({ text: formatControlContext(coordinator.snapshot(now())) }),
+    description: "Foreground Android controls and AppFunctions for the app shared on an owner-approved Phone Use turn.",
+    disclosureGate: OWNER_EXCLUSIVE_DISCLOSURE_GATE,
+    get: (runtime, message) => {
+      const at = now();
+      const owner = evaluateOwnerExclusiveDisclosure(message, at);
+      const turnPackage = owner.allowed && owner.basis === OWNER_PRIVATE_DESTINATION_DISCLOSURE_BASIS
+        && trustedDeliveryAudienceIsBoundToRuntime(message, runtime) ? turnControlPackage(message) : undefined;
+      return Promise.resolve({ text: formatControlContext(coordinator.snapshot(at), turnPackage) });
+    },
   };
 }
 
@@ -1492,6 +1681,20 @@ function controlRefusalMessage(code: string, packageName?: string): string {
       return "External app control is paused for owner takeover.";
     case "READBACK_REQUIRED":
       return "UI action completion requires observed post-action screen readback.";
+    case "NAMED_PRESS_UNCONFIRMED":
+      return "The press may have changed the screen. Alpha needs a fresh screen observation before you can ask it to try again.";
+    case "NAMED_PRESS_REQUIRES_FOREGROUND":
+      return "Alpha can press a named control only when its app is on the phone’s main screen.";
+    case "NAMED_PRESS_TARGET_NOT_OBSERVED":
+      return "Alpha needs a fresh screen observation that shows the button before it can press it.";
+    case "TEXT_FILL_UNCONFIRMED":
+      return "The field may have changed. Alpha needs a fresh screen observation before you can ask it to try again.";
+    case "TEXT_FILL_REQUIRES_FOREGROUND":
+      return "Alpha can verify a filled field only when the app is on the phone’s main screen.";
+    case "TEXT_FIELD_NOT_OBSERVED":
+      return "Alpha needs a fresh screen observation that shows the editable field before it can fill it.";
+    case "TEXT_SUBMIT_REQUIRES_SEPARATE_ACTION":
+      return "Filling and submitting require separate actions. Ask Alpha to press the visible submit control when it is ready.";
     case "INVALID_EXECUTION_MODE":
       return "Virtual display mode requires TierPrivileged and a valid owned virtual display.";
     case "PROTECTED_SCREEN":
@@ -1532,7 +1735,7 @@ export function controlActions(
     parameters: [
       {
         name: "op",
-        description: "Typed control operation (app_launch_package, app_open_url, ui_read_tree, ui_capture_screen, ui_click, ui_set_text, ui_scroll, ui_key_event, ui_gesture, ui_global_action, app_functions_discover, app_function_execute, virtual_display_create, virtual_display_release, virtual_display_launch, profile_preview, profile_apply, profile_restore).",
+        description: "Typed control operation (app_launch_package, app_open_url, ui_read_tree, ui_capture_screen, ui_click, ui_set_text, ui_scroll, ui_key_event, ui_gesture, ui_global_action, app_functions_discover, app_function_execute, virtual_display_create, virtual_display_release, virtual_display_launch, profile_preview, profile_apply, profile_restore). ui_click takes either an observed nodeId or both coordinates x and y. ui_set_text only fills a field. Submitting requires a separate action on the visible control.",
         required: true,
         schema: { type: "object" },
       },
@@ -1540,9 +1743,11 @@ export function controlActions(
     validate: () => Promise.resolve(coordinator.snapshot(now()).tier !== "TierNone"),
     handler: async (_runtime, _message, _state, options) => {
       const params = asRecord(asRecord(options).parameters);
-      const parsed = parseControlOp(params.op ?? params);
+      const operation = asRecord(params.op ?? params);
+      const parsed = parseControlOp(operation);
       if (parsed === undefined) {
-        const message = controlRefusalMessage("INVALID_OPERATION");
+        const message = controlRefusalMessage(operation.type === "ui_set_text" && operation.submit === true
+          ? "TEXT_SUBMIT_REQUIRES_SEPARATE_ACTION" : "INVALID_OPERATION");
         return { success: false, text: message, error: message, data: { code: "INVALID_OPERATION" } };
       }
       const dispatched = coordinator.dispatch(parsed, now());
@@ -1574,9 +1779,11 @@ export function controlActions(
         };
       }
       const succeeded = receipt.outcome === "done";
-      const message = succeeded
-        ? `Completed ${parsed.type} in ${dispatched.pending.expectedPackage}${receipt.postSnapshotId === undefined ? "." : ` (snapshot ${receipt.postSnapshotId}).`}`
-        : controlRefusalMessage(receipt.refusalCode ?? receipt.outcome, dispatched.pending.expectedPackage);
+      const message = receipt.pressAccepted === true
+        ? "Android accepted the button press. Alpha observed the current screen."
+        : succeeded
+          ? `Completed ${parsed.type} in ${dispatched.pending.expectedPackage}${receipt.postSnapshotId === undefined ? "." : ` (snapshot ${receipt.postSnapshotId}).`}`
+          : controlRefusalMessage(receipt.refusalCode ?? receipt.outcome, dispatched.pending.expectedPackage);
       return {
         success: succeeded,
         text: message,
@@ -1587,16 +1794,25 @@ export function controlActions(
           leaseId: receipt.leaseId,
           ...(receipt.refusalCode === undefined ? {} : { code: receipt.refusalCode }),
           ...(receipt.postSnapshotId === undefined ? {} : { postSnapshotId: receipt.postSnapshotId }),
+          ...(receipt.textVerified ? { textVerified: true } : {}),
+          ...(receipt.pressAccepted ? { pressAccepted: true } : {}),
           ...(receipt.result === undefined ? {} : { result: receipt.result }),
         },
       };
     },
   };
-  turnNotes.set(action, () => {
-    const state = coordinator.snapshot(now());
-    return state.tier === "TierNone" ? undefined : formatControlContext(state);
-  });
+  turnNotes.set(action, () => coordinator.snapshot(now()).tier === "TierNone" ? undefined : controlReadiness);
   return [action];
+}
+
+function namedControlRefused(code: string, status: number) {
+  return { status, body: { status: "refused", code } };
+}
+
+function rendererControlState(state: ControlCoordinatorState) {
+  if (state.pending?.op.type !== "ui_set_text") return state;
+  const { text: _text, ...op } = state.pending.op;
+  return { ...state, pending: { ...state.pending, op } };
 }
 
 /** Overlay and native-channel HTTP routes wired onto the Alpha product plugin. */
@@ -1608,7 +1824,7 @@ export function controlRoutes(
     {
       method: "GET",
       path: "/api/alpha/control/state",
-      handler: () => Promise.resolve({ status: 200, body: { ...coordinator.snapshot(now()) } }),
+      handler: () => Promise.resolve({ status: 200, body: rendererControlState(coordinator.snapshot(now())) }),
     },
     {
       method: "POST",
@@ -1704,6 +1920,32 @@ export function controlRoutes(
         const reason = readString(rec, "reason") ?? "interrupted";
         const packageName = readString(rec, "packageName");
         return Promise.resolve({ status: 200, body: { ...coordinator.interrupt(reason, packageName, now()) } });
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/alpha-control/named",
+      maxBodyBytes: NAMED_CONTROL_MAX_BODY_BYTES,
+      handler: async ({ body }) => {
+        const request = parseNamedControlRequest(body);
+        if (request === undefined) return namedControlRefused("INVALID_OPERATION", 400);
+        const at = now();
+        if (request.phase === "probe") {
+          const probe = coordinator.probeNamedControl(request, at);
+          return "ok" in probe ? namedControlRefused(probe.code, probe.status) : { status: 200, body: probe };
+        }
+        const dispatched = coordinator.actOnNamedControl(request, at);
+        if (!dispatched.ok) return namedControlRefused(dispatched.code, dispatched.status);
+        const receipt = await coordinator.waitForReceipt(dispatched.pending.opId, NAMED_CONTROL_RECEIPT_TIMEOUT_MS);
+        if (receipt?.outcome === "done" && receipt.postSnapshotId !== undefined) {
+          const proof = { status: "done", postSnapshotId: receipt.postSnapshotId };
+          if (request.kind === "press" && receipt.pressAccepted === true) return { status: 200, body: { ...proof, pressAccepted: true } };
+          if (request.kind === "fill" && receipt.textVerified === true) return { status: 200, body: { ...proof, textVerified: true } };
+        }
+        const code = receipt?.refusalCode;
+        if (code !== undefined && NAMED_CONTROL_RECEIPT_CODES.has(code)) return namedControlRefused(code, 200);
+        if (receipt?.outcome === "preempted") return namedControlRefused("NAMED_CONTROL_INTERRUPTED", 200);
+        return namedControlRefused(request.kind === "press" ? "NAMED_PRESS_UNCONFIRMED" : "TEXT_FILL_UNCONFIRMED", 200);
       },
     },
   ];

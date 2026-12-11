@@ -7,6 +7,12 @@ export type PixelReleaseMapping = {
   readonly apexKeys: Readonly<Record<string, { readonly container: string; readonly payload: string }>>;
 };
 
+export type PixelSigningSources = {
+  readonly sourceKeys: ReadonlyMap<string, string>;
+  readonly moduleSources: ReadonlyMap<string, string>;
+  readonly pinnedSources: ReadonlySet<string>;
+};
+
 const developmentKeys = {
   testkey: "releasekey",
   devkey: "releasekey",
@@ -18,9 +24,9 @@ const developmentKeys = {
   bluetooth: "bluetooth",
   nfc: "nfc",
 };
-const sourceKeys = new Map(["build/make/target/product/security", "build/target/product/security"].flatMap((directory) =>
-  Object.entries(developmentKeys).map(([source, key]) => [`${directory}/${source}`, key]),
-));
+const developmentSourceKeys = ["build/make/target/product/security", "build/target/product/security"].flatMap((directory) =>
+  Object.entries(developmentKeys).map(([source, key]): [string, string] => [`${directory}/${source}`, key]),
+);
 const apexReleaseKeys = { container: "apex", payload: "apex_payload" };
 const signingPathCharacters = /^[A-Za-z0-9._+/-]+$/;
 const archivePathCharacters = /^[A-Za-z0-9._+@[\]/-]+$/;
@@ -33,6 +39,38 @@ function archiveText(archive: string, option: "-Z1" | "-p", maxBuffer: number, m
 
 function relativePath(name: string, allowed: RegExp): boolean {
   return allowed.test(name) && name.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+}
+
+export function pixelSigningSources(manifest: unknown): PixelSigningSources {
+  if (typeof manifest !== "object" || manifest === null || !("schemaVersion" in manifest) || manifest.schemaVersion !== 1
+    || !("keys" in manifest) || !Array.isArray(manifest.keys)) throw new Error("Invalid Pixel key manifest");
+  const keys: readonly unknown[] = manifest.keys;
+  const sourceKeys = new Map(developmentSourceKeys);
+  const moduleSources = new Map<string, string>();
+  const pinnedSources = new Set<string>();
+  for (const key of keys) {
+    if (typeof key !== "object" || key === null) throw new Error("Invalid Pixel key role");
+    if (!("apkSources" in key)) continue;
+    if (!("kind" in key) || key.kind !== "x509-pk8" || !("name" in key) || typeof key.name !== "string"
+      || !/^[a-z][a-z0-9_]*$/.test(key.name) || !Array.isArray(key.apkSources)) throw new Error("Invalid Pixel APK signing role");
+    const entries: readonly unknown[] = key.apkSources;
+    for (const entry of entries) {
+      if (typeof entry !== "object" || entry === null || !("source" in entry) || typeof entry.source !== "string"
+        || !relativePath(entry.source, signingPathCharacters) || !("certificateSha256" in entry) || typeof entry.certificateSha256 !== "string"
+        || !/^[0-9a-f]{64}$/.test(entry.certificateSha256)) throw new Error("Invalid Pixel APK source certificate");
+      if (pinnedSources.has(entry.source)) throw new Error("A Pixel source certificate has multiple signing roles");
+      pinnedSources.add(entry.source);
+      sourceKeys.set(entry.source, key.name);
+      if ("apk" in entry) {
+        if (typeof entry.apk !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._+-]*\.apk$/.test(entry.apk) || moduleSources.has(entry.apk)) {
+          throw new Error("Invalid or duplicate Pixel module APK");
+        }
+        moduleSources.set(entry.apk, entry.source);
+      }
+    }
+  }
+  if (moduleSources.size === 0) throw new Error("The Pixel key manifest has no module APK policy");
+  return { sourceKeys, moduleSources, pinnedSources };
 }
 
 function packageRows(archive: string, member: string) {
@@ -56,8 +94,10 @@ function ordered<T>(entries: Iterable<readonly [string, T]>): Record<string, T> 
   return Object.fromEntries([...entries].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
 }
 
-function apkKey(name: string, row: Readonly<Record<string, string>>) {
+function apkKey(name: string, row: Readonly<Record<string, string>>, { sourceKeys, moduleSources }: PixelSigningSources) {
   const { certificate, private_key: privateKey } = row;
+  const moduleSource = moduleSources.get(name);
+  if (moduleSource !== undefined && certificate !== `${moduleSource}.x509.pem`) throw new Error(`APK ${name} differs from its enrolled module source`);
   if (certificate === "PRESIGNED" && (privateKey === "" || privateKey === "PRESIGNED")) return undefined;
   const source = certificate?.replace(/\.x509\.pem$/, "");
   const key = source === undefined ? undefined : sourceKeys.get(source);
@@ -79,7 +119,8 @@ function apexKey(name: string, row: Readonly<Record<string, string>>) {
   return apexReleaseKeys;
 }
 
-export function pixelReleaseMapping(targetFiles: string): PixelReleaseMapping {
+export function pixelReleaseMapping(targetFiles: string, signingSources: PixelSigningSources): PixelReleaseMapping {
+  const { moduleSources, pinnedSources } = signingSources;
   const archive = realpathSync(targetFiles);
   const entries = archiveText(archive, "-Z1", 16 * 1024 * 1024).split(/\r?\n/).filter(Boolean);
   const listed = new Set(entries);
@@ -97,7 +138,7 @@ export function pixelReleaseMapping(targetFiles: string): PixelReleaseMapping {
     if (name.endsWith(".apk")) {
       const row = apk.get(name);
       if (row === undefined) throw new Error(`APK ${name} is missing target-files metadata`);
-      const found = apkKey(name, row);
+      const found = apkKey(name, row, signingSources);
       if (found !== undefined) keyMap.set(found.source, found.key);
     } else {
       const label = apex.has(name) ? name : name.replace(/\.capex$/, ".apex");
@@ -105,6 +146,15 @@ export function pixelReleaseMapping(targetFiles: string): PixelReleaseMapping {
       if (row === undefined) throw new Error(`APEX ${name} is missing target-files metadata`);
       const found = apexKey(label, row);
       if (found !== undefined) apexKeys.set(label, found);
+    }
+  }
+  if (apexKeys.size > 0) {
+    for (const [name, row] of apk) {
+      const devicePartition = ["system", "system_ext", "product", "vendor"].includes(row.partition ?? "");
+      const source = row.certificate?.replace(/\.x509\.pem$/, "");
+      if (!moduleSources.has(name) && (!devicePartition || source === undefined || !pinnedSources.has(source))) continue;
+      const found = apkKey(name, row, signingSources);
+      if (found !== undefined) keyMap.set(found.source, found.key);
     }
   }
   return { keyMap: ordered(keyMap), apexKeys: ordered(apexKeys) };

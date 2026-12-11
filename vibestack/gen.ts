@@ -20,12 +20,14 @@ import { EMITTED, HELPERS, typescript } from "./gen/typescript.ts";
 import { fail, typeOfIn, typeWalks, type Json } from "./gen/types.ts";
 import path from "node:path";
 import type { ComparisonShape } from "./conformance.ts";
+import type { ModuleIR } from "./targets/types.ts";
 
 export interface Model extends Roles {
   name: string;
   /** The source in the project, or std/ for a spec shipped with the tools. */
   source: string;
   imports: string[]; // other specs this one imports, in order
+  readonly ir: ModuleIR;
   /**
    * The module as the prover reads it, under a prefix for proof bundles; `docs = false` omits spec comments for cache
    * keys. Its bundle supplies its imports and omits the runtime guards the proof takes as given (Scope.proof in gen/print.ts).
@@ -51,7 +53,7 @@ export interface Model extends Roles {
   /** The shape of emitted effects, when transitions return them beside the state. */
   outputShape: ComparisonShape | undefined;
   /** What importers may refer to; `visible` includes the types this module imported. */
-  exports: { types: string[]; values: string[]; valueTypes: [string, Json][]; variants: string[]; visible: Json[]; samples: { name: string; elem: Json }[] };
+  exports: { types: string[]; values: string[]; variants: string[]; visible: Json[]; samples: { name: string; elem: Json }[] };
   ts: string;
   harness: string;
   guardHarness: string;
@@ -66,12 +68,41 @@ export interface Model extends Roles {
  * The model of a kind: what it declares, and nothing to generate, simulate or prove. Quint evaluates a kind's rules on
  * its instances, and no program runs them.
  */
-export const kindModel = (name: string, source: string, imports: string[], kind: Kind): Model => ({
-  name, source, imports, kind, stateType: undefined, transitions: [], always: [], sometimes: [], steps: [], leadsTo: [], laws: [], opaques: [], sender: undefined, output: undefined,
-  refines: undefined, admits: undefined, subsets: [], checks: [], fair: new Map(), within: new Map(), evals: [], uncompared: [], render: () => "", proofTypeOfConstant: () => undefined,
-  decode: (_type, value) => value, canon: (_type, value) => value, holdsSet: () => false, shape: undefined, outputShape: undefined,
-  exports: { types: [], values: [], valueTypes: [], variants: [], visible: [], samples: [] }, ts: "", harness: "", guardHarness: "", guideNames: [],
-});
+export const kindModel = (name: string, source: string, imports: string[], kind: Kind): Model => {
+  const emptyRoles: Roles = {
+    stateType: undefined, transitions: [], always: [], sometimes: [], steps: [], leadsTo: [], laws: [], opaques: [],
+    sender: undefined, output: undefined, refines: undefined, admits: undefined, subsets: [], checks: [],
+  };
+  const inferred = () => undefined;
+  const ir: ModuleIR = {
+    name,
+    source,
+    imports,
+    typeOnly: [],
+    links: [],
+    localTypedefs: [],
+    typedefs: [],
+    vals: [],
+    funs: [],
+    consts: [],
+    roles: emptyRoles,
+    types: typeWalks([], name),
+    inferred,
+    typeOf: typeOfIn(inferred),
+    sig: () => ({ params: [], result: { kind: "bool" } }),
+    origin: () => undefined,
+    variants: new Set(),
+    localNames: new Set(),
+    cameFrom: new Map(),
+    simulatorOnly: new Set(),
+  };
+  return {
+    name, source, imports, ir, kind, ...emptyRoles, fair: new Map(), within: new Map(), evals: [], uncompared: [],
+    render: () => "", proofTypeOfConstant: () => undefined,
+    decode: (_type, value) => value, canon: (_type, value) => value, holdsSet: () => false, shape: undefined, outputShape: undefined,
+    exports: { types: [], values: [], variants: [], visible: [], samples: [] }, ts: "", harness: "", guardHarness: "", guideNames: [],
+  };
+};
 
 /** Where a definition came from in the spec, for doc comments and diagnostics. */
 export interface Origin { rule: string; line: number }
@@ -298,10 +329,7 @@ export function generate(ir: Json, name: string, source: string, origin: (def: s
     checks: checks(funs, sig, types).map((c) => (free(c.name) && !found.some((s) => s.name === c.name) ? c
       : fail(`${at(c.predicate)}: ${c.predicate} names ${c.name}, the type of the values it holds of, which the spec or the generated code already uses; rename one (SPEC.md, "Checked values")`))),
   };
-  const importedTypes = new Map<string, Json>(
-    links.flatMap((l) => l.exports.valueTypes.map(([n, t]) => [qualify(l.alias, n), requalify(t, l.alias)] as const)),
-  );
-  checkSecrets({ funs, vals, sig, inferred, where: at, variants, importedTypes }, roles, types);
+  checkSecrets({ funs, vals, sig, inferred, where: at, variants }, roles, types);
   const events = roles.transitions.map((t) => t.name);
   const setting = (kind: string, targets: string[], what: string, ok: (e: Json) => boolean, want: string) => new Map(settings.filter((d) => d.name.startsWith(`${kind}_`)).map((d) => {
     const target = d.name.slice(kind.length + 1);
@@ -337,6 +365,14 @@ export function generate(ir: Json, name: string, source: string, origin: (def: s
     const module = cameFrom.get(reference);
     return module === undefined ? undefined : deps.get(module)!.proofTypeOfConstant(reference.split("::").pop()!);
   };
+  const importedDeclaredType = (reference: string): Json | undefined => {
+    const module = cameFrom.get(reference);
+    if (module === undefined) return undefined;
+    const ir = deps.get(module)!.ir;
+    const constant = ir.vals.find((value) => value.name === reference.split("::").pop());
+    const alias = links.find((link) => link.module === module)?.alias;
+    return constant && requalify(constant.typeAnnotation ?? ir.inferred(constant.id), alias);
+  };
   /** The module's TypeScript with its own top-level names under a prefix. */
   const render = (prefix: string, docs = true, proof = true): string => {
     const local = (n: string) => prefix + n;
@@ -344,7 +380,7 @@ export function generate(ir: Json, name: string, source: string, origin: (def: s
     // A definition from another module is spelled <module>_<name>, however it was imported.
     const ref = (n: string) => (localNames.has(n) ? local(n) : cameFrom.has(n) ? `${cameFrom.get(n)}_${n.split("::").pop()}` : n);
     const scoped = !proof ? typeWalks(typedefs, name, prefix, true) : prefix === "" ? types : prefix === `${name}_` ? proofTypes : typeWalks(typedefs, name, prefix);
-    const print = printer({ types: scoped, inferred, importedConstantType, ref, helper, bind, variants, definitions: new Set([...localNames, ...cameFrom.keys()]), simulatorOnly, proof,
+    const print = printer({ types: scoped, inferred, importedConstantType, importedDeclaredType, ref, helper, bind, variants, definitions: new Set([...localNames, ...cameFrom.keys()]), simulatorOnly, proof,
       sealing: proof ? undefined : sealing({ funs, vals, sig, inferred, variants }, scoped) });
     return typescript({ header: proof ? bundleHeader : header, typedefs: localTypedefs, vals, funs, sig, typeOf, doc: docs ? doc : () => "", local, source, module: name }, roles, scoped, print, helper);
   };
@@ -383,16 +419,33 @@ export function generate(ir: Json, name: string, source: string, origin: (def: s
     paths: new Map([...witnesses].map(([goal, steps]) => [goal, steps.map(({ transition }) => transition.name)])),
   } : undefined;
   const refusal = run.refusalHarness ? { harness: run.refusalHarness, guards: new Set(refusals.keys()) } : undefined;
-  const valueTypes: [string, Json][] = [
-    ...vals.map((v): [string, Json] => [v.name, v.typeAnnotation ?? typeOf(v.id)]),
-    ...funs.map((d): [string, Json] => [d.name, d.typeAnnotation?.res ?? sig(d).result]),
-    ...consts.map((d): [string, Json] => [d.name, d.typeAnnotation.res]),
-  ];
+  const moduleIr: ModuleIR = {
+    name,
+    source,
+    imports,
+    typeOnly,
+    links,
+    localTypedefs,
+    typedefs,
+    vals,
+    funs,
+    consts,
+    roles,
+    types,
+    inferred,
+    typeOf,
+    sig,
+    origin,
+    variants,
+    localNames,
+    cameFrom,
+    simulatorOnly,
+  };
   return {
-    name, source, imports, ...roles, fair, within, evals: run.evals, uncompared: run.uncompared, harness: run.text, guardHarness: run.guardHarness, guideNames: guides.map((d) => d.name), witness, refusal,
+    name, source, imports, ir: moduleIr, ...roles, fair, within, evals: run.evals, uncompared: run.uncompared, harness: run.text, guardHarness: run.guardHarness, guideNames: guides.map((d) => d.name), witness, refusal,
     ts, render, proofTypeOfConstant, decode: types.decode, canon: types.canon, holdsSet: types.holdsSet,
     shape: roles.stateType ? types.comparison(roles.stateType) : undefined,
     outputShape: roles.output ? types.comparison(roles.output.out) : undefined,
-    exports: { types: localTypedefs.map((d) => d.name as string), values: [...localNames], valueTypes, variants: localVariants, visible: typedefs, samples: ownSamples },
+    exports: { types: localTypedefs.map((d) => d.name as string), values: [...localNames], variants: localVariants, visible: typedefs, samples: ownSamples },
   };
 }

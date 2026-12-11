@@ -64,6 +64,11 @@ the model to open the addressed conversation with an empty composer. A
 request to create a contact with only a phone number once met an unnecessary
 request for a name, so the prompt directs the model to open the new-contact
 form with the number alone, for the person to review and save.
+
+An explicit owner question about the current screen uses the turn's
+validated screen description. The agent reports the description as
+unavailable when this turn carries none.
+
 The prompt directs the agent to
 Calendar's day read, new-event form, or edit form when the phone offers
 it. The new-event form gets start and end in ISO timestamps with the
@@ -124,17 +129,33 @@ picks an option on a waiting review card rather than re-proposing, while
 keeping Wallet transfers tap-only. Asked how or where to do something, the
 model gave a generic phone's steps, invented controls (a Camera scan mode, a
 three-dots menu in Notes, a block option in Phone), or did the thing instead
-(switched dark mode, made a wallet, read the day), so the prompt also holds
-a guide to Alpha's apps by their own on-screen labels, from Clock's Add alarm
-to Settings → General → Carrier & SIM setup, and tells the agent that a
-question how or where the owner does something asks for the way and not the
-deed: it is answered from that guide, with no action, view or proposal, even
+(switched dark mode, made a wallet, read the day), so the Alpha product plugin
+holds the guide to Alpha's apps by their own on-screen labels, from Clock's Add
+alarm to Settings → General → Carrier & SIM setup (`ALPHA_APP_GUIDE_SECTIONS`,
+22 structured sections queried on demand through `tool_search(kind="app_guide")`),
+keeping the Layer-0 system prompt compact and prefix-cache-stable while folding
+the voice-vs-typed reply rule directly into Layer 0. The prompt tells the agent
+that a question how or where the owner does something asks for the way and not
+the deed: it is answered from that guide, with no action, view or proposal, even
 where another sentence says to show a view or change a setting when asked;
 it names no control, menu, gesture or other phone's steps the guide, the
 paths above or a screen description do not give, and says plainly that
-Alpha cannot block a number yet, naming no other app or Android setting to block it with. The model still decides what a request
-means; nothing matches the owner's words, and nothing is taken out of a
-reply. The words are in `apps/agent/host/character.json`.
+Alpha cannot block a number yet, naming no other app or Android setting to block
+it with. To keep the session's top-level tool prefix immutable across turns,
+Alpha registers its frozen ASCII-sorted Layer-0 core tool set (`CLOCK_ALARM`,
+`CLOCK_STOPWATCH`, `CLOCK_TIMER`, `DECIDE_PENDING_REVIEW`, `DEVICE_CONTROL`,
+`NOTES_CREATE`, `PROPOSE_DEVICE_ACTION` with its top 18 direct device operations,
+`REMINDERS_MANAGE`, `VIEWS`, `WORKFLOW`, plus `get_live_context`, `run_action`,
+and `tool_search`, and on macOS desktop builds the registered coding/desktop
+tools `COMPUTER_USE`, `EDIT`, `FILE`, `READ`, `SHELL`, `WRITE`) while
+deferring remaining actions, rare device operations, and the 25 registered
+volatile context providers behind owner-exclusive `get_live_context` scopes
+and on-demand `tool_search` discovery; safe, non-destructive Clock, Reminders,
+and non-blocked `NOTES_CREATE` mutations set `turnComplete: true` for 1-hop
+completion without bypassing `askFirst` confirmations (`NOTES_DELETE`) or
+outward review cards. The model still decides what
+a request means; nothing matches the owner's words, and nothing is taken out of
+a reply. The words are in `apps/agent/host/character.json`.
 
 The model searches from the phone's current location for nearby places,
 chooses the first matching result in distance order for a nearest place,
@@ -281,7 +302,8 @@ The old agent had no allowlist: every action its plugins registered could
 run. The pack's plugins register those same actions under the pinned
 eliza's names, and Alpha's `alpha-apps` product plugin registers
 `CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`,
-`REMINDERS_MANAGE`, `DEVICE_CONTROL`, `DECIDE_PENDING_REVIEW`, `MEMORY_GRAPH` and `SAFARI_COPILOT`.
+`REMINDERS_MANAGE`, `DEVICE_CONTROL`, `DECIDE_PENDING_REVIEW`, `MEMORY_GRAPH`,
+`SAFARI_COPILOT`, `CONTACTS_SEARCH`, and `WEATHER_LOOKUP` alongside Signal's four actions.
 `CLOCK_ALARM` tells the model that an alarm rings at a clock time, that
 being woken up is an alarm, and that a reminder never stands in for one,
 as the old phone's agent was told; which tool a request needs stays the
@@ -304,8 +326,8 @@ answer names those days and when the alarm next rings. For an enabled
 one-time alarm, Clock's confirmation gives the scheduled time and says
 today or tomorrow on the phone's clock. Ask Alpha shows that confirmation
 in Clock's words. A new alarm and a new timer are made at once with no
-review, and each tells the model to show its
-Clock view beside it. The Clock action and its context use the turn's observed
+review, and each safe Clock change ends the turn in one step without
+opening a view. The Clock action and its context use the turn's observed
 time zone, or its voice time zone, ahead of the agent's launch time zone.
 `REMINDERS_MANAGE` reads a new reminder's day as a
 date, today, tomorrow, a weekday or a month and day, in the owner's zone,
@@ -313,8 +335,8 @@ dates a time given with no day at the next time it comes, and saves nothing
 from a day it cannot read or with no title; its answer names the weekday,
 date and time the reminder is due. `CLOCK_STOPWATCH` starts, stops, laps
 and resets the stopwatch Clock shows without a review. Reset clears its
-elapsed time and laps. The action tells the model to show the Stopwatch
-view beside it and answers with the stopwatch it left: running, paused
+elapsed time and laps. Each change ends the turn in one step without
+opening a view and answers with the stopwatch it left: running, paused
 or reset, and its elapsed time. `DEVICE_CONTROL` lets the agent observe and act inside
 an owner-approved third-party app within the lease and screen-safety rules
 of `spec/app/control/index.md`. `MEMORY_GRAPH` searches unified Safari
@@ -346,24 +368,42 @@ of a Telegram send is the message body, and a conversation summary reads
 the messages in both directions from the named chat's recent history.
 `BROWSER_OPEN` hands a web page the owner asks for to the screen they asked
 from, where no enrolled phone takes the open as a proposed step; the screen
-shows it for the owner to open, as the old phone did. The
-policy names `alpha-apps` as its product plugin, loads exactly the pack's
+shows it for the owner to open, as the old phone did. `CONTACTS_SEARCH` performs
+read-only searches of the owner's phone contacts through the authenticated
+loopback Android contacts bridge, ranking exact and whole-word matches ahead of
+incidental substrings and failing closed when contacts permission or the bridge
+is unavailable or misconfigured. `WEATHER_LOOKUP` performs read-only live weather and forecast
+lookups by place name or coordinates. When `ALPHA_WEATHER_BASE_URL` is set, it
+queries that Open-Meteo-shaped HTTPS service (which holds any provider key
+itself) and fails closed if the configured URL is invalid. When
+`ALPHA_WEATHER_BASE_URL` is unset, it falls back to MET Norway Locationforecast
+2.0 (`api.met.no`, CC BY 4.0 / NLOD 2.0) with OpenStreetMap Nominatim place
+geocoding over HTTPS, refusing any redirect, with the identifying `User-Agent`
+Alpha's Maps sends to OpenStreetMap and bounded streaming responses. It groups
+forecast days by the place's approximate local offset (longitude / 15 hours),
+names that offset, and credits MET Norway (CC BY 4.0) and OpenStreetMap
+contributors (ODbL) in each reply. The phone never calls Open-Meteo's free non-commercial API directly,
+and the action fails closed when location lookup, forecast retrieval, or
+fallback configuration fails. The policy names `alpha-apps` as its product plugin, loads exactly the pack's
 plugins and the agent's modules in the order the plugin rule above lists
-them, and allows each action by name, so an action a later pin adds is
-refused until it is reviewed here. Core's `REPLY`, `IGNORE` and `NONE` are
-always allowed. Every other registered action is named in the policy's
-refused list, which is checked by name. The policy also writes beside each
-name why the phone does not run it, which the check does not read: `CALCULATE` because the old agent had no
-calculator, and `MEMORY_GRAPH` and `SAFARI_COPILOT` because the phone has no
-Safari.
+them, and allows each action by name (including Signal's four actions,
+`CONTACTS_SEARCH`, and `WEATHER_LOOKUP`), so an
+action a later pin adds is refused until it is reviewed here. Owner to-dos use
+`OWNER_TODOS`. The agent reads Inbox messages with `INBOX_READ` and prepares
+email drafts for review with `INBOX_COMPOSE_EMAIL`. Core's `REPLY`,
+`IGNORE` and `NONE` are always allowed. Every other registered action is named
+in the policy's refused list, which is checked by name. The policy also writes
+beside each name why the phone does not run it, which the check does not read:
+`CALCULATE` because the old agent had no calculator, and `MEMORY_GRAPH` and
+`SAFARI_COPILOT` because the phone has no Safari.
 
 ```quint
 pure val productPluginName: str = "alpha-apps"
 pure val coreActions: List[str] = List("REPLY", "IGNORE", "NONE")
-pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "DECIDE_PENDING_REVIEW", "MEMORY_GRAPH", "SAFARI_COPILOT")
+pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "DECIDE_PENDING_REVIEW", "MEMORY_GRAPH", "SAFARI_COPILOT", "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SEND_MESSAGE", "CONTACTS_SEARCH", "WEATHER_LOOKUP")
 pure def concatNames(a: List[str], b: List[str]): List[str] = a.concat(b)
 pure val allowedActions: List[str] = concatNames(coreActions, List(
-  "OWNER_REMINDERS", "OWNER_GOALS", "TODO", "OWNER_ROUTINES", "BRIEF",
+  "OWNER_REMINDERS", "OWNER_GOALS", "OWNER_TODOS", "OWNER_ROUTINES", "BRIEF",
   "CALENDAR",
   "INBOX_READ", "INBOX_COMPOSE_EMAIL",
   "WORKFLOW",
@@ -375,7 +415,9 @@ pure val allowedActions: List[str] = concatNames(coreActions, List(
   "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "DECIDE_PENDING_REVIEW",
   "WALLET",
   "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
-  "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_READ_DAY"
+  "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_READ_DAY",
+  "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SEND_MESSAGE",
+  "CONTACTS_SEARCH", "WEATHER_LOOKUP"
 ))
 pure def lawCoreActionsAreAlwaysAllowed(a: str): bool = coreActions.includes(a) implies allowedActions.includes(a)
 pure def sameNames(a: List[str], b: List[str]): bool =
@@ -642,6 +684,7 @@ Files' Trash trash, Ask Alpha chats previous chats, chat history and past
 chats, Alpha updates the
 software update, an app update and check for updates, and each section of
 the account the words an owner calls it by, such as the plan for Billing.
+The launch names 44 views, within the 48 eliza's launch allows.
 The model chooses which view a request means, by one of
 these names; nothing matches the owner's words. Whether a prepared view
 opens is the phone's: an app the phone does not admit, or any app over a
@@ -657,6 +700,7 @@ pure val launchViews: List[LaunchView] = List(
   { id: "inbox", label: "Inbox", path: "/inbox", aliases: List() },
   { id: "telegram", label: "Telegram", path: "/telegram", aliases: List() },
   { id: "slack", label: "Slack", path: "/slack", aliases: List() },
+  { id: "signal", label: "Signal", path: "/signal", aliases: List() },
   { id: "calendar", label: "Calendar", path: "/calendar", aliases: List() },
   { id: "clock", label: "Clock", path: "/clock", aliases: List() },
   { id: "world", label: "World Clock", path: "/clock/world", aliases: List() },
@@ -765,13 +809,18 @@ profile and group members, updates the owner's profile and photo, searches
 messages, sends text or media, edits, deletes, reacts, forwards, pins or
 unpins, marks read, mutes, says which chat
 is in front, finds a person by name, and reads and approves or declines
-the agent's proposals. The phone applies a request body limit in bytes
+the agent's proposals. Signal (`apps/app/src/signal/desk.vibe` and native
+`ai.alphacompute.native.signal`) reads account status, starts QR device
+linking, signs out, lists chats, reads history, searches messages, sends text,
+reports the front chat, and reads, approves or declines the agent's proposals.
+The phone applies a request body limit in bytes
 before each of these writes reaches the agent:
 - control lease: 4096
 - control stop: 1024
 - each local-LLM mode, activate and delete request: 1024
 - each Telegram account write: the Telegram module's own limit
 - each Slack file upload: the Slack module's own limit
+- each Signal account write: the Signal plugin's own limit
 
 A route an area
 fakes for want of an agent plugin is not listed: none does today. Each line
@@ -988,6 +1037,21 @@ pure val pageRoutesTelegram: List[Route] = List(
   { method: Post, path: "/api/telegram/account/proposals/approve", stream: false },
   { method: Post, path: "/api/telegram/account/proposals/decline", stream: false },
 )
+pure val pageRoutesSignal: List[Route] = List(
+  { method: Get, path: "/api/signal/account/status", stream: false },
+  { method: Post, path: "/api/signal/account/sign-in/qr", stream: false },
+  { method: Post, path: "/api/signal/account/sign-out", stream: false },
+  { method: Get, path: "/api/signal/account/chats", stream: false },
+  { method: Get, path: "/api/signal/account/history", stream: false },
+  { method: Get, path: "/api/signal/account/search", stream: false },
+  { method: Get, path: "/api/signal/account/media", stream: false },
+  { method: Post, path: "/api/signal/account/send", stream: false },
+  { method: Post, path: "/api/signal/account/send-media", stream: false },
+  { method: Post, path: "/api/signal/account/front", stream: false },
+  { method: Get, path: "/api/signal/account/proposals", stream: false },
+  { method: Post, path: "/api/signal/account/proposals/approve", stream: false },
+  { method: Post, path: "/api/signal/account/proposals/decline", stream: false },
+)
 type RequestBodyLimit = { path: str, bytes: int }
 pure val pageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/telegram/account/sign-in/phone", bytes: 1024 },
@@ -1010,13 +1074,62 @@ pure val pageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/telegram/account/front", bytes: 256 },
   { path: "/api/telegram/account/proposals/approve", bytes: 256 },
   { path: "/api/telegram/account/proposals/decline", bytes: 256 },
-  { path: "/api/slack/accounts/{accountId}/channels/{channelId}/files", bytes: 6291456 }
+  { path: "/api/slack/accounts/{accountId}/channels/{channelId}/files", bytes: 6291456 },
+  { path: "/api/signal/account/sign-in/qr", bytes: 1024 },
+  { path: "/api/signal/account/sign-out", bytes: 256 },
+  { path: "/api/signal/account/send", bytes: 16384 },
+  { path: "/api/signal/account/send-media", bytes: 6291456 },
+  { path: "/api/signal/account/front", bytes: 256 },
+  { path: "/api/signal/account/proposals/approve", bytes: 256 },
+  { path: "/api/signal/account/proposals/decline", bytes: 256 }
 )
 pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
-pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet)), concatRoutes(pageRoutesMessaging, pageRoutesTelegram))
+pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet)), concatRoutes(pageRoutesMessaging, concatRoutes(pageRoutesTelegram, pageRoutesSignal)))
 pure def admitted(listed: List[Route], r: Route): bool = listed.includes(r)
 pure def routeListAdmitted(listed: List[Route]): bool =
   listed.length() == pageRoutes.length() and listed.every(r => pageRoutes.includes(r)) and pageRoutes.every(r => listed.includes(r))
+```
+
+### Signal's resident account contract reserves its four actions and account routes for Alpha's Signal plugin
+
+Alpha's resident Signal plugin exposes `/api/signal/account/*` for linking,
+reading, searching, sending and reviewing agent proposals, and registers
+`SIGNAL_LIST_CHATS`, `SIGNAL_READ_MESSAGES`, `SIGNAL_SEARCH_MESSAGES` and
+`SIGNAL_SEND_MESSAGE` (with sends waiting for owner approval). None of those
+account routes streams or overlaps Android's native-only routes.
+
+```quint
+pure val signalActions: List[str] = List(
+  "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SEND_MESSAGE",
+)
+pure val signalAccountRoutes: List[Route] = List(
+  { method: Get, path: "/api/signal/account/status", stream: false },
+  { method: Post, path: "/api/signal/account/sign-in/qr", stream: false },
+  { method: Post, path: "/api/signal/account/sign-out", stream: false },
+  { method: Get, path: "/api/signal/account/chats", stream: false },
+  { method: Get, path: "/api/signal/account/history", stream: false },
+  { method: Get, path: "/api/signal/account/search", stream: false },
+  { method: Get, path: "/api/signal/account/media", stream: false },
+  { method: Post, path: "/api/signal/account/send", stream: false },
+  { method: Post, path: "/api/signal/account/send-media", stream: false },
+  { method: Post, path: "/api/signal/account/front", stream: false },
+  { method: Get, path: "/api/signal/account/proposals", stream: false },
+  { method: Post, path: "/api/signal/account/proposals/approve", stream: false },
+  { method: Post, path: "/api/signal/account/proposals/decline", stream: false },
+)
+pure val signalBodyLimits: List[RequestBodyLimit] = List(
+  { path: "/api/signal/account/sign-in/qr", bytes: 1024 },
+  { path: "/api/signal/account/sign-out", bytes: 256 },
+  { path: "/api/signal/account/send", bytes: 16384 },
+  { path: "/api/signal/account/send-media", bytes: 6291456 },
+  { path: "/api/signal/account/front", bytes: 256 },
+  { path: "/api/signal/account/proposals/approve", bytes: 256 },
+  { path: "/api/signal/account/proposals/decline", bytes: 256 },
+)
+pure def lawSignalSendIsReserved(name: str): bool =
+  name == "SIGNAL_SEND_MESSAGE" implies signalActions.includes(name)
+pure def lawSignalRoutesAreNonStreaming(route: Route): bool =
+  signalAccountRoutes.includes(route) implies not(route.stream)
 ```
 
 ### The local browser can request a private transcription of a reviewed note
@@ -1111,7 +1224,7 @@ service clears the receipt only after receiving its proof in that request.
 The page can read pending receipts. It cannot complete them. The phone's
 native route table is admitted only when it is exactly the native routes
 these rules name: the speech scope and live capture, the digest scope,
-status, results and acknowledgement, this cleanup, the four control routes
+status, results and acknowledgement, this cleanup, the five control routes
 and the two recap review routes.
 
 ```quint
@@ -1121,15 +1234,18 @@ pure val nativeControlObserve = "/api/alpha-control/observe"
 pure val nativeControlNext = "/api/alpha-control/next"
 pure val nativeControlReceipt = "/api/alpha-control/receipt"
 pure val nativeControlInterrupt = "/api/alpha-control/interrupt"
+pure val nativeControlNamed = "/api/alpha-control/named"
 pure val nativeControlObserveLimit = 1572864
 pure val nativeControlReceiptLimit = 65536
 pure val nativeControlInterruptLimit = 2048
+pure val nativeControlNamedLimit = 32768
 pure val nativeRecordingRoutes: List[Route] = List({ method: Post, path: nativeNotesCleanup, stream: false })
 pure val nativeControlRoutes: List[Route] = List(
   { method: Post, path: nativeControlObserve, stream: false },
   { method: Get, path: nativeControlNext, stream: false },
   { method: Post, path: nativeControlReceipt, stream: false },
   { method: Post, path: nativeControlInterrupt, stream: false },
+  { method: Post, path: nativeControlNamed, stream: false },
 )
 pure val nativeRoutes: List[Route] = List(
   { method: Get, path: "/api/alpha-speech/scope", stream: false },
@@ -1143,6 +1259,7 @@ pure val nativeRoutes: List[Route] = List(
   { method: Get, path: nativeControlNext, stream: false },
   { method: Post, path: nativeControlReceipt, stream: false },
   { method: Post, path: nativeControlInterrupt, stream: false },
+  { method: Post, path: nativeControlNamed, stream: false },
   { method: Post, path: nativeMessagesReviewPrepare, stream: false },
   { method: Post, path: nativeMessagesReview, stream: false },
 )
@@ -1158,6 +1275,18 @@ grant, and stop switch. Raw screen observations, queued operations, execution
 receipts, and touch-preemption interrupts stay on the phone's root-only native
 channel so no untrusted WebView page can inject forged UI trees or spoof
 receipts.
+
+The native Ask Alpha overlay also sends exact named Phone Use requests on
+`POST /api/alpha-control/named`, with bodies limited to 32 KiB. Its probe
+names the current app, action, label and exact acknowledged observation.
+With one matching safe control from that observation, the resident either
+requests owner approval or binds the control to that observation and its
+current foreground lease. A newer observation invalidates the probe or act. Only a new owner request after
+approval can acquire a ready binding. The overlay's act request consumes
+that binding through the existing queue and returns only a fixed proof or
+refusal. Only an admitted fill act and its native queued operation carry
+the owner's field value. The page can see that a fill is pending without
+receiving the value.
 
 ```quint
 pure val controlRouteValues: Set[Route] = nativeControlRoutes.foldl(Set(), (routes, route) => routes.union(Set(route)))
@@ -1219,7 +1348,10 @@ by its positive decimal number, and the signed decimal media id Telegram
 supplied. A profile read names the peer by its user, chat or channel key,
 a nonnegative decimal member offset, and a page limit from 1 to 999.
 Message search takes the words, a cursor and a limit, and can name a chat. Resolving a peer takes
-its name. The phone's native digest inbox reads a result page for its
+its name. Signal's chat list takes search words, an unread-only flag, and a page limit from 1 to 999;
+Signal's history takes the chat, an optional positive millisecond `before` timestamp, and a page limit;
+Signal's search takes the words, an optional chat, and a page limit;
+and Signal's media read names the attachment by its safe `id`. The phone's native digest inbox reads a result page for its
 client by the same `clientId` pattern.
 
 ```quint
@@ -1291,6 +1423,16 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/telegram/account/profile", key: "offset", kind: PatternQuery, value: "0|[1-9][0-9]{0,6}", example: "0" },
   { method: Get, path: "/api/telegram/account/profile", key: "limit", kind: PatternQuery, value: "[1-9][0-9]{0,2}", example: "50" },
   { method: Get, path: "/api/telegram/account/resolve", key: "name", kind: AnyQuery, value: "", example: "@sam" },
+  { method: Get, path: "/api/signal/account/chats", key: "query", kind: AnyQuery, value: "", example: "Alex" },
+  { method: Get, path: "/api/signal/account/chats", key: "unreadOnly", kind: PatternQuery, value: "true|false|1|0", example: "true" },
+  { method: Get, path: "/api/signal/account/chats", key: "limit", kind: PatternQuery, value: "[1-9][0-9]{0,2}", example: "50" },
+  { method: Get, path: "/api/signal/account/history", key: "chat", kind: AnyQuery, value: "", example: "+15551234567" },
+  { method: Get, path: "/api/signal/account/history", key: "before", kind: PatternQuery, value: "[1-9][0-9]{0,15}", example: "1795478400000" },
+  { method: Get, path: "/api/signal/account/history", key: "limit", kind: PatternQuery, value: "[1-9][0-9]{0,2}", example: "50" },
+  { method: Get, path: "/api/signal/account/search", key: "query", kind: AnyQuery, value: "", example: "dinner" },
+  { method: Get, path: "/api/signal/account/search", key: "chat", kind: AnyQuery, value: "", example: "+15551234567" },
+  { method: Get, path: "/api/signal/account/search", key: "limit", kind: PatternQuery, value: "[1-9][0-9]{0,2}", example: "25" },
+  { method: Get, path: "/api/signal/account/media", key: "id", kind: PatternQuery, value: "[A-Za-z0-9_-]{1,128}", example: "att_1" },
 )
 pure val nativeDigestQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/workflow/hosted/results", key: "clientId", kind: PatternQuery, value: "[A-Za-z0-9][A-Za-z0-9_-]{0,127}", example: "build-probe" },
@@ -1407,6 +1549,17 @@ plan with AI ([account session](../app/account/session.md), "Signed in to an
 account whose plan allows AI, a language model or voice the owner never
 chose runs on Alpha Cloud, and one the owner chose stays where they put it").
 
+An explicit question about the current screen, its visible controls, or its
+open menu can be answered on the phone from the description paired with the
+owner's turn. The answer can name the view, an established public menu name,
+and shared control labels. A read-only Photos album can be identified as an
+open photo album using its fixed description. The answer can also name
+**Sound**, **Battery**, and **Notifications** in Settings and **Run details**
+and **Run history** in Workflows when the current view and layer carry their
+corresponding fixed public headings. When the observation is partial, the
+answer says so. It leaves draft values and descriptive body text out of that
+answer and makes no device proposal.
+
 ```quint
 pure val localTextProvider: str = "alpha-local-llm"
 pure def brainPin(localMode: bool, transport: bool): str = if (localMode) localTextProvider else ""
@@ -1427,7 +1580,10 @@ The manifest is the one `readBundleManifest` reads back for the bundle's own
 bytes (eliza's "A manifest is read only for its own bundle bytes and only when
 it is one a build could write"). The pin is `eliza.lock.json`'s commit as the
 harness reads it. eliza pins the workflow worker's digest exactly when the
-bundle carries the workflow plugin.
+bundle carries the workflow plugin. The pack uses the pinned worker
+artifact builder to verify the executable, its dependency tree and
+compiler assets from the same source and lockfile. Android stages that
+artifact and keys its reuse by the full worker manifest.
 
 ```quint
 type Manifest = { sourceCommit: str, node: str, localInference: bool, plugins: List[str], productPlugin: str, workerPinned: bool, actions: List[str] }

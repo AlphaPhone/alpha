@@ -1,16 +1,23 @@
 // spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
 import { Banner, Button, Card, EmptyState, Menu, MenuContent, MenuItem, MenuTrigger, StatusDot, Switch, cn, focusRing } from "@repo/ui";
-import type { ManagedRuntime } from "effect";
+import { Effect, Exit, type ManagedRuntime } from "effect";
 import { AlarmClock, Ellipsis, Pencil, Plus, Trash2 } from "lucide-react";
-import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
+import { type RefObject, use } from "react";
+import { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
+import { Machine as AlarmsMachine, type Alarm } from "../../gen/app__clock__alarms.effect.vibe";
 import { useMachine as useAlarms } from "../../gen/app__clock__alarms.react.ts";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
+import { layerVisit } from "../assistant/screen-dom.ts";
+import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import type { Said } from "../notices/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
-import { ackMissedAlarm, deleteAlarmWithUndo, dismissAlarm, nextUpcomingAlarm, snoozeAlarm, toggleAlarm } from "./alarms.vibe";
+import { StandaloneView } from "../surface.ts";
+import type { AlarmEditorOpening } from "./AlarmEditorSheet.tsx";
+import { ackMissedAlarm, deleteAlarmWithUndo, dismissAlarm, nextUpcomingAlarm, shownSavedAlarm, snoozeAlarm, soleIdleAlarm, toggleAlarm } from "./alarms.vibe";
 import { alarmMetaOf, soundLabel } from "./records.ts";
+import { activeClockRecords } from "./shelf.vibe";
 import type { ClockResident } from "./sync.vibe";
 import { describeDaysMask, formatAlarmCountdown, formatAlarmTime } from "./time.ts";
 import { useClockMeta, useClockMinute, useClockReading } from "./useClockStore.ts";
@@ -18,6 +25,54 @@ import { useClockMeta, useClockMinute, useClockReading } from "./useClockStore.t
 export interface AlarmsTabProps {
   /** Clock resident machines and toast service. */
   runtime: ManagedRuntime.ManagedRuntime<ClockResident | ClockViewMachine | ToastsMachine | Said, unknown>;
+  /** The specific editor opening waiting to be drawn. */
+  opening?: RefObject<AlarmEditorOpening | undefined>;
+}
+
+type AlarmEditClaim = { readonly receipt: AlarmEditorOpening; readonly readSource: () => boolean };
+type OpenAlarmEditor = (alarmId: number, claim?: AlarmEditClaim) => void;
+
+function alarmsInOrder(items: readonly Alarm[]): Alarm[] {
+  return [...items].sort((a, b) => a.hour * 60 + a.minute - (b.hour * 60 + b.minute) || a.id - b.id);
+}
+
+function savedAlarmEdit(
+  { runtime, opening }: AlarmsTabProps, alarm: Alarm, remoteId: string, row: number, singleton: boolean, offered: boolean, openEdit: OpenAlarmEditor,
+) {
+  const witness = shownSavedAlarm(alarm);
+  const holdsAlarm = () => {
+    const [state, records] = runtime.runSync(Effect.all([Effect.flatMap(AlarmsMachine, (machine) => machine.get()), activeClockRecords()]));
+    const current = alarmsInOrder(state.items)[row];
+    return current?.id === alarm.id && current.phase === "Idle" && shownSavedAlarm(current) === witness &&
+      singleton === (soleIdleAlarm(state.items) === current) && records.snapshot().alarms.get(alarm.id)?.remoteId === remoteId;
+  };
+  let claim: AlarmEditClaim | undefined;
+  return {
+    "data-alpha-thin-control": offered ? "clock-alarm-edit" : undefined,
+    "data-screen-label": offered ? singleton ? "Edit alarm" : `Edit alarm in row ${row + 1}` : undefined,
+    ref: (element: HTMLButtonElement | null) => {
+      if (element === null || opening === undefined || !offered) return undefined;
+      return thinScreenDestination(element, () => {
+        const tabs = element.closest("[data-alpha-thin-layer='clock-alarms']");
+        const card = element.closest("[data-alpha-thin-row]");
+        if (tabs === null || card === null) return undefined;
+        const readSource = () => !element.disabled && card.contains(element) && thinScreenRowAt(tabs, card, row) && holdsAlarm();
+        if (!readSource()) return undefined;
+        const receipt: AlarmEditorOpening = { alarm, remoteId };
+        claim = { receipt, readSource };
+        return (destination) => {
+          const mounted = receipt.mounted;
+          return receipt.accepted === true && opening.current === receipt && mounted !== undefined && mounted.root === destination &&
+            layerVisit(destination) === mounted.visit && destination.getAttribute("data-alpha-thin-ready") === witness && holdsAlarm();
+        };
+      }, JSON.stringify([witness, remoteId, row, singleton]), "local-draft");
+    },
+    onClick: () => {
+      const held = claim;
+      claim = undefined;
+      openEdit(alarm.id, held);
+    },
+  };
 }
 
 /** How long until `at` after `prefix`, drawn again only when the minutes it says change; nothing until the clock has ticked. */
@@ -26,7 +81,8 @@ function Countdown({ runtime, at, prefix }: AlarmsTabProps & { at: number; prefi
 }
 
 /** Alarms tab with next-alarm summary, missed-alarm notices, instant toggles, and editor triggers. */
-export function AlarmsTab({ runtime }: AlarmsTabProps) {
+export function AlarmsTab({ runtime, opening }: AlarmsTabProps) {
+  const standalone = use(StandaloneView) === "Clock";
   const alarms = useTimed(runtime, useAlarms);
   const alarmsState = alarms.state;
   const view = useClockView(runtime);
@@ -34,7 +90,8 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
   const minuteNow = useClockMinute(runtime);
 
   const items = alarmsState?.items ?? [];
-  const sorted = [...items].sort((a, b) => a.hour * 60 + a.minute - (b.hour * 60 + b.minute) || a.id - b.id);
+  const soleIdle = standalone ? soleIdleAlarm(items) : undefined;
+  const sorted = alarmsInOrder(items);
   const upcoming = nextUpcomingAlarm(sorted);
   const upcomingDisplay = upcoming !== undefined ? formatAlarmTime(upcoming.alarm.hour, upcoming.alarm.minute, meta.hour24) : undefined;
   const missedAlarms = sorted.filter((item) => item.missed);
@@ -43,9 +100,23 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
   const openNew = () => {
     if (canOpenNew) void view.send({ type: "openSheet", sheet: { tag: "NewAlarm" } });
   };
-  const openEdit = (alarmId: number) => {
+  const openEdit: OpenAlarmEditor = (alarmId, claim) => {
     const event = { type: "openSheet", sheet: { tag: "EditAlarm", alarmId } } as const;
-    if (view.can(event)) void view.send(event);
+    if (!view.can(event)) return;
+    if (claim === undefined) {
+      if (opening !== undefined) opening.current = undefined;
+      void view.send(event);
+      return;
+    }
+    if (opening === undefined) return;
+    opening.current = claim.receipt;
+    void runtime.runPromiseExit(Effect.flatMap(ClockViewMachine, (machine) => machine.send(event, (clock) =>
+      opening.current === claim.receipt && clock.tab === "Alarms" && clock.sheet.tag === "NoSheet" && claim.readSource(),
+    ))).then((result) => {
+      if (opening.current !== claim.receipt) return;
+      if (Exit.isSuccess(result)) claim.receipt.accepted = true;
+      else opening.current = undefined;
+    });
   };
 
   return (
@@ -61,7 +132,7 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
               </span>
             ) : null}
           </div>
-          <Button size="sm" className="min-h-11 rounded-full px-4" aria-label="Add alarm" disabled={!canOpenNew} onClick={openNew}>
+          <Button size="sm" className="min-h-11 rounded-full px-4" aria-label="Add alarm" data-alpha-thin-control="clock-alarm-draft" disabled={!canOpenNew} onClick={openNew}>
             <Plus aria-hidden className="size-4.5" />
             Add alarm
           </Button>
@@ -95,14 +166,14 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
 
       {sorted.length === 0 ? (
         <EmptyState icon={<AlarmClock aria-hidden />} title="No alarms">
-          <Button className="rounded-full px-5" disabled={!canOpenNew} onClick={openNew}>
+          <Button className="rounded-full px-5" data-alpha-thin-control="clock-alarm-draft" disabled={!canOpenNew} onClick={openNew}>
             <Plus aria-hidden className="size-4.5" />
             Add alarm
           </Button>
         </EmptyState>
       ) : (
         <div className="flex flex-col gap-2.5">
-          {sorted.map((item) => {
+          {sorted.map((item, row) => {
             const display = formatAlarmTime(item.hour, item.minute, meta.hour24);
             const record = alarmMetaOf(meta, item.id);
             const timeLabel = `${display.time}${display.period ? ` ${display.period}` : ""}`;
@@ -116,13 +187,15 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
             const nextDismissFire = item.daysMask > 0 ? Math.max(minuteNow, item.fireAt, item.snoozeUntil, 1) + 31_536_000_000 : 0;
             const canDismiss = alarms.can({ type: "dismiss", id: item.id, nextFireAt: nextDismissFire, now: untimed });
             return (
-              <Card key={item.id} className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
+              <Card key={item.id} data-alpha-alarm-revision={shownSavedAlarm(item)} data-alpha-thin-row={standalone ? "" : undefined}
+                className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
                 <div className="flex items-center justify-between gap-3">
                   <button
                     type="button"
                     aria-label={`Edit alarm ${timeLabel}${record.label ? ` ${record.label}` : ""}`}
                     disabled={!canEdit}
-                    onClick={() => openEdit(item.id)}
+                    {...savedAlarmEdit({ runtime, opening }, item, record.remoteId, row, soleIdle === item,
+                      standalone && canEdit && item.phase === "Idle" && meta.alarms.has(item.id), openEdit)}
                     className={cn(
                       focusRing,
                       "flex min-h-11 min-w-0 flex-1 flex-col items-start justify-center gap-0.5 rounded-md text-left focus-visible:-outline-offset-focus disabled:cursor-not-allowed disabled:opacity-50",

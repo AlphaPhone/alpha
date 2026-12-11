@@ -1,21 +1,39 @@
 // spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
 package ai.alphacompute.alphaphone;
 
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.os.PatternMatcher;
 import android.util.Log;
 
 final class AlphaTelephonyRoles {
  private AlphaTelephonyRoles() {}
+ private static final String OVERLAY_CHANGED = "android.intent.action.OVERLAY_CHANGED";
  private static final Class<?>[] COMPONENTS = { AlphaInCallService.class, AlphaCallActivity.class, AlphaDialPadActivity.class,
   AlphaSmsDeliverReceiver.class, AlphaMmsWapPushReceiver.class, AlphaMmsResultReceiver.class, AlphaRespondViaMessageService.class,
   AlphaSmsComposeActivity.class, ai.eliza.plugins.messages.MmsFileProvider.class };
 
- static void sync(Context context) {
-  // The image can enable manifest defaults, so a failed admission must explicitly disable them.
-  int wanted = AlphaImageCapability.verified(context) ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED : PackageManager.COMPONENT_ENABLED_STATE_DISABLED;
-  syncComponents(context, wanted);
+ /** Follows changes to the image's package overlays for the lifetime of the launcher process. */
+ static void follow(Context context, AlphaImageCapabilities image) {
+  Context app = context.getApplicationContext();
+  IntentFilter overlays = new IntentFilter(OVERLAY_CHANGED);
+  overlays.addDataScheme("package");
+  overlays.addDataSchemeSpecificPart(app.getPackageName(), PatternMatcher.PATTERN_LITERAL);
+  app.registerReceiver(new BroadcastReceiver() {
+   @Override public void onReceive(Context changed, Intent intent) { sync(app, image); }
+  }, overlays, Context.RECEIVER_NOT_EXPORTED);
+  sync(app, image);
+ }
+
+ private static void sync(Context context, AlphaImageCapabilities image) {
+  boolean admitted = image.admitted(context);
+  syncComponents(context, admitted ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED : PackageManager.COMPONENT_ENABLED_STATE_DISABLED);
+  MainActivity home = MainActivity.live();
+  if (home != null) home.refreshImageAdmission(admitted);
  }
 
  static boolean prepare(Context context) {

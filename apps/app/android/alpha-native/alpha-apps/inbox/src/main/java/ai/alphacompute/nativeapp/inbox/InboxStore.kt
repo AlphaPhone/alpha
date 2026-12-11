@@ -1,0 +1,702 @@
+package ai.alphacompute.nativeapp.inbox
+
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
+import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+class InboxStore(
+    private val cloudClient: InboxCloudClient,
+    private val cache: InboxCachePersistence,
+    private val nowProvider: () -> Long = { System.currentTimeMillis() },
+) {
+    private val _uiState: MutableStateFlow<InboxUiState>
+
+    init {
+        val cachedAccounts = cache.loadAccounts()
+        val firstAccountId = cachedAccounts.firstOrNull()?.connectionId
+        val cachedMessages = if (firstAccountId != null) {
+            cache.loadFolderMessages(firstAccountId, MailFolder.INBOX)
+        } else {
+            emptyList()
+        }
+        val initialStatus = when {
+            cachedAccounts.isNotEmpty() -> InboxConnectionStatus.OFFLINE_CACHE
+            else -> InboxConnectionStatus.LOADING
+        }
+        _uiState = MutableStateFlow(
+            InboxUiState(
+                connectionStatus = initialStatus,
+                accounts = cachedAccounts,
+                activeAccountId = firstAccountId,
+                messages = cachedMessages,
+            ),
+        )
+    }
+
+    val uiState: StateFlow<InboxUiState> = _uiState.asStateFlow()
+
+    fun readSettingsImages(allowed: Boolean) {
+        _uiState.update { it.copy(loadRemoteImages = allowed) }
+    }
+
+    fun showImages(messageId: String) {
+        _uiState.update { state ->
+            val fromGmail = state.threadMessages.any { it.summary.id == messageId && it.bodyHtml != null }
+            if (fromGmail) state.copy(shownImageMessageIds = state.shownImageMessageIds + messageId) else state
+        }
+    }
+
+    fun clearStatusNotice() {
+        _uiState.update { it.copy(statusNotice = null) }
+    }
+
+    fun consumePendingAuthUrl() {
+        _uiState.update { it.copy(pendingAuthUrl = null) }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun toggleUnreadOnly() {
+        _uiState.update { it.copy(unreadOnly = !it.unreadOnly) }
+    }
+
+    suspend fun refreshAll(): Boolean {
+        _uiState.update { it.copy(isLoadingList = true) }
+        return when (val accResult = cloudClient.fetchAccounts()) {
+            is CloudCallResult.Ok -> {
+                val connected = accResult.value.filter { it.connected }
+                cache.saveAccounts(connected)
+                if (connected.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            connectionStatus = InboxConnectionStatus.UNLINKED,
+                            accounts = emptyList(),
+                            activeAccountId = null,
+                            messages = emptyList(),
+                            selectedMessageId = null,
+                            threadMessages = emptyList(),
+                            isLoadingList = false,
+                        )
+                    }
+                    true
+                } else {
+                    val chosenId = _uiState.value.activeAccountId
+                        ?.takeIf { id -> connected.any { it.connectionId == id } }
+                        ?: connected.first().connectionId
+                    _uiState.update {
+                        it.copy(
+                            connectionStatus = InboxConnectionStatus.CONNECTED,
+                            accounts = connected,
+                            activeAccountId = chosenId,
+                        )
+                    }
+                    refreshFolderList()
+                }
+            }
+            is CloudCallResult.ReauthRequired -> {
+                _uiState.update {
+                    it.copy(
+                        connectionStatus = InboxConnectionStatus.REAUTH_REQUIRED,
+                        isLoadingList = false,
+                        statusNotice = "Reconnect your Google account to sync mail",
+                    )
+                }
+                false
+            }
+            is CloudCallResult.Offline -> {
+                val cachedAccounts = cache.loadAccounts()
+                val chosenId = _uiState.value.activeAccountId ?: cachedAccounts.firstOrNull()?.connectionId
+                val cachedList = if (chosenId != null) {
+                    cache.loadFolderMessages(chosenId, _uiState.value.folder)
+                } else {
+                    emptyList()
+                }
+                _uiState.update {
+                    it.copy(
+                        connectionStatus = if (cachedAccounts.isNotEmpty()) {
+                            InboxConnectionStatus.OFFLINE_CACHE
+                        } else {
+                            InboxConnectionStatus.UNLINKED
+                        },
+                        accounts = cachedAccounts,
+                        activeAccountId = chosenId,
+                        messages = if (it.messages.isEmpty()) cachedList else it.messages,
+                        isLoadingList = false,
+                    )
+                }
+                false
+            }
+            is CloudCallResult.Failed -> {
+                _uiState.update {
+                    it.copy(
+                        connectionStatus = if (it.accounts.isNotEmpty()) {
+                            InboxConnectionStatus.OFFLINE_CACHE
+                        } else {
+                            InboxConnectionStatus.UNLINKED
+                        },
+                        isLoadingList = false,
+                        statusNotice = accResult.reason,
+                    )
+                }
+                false
+            }
+        }
+    }
+
+    suspend fun selectAccount(connectionId: String) {
+        if (_uiState.value.activeAccountId == connectionId) return
+        val cached = cache.loadFolderMessages(connectionId, _uiState.value.folder)
+        _uiState.update {
+            it.copy(
+                activeAccountId = connectionId,
+                selectedMessageId = null,
+                threadMessages = emptyList(),
+                shownImageMessageIds = emptySet(),
+                messages = cached,
+                nextPageToken = null,
+            )
+        }
+        refreshFolderList()
+    }
+
+    suspend fun selectFolder(folder: MailFolder) {
+        val accountId = _uiState.value.activeAccountId
+        val cached = if (accountId != null) cache.loadFolderMessages(accountId, folder) else emptyList()
+        _uiState.update {
+            it.copy(
+                folder = folder,
+                unreadOnly = if (folder == MailFolder.INBOX) it.unreadOnly else false,
+                selectedMessageId = null,
+                threadMessages = emptyList(),
+                messages = cached,
+                nextPageToken = null,
+            )
+        }
+        if (accountId != null) {
+            refreshFolderList()
+        }
+    }
+
+    suspend fun submitSearch() {
+        if (_uiState.value.activeAccountId != null) {
+            refreshFolderList()
+        }
+    }
+
+    suspend fun refreshFolderList(loadMore: Boolean = false): Boolean {
+        val state = _uiState.value
+        val account = state.activeAccount ?: return false
+        val pageToken = if (loadMore) state.nextPageToken else null
+        if (loadMore && pageToken.isNullOrBlank()) return false
+
+        _uiState.update { it.copy(isLoadingList = true) }
+        val query = MailTextUtils.buildSearchQuery(state.folder, state.searchQuery, state.unreadOnly)
+        return when (val res = cloudClient.searchMail(account.connectionId, query, maxResults = 25, pageToken = pageToken)) {
+            is CloudCallResult.Ok -> {
+                val combined = if (loadMore) {
+                    val existingIds = state.messages.map { it.id }.toSet()
+                    state.messages + res.value.messages.filterNot { it.id in existingIds }
+                } else {
+                    res.value.messages
+                }
+                if (state.searchQuery.isBlank() && !state.unreadOnly) {
+                    cache.saveFolderMessages(account.connectionId, state.folder, combined)
+                }
+                _uiState.update {
+                    it.copy(
+                        connectionStatus = InboxConnectionStatus.CONNECTED,
+                        messages = combined,
+                        nextPageToken = res.value.nextPageToken,
+                        isLoadingList = false,
+                        lastSyncedAtMs = nowProvider(),
+                    )
+                }
+                true
+            }
+            is CloudCallResult.ReauthRequired -> {
+                _uiState.update {
+                    it.copy(
+                        connectionStatus = InboxConnectionStatus.REAUTH_REQUIRED,
+                        isLoadingList = false,
+                        statusNotice = "Google authorization expired",
+                    )
+                }
+                false
+            }
+            is CloudCallResult.Offline -> {
+                val cached = cache.loadFolderMessages(account.connectionId, state.folder)
+                _uiState.update {
+                    it.copy(
+                        connectionStatus = InboxConnectionStatus.OFFLINE_CACHE,
+                        messages = if (it.messages.isEmpty()) cached else it.messages,
+                        isLoadingList = false,
+                    )
+                }
+                false
+            }
+            is CloudCallResult.Failed -> {
+                _uiState.update {
+                    it.copy(
+                        isLoadingList = false,
+                        statusNotice = res.reason,
+                    )
+                }
+                false
+            }
+        }
+    }
+
+    suspend fun openMessage(messageId: String): Boolean {
+        val state = _uiState.value
+        val account = state.activeAccount ?: return false
+        val summary = state.messages.firstOrNull { it.id == messageId } ?: return false
+
+        val cachedBody = cache.loadMessageBody(account.connectionId, messageId)
+        val initialMessages = if (cachedBody != null) {
+            listOf(
+                MailFullMessage(
+                    summary = summary,
+                    bodyText = cachedBody.first,
+                    attachments = cachedBody.second,
+                ),
+            )
+        } else {
+            emptyList()
+        }
+
+        _uiState.update {
+            it.copy(
+                selectedMessageId = messageId,
+                threadMessages = initialMessages,
+                shownImageMessageIds = emptySet(),
+                isLoadingThread = true,
+            )
+        }
+
+        val res = cloudClient.readThreadOrMessage(account.connectionId, summary.id, summary.threadId)
+        when (res) {
+            is CloudCallResult.Ok -> {
+                res.value.forEach { full ->
+                    cache.saveMessageBody(
+                        accountId = account.connectionId,
+                        messageId = full.summary.id,
+                        bodyText = full.bodyText,
+                        attachments = full.attachments,
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        threadMessages = res.value,
+                        isLoadingThread = false,
+                    )
+                }
+                if (summary.isUnread && account.canModify) {
+                    markReadState(messageId, unread = false, silent = true)
+                }
+                return true
+            }
+            is CloudCallResult.ReauthRequired -> {
+                _uiState.update {
+                    it.copy(
+                        connectionStatus = InboxConnectionStatus.REAUTH_REQUIRED,
+                        isLoadingThread = false,
+                        statusNotice = "Google authorization expired",
+                    )
+                }
+                return false
+            }
+            is CloudCallResult.Offline -> {
+                val fallback = if (initialMessages.isNotEmpty()) {
+                    initialMessages
+                } else {
+                    listOf(MailFullMessage(summary = summary, bodyText = summary.snippet))
+                }
+                _uiState.update {
+                    it.copy(
+                        connectionStatus = InboxConnectionStatus.OFFLINE_CACHE,
+                        threadMessages = fallback,
+                        isLoadingThread = false,
+                    )
+                }
+                return false
+            }
+            is CloudCallResult.Failed -> {
+                _uiState.update {
+                    it.copy(
+                        isLoadingThread = false,
+                        statusNotice = res.reason,
+                    )
+                }
+                return false
+            }
+        }
+    }
+
+    fun closeMessage() {
+        _uiState.update {
+            it.copy(
+                selectedMessageId = null,
+                threadMessages = emptyList(),
+                shownImageMessageIds = emptySet(),
+                isLoadingThread = false,
+            )
+        }
+    }
+
+    suspend fun toggleStar(messageId: String): Boolean {
+        val state = _uiState.value
+        val account = state.activeAccount ?: return false
+        val target = state.messages.firstOrNull { it.id == messageId }
+            ?: state.threadMessages.firstOrNull { it.summary.id == messageId }?.summary
+            ?: return false
+        val nextStarred = !target.isStarred
+        val kind = if (nextStarred) "star" else "unstar"
+        updateMessageInState(messageId) { msg ->
+            val labels = if (nextStarred) (msg.labels + "STARRED").distinct() else msg.labels.filterNot { it == "STARRED" }
+            msg.copy(isStarred = nextStarred, labels = labels)
+        }
+        val res = cloudClient.relabelMessage(account.connectionId, kind, messageId, target.historyId.orEmpty())
+        if (res is CloudCallResult.Ok) {
+            persistCurrentFolderCache()
+            return true
+        }
+        updateMessageInState(messageId) { target }
+        handleOperationFailure(res)
+        return false
+    }
+
+    suspend fun archiveMessage(messageId: String): Boolean {
+        val state = _uiState.value
+        val account = state.activeAccount ?: return false
+        val target = state.messages.firstOrNull { it.id == messageId }
+            ?: state.threadMessages.firstOrNull { it.summary.id == messageId }?.summary
+            ?: return false
+        _uiState.update { it.copy(isOperating = true) }
+        val res = cloudClient.relabelMessage(account.connectionId, "archive", messageId, target.historyId.orEmpty())
+        return when (res) {
+            is CloudCallResult.Ok -> {
+                _uiState.update { cur ->
+                    val nextList = if (cur.folder == MailFolder.INBOX) {
+                        cur.messages.filterNot { it.id == messageId }
+                    } else {
+                        cur.messages.map { if (it.id == messageId) it.copy(labels = it.labels.filterNot { l -> l == "INBOX" }) else it }
+                    }
+                    cur.copy(
+                        messages = nextList,
+                        selectedMessageId = if (cur.selectedMessageId == messageId) null else cur.selectedMessageId,
+                        threadMessages = if (cur.selectedMessageId == messageId) emptyList() else cur.threadMessages,
+                        isOperating = false,
+                        statusNotice = "Archived conversation",
+                    )
+                }
+                persistCurrentFolderCache()
+                true
+            }
+            else -> {
+                _uiState.update { it.copy(isOperating = false) }
+                handleOperationFailure(res)
+                false
+            }
+        }
+    }
+
+    suspend fun trashMessage(messageId: String): Boolean {
+        val state = _uiState.value
+        val account = state.activeAccount ?: return false
+        val target = state.messages.firstOrNull { it.id == messageId }
+            ?: state.threadMessages.firstOrNull { it.summary.id == messageId }?.summary
+            ?: return false
+        _uiState.update { it.copy(isOperating = true) }
+        val res = cloudClient.relabelMessage(account.connectionId, "trash", messageId, target.historyId.orEmpty())
+        return when (res) {
+            is CloudCallResult.Ok -> {
+                _uiState.update { cur ->
+                    cur.copy(
+                        messages = cur.messages.filterNot { it.id == messageId },
+                        selectedMessageId = if (cur.selectedMessageId == messageId) null else cur.selectedMessageId,
+                        threadMessages = if (cur.selectedMessageId == messageId) emptyList() else cur.threadMessages,
+                        isOperating = false,
+                        statusNotice = "Moved to Trash",
+                    )
+                }
+                persistCurrentFolderCache()
+                true
+            }
+            else -> {
+                _uiState.update { it.copy(isOperating = false) }
+                handleOperationFailure(res)
+                false
+            }
+        }
+    }
+
+    suspend fun markReadState(messageId: String, unread: Boolean, silent: Boolean = false): Boolean {
+        val state = _uiState.value
+        val account = state.activeAccount ?: return false
+        val target = state.messages.firstOrNull { it.id == messageId }
+            ?: state.threadMessages.firstOrNull { it.summary.id == messageId }?.summary
+            ?: return false
+        val kind = if (unread) "mark-unread" else "mark-read"
+        updateMessageInState(messageId) { msg ->
+            val labels = if (unread) (msg.labels + "UNREAD").distinct() else msg.labels.filterNot { it == "UNREAD" }
+            msg.copy(isUnread = unread, labels = labels)
+        }
+        val res = cloudClient.relabelMessage(account.connectionId, kind, messageId, target.historyId.orEmpty())
+        if (res is CloudCallResult.Ok) {
+            persistCurrentFolderCache()
+            if (!silent) {
+                _uiState.update { it.copy(statusNotice = if (unread) "Marked unread" else "Marked read") }
+            }
+            return true
+        }
+        updateMessageInState(messageId) { target }
+        if (!silent) handleOperationFailure(res)
+        return false
+    }
+
+    fun openCompose(initial: ComposeDraft = ComposeDraft()) {
+        _uiState.update { it.copy(composeDraft = initial) }
+    }
+
+    fun openReply(message: MailSummary, replyAll: Boolean = false) {
+        val myEmail = _uiState.value.activeAccount?.email?.lowercase().orEmpty()
+        val senderEmail = MailTextUtils.extractEmailAddress(message.from) ?: message.from
+        val replySubject = if (message.subject.startsWith("Re:", ignoreCase = true)) {
+            message.subject
+        } else {
+            "Re: ${message.subject}"
+        }
+        val ccList = if (replyAll) {
+            (message.to + message.cc)
+                .mapNotNull { MailTextUtils.extractEmailAddress(it) }
+                .filter { !it.equals(myEmail, ignoreCase = true) && !it.equals(senderEmail, ignoreCase = true) }
+                .distinct()
+        } else {
+            emptyList()
+        }
+        _uiState.update {
+            it.copy(
+                composeDraft = ComposeDraft(
+                    mode = if (replyAll) ComposeMode.REPLY_ALL else ComposeMode.REPLY,
+                    toText = senderEmail,
+                    ccText = ccList.joinToString(", "),
+                    subject = replySubject,
+                    bodyText = "",
+                    replyMessageId = message.id,
+                    replySenderDisplay = MailTextUtils.senderDisplayName(message.from),
+                ),
+            )
+        }
+    }
+
+    fun updateComposeDraft(transform: (ComposeDraft) -> ComposeDraft) {
+        _uiState.update { state ->
+            val current = state.composeDraft ?: return@update state
+            state.copy(composeDraft = transform(current))
+        }
+    }
+
+    fun closeCompose() {
+        _uiState.update { it.copy(composeDraft = null, isSending = false) }
+    }
+
+    suspend fun sendCurrentDraft(): Boolean {
+        val state = _uiState.value
+        val draft = state.composeDraft ?: return false
+        val account = state.activeAccount
+        if (account == null) {
+            _uiState.update { it.copy(statusNotice = "Connect a Google account to send mail") }
+            return false
+        }
+        val toList = MailTextUtils.parseAddressList(draft.toText)
+        val ccList = MailTextUtils.parseAddressList(draft.ccText)
+        val bccList = MailTextUtils.parseAddressList(draft.bccText)
+        if (toList.isEmpty()) {
+            _uiState.update { it.copy(statusNotice = "Enter at least one valid recipient email") }
+            return false
+        }
+        _uiState.update { it.copy(isSending = true) }
+        val res = cloudClient.sendMessage(
+            grantId = account.connectionId,
+            mode = draft.mode,
+            to = toList,
+            cc = ccList,
+            bcc = bccList,
+            subject = draft.subject.trim(),
+            bodyText = draft.bodyText,
+            replyMessageId = draft.replyMessageId,
+        )
+        return when (res) {
+            is CloudCallResult.Ok -> {
+                _uiState.update {
+                    it.copy(
+                        composeDraft = null,
+                        isSending = false,
+                        statusNotice = "Message sent",
+                    )
+                }
+                true
+            }
+            else -> {
+                _uiState.update { it.copy(isSending = false) }
+                handleOperationFailure(res)
+                false
+            }
+        }
+    }
+
+    suspend fun startGoogleConnect(): String? {
+        return when (val res = cloudClient.initiateGoogleConnect()) {
+            is CloudCallResult.Ok -> {
+                _uiState.update { it.copy(pendingAuthUrl = res.value) }
+                res.value
+            }
+            else -> {
+                handleOperationFailure(res)
+                null
+            }
+        }
+    }
+
+    private fun updateMessageInState(messageId: String, transform: (MailSummary) -> MailSummary) {
+        _uiState.update { state ->
+            state.copy(
+                messages = state.messages.map { if (it.id == messageId) transform(it) else it },
+                threadMessages = state.threadMessages.map { full ->
+                    if (full.summary.id == messageId) full.copy(summary = transform(full.summary)) else full
+                },
+            )
+        }
+    }
+
+    private fun persistCurrentFolderCache() {
+        val state = _uiState.value
+        val accountId = state.activeAccountId ?: return
+        if (state.searchQuery.isBlank() && !state.unreadOnly) {
+            cache.saveFolderMessages(accountId, state.folder, state.messages)
+        }
+    }
+
+    private fun handleOperationFailure(result: CloudCallResult<*>) {
+        val message = when (result) {
+            is CloudCallResult.ReauthRequired -> {
+                _uiState.update { it.copy(connectionStatus = InboxConnectionStatus.REAUTH_REQUIRED) }
+                "Google authorization required"
+            }
+            is CloudCallResult.Offline -> "Offline: connect to network to complete"
+            is CloudCallResult.Failed -> result.reason
+            is CloudCallResult.Ok -> return
+        }
+        _uiState.update { it.copy(statusNotice = message) }
+    }
+}
+
+object InboxContextBuilder {
+    fun fromState(state: InboxUiState): ForegroundContextSnapshot {
+        val draft = state.composeDraft
+        if (draft != null) {
+            return ForegroundContextSnapshot(
+                view = "inbox",
+                route = "/inbox/compose",
+                screen = "inbox-compose",
+                summary = AlphaContextContract.sanitizeSummary(
+                    "${draft.mode.title}: ${draft.subject.ifBlank { "New email" }}",
+                ),
+                metadata = buildMap {
+                    put("mode", draft.mode.wire)
+                    state.activeAccount?.email?.let { put("account", it) }
+                },
+            )
+        }
+        val selectedId = state.selectedMessageId
+        if (selectedId != null) {
+            val summary = state.threadMessages.lastOrNull()?.summary
+                ?: state.messages.firstOrNull { it.id == selectedId }
+            val sender = summary?.let { MailTextUtils.senderDisplayName(it.from) }.orEmpty()
+            val subject = summary?.subject.orEmpty()
+            return ForegroundContextSnapshot(
+                view = "inbox",
+                route = "/inbox/message/$selectedId",
+                screen = "inbox-message",
+                focusedEntityId = selectedId,
+                summary = AlphaContextContract.sanitizeSummary("Reading email from $sender: $subject"),
+                metadata = buildMap {
+                    put("folder", state.folder.name.lowercase())
+                    put("threadCount", state.threadMessages.size.toString())
+                    state.activeAccount?.email?.let { put("account", it) }
+                },
+            )
+        }
+        return ForegroundContextSnapshot(
+            view = "inbox",
+            route = "/inbox/${state.folder.name.lowercase()}",
+            screen = "inbox-list",
+            summary = AlphaContextContract.sanitizeSummary(
+                "Inbox (${state.folder.label}): ${state.visibleMessages.size} shown, ${state.unreadCount} unread",
+            ),
+            metadata = buildMap {
+                put("folder", state.folder.name.lowercase())
+                put("unreadCount", state.unreadCount.toString())
+                put("connectionStatus", state.connectionStatus.name.lowercase())
+                state.activeAccount?.email?.let { put("account", it) }
+            },
+        )
+    }
+}
+
+object InboxAgentOpenHandler {
+    fun apply(store: InboxStore, verified: VerifiedAgentOpen, onOpenMessage: (String) -> Unit): Boolean {
+        val target = verified.parseTarget()
+        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "inbox")) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        when (target.firstSegment()?.lowercase()) {
+            "compose", "new" -> {
+                val draft = ComposeDraft(
+                    mode = ComposeMode.COMPOSE,
+                    toText = target.queryOrPayload("to").orEmpty(),
+                    ccText = target.queryOrPayload("cc").orEmpty(),
+                    subject = target.queryOrPayload("subject").orEmpty(),
+                    bodyText = target.queryOrPayload("body").orEmpty(),
+                )
+                store.openCompose(draft)
+                verified.reply(true, """{"screen":"inbox-compose"}""")
+                return true
+            }
+            "search" -> {
+                val q = target.queryOrPayload("q", "query").orEmpty()
+                store.closeCompose()
+                store.closeMessage()
+                store.updateSearchQuery(q)
+                verified.reply(true, """{"query":"${BinderJsonCodec.escape(q)}"}""")
+                return true
+            }
+            "message" -> {
+                val msgId = target.secondSegment()
+                if (msgId.isNullOrBlank()) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                    return false
+                }
+                onOpenMessage(msgId)
+                verified.reply(true, """{"messageId":"${BinderJsonCodec.escape(msgId)}"}""")
+                return true
+            }
+            else -> {
+                store.closeCompose()
+                store.closeMessage()
+                verified.reply(true, """{"screen":"inbox-list"}""")
+                return true
+            }
+        }
+    }
+}

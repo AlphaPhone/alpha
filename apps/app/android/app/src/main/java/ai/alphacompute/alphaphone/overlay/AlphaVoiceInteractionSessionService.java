@@ -24,9 +24,16 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import androidx.annotation.OptIn;
 import androidx.webkit.WebViewAssetLoader;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewOutcomeReceiver;
+import androidx.webkit.WebViewStartUpConfig;
+import androidx.webkit.WebViewStartUpResult;
+import androidx.webkit.WebViewStartupException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ForkJoinPool;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -34,7 +41,8 @@ import org.json.JSONObject;
 /** Session factory maintaining a warm transparent WebView hosting the {@code overlay} surface for sub-50ms Ask Alpha opens. */
 public final class AlphaVoiceInteractionSessionService extends VoiceInteractionSessionService {
     private static final String ASSET_DOMAIN = WebViewAssetLoader.DEFAULT_DOMAIN;
-    private static final String OVERLAY_URL = "https://" + ASSET_DOMAIN + "/?surface=overlay";
+    private static final String OVERLAY_URL = "https://" + ASSET_DOMAIN + "/?surface="
+        + (BuildConfig.ALPHA_CORE_HEADLESS ? "core-screen" : "overlay");
     private static final String TRANSPARENT_BACKGROUND_SCRIPT =
         "(() => { document.documentElement.style.setProperty('background', 'transparent', 'important');"
             + " if (document.body) document.body.style.setProperty('background', 'transparent', 'important'); })()";
@@ -42,12 +50,18 @@ public final class AlphaVoiceInteractionSessionService extends VoiceInteractionS
 
     /** Reusable warm WebView pool shared across {@link AlphaVoiceInteractionSession} activations. */
     static final class WarmOverlayWebViewPool {
+        private enum CoreEngine { COLD, STARTING, READY, RETIRED }
+
+        private record CoreRequest(AlphaVoiceInteractionSession session, AlphaCoreScreenTurn turn) {}
+
         private final Context appContext;
         private final Handler mainHandler = new Handler(Looper.getMainLooper());
         private final List<String> pendingScripts = new ArrayList<>();
         private WebView warmView;
         private AlphaOverlayCapacitorBridge capacitorBridge;
         private boolean pageReady;
+        private CoreEngine coreEngine = CoreEngine.COLD;
+        private CoreRequest pendingCoreRequest;
 
         WarmOverlayWebViewPool(Context context) {
             this.appContext = context.getApplicationContext();
@@ -78,6 +92,8 @@ public final class AlphaVoiceInteractionSessionService extends VoiceInteractionS
 
         void destroy() {
             Runnable teardown = () -> {
+                coreEngine = CoreEngine.RETIRED;
+                if (pendingCoreRequest != null) retireCoreRequest(pendingCoreRequest);
                 pageReady = false;
                 pendingScripts.clear();
                 AlphaOverlayCapacitorBridge bridge = capacitorBridge;
@@ -142,10 +158,78 @@ public final class AlphaVoiceInteractionSessionService extends VoiceInteractionS
         }
 
         void onSessionHide(AlphaVoiceInteractionSession session) {
+            if (pendingCoreRequest != null && pendingCoreRequest.session() == session) retireCoreRequest(pendingCoreRequest);
             AlphaOverlayCapacitorBridge bridge = capacitorBridge;
             if (bridge != null) {
                 bridge.onSessionHide(session);
             }
+        }
+
+        void startCoreScreen(AlphaVoiceInteractionSession session, AlphaCoreScreenTurn turn) {
+            mainHandler.post(() -> {
+                if (!turn.current() || coreEngine == CoreEngine.RETIRED) {
+                    turn.end(AlphaCoreScreenTurn.End.FAILED, "");
+                    return;
+                }
+                var request = new CoreRequest(session, turn);
+                if (coreEngine == CoreEngine.READY) {
+                    startCoreRequest(request);
+                    return;
+                }
+                if (pendingCoreRequest != null) retireCoreRequest(pendingCoreRequest);
+                pendingCoreRequest = request;
+                prewarmCoreEngine();
+            });
+        }
+
+        @OptIn(markerClass = WebViewCompat.ExperimentalAsyncStartUp.class)
+        void prewarmCoreEngine() {
+            if (coreEngine != CoreEngine.COLD) return;
+            coreEngine = CoreEngine.STARTING;
+            var config = new WebViewStartUpConfig.Builder(ForkJoinPool.commonPool()).build();
+            try {
+                WebViewCompat.startUpWebView(appContext, config, new WebViewOutcomeReceiver<WebViewStartUpResult, WebViewStartupException>() {
+                    @Override public void onResult(WebViewStartUpResult result) { finishCoreStartup(true); }
+                    @Override public void onError(WebViewStartupException error) { finishCoreStartup(false); }
+                });
+            } catch (RuntimeException unavailable) {
+                finishCoreStartup(false);
+            }
+        }
+
+        private void finishCoreStartup(boolean ready) {
+            if (coreEngine != CoreEngine.STARTING) return;
+            coreEngine = ready ? CoreEngine.READY : CoreEngine.COLD;
+            CoreRequest request = pendingCoreRequest;
+            if (request == null) return;
+            if (!ready) {
+                retireCoreRequest(request);
+                return;
+            }
+            pendingCoreRequest = null;
+            startCoreRequest(request);
+        }
+
+        private void retireCoreRequest(CoreRequest request) {
+            pendingCoreRequest = null;
+            request.turn().end(AlphaCoreScreenTurn.End.FAILED, "");
+        }
+
+        private void startCoreRequest(CoreRequest request) {
+            AlphaCoreScreenTurn turn = request.turn();
+            if (turn.current()) {
+                try {
+                    ensureCreated();
+                    if (turn.current()) {
+                        capacitorBridge.startCoreScreen(request.session(), turn);
+                        return;
+                    }
+                } catch (RuntimeException unavailable) {
+                    turn.end(AlphaCoreScreenTurn.End.FAILED, "");
+                    return;
+                }
+            }
+            turn.end(AlphaCoreScreenTurn.End.FAILED, "");
         }
 
         private void evaluateScript(String script) {
@@ -192,7 +276,7 @@ public final class AlphaVoiceInteractionSessionService extends VoiceInteractionS
 
             webView.setWebChromeClient(new WebChromeClient() {
                 @Override public void onPermissionRequest(PermissionRequest request) {
-                    if (request == null || !isOverlayOrigin(request.getOrigin())) {
+                    if (BuildConfig.ALPHA_CORE_HEADLESS || request == null || !isOverlayOrigin(request.getOrigin())) {
                         if (request != null) request.deny();
                         return;
                     }

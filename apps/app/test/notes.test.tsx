@@ -44,18 +44,17 @@ import { button, closeAll, drawn, fill, goHome, hardware, later, only, open, ope
 import { note, notesRoutes, prepared } from "./fakes/notes.ts";
 import { freshIosStores } from "./fakes/ios.ts";
 import { type Answering, answering, fetched } from "./fakes/routes.ts";
-import type * as Ui from "@repo/ui";
 import { type Scene, alphaImage, scene } from "./fakes/scene.ts";
 import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
 afterEach(closeAll);
 
-const rowDrawn = vi.hoisted(() => vi.fn());
-vi.mock("@repo/ui", async (original) => {
-  const ui = await original<typeof Ui>();
-  return { ...ui, NoteRow: (props: Parameters<typeof ui.NoteRow>[0]) => { rowDrawn(); return <ui.NoteRow {...props} />; } };
-});
+const reactPropsOf = (element: Element | null) => {
+  if (!element) return undefined;
+  const key = Object.keys(element).find((name) => name.startsWith("__reactProps$"));
+  return key ? (element as unknown as Record<string, unknown>)[key] : undefined;
+};
 
 /** An HttpClient handing each request to the fake services `answer` stands for, as fetch would. */
 const fetchingHttp = (answer: Answering) => Layer.succeed(HttpClient.HttpClient, HttpClient.make((request, url, signal) => Effect.tryPromise({
@@ -267,19 +266,23 @@ describe("Notes", () => {
     expect(row?.closest("ul")?.getAttribute("aria-label")).toBe("Recently deleted notes");
     expect(row?.getAttribute("aria-description")).toMatch(/^Deleted /);
     expect(button("Recover")).toBeUndefined();
-    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": a row named by the owner's title is not consequential, the view's own Empty still is
-    const consequences = new Map(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence]));
-    expect([consequences.has(deleted.title), consequences.get(deleted.title), consequences.get("Empty Recently deleted")]).toEqual([true, undefined, "destructive"]);
+    expect(button("Empty Recently deleted")).toBeDefined();
+    // spec/app/notes/trash.md, "Story: Leave Recently deleted"
+    const observed = seeScreen(document);
+    expect(observed?.controls.map(({ control }) => control)).toEqual([{ role: "button", label: "Back to notes" }]);
+    expect(observed?.text).not.toContain(deleted.title);
 
     await press(deleted.title);
     await until(alpha, runtime, Trash, (state) => state.opened !== 0);
     const dialog = () => document.querySelector("[role=dialog]");
     expect(dialog()?.querySelector("h2")?.textContent).toBe(deleted.title);
     expect(dialog()?.querySelector("p")?.textContent).toMatch(/^Deleted /);
+    expect(seeScreen(document)).toMatchObject({ controls: [], text: "" });
 
     await press("Delete now");
     await until(alpha, runtime, Trash, (state) => state.question === "AskErase");
     expect(dialog()?.querySelector("h2")?.textContent).toBe(`Delete “${deleted.title}”?`);
+    expect(seeScreen(document)).toMatchObject({ controls: [], text: "" });
     await press("Cancel");
     await until(alpha, runtime, Trash, (state) => state.question === "NoQuestion" && state.opened !== 0);
     expect(dialog()?.querySelector("h2")?.textContent).toBe(deleted.title);
@@ -341,8 +344,8 @@ describe("Notes", () => {
       .toEqual([{ t: "Oat milk", done: false }, { t: "Lemons", done: false }]));
   });
 
-  it(`A new note's editor stays as it is typed and saved, and the list under it is not drawn again (spec/app/notes/editor.md, "Story: Write a note")`, async () => {
-    const world = scene();
+  it(`A new note's editor stays as it is typed and saved, and the list under it is not drawn again (spec/app/notes/editor.md, "Story: Write a note"; spec/app/shell/index.md, "The phone says what it admits, and an app it no longer admits leaves the trail")`, async () => {
+    const world = { ...scene(), phone: true, image: true };
     const { alpha, runtime } = await openNotesFromHome(world);
     await until(alpha, runtime, List, (state) => state.read.status === "Loaded");
     await control("New note");
@@ -351,10 +354,24 @@ describe("Notes", () => {
     const title = document.querySelector("input[aria-label='Title']");
     await fill("Title", "Studio invoice");
     await until(alpha, runtime, Editor, (state) => waiting(state));
-    rowDrawn.mockClear();
+    const rowsBefore = [...document.querySelectorAll("[data-alpha-notes-row]")].map((element) => ({ element, props: reactPropsOf(element) }));
     await fill("Note", "Send by Friday");
     await until(alpha, runtime, Editor, (state) => state.draft.edits > 1);
-    expect(rowDrawn).not.toHaveBeenCalled();
+    const draft = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Note']");
+    await until(alpha, alpha.runtime, Shell, (state) => state.image);
+    for (const admitted of [false, true]) {
+      world.image = admitted;
+      await drawn(() => window.dispatchEvent(new Event("alpha-image-provisioning")));
+      await until(alpha, alpha.runtime, Shell, (state) => state.image === admitted && state.contacts === admitted);
+      expect(document.querySelector("textarea[aria-label='Note']")).toBe(draft);
+      expect(draft?.value).toBe("Send by Friday");
+    }
+    const rowsAfter = [...document.querySelectorAll("[data-alpha-notes-row]")];
+    expect(rowsAfter).toHaveLength(rowsBefore.length);
+    for (const [index, before] of rowsBefore.entries()) {
+      expect(rowsAfter[index]).toBe(before.element);
+      expect(reactPropsOf(rowsAfter[index] ?? null)).toBe(before.props);
+    }
     await later(alpha, 800);
     await until(alpha, runtime, Editor, (state) => state.showing && !state.fresh && state.note > 0);
     expect(title?.isConnected).toBe(true);
@@ -1628,6 +1645,7 @@ describe("Notes", () => {
     await hardware("back");
     await until(alpha, runtime, Trash, (state) => state.opened === 0 && state.showing);
     expect(document.querySelector("[role=dialog]")).toBeNull();
+    expect(seeScreen(document)?.controls.map(({ control }) => control.label)).toContain("Back to notes");
     await hardware("back");
     await until(alpha, runtime, Trash, (state) => !state.showing);
     expect(document.querySelector('section[aria-label="Recently deleted"]')).toBeNull();
@@ -1641,6 +1659,11 @@ describe("Notes", () => {
     await rendered(() => expect(document.body.textContent).toContain("Recording deletion needs review"));
     await press("Review");
     await until(alpha, runtime, Recovery.Machine, (state) => state.review.showing);
+    expect(document.querySelector("[role=dialog] h2")?.textContent).toBe("Delete the recording?");
+    expect(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence, control.answers])).toEqual([
+      ["Keep recording", undefined, undefined],
+      ["Delete recording", "destructive", true],
+    ]);
     await pressOnTop("Keep recording");
     await until(alpha, runtime, Recovery.Machine, (state) => state.stage === "Free");
     expect(document.body.textContent).not.toContain("Recording deletion needs review");

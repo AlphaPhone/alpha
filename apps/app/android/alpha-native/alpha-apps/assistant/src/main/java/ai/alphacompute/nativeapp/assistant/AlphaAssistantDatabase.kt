@@ -10,7 +10,7 @@ import android.database.sqlite.SQLiteOpenHelper
 
 object AssistantDbSchema {
     const val DB_NAME = "alpha_assistant.db"
-    const val DB_VERSION = 1
+    const val DB_VERSION = 2
 
     const val TABLE_THREADS = "threads"
     const val TABLE_TURNS = "turns"
@@ -33,7 +33,8 @@ object AssistantDbSchema {
             body_text TEXT NOT NULL,
             timestamp_label TEXT NOT NULL,
             receipts_json TEXT NOT NULL,
-            seq INTEGER NOT NULL
+            seq INTEGER NOT NULL,
+            quoted_text TEXT
         )
     """
 
@@ -93,21 +94,17 @@ object AssistantDbSchema {
 }
 
 interface AssistantPersistence {
-    fun isSeeded(): Boolean
-    fun markSeeded()
     fun loadThreads(): List<AssistantThread>
     fun saveThreadHeader(thread: AssistantThread, updatedEpochSec: Long)
     fun appendTurn(threadId: String, turn: AssistantTurn, seq: Int)
-    fun saveSeedThreads(threads: List<AssistantThread>, baseEpochSec: Long)
+    fun replaceThreadTurns(threadId: String, turns: List<AssistantTurn>) {
+        turns.forEachIndexed { index, turn -> appendTurn(threadId, turn, index) }
+    }
 }
 
 class InMemoryAssistantPersistence : AssistantPersistence {
-    private var seeded = false
     private val headerOrder = LinkedHashMap<String, Pair<AssistantThread, Long>>()
     private val turnsByThread = LinkedHashMap<String, MutableList<Pair<Int, AssistantTurn>>>()
-
-    override fun isSeeded(): Boolean = seeded
-    override fun markSeeded() { seeded = true }
 
     override fun loadThreads(): List<AssistantThread> {
         return headerOrder.values
@@ -131,14 +128,8 @@ class InMemoryAssistantPersistence : AssistantPersistence {
         list += seq to turn
     }
 
-    override fun saveSeedThreads(threads: List<AssistantThread>, baseEpochSec: Long) {
-        threads.forEachIndexed { idx, thread ->
-            val stamp = baseEpochSec - (idx * 120L)
-            saveThreadHeader(thread, stamp)
-            thread.turns.forEachIndexed { turnIdx, turn ->
-                appendTurn(thread.id, turn, turnIdx)
-            }
-        }
+    override fun replaceThreadTurns(threadId: String, turns: List<AssistantTurn>) {
+        turnsByThread[threadId] = turns.mapIndexed { index, turn -> index to turn }.toMutableList()
     }
 }
 
@@ -156,41 +147,17 @@ class AlphaAssistantDatabase(context: Context) : SQLiteOpenHelper(
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
+        if (oldVersion < 2) {
+            runCatching {
+                db.execSQL("ALTER TABLE ${AssistantDbSchema.TABLE_TURNS} ADD COLUMN quoted_text TEXT")
+            }
+        }
     }
 }
 
 class SqliteAssistantPersistence(
     private val helper: AlphaAssistantDatabase,
 ) : AssistantPersistence {
-
-    override fun isSeeded(): Boolean {
-        val db = helper.readableDatabase
-        db.query(
-            AssistantDbSchema.TABLE_META,
-            arrayOf("meta_val"),
-            "meta_key = ?",
-            arrayOf("seeded"),
-            null,
-            null,
-            null,
-        ).use { cursor ->
-            return cursor.moveToFirst() && cursor.getString(0) == "1"
-        }
-    }
-
-    override fun markSeeded() {
-        val db = helper.writableDatabase
-        val values = ContentValues().apply {
-            put("meta_key", "seeded")
-            put("meta_val", "1")
-        }
-        db.insertWithOnConflict(
-            AssistantDbSchema.TABLE_META,
-            null,
-            values,
-            SQLiteDatabase.CONFLICT_REPLACE,
-        )
-    }
 
     override fun loadThreads(): List<AssistantThread> {
         val db = helper.readableDatabase
@@ -217,7 +184,7 @@ class SqliteAssistantPersistence(
         val turnsByThread = HashMap<String, MutableList<AssistantTurn>>()
         db.query(
             AssistantDbSchema.TABLE_TURNS,
-            arrayOf("id", "thread_id", "author", "body_text", "timestamp_label", "receipts_json"),
+            arrayOf("id", "thread_id", "author", "body_text", "timestamp_label", "receipts_json", "quoted_text"),
             null,
             null,
             null,
@@ -231,12 +198,14 @@ class SqliteAssistantPersistence(
                 } else {
                     TurnAuthor.ASSISTANT
                 }
+                val quotedText = if (cursor.isNull(6)) null else cursor.getString(6)
                 val turn = AssistantTurn(
                     id = cursor.getString(0),
                     author = author,
                     text = cursor.getString(3),
                     timestampLabel = cursor.getString(4),
                     receipts = AssistantDbSchema.deserializeReceipts(cursor.getString(5)),
+                    quotedText = quotedText,
                 )
                 turnsByThread.getOrPut(threadId) { mutableListOf() }.add(turn)
             }
@@ -265,6 +234,24 @@ class SqliteAssistantPersistence(
 
     override fun appendTurn(threadId: String, turn: AssistantTurn, seq: Int) {
         val db = helper.writableDatabase
+        insertTurn(db, threadId, turn, seq)
+    }
+
+    override fun replaceThreadTurns(threadId: String, turns: List<AssistantTurn>) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(AssistantDbSchema.TABLE_TURNS, "thread_id = ?", arrayOf(threadId))
+            turns.forEachIndexed { index, turn ->
+                insertTurn(db, threadId, turn, index)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun insertTurn(db: SQLiteDatabase, threadId: String, turn: AssistantTurn, seq: Int) {
         val values = ContentValues().apply {
             put("id", turn.id)
             put("thread_id", threadId)
@@ -273,6 +260,7 @@ class SqliteAssistantPersistence(
             put("timestamp_label", turn.timestampLabel)
             put("receipts_json", AssistantDbSchema.serializeReceipts(turn.receipts))
             put("seq", seq)
+            put("quoted_text", turn.quotedText)
         }
         db.insertWithOnConflict(
             AssistantDbSchema.TABLE_TURNS,
@@ -280,46 +268,5 @@ class SqliteAssistantPersistence(
             values,
             SQLiteDatabase.CONFLICT_REPLACE,
         )
-    }
-
-    override fun saveSeedThreads(threads: List<AssistantThread>, baseEpochSec: Long) {
-        val db = helper.writableDatabase
-        db.beginTransaction()
-        try {
-            threads.forEachIndexed { idx, thread ->
-                val headerValues = ContentValues().apply {
-                    put("id", thread.id)
-                    put("title", thread.title)
-                    put("updated_label", thread.updatedLabel)
-                    put("updated_epoch_sec", baseEpochSec - (idx * 120L))
-                }
-                db.insertWithOnConflict(
-                    AssistantDbSchema.TABLE_THREADS,
-                    null,
-                    headerValues,
-                    SQLiteDatabase.CONFLICT_REPLACE,
-                )
-                thread.turns.forEachIndexed { turnIdx, turn ->
-                    val turnValues = ContentValues().apply {
-                        put("id", turn.id)
-                        put("thread_id", thread.id)
-                        put("author", turn.author.name)
-                        put("body_text", turn.text)
-                        put("timestamp_label", turn.timestampLabel)
-                        put("receipts_json", AssistantDbSchema.serializeReceipts(turn.receipts))
-                        put("seq", turnIdx)
-                    }
-                    db.insertWithOnConflict(
-                        AssistantDbSchema.TABLE_TURNS,
-                        null,
-                        turnValues,
-                        SQLiteDatabase.CONFLICT_REPLACE,
-                    )
-                }
-            }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
     }
 }

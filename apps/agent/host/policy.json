@@ -3,7 +3,7 @@
   "actions": {
     "allowed": [
       "REPLY", "IGNORE", "NONE",
-      "OWNER_REMINDERS", "OWNER_GOALS", "TODO", "OWNER_ROUTINES", "BRIEF",
+      "OWNER_REMINDERS", "OWNER_GOALS", "OWNER_TODOS", "OWNER_ROUTINES", "BRIEF",
       "CALENDAR",
       "INBOX_READ", "INBOX_COMPOSE_EMAIL",
       "WORKFLOW",
@@ -15,9 +15,20 @@
       "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "DECIDE_PENDING_REVIEW",
       "WALLET",
       "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
-      "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_READ_DAY"
+      "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_READ_DAY",
+      "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SEND_MESSAGE",
+      "CONTACTS_SEARCH", "WEATHER_LOOKUP"
     ],
     "refused": {
+      "INBOX": "The assistant uses Alpha's individual Inbox read and reviewed draft actions.",
+      "INBOX_APPROVE": "Approving an Inbox operation stays with the owner.",
+      "INBOX_ARCHIVE": "Archiving stays with the owner's Inbox controls.",
+      "INBOX_LIST_MESSAGES": "The assistant lists messages through Alpha's Inbox read action.",
+      "INBOX_REPLY": "The assistant drafts replies for owner review through Alpha's Inbox compose action.",
+      "INBOX_SEARCH": "The assistant searches mail through Alpha's Inbox read action.",
+      "INBOX_SNOOZE": "Snoozing stays with the owner's Inbox controls.",
+      "INBOX_SUMMARIZE": "The assistant starts an Inbox summary with Alpha's Inbox read action.",
+      "INBOX_TRIAGE": "The owner's Inbox controls handle triage.",
       "CALCULATE": "The old phone's agent had no calculator: develop's plugins registered no calculate action.",
       "MEMORY_GRAPH": "Nothing on the phone fills the Safari and Photo Graph memory it searches: the phone has no Safari.",
       "SAFARI_COPILOT": "The phone has no Safari: the page the owner has open is the Browser page the turn carries."

@@ -52,6 +52,16 @@ The list is read only with an owner signed in, and never while a reading
 is under way. Only the newest reading's answer is taken; one that fails
 keeps the count shown before, and a list is complete only when a reading
 succeeds with nothing missing.
+If the resident was starting before the owner could be identified, becoming
+ready retries the list on the same visible visit. It leaves a form or
+filter sheet in place.
+
+In standalone Workflows, Ask Alpha can press Refresh list from the open
+Filter workflows sheet. Refresh closes that sheet, leaves the applied filters
+in place and reads the list again. If the read fails, Ask Alpha can press
+Retry workflows on the failure notice. A press is confirmed only when its
+own fresh read shows the same owner's list with the same applied filters.
+An older sheet or a failed read earns no success receipt.
 
 When Ask Alpha reports a confirmed creation, change or run of a workflow,
 scheduled prompt or scheduled task, Alpha reads the list again from its rows
@@ -199,7 +209,11 @@ pure def lawFiltersPartitionTheRows(kind: Kind, active: bool, removed: bool): bo
 
 ### Filter choices are made on a sheet and take effect together, on Done
 
-Closing the sheet any other way leaves the list as it was.
+Closing the sheet any other way leaves the applied filters as they were.
+Ask Alpha can press **Close filters** on the current standalone sheet. It
+returns to the same Workflows list, discards the unapplied choices, and
+restores focus to **Filter workflows**. The press starts no new list read
+and never changes a workflow.
 
 ```quint
 pure def canOpenFilters(l: Listing): bool = l.place == ListingRows and not(l.sheet)

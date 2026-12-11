@@ -1,9 +1,9 @@
-import type { ReactNode } from "react";
+import type { ReactNode, RefCallback } from "react";
 import { SettingsNavRow } from "./SettingsNavRow.tsx";
 import { placed, type SettingsPageName, type SettingsPlaceProps } from "./vocabulary.ts";
 
 /** A page that hangs from the one showing. */
-export type SettingsPageLink = { page: SettingsPageName; title: string; icon: ReactNode };
+export type SettingsPageLink = { page: SettingsPageName; title: string; icon: ReactNode; thinLayer?: string; thinRef?: RefCallback<HTMLButtonElement> };
 
 export type SettingsPageLinksProps = SettingsPlaceProps & {
   /** The pages that hang from this one, in the order shown. */
@@ -21,8 +21,8 @@ export type SettingsPageLinksProps = SettingsPlaceProps & {
 export function SettingsPageLinks({ links, first = 0, onOpen, place, onPlace }: SettingsPageLinksProps) {
   return (
     <>
-      {links.map(({ page, title, icon }, index) => (
-        <SettingsNavRow key={page} title={title} icon={icon} onOpen={onOpen && (() => onOpen(page))} {...placed({ place, onPlace }, first + index)} />
+      {links.map(({ page, title, icon, thinLayer, thinRef }, index) => (
+        <SettingsNavRow key={page} title={title} icon={icon} ref={thinRef} data-alpha-thin-control={thinLayer} onOpen={onOpen && (() => onOpen(page))} {...placed({ place, onPlace }, first + index)} />
       ))}
     </>
   );

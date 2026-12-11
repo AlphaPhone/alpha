@@ -2,6 +2,8 @@ package ai.alphacompute.nativeui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -89,6 +93,7 @@ fun AndroidSettingsScaffold(
     modifier: Modifier = Modifier,
     onNavigateBack: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
     content: LazyListScope.() -> Unit,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
@@ -133,6 +138,7 @@ fun AndroidSettingsScaffold(
     ) { innerPadding ->
         val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
@@ -140,7 +146,7 @@ fun AndroidSettingsScaffold(
                 start = SettingsCardTokens.HorizontalScreenPadding,
                 end = SettingsCardTokens.HorizontalScreenPadding,
                 top = 8.dp,
-                bottom = 32.dp + navBarBottom,
+                bottom = 112.dp + navBarBottom,
             ),
             content = content,
         )
@@ -364,14 +370,16 @@ fun SettingsSwitchRow(
     leadingIcon: ImageVector? = null,
     iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     enabled: Boolean = true,
+    titleModifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(
+            .toggleable(
+                value = checked,
                 enabled = enabled,
                 role = Role.Switch,
-                onClick = { onCheckedChange(!checked) },
+                onValueChange = onCheckedChange,
             )
             .alpha(if (enabled) 1f else 0.48f)
             .padding(horizontal = 20.dp, vertical = 14.dp),
@@ -390,6 +398,7 @@ fun SettingsSwitchRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
+                modifier = titleModifier,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
@@ -411,7 +420,7 @@ fun SettingsSwitchRow(
 
         Switch(
             checked = checked,
-            onCheckedChange = if (enabled) onCheckedChange else null,
+            onCheckedChange = null,
             enabled = enabled,
             thumbContent = if (checked) {
                 {
@@ -437,12 +446,14 @@ fun SettingsRadioRow(
     modifier: Modifier = Modifier,
     summary: String? = null,
     enabled: Boolean = true,
+    titleModifier: Modifier = Modifier,
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(
+            .selectable(
+                selected = selected,
                 enabled = enabled,
                 role = Role.RadioButton,
                 onClick = onClick,
@@ -460,6 +471,7 @@ fun SettingsRadioRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
+                modifier = titleModifier,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,

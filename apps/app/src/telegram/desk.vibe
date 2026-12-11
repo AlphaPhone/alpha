@@ -23,6 +23,8 @@ export interface TelegramShown {
   readonly status: Status | undefined
   /** Whether the agent answered that it has no Telegram account routes, as an agent without eliza's Telegram module does. */
   readonly absent: boolean
+  /** Whether the last status check failed because the resident agent could not be reached. */
+  readonly unreachable: boolean
   readonly asking: boolean
   readonly list: ChatListView
   readonly conversation: ConversationView
@@ -62,6 +64,13 @@ export type TelegramMediaEntry =
   | { readonly status: "unavailable"; readonly id: string }
 export type TelegramMedia = ReadonlyMap<string, TelegramMediaEntry>
 
+export interface TelegramListRead {
+  current(): boolean
+  started(ticket: number): void
+}
+
+type TrackedListRead = Extract<ChatListMachine.Event, { type: "search" | "loadMore" }>
+
 /** The owner's Telegram account as the agent holds it, and what the Telegram screen shows of it. */
 export service TelegramDesk {
   readonly shown: Shelf<TelegramShown>
@@ -70,13 +79,13 @@ export service TelegramDesk {
   readPhotos(wanted: ReadonlyArray<readonly [string, string]>): void!!
   readMedia(chat: string, message: number, id: string): void!!
   listCan(event: ChatListMachine.Event): boolean
-  list(event: ChatListMachine.Event): void!!
+  list(event: ChatListMachine.Event, read?: TelegramListRead): void!!
   chatCan(event: ConversationMachine.Event): boolean
   chat(event: ConversationMachine.Event): void!!
   step(step: TelegramStep): void!!
   signOut(): void!!
   /** Search the chats and messages for what the owner typed, once typing pauses. */
-  search(text: string): void!!
+  search(text: string, read?: TelegramListRead): void!!
   /** Search messages inside one open chat via the existing `/api/telegram/account/search?chat=...` route. */
   searchChat(chat: string, text: string): void!!
   /** Clears in-chat search results and cancels any pending debounced in-chat search. */
@@ -117,7 +126,7 @@ function clientOver(agent: Reached): TelegramAccountClient {
 
 function photoAccount(status: Status | undefined): string {
   if (status?.user === undefined || !telegramShowsChats(status.auth.stage)) return ""
-  return `${status.user.id}:${status.auth.credentialRev}`
+  return `${status.user.id}:${status.auth.account}:${status.auth.credentialRev}`
 }
 
 function listedChatOf(shown: TelegramShown, chat: string): TelegramChat | undefined {
@@ -229,8 +238,9 @@ function contextOf(shown: TelegramShown): MessagingContextSnapshot {
 }
 
 function mergePeerProfile(prev: TelegramPeerProfile | undefined, loaded: TelegramPeerProfile, chat: string, append: boolean): TelegramPeerProfile {
-  const mergedMembers = append && prev !== undefined && prev.chat === chat && prev.members !== undefined && loaded.members !== undefined
-    ? [...prev.members, ...loaded.members.filter((one) => !prev.members!.some((kept) => kept.id === one.id))]
+  const prevMembers = prev?.members
+  const mergedMembers = append && prev !== undefined && prev.chat === chat && prevMembers !== undefined && loaded.members !== undefined
+    ? [...prevMembers, ...loaded.members.filter((one) => !prevMembers.some((kept) => kept.id === one.id))]
     : loaded.members
   return mergedMembers === undefined ? loaded : { ...loaded, members: mergedMembers }
 }
@@ -482,13 +492,32 @@ function makeMediaReaders(deps: {
   }
 }
 
+effect function startTelegramListRead(
+  lists: ChatListScreen,
+  shown: Shelf<TelegramShown>,
+  event: TrackedListRead,
+  read: TelegramListRead,
+): boolean!! {
+  const visible = shown.get().list.state
+  const actual = (try lists.view()).state
+  if (!read.current() || actual.list.status !== "Loaded" || actual.list.ticket !== visible.list.ticket
+    || actual.credentialRev !== visible.credentialRev || actual.cursor !== visible.cursor || actual.selected.tab !== visible.selected.tab
+    || actual.selected.folderId !== visible.selected.folderId || actual.selected.query !== visible.selected.query
+    || !ChatListMachine.enabled(actual, event)) return false
+  const next = event.type === "loadMore" ? ChatListMachine.loadMore(actual) : ChatListMachine.search(actual, event.query)
+  const issued = next.out.find((request) => request.tag === "ReadChats")
+  if (issued === undefined) return false
+  read.started(issued.ticket)
+  return true
+}
+
 const made = effect {
   const time = try Time
   const client = clientOver(try Agent)
   const lists: ChatListScreen = try chatListScreen(client)
   const chats: ConversationScreen = try conversationScreen(client)
   const shown = createShelf<TelegramShown>({
-    status: undefined, absent: false, asking: false, list: try lists.view(), conversation: try chats.view(), proposal: undefined, decided: undefined, found: undefined, chatFound: undefined, chatSearching: false, person: undefined, missing: false,
+    status: undefined, absent: false, unreachable: false, asking: false, list: try lists.view(), conversation: try chats.view(), proposal: undefined, decided: undefined, found: undefined, chatFound: undefined, chatSearching: false, person: undefined, missing: false,
     profile: undefined, profileLoading: false, profileError: undefined, meAbout: undefined, pinnedByChat: {}, openedFrom: undefined, botCommands: [],
   })
   const photos = createShelf<TelegramPhotos>(new Map())
@@ -548,6 +577,7 @@ const made = effect {
     try show({
       status,
       absent: false,
+      unreachable: false,
       ...(changedAccount ? { found: undefined, chatFound: undefined, chatSearching: false, person: undefined, profile: undefined, profileLoading: false, profileError: undefined, meAbout: undefined, pinnedByChat: {}, openedFrom: undefined, botCommands: [] } : {}),
       proposal: proposals === undefined ? (signedIn && !changedAccount ? shown.get().proposal : undefined) : proposals.pending,
     })
@@ -570,9 +600,12 @@ const made = effect {
   effect function look(): void!! {
     const generation = photoGeneration
     const status = client.status() catch effect (failure) => {
-      if (generation === photoGeneration && failure instanceof TelegramAccountRefused && !telegramOffered(failure.status)) {
+      if (generation !== photoGeneration) return undefined
+      if (failure instanceof TelegramAccountRefused && !telegramOffered(failure.status)) {
         if (setPhotoAccount("")) typed += 1
-        try show({ status: undefined, absent: true, found: undefined, person: undefined, openedFrom: undefined })
+        try show({ status: undefined, absent: true, unreachable: false, found: undefined, person: undefined, openedFrom: undefined })
+      } else {
+        try show({ unreachable: true })
       }
       return undefined
     }
@@ -621,7 +654,8 @@ const made = effect {
     readPhotos,
     readMedia,
     listCan: (event) => ChatListMachine.enabled(shown.get().list.state, event),
-    effect list(event) {
+    effect list(event, read) {
+      if (read !== undefined && (event.type !== "loadMore" || !(try startTelegramListRead(lists, shown, event, read)))) return
       if (event.type === "search" || event.type === "chooseFilter") typed += 1
       try lists.send(event)
       try show({})
@@ -665,6 +699,7 @@ const made = effect {
     effect searchChat(chat, text) {
       chatSearchTicket += 1
       const mine = chatSearchTicket
+      const generation = photoGeneration
       const query = text.trim()
       if (query === "" || chat === "") {
         try show({ chatFound: undefined, chatSearching: false })
@@ -673,21 +708,25 @@ const made = effect {
       try show({ chatSearching: true })
       const wait = telegramSearchWait(query)
       if (wait > 0) try time.until((try time.now()) + wait)
-      if (mine !== chatSearchTicket || shown.get().conversation.state.chat !== chat) return
+      const current = () => mine === chatSearchTicket && generation === photoGeneration && shown.get().conversation.state.chat === chat
+      if (!current()) return
       const chatFound = client.search(query, chat) catch () => undefined
-      if (mine === chatSearchTicket && shown.get().conversation.state.chat === chat) try show({ chatFound, chatSearching: false })
+      if (current()) try show({ chatFound, chatSearching: false })
     },
     // spec/app/telegram/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
-    effect search(text) {
+    effect search(text, read) {
+      if (read?.current() === false) return
       typed += 1
       const mine = typed
       const query = text.trim()
       const wait = telegramSearchWait(query)
       if (wait > 0) try time.until((try time.now()) + wait)
-      if (!telegramSearchGoesOut(mine, typed)) return
+      if (!telegramSearchGoesOut(mine, typed) || read?.current() === false) return
       const searching = { type: "search", query } as const
+      const enabled = ChatListMachine.enabled(shown.get().list.state, searching)
+      if (read !== undefined && (!enabled || !(try startTelegramListRead(lists, shown, searching, read)))) return
       const listed = effect {
-        if (ChatListMachine.enabled(shown.get().list.state, searching)) try lists.send(searching)
+        if (enabled) try lists.send(searching)
         try show({})
       }
       const matched = effect {

@@ -1,7 +1,10 @@
 // spec/app/platform/index.md, "Story: Reach the phone's native capabilities"
+import { ScreenDescription } from "@elizaos/agent"
 import type { View } from "../../gen/app__shell.ts"
 import { Schemas as ShellSchemas } from "../../gen/app__shell.effect.vibe"
+import { parseView } from "../surface.ts"
 import { registered } from "./device.vibe"
+import type { CameraCaptureDescriptor } from "./camera.vibe"
 
 /** Bounded foreground context snapshot published by a standalone Alpha app to `AlphaCore`. */
 export interface ForegroundContextSnapshot {
@@ -17,6 +20,7 @@ export const DEFAULT_CONTEXT_LEASE_MS = 120_000
 
 module bridge {
   import { plugin as capacitorPlugin } from "./capacitor.ts"
+  import type { CameraCaptureDescriptor } from "./camera.vibe"
 
   /** Maximum byte budget enforced before publishing foreground context across Binder. */
   export const MAX_CONTEXT_SNAPSHOT_BYTES = 32_768
@@ -127,7 +131,7 @@ module bridge {
   }
 
   interface AlphaDeviceBridgePlugin {
-    finishTask?(): Promise<void>
+    finishTask?(): Promise<void | { readonly finished: boolean }>
     openAlphaOverlay?(options: {
       readonly entrySource: string
       readonly initialQuery?: string
@@ -136,8 +140,10 @@ module bridge {
     launchSiblingApp?(options: {
       readonly targetPackage: string
       readonly uri?: string
+      readonly extras?: Record<string, unknown>
       readonly extrasJson?: string
     }): Promise<{ readonly launched?: boolean }>
+    openCameraCapture?(options: CameraCaptureDescriptor): Promise<{ readonly launched?: boolean }>
     showFront?(options: { readonly view?: string }): Promise<void>
     frontDrawn?(options: { readonly ticket: number }): Promise<void>
     currentFront?(): Promise<unknown>
@@ -406,6 +412,19 @@ module bridge {
     return candidate !== undefined && typeof candidate.setTouchableRegions === "function" ? candidate : undefined
   }
 
+  /** Parse a JSON object string for thin-app `RemoteDevicePlugin.launchSiblingApp`'s `extras` parameter. @throws {never} */
+  export function parseSiblingExtrasObject(raw: string | undefined): Record<string, unknown> | undefined {
+    if (raw === undefined || raw.length === 0) return undefined
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   /** Dispatch native assist context captured by `AlphaVoiceInteractionSession` onto `window`. @throws {never} */
   export function emitAssistContext(detail: AssistContextEvent): void {
     window.dispatchEvent(new CustomEvent("alpha-assist-context", { detail }))
@@ -435,26 +454,32 @@ import {
   pageTitle,
   parseActiveForegroundContext,
   parseOverlayShowDetail,
+  parseSiblingExtrasObject,
 } from bridge
 export { MAX_CONTEXT_SNAPSHOT_BYTES, attachOverlayEvents, parseActiveForegroundContext, parseOverlayShowDetail }
-export type { ActionResultEvent, ActiveForegroundContext, AlphaIntentDetail, AlphaIntentResult, AssistContextEvent, OverlayShowDetail, TouchableRect }
+export type { ActionResultEvent, ActiveForegroundContext, AlphaIntentDetail, AlphaIntentResult, AssistContextEvent, NativeScreenAction, OverlayShowDetail, TouchableRect }
 
 const contextName = "AlphaContext"
 const overlayName = "AlphaOverlayHost"
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 const NativeScreen = Schema.Struct({
-  view: Schema.Literal("notes"),
-  layer: Schema.Literal("notes-list"),
+  view: Schema.String,
+  layer: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,79}$/u)),
   revision: Schema.Int,
   lease: Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/u)),
-  controls: Schema.Array(Schema.Struct({
-    role: Schema.Literals(["field", "button"]),
-    label: Schema.String.check(Schema.isPattern(/^[\p{L}\p{N}][\p{L}\p{N} ]{0,119}$/u)),
-  })),
+  controls: ScreenDescription.fields.controls,
+  text: Schema.optionalKey(ScreenDescription.fields.text),
+  actionable: Schema.optionalKey(Schema.Array(Schema.Int)),
+  reviewable: Schema.optionalKey(Schema.Array(Schema.Int)),
+  requiresOwnerReview: Schema.optionalKey(Schema.Array(Schema.Int)),
 })
 const NativeScreenReply = Schema.decodeUnknownOption(Schema.Struct({ screen: NativeScreen }))
 const NativeScreenActionReply = Schema.decodeUnknownOption(Schema.Struct({ applied: Schema.Boolean }))
+const nativeScreenLayers = new Map<string, ReadonlySet<string>>([
+  ["launcher", new Set(["launcher-home-menu", "launcher-apps"])],
+  ["phone-use-hud", new Set(["phone-use-hud-collapsed", "phone-use-hud-phone", "phone-use-hud-digest"])],
+])
 
 export type NativeScreenOffer = typeof NativeScreen.Type
 
@@ -465,7 +490,12 @@ export effect function getNativeScreen(): (NativeScreenOffer | undefined)!! {
   const offered = NativeScreenReply(response)
   if (Option.isNone(offered)) return undefined
   const screen = offered.value.screen
-  return screen.revision > 0 && screen.controls.length > 0 && screen.controls.length <= 16 ? screen : undefined
+  const nativeScreen = nativeScreenLayers.get(screen.view)?.has(screen.layer) === true
+  const appScreen = parseView(screen.view)?.toLowerCase() === screen.view && screen.layer.startsWith(`${screen.view}-`)
+  return screen.revision > 0 && (nativeScreen || appScreen) && screen.controls.length > 0
+    && [...screen.actionable ?? [], ...screen.reviewable ?? [], ...screen.requiresOwnerReview ?? []]
+      .every((index) => index >= 0 && index < screen.controls.length)
+    ? screen : undefined
 }
 
 /** Asks the Android Assistant to run one control, leaving an unconfirmed result unknown. */
@@ -590,11 +620,22 @@ export effect function launchSiblingApp(target: string, uri?: string, extrasJson
   if (!registered(deviceName) || target.length === 0) return false
   const launch = deviceBridgePlugin().launchSiblingApp
   if (typeof launch !== "function") return false
+  const extras = parseSiblingExtrasObject(extrasJson)
   const reply = tryPromise(() => launch({
     targetPackage: target,
     ...(uri === undefined || uri.length === 0 ? {} : { uri }),
+    ...(extras === undefined ? {} : { extras }),
     ...(extrasJson === undefined || extrasJson.length === 0 ? {} : { extrasJson }),
   })) catch () => undefined
+  return reply?.launched === true
+}
+
+/** Opens the same exact saved capture from the owner's standalone Camera thumbnail. */
+export effect function openCameraCapture(capture: CameraCaptureDescriptor): boolean!! {
+  if (!registered(deviceName)) return false
+  const open = deviceBridgePlugin().openCameraCapture
+  if (typeof open !== "function") return false
+  const reply = tryPromise(() => open(capture)) catch () => undefined
   return reply?.launched === true
 }
 
@@ -733,9 +774,10 @@ export function watchAppSurface(
   }
 }
 
-/** Background a standalone Alpha app's task, or an app's own task of the launcher, when its page leaves it. */
-export function finishAppTask(): void {
-  if (!registered(deviceName)) return
+/** Ask Android to close the standalone task while its root view is still current. */
+export async function finishAppTask(): Promise<boolean> {
+  if (!registered(deviceName)) return false
   const task = deviceBridgePlugin().finishTask
-  if (typeof task === "function") void task().catch(() => undefined)
+  if (typeof task !== "function") return false
+  return task().then((result) => result?.finished !== false, () => false)
 }

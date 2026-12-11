@@ -1,0 +1,1641 @@
+(() => {
+const P = window.AlphaProto;
+const { ui } = P;
+const { esc } = ui;
+
+const TODAY = "2026-12-09"; // Wed Dec 9
+const DAYS_21 = [
+  { iso: "2026-12-06", dow: "Sun", num: 6, label: "Sun, Dec 6" },
+  { iso: "2026-12-07", dow: "Mon", num: 7, label: "Mon, Dec 7" },
+  { iso: "2026-12-08", dow: "Tue", num: 8, label: "Tue, Dec 8" },
+  { iso: "2026-12-09", dow: "Wed", num: 9, label: "Wed, Dec 9" },
+  { iso: "2026-12-10", dow: "Thu", num: 10, label: "Thu, Dec 10" },
+  { iso: "2026-12-11", dow: "Fri", num: 11, label: "Fri, Dec 11" },
+  { iso: "2026-12-12", dow: "Sat", num: 12, label: "Sat, Dec 12" },
+  { iso: "2026-12-13", dow: "Sun", num: 13, label: "Sun, Dec 13" },
+  { iso: "2026-12-14", dow: "Mon", num: 14, label: "Mon, Dec 14" },
+  { iso: "2026-12-15", dow: "Tue", num: 15, label: "Tue, Dec 15" },
+  { iso: "2026-12-16", dow: "Wed", num: 16, label: "Wed, Dec 16" },
+  { iso: "2026-12-17", dow: "Thu", num: 17, label: "Thu, Dec 17" },
+  { iso: "2026-12-18", dow: "Fri", num: 18, label: "Fri, Dec 18" },
+  { iso: "2026-12-19", dow: "Sat", num: 19, label: "Sat, Dec 19" },
+  { iso: "2026-12-20", dow: "Sun", num: 20, label: "Sun, Dec 20" },
+  { iso: "2026-12-21", dow: "Mon", num: 21, label: "Mon, Dec 21" },
+  { iso: "2026-12-22", dow: "Tue", num: 22, label: "Tue, Dec 22" },
+  { iso: "2026-12-23", dow: "Wed", num: 23, label: "Wed, Dec 23" },
+];
+
+const WEEK_DAYS = DAYS_21.slice(0, 7);
+
+function initialCalendarState() {
+  return {
+    layout: "Timeline", // "Timeline" | "Agenda"
+    anchorDay: TODAY,
+    monthOffset: 0, // 0 = Dec 2026, -1 = Nov 2026, +1 = Jan 2027
+    monthDialogOpen: false,
+    calendarsSheetOpen: false,
+    searchOpen: false,
+    searchQuery: "",
+    selectedEventId: null,
+    selectedReminderId: null,
+    eventMenuOpen: false,
+    reminderReview: null, // null | { kind: "Reopen" | "Reschedule", id }
+    form: null, // null | draft object
+    savedDraft: null, // persisted unsaved draft for Resume banner
+    pausedDeletion: null, // null | { id, title }
+    accessDenied: false,
+    partialPhone: false,
+    loadFailed: false,
+    rereading: false,
+    googleLink: {
+      status: "Connected", // "Connected" | "NotConnected" | "Paused" | "Checking" | "Choosing"
+      account: "alex@company.com",
+      syncedCalendar: "Work",
+      candidates: ["Work", "Team Releases", "Personal"],
+      notice: "",
+    },
+    calendars: [
+      { id: "agent:alpha", name: "Alpha", group: "agent", account: "Resident agent", visible: true, readOnly: false },
+      { id: "google:work", name: "Work", group: "google", account: "alex@company.com", visible: true, readOnly: false },
+      { id: "google:holidays", name: "US Holidays", group: "google", account: "alex@company.com", visible: true, readOnly: true },
+      { id: "phone:local", name: "Phone calendar", group: "phone", account: "This device", visible: true, readOnly: false },
+    ],
+    events: [
+      {
+        id: "ev-allday",
+        title: "Alpha OS v0.5 Code Freeze",
+        day: TODAY,
+        allDay: true,
+        startMin: 0,
+        endMin: 1440,
+        calendarId: "google:work",
+        origin: "Google",
+        location: "",
+        videoLink: "",
+        notes: "Release branch cut at 6:00 PM PT.",
+        repeat: "Once",
+        alert: "None",
+        rsvp: "Going",
+        awaitingAnswer: false,
+        readOnly: false,
+        unconfirmed: false,
+        sourceNoteId: null,
+        attendees: [],
+      },
+      {
+        id: "ev-standup",
+        title: "Hardware Standup",
+        day: TODAY,
+        allDay: false,
+        startMin: 600, // 10:00 AM
+        endMin: 630, // 10:30 AM
+        calendarId: "google:work",
+        origin: "Google",
+        location: "Lab 3B, Palo Alto",
+        videoLink: "meet.alpha.local/hw-standup",
+        notes: "Bring EVT2 power rail measurements and camera ISP logs.",
+        repeat: "Weekdays",
+        alert: "10 min",
+        rsvp: "Going",
+        awaitingAnswer: false,
+        readOnly: false,
+        unconfirmed: false,
+        sourceNoteId: "note-1",
+        attendees: [
+          { name: "Maya Lin", initials: "ML", role: "Organizer" },
+          { name: "Sam Rivera", initials: "SR", role: "Going" },
+          { name: "Devon Park", initials: "DP", role: "Maybe" },
+        ],
+      },
+      {
+        id: "ev-sync",
+        title: "Design Review",
+        day: TODAY,
+        allDay: false,
+        startMin: 615, // 10:15 AM (overlaps standup to show overlap lanes!)
+        endMin: 675, // 11:15 AM
+        calendarId: "agent:alpha",
+        origin: "Alpha",
+        location: "Studio Room 2",
+        videoLink: "meet.alpha.local/design-rev",
+        notes: "Walk through Calendar Timeline & Digest cards.",
+        repeat: "Weekly",
+        alert: "10 min",
+        rsvp: "Going",
+        awaitingAnswer: false,
+        readOnly: false,
+        unconfirmed: false,
+        sourceNoteId: null,
+        attendees: [
+          { name: "Jordan Kim", initials: "JK", role: "Organizer" },
+          { name: "Priya Nair", initials: "PN", role: "Invited" },
+        ],
+      },
+      {
+        id: "ev-invite",
+        title: "Q1 Firmware Demo",
+        day: TODAY,
+        allDay: false,
+        startMin: 840, // 2:00 PM
+        endMin: 900, // 3:00 PM
+        calendarId: "google:work",
+        origin: "Google",
+        location: "Main Auditorium",
+        videoLink: "meet.alpha.local/q1-demo",
+        notes: "Live walk-through of resident agent workflows.",
+        repeat: "Once",
+        alert: "10 min",
+        rsvp: "Invited",
+        awaitingAnswer: true,
+        readOnly: false,
+        unconfirmed: false,
+        sourceNoteId: null,
+        attendees: [
+          { name: "Elena Vance", initials: "EV", role: "Organizer" },
+          { name: "You", initials: "YO", role: "Invited" },
+          { name: "Marcus Chen", initials: "MC", role: "Going" },
+        ],
+      },
+      {
+        id: "ev-dentist",
+        title: "Dentist Checkup",
+        day: TODAY,
+        allDay: false,
+        startMin: 990, // 4:30 PM
+        endMin: 1050, // 5:30 PM
+        calendarId: "phone:local",
+        origin: "Phone",
+        location: "420 Castro St, Mountain View",
+        videoLink: "",
+        notes: "Bring updated insurance card.",
+        repeat: "Once",
+        alert: "1 hour",
+        rsvp: "Going",
+        awaitingAnswer: false,
+        readOnly: false,
+        unconfirmed: false,
+        sourceNoteId: null,
+        attendees: [],
+      },
+      {
+        id: "ev-tom-1",
+        title: "Vendor Supply Review",
+        day: "2026-12-10",
+        allDay: false,
+        startMin: 660, // 11:00 AM
+        endMin: 720,
+        calendarId: "google:work",
+        origin: "Google",
+        location: "Conference Room A",
+        videoLink: "meet.alpha.local/supply",
+        notes: "Confirm display glass lead times.",
+        repeat: "Once",
+        alert: "10 min",
+        rsvp: "Going",
+        awaitingAnswer: false,
+        readOnly: false,
+        unconfirmed: false,
+        sourceNoteId: null,
+        attendees: [{ name: "Maya Lin", initials: "ML", role: "Organizer" }],
+      },
+      {
+        id: "ev-fri-1",
+        title: "Team Lunch",
+        day: "2026-12-11",
+        allDay: false,
+        startMin: 750, // 12:30 PM
+        endMin: 810,
+        calendarId: "phone:local",
+        origin: "Phone",
+        location: "Oren's Hummus",
+        videoLink: "",
+        notes: "Celebrate milestone sign-off.",
+        repeat: "Once",
+        alert: "At start",
+        rsvp: "Going",
+        awaitingAnswer: false,
+        readOnly: false,
+        unconfirmed: false,
+        sourceNoteId: null,
+        attendees: [],
+      },
+    ],
+    calReminders: [
+      {
+        id: "cal-rem-1",
+        title: "Send EVT2 battery report",
+        day: TODAY,
+        dueMin: 540, // 9:00 AM (overdue at 9:48 AM!)
+        overdue: true,
+        done: false,
+        snoozed: false,
+        alert: "At start",
+        notes: "Attach CSV from overnight thermal test.",
+        history: ["Completed Mon, Dec 7 at 9:12 AM"],
+      },
+      {
+        id: "cal-rem-2",
+        title: "Pick up dry cleaning",
+        day: TODAY,
+        dueMin: 1080, // 6:00 PM
+        overdue: false,
+        done: false,
+        snoozed: false,
+        alert: "10 min",
+        notes: "Ticket #418",
+        history: [],
+      },
+    ],
+    // assistant/calendar review proposal
+    proposal: {
+      id: "cal-prop-1",
+      kind: "Change event", // "Add event" | "Change event" | "Delete an event" | "Answer an invitation"
+      status: "Waiting", // "Waiting" | "Saved" | "Declined" | "Expired" | "Unavailable"
+      nowSummary: "Design Review · Wed, Dec 9 · 10:15 AM – 11:15 AM",
+      title: "Design Review",
+      when: "Wed, Dec 9 · 1:00 PM – 2:00 PM PST",
+      place: "Studio Room 2",
+      guests: "Jordan Kim, Priya Nair",
+      notes: "Moved to avoid overlap with Hardware Standup.",
+      calendarName: "Alpha",
+      scope: "This event",
+      notifyGuests: false,
+      incomplete: false,
+      dismissed: false,
+    },
+    // assistant/availability + overlay availability sheet
+    availability: {
+      open: false, // full sheet overlay
+      step: "Choosing", // "Choosing" | "Answered" | "Shared"
+      rangeLabel: "Wed, Dec 9 · 12:00 PM – 5:00 PM",
+      selectedCals: [], // spec: none ticked initially!
+      busySlots: [
+        { time: "2:00 PM – 3:00 PM", tag: "tentative" },
+        { time: "4:30 PM – 5:30 PM", tag: "" },
+      ],
+    },
+  };
+}
+
+function fmtMin(m) {
+  const clamped = ((m % 1440) + 1440) % 1440;
+  const h24 = Math.floor(clamped / 60);
+  const min = clamped % 60;
+  const ampm = h24 >= 12 ? "PM" : "AM";
+  const h12 = h24 % 12 || 12;
+  return `${h12}:${String(min).padStart(2, "0")} ${ampm}`;
+}
+
+function fmtHour(h) {
+  if (h === 0) return "12 AM";
+  if (h < 12) return `${h} AM`;
+  if (h === 12) return "12 PM";
+  return `${h - 12} PM`;
+}
+
+function dayMeta(iso) {
+  return DAYS_21.find((d) => d.iso === iso) || { iso, dow: "Wed", num: 9, label: iso };
+}
+
+function dayHeading(iso) {
+  const m = dayMeta(iso);
+  if (iso === TODAY) return `Today · ${m.label}`;
+  if (iso === "2026-12-10") return `Tomorrow · ${m.label}`;
+  return m.label;
+}
+
+function monthTitle(offset) {
+  if (offset === -1) return "November 2026";
+  if (offset === 1) return "January 2027";
+  return "December";
+}
+
+function visibleEvents(cal) {
+  const visibleIds = new Set(cal.calendars.filter((c) => c.visible).map((c) => c.id));
+  return cal.events.filter((e) => visibleIds.has(e.calendarId));
+}
+
+function layoutOverlaps(items) {
+  const sorted = [...items].sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+  const cols = [];
+  const placed = sorted.map((ev) => {
+    let col = 0;
+    while (cols[col] !== undefined && cols[col] > ev.startMin) col++;
+    cols[col] = ev.endMin;
+    return { ev, col };
+  });
+  return placed.map((p) => {
+    const overlapping = placed.filter((o) => o.ev.startMin < p.ev.endMin && o.ev.endMin > p.ev.startMin);
+    const totalCols = Math.max(1, ...overlapping.map((o) => o.col + 1));
+    return { ...p, totalCols };
+  });
+}
+
+function renderTimeline(cal) {
+  const day = cal.anchorDay;
+  const evs = visibleEvents(cal).filter((e) => e.day === day);
+  const allDay = evs.filter((e) => e.allDay);
+  const timed = evs.filter((e) => !e.allDay);
+  const rems = cal.calReminders.filter((r) => r.day === day && !r.done);
+
+  const combined = [
+    ...timed.map((e) => ({
+      id: e.id,
+      kind: "event",
+      title: e.title,
+      startMin: e.startMin,
+      endMin: Math.max(e.startMin + 30, e.endMin),
+      sub: e.location || fmtMin(e.startMin),
+      cls: e.origin === "Phone" ? "phone" : e.origin === "Google" ? "google" : "",
+    })),
+    ...rems.map((r) => ({
+      id: r.id,
+      kind: "reminder",
+      title: r.title,
+      startMin: r.dueMin,
+      endMin: r.dueMin + 30,
+      sub: r.overdue ? `Overdue · ${fmtMin(r.dueMin)}` : `Due ${fmtMin(r.dueMin)}`,
+      cls: r.overdue ? "overdue" : "reminder",
+    })),
+  ];
+
+  const startHour = Math.min(7, ...combined.map((i) => Math.floor(i.startMin / 60)));
+  const endHour = Math.max(23, ...combined.map((i) => Math.ceil(i.endMin / 60)));
+  const hours = [];
+  for (let h = startHour; h < endHour; h++) hours.push(h);
+  const pxPerHour = 80;
+  const totalHeight = hours.length * pxPerHour;
+  const placed = layoutOverlaps(combined);
+  const nowMin = 9 * 60 + 48; // 9:48 AM
+  const nowTop = ((nowMin - startHour * 60) / 60) * pxPerHour;
+
+  return `${allDay.length ? `<div class="cal-allday-strip" data-proto-id="cal-allday-strip">
+      <span class="prod-meta">All day</span>
+      ${allDay.map((e) => `<button type="button" class="cal-allday-pill" data-act="cal-open-event" data-id="${esc(e.id)}" data-proto-id="cal-allday-${esc(e.id)}">${esc(e.title)}</button>`).join("")}
+    </div>` : ""}
+    ${combined.length === 0 && allDay.length === 0 ? `<div class="prod-stack" style="padding-top:1rem">${ui.emptyState({
+      id: "cal-day-empty",
+      icon: "calendarDays",
+      title: day === TODAY ? "Nothing scheduled today" : "Free all day",
+      detail: "Tap + to add an event or reminder.",
+      action: ui.button({ label: "New event", size: "sm", icon: "plus", act: "cal-new-form", id: "cal-day-empty-add" }),
+    })}</div>` : ""}
+    <div class="cal-timeline" data-proto-id="cal-timeline">
+      <div class="cal-hours-col">
+        ${hours.map((h) => `<div class="cal-hour-label">${esc(fmtHour(h))}</div>`).join("")}
+      </div>
+      <div class="cal-grid-col" style="height:${totalHeight}px">
+        ${hours.map(() => `<div class="cal-hour-line"></div>`).join("")}
+        ${day === TODAY ? `<div class="cal-now-line" style="top:${nowTop.toFixed(1)}px" aria-label="Current time 9:48 AM"></div>` : ""}
+        ${placed.map(({ ev, col, totalCols }) => {
+          const top = ((ev.startMin - startHour * 60) / 60) * pxPerHour;
+          const durMin = ev.endMin - ev.startMin;
+          const height = Math.max(38, (durMin / 60) * pxPerHour - 2);
+          const compact = durMin <= 30 ? " compact" : "";
+          const widthPct = 100 / totalCols;
+          const leftPct = col * widthPct;
+          const act = ev.kind === "reminder" ? "cal-open-reminder" : "cal-open-event";
+          return `<button type="button" class="cal-event-block ${ev.cls}${compact}" data-act="${act}" data-id="${esc(ev.id)}" data-proto-id="cal-block-${esc(ev.id)}" style="top:${top.toFixed(1)}px;height:${height.toFixed(1)}px;left:calc(${leftPct.toFixed(2)}% + 2px);width:calc(${widthPct.toFixed(2)}% - 4px)">
+            <span class="cal-event-title">${esc(ev.title)}</span>
+            <span class="cal-event-sub">${esc(ev.sub)}</span>
+          </button>`;
+        }).join("")}
+      </div>
+    </div>`;
+}
+
+function renderAgenda(cal) {
+  const evs = visibleEvents(cal).filter((e) => e.day >= TODAY);
+  const rems = cal.calReminders.filter((r) => !r.done && r.day >= TODAY);
+  const byDay = new Map();
+  for (const e of evs) {
+    if (!byDay.has(e.day)) byDay.set(e.day, []);
+    byDay.get(e.day).push({ kind: "event", sort: e.allDay ? -1 : e.startMin, item: e });
+  }
+  for (const r of rems) {
+    if (!byDay.has(r.day)) byDay.set(r.day, []);
+    byDay.get(r.day).push({ kind: "reminder", sort: r.dueMin, item: r });
+  }
+  const days = [...byDay.keys()].sort();
+  if (days.length === 0) {
+    return `<div class="prod-stack" style="padding-top:1rem">${ui.emptyState({
+      id: "cal-agenda-empty",
+      icon: "calendar",
+      title: "No upcoming events",
+      detail: "Through Dec 23, 2026",
+      action: ui.button({ label: "New event", size: "sm", icon: "plus", act: "cal-new-form", id: "cal-agenda-empty-add" }),
+    })}</div>`;
+  }
+  return `<div class="prod-stack" style="padding-top:0.5rem" data-proto-id="cal-agenda-list">
+    ${days.map((d) => {
+      const entries = byDay.get(d).sort((a, b) => a.sort - b.sort);
+      return ui.listGroup({
+        id: `cal-agenda-day-${d}`,
+        heading: dayHeading(d),
+        rows: entries.map((entry) => {
+          if (entry.kind === "reminder") {
+            const r = entry.item;
+            return ui.listRow({
+              id: `cal-ag-rem-${r.id}`,
+              title: esc(r.title),
+              detail: `${r.overdue ? "Overdue · " : ""}Due ${fmtMin(r.dueMin)} · Reminders`,
+              leading: `<span class="list-row-icon" style="color:var(${r.overdue ? "--destructive" : "--warn"})">${ui.icon("bell", "ico-sm")}</span>`,
+              trailing: ui.icon("chevronRight", "ico-sm"),
+              act: "cal-open-reminder",
+              attrs: { "data-id": r.id },
+            });
+          }
+          const e = entry.item;
+          const when = e.allDay ? "All day" : `${fmtMin(e.startMin)} – ${fmtMin(e.endMin)}`;
+          return ui.listRow({
+            id: `cal-ag-ev-${e.id}`,
+            title: esc(e.title),
+            detail: `${when}${e.location ? ` · ${e.location}` : ""} · ${e.origin}`,
+            leading: `<span class="list-row-icon">${ui.icon("calendar", "ico-sm")}</span>`,
+            trailing: e.awaitingAnswer ? `<span class="prod-pill warn">Invited</span>` : ui.icon("chevronRight", "ico-sm"),
+            act: "cal-open-event",
+            attrs: { "data-id": e.id },
+          });
+        }),
+      });
+    }).join("")}
+    <p class="prod-muted" style="text-align:center;padding:0.5rem 0">Through Dec 23, 2026</p>
+  </div>`;
+}
+
+function renderEventDetail(cal, ev) {
+  const calendar = cal.calendars.find((c) => c.id === ev.calendarId);
+  const when = ev.allDay ? `${dayMeta(ev.day).label} · All day` : `${dayMeta(ev.day).label} · ${fmtMin(ev.startMin)} – ${fmtMin(ev.endMin)}`;
+  const isRecurring = ev.repeat && ev.repeat !== "Once";
+
+  return `<div class="view-layer" data-alpha-view="Calendar" data-proto-id="view-calendar-event">
+    ${ui.header({
+      title: ev.title,
+      detail: true,
+      back: true,
+      backAct: "cal-close-detail",
+      id: "cal-event-header",
+      actions: ui.iconBtn({ icon: "more", ariaLabel: "Event options", act: "cal-event-menu-toggle", id: "cal-event-menu-btn" }),
+    })}
+    <div class="screen-scroll">
+      <div class="prod-stack">
+        ${cal.eventMenuOpen ? `<div class="prod-menu-box" data-proto-id="cal-event-menu">
+          ${!ev.readOnly ? ui.listRow({ title: "Edit", leading: ui.icon("pencil", "ico-sm"), act: "cal-edit-event", attrs: { "data-id": ev.id }, id: "cal-menu-edit" }) : ""}
+          ${!ev.readOnly && !isRecurring ? ui.listRow({ title: "Delete", leading: ui.icon("trash", "ico-sm"), act: "cal-delete-ask", attrs: { "data-id": ev.id, "data-scope": "single" }, id: "cal-menu-delete" }) : ""}
+          ${!ev.readOnly && isRecurring ? [
+            ui.listRow({ title: "Delete this one", leading: ui.icon("trash", "ico-sm"), act: "cal-delete-ask", attrs: { "data-id": ev.id, "data-scope": "This event" }, id: "cal-menu-del-one" }),
+            ui.listRow({ title: "Delete this and following", leading: ui.icon("trash", "ico-sm"), act: "cal-delete-ask", attrs: { "data-id": ev.id, "data-scope": "This and following" }, id: "cal-menu-del-follow" }),
+            ui.listRow({ title: "Delete the series", leading: ui.icon("trash", "ico-sm"), act: "cal-delete-ask", attrs: { "data-id": ev.id, "data-scope": "The series" }, id: "cal-menu-del-series" }),
+          ].join("") : ""}
+        </div>` : ""}
+
+        ${ev.readOnly ? ui.alert({ variant: "info", text: "Read-only calendar", id: "cal-ev-readonly" }) : ""}
+        ${ev.unconfirmed ? ui.alert({ variant: "warn", text: "Unconfirmed — last change has not been verified yet.", id: "cal-ev-unconfirmed" }) : ""}
+        ${cal.rereading ? `<div class="prod-row prod-muted" data-proto-id="cal-ev-rereading"><span class="spinner"></span>Rereading event…</div>` : ""}
+
+        ${ui.listGroup({
+          id: "cal-ev-facts",
+          rows: [
+            ui.listRow({ title: esc(when), detail: isRecurring ? `Repeats ${ev.repeat}` : "Does not repeat", leading: ui.icon("clock", "ico-sm"), id: "cal-ev-when" }),
+            ui.listRow({ title: esc(calendar ? calendar.name : ev.origin), detail: esc(calendar ? calendar.account : ev.origin), leading: ui.icon("calendar", "ico-sm"), id: "cal-ev-origin" }),
+            ev.location ? ui.listRow({
+              title: esc(ev.location),
+              detail: `Open ${ev.location} in Maps`,
+              leading: ui.icon("maps", "ico-sm"),
+              trailing: ui.icon("chevronRight", "ico-sm"),
+              act: "cal-open-maps",
+              attrs: { "data-place": ev.location },
+              id: "cal-ev-location",
+            }) : "",
+            ev.videoLink ? ui.listRow({
+              title: "Join video call",
+              detail: esc(ev.videoLink),
+              leading: ui.icon("video", "ico-sm"),
+              trailing: ui.button({ label: "Join", size: "sm", act: "cal-join-video", attrs: { "data-link": ev.videoLink }, id: "cal-ev-join" }),
+              id: "cal-ev-video",
+            }) : "",
+            ev.sourceNoteId ? ui.listRow({
+              title: "From note",
+              detail: "Open linked note",
+              leading: ui.icon("notes", "ico-sm"),
+              trailing: ui.icon("chevronRight", "ico-sm"),
+              act: "cal-open-source-note",
+              attrs: { "data-note": ev.sourceNoteId },
+              id: "cal-ev-from-note",
+            }) : "",
+            ev.alert && ev.alert !== "None" ? ui.listRow({ title: `Alert ${ev.alert === "At start" ? "at start" : `${ev.alert} before`}`, leading: ui.icon("bell", "ico-sm"), id: "cal-ev-alert" }) : "",
+          ].filter(Boolean),
+        })}
+
+        ${ev.attendees.length > 0 ? `<div class="prod-inline-panel" data-proto-id="cal-ev-rsvp">
+          <div class="prod-row-between">
+            <strong style="font-size:var(--text-sm)">Your reply</strong>
+            <span class="prod-meta">${esc(ev.rsvp)}</span>
+          </div>
+          <div class="prod-row">
+            ${["Going", "Maybe", "No"].map((opt) => ui.chip({
+              label: opt,
+              active: ev.rsvp === opt,
+              act: "cal-rsvp",
+              attrs: { "data-id": ev.id, "data-rsvp": opt },
+              id: `cal-rsvp-${opt.toLowerCase()}`,
+            })).join("")}
+          </div>
+        </div>` : ""}
+
+        ${ev.attendees.length > 0 ? `<section class="list-section" data-proto-id="cal-ev-people">
+          <h2 class="list-heading">People (${ev.attendees.length})</h2>
+          <div class="prod-inline-panel">
+            ${ev.attendees.map((p, idx) => `<div class="cal-person-row" data-proto-id="cal-person-${idx}">
+              <span class="cal-person-badge">${esc(p.initials)}</span>
+              <span style="flex:1;min-width:0;font-size:var(--text-sm)">${esc(p.name)}</span>
+              <span class="prod-meta">${esc(p.role)}</span>
+            </div>`).join("")}
+          </div>
+        </section>` : ""}
+
+        ${ev.notes ? ui.card({ title: "Notes", body: `<p class="prod-muted" style="margin:0;color:var(--foreground)">${esc(ev.notes)}</p>`, id: "cal-ev-notes" }) : ""}
+
+        <div class="prod-wrap" data-proto-id="cal-ev-external">
+          ${ev.origin === "Google"
+            ? ui.button({ label: "Open in Google Calendar", variant: "secondary", size: "sm", icon: "external", act: "toast-msg", attrs: { "data-text": "Opened in Google Calendar" }, id: "cal-open-google" })
+            : ui.button({ label: "Open in Android Calendar", variant: "secondary", size: "sm", icon: "external", act: "toast-msg", attrs: { "data-text": "Opened in Android Calendar" }, id: "cal-open-android" })}
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderReminderDetail(cal, rem) {
+  const alertCaption = rem.alert === "None" ? "No alert" : rem.alert === "At start" ? "Alert at start" : `Alert ${rem.alert} before`;
+  return `<div class="view-layer" data-alpha-view="Calendar" data-proto-id="view-calendar-reminder">
+    ${ui.header({
+      title: rem.title,
+      detail: true,
+      back: true,
+      backAct: "cal-close-detail",
+      id: "cal-rem-header",
+      actions: ui.iconBtn({ icon: "trash", ariaLabel: "Delete reminder", act: "cal-rem-delete", attrs: { "data-id": rem.id }, id: "cal-rem-delete-btn" }),
+    })}
+    <div class="screen-scroll">
+      <div class="prod-stack">
+        ${ui.listGroup({
+          id: "cal-rem-info",
+          rows: [
+            ui.listRow({ title: `Due ${dayMeta(rem.day).label} · ${fmtMin(rem.dueMin)}`, detail: rem.overdue && !rem.done ? "Overdue" : rem.done ? "Completed" : "Scheduled", leading: ui.icon("bell", "ico-sm"), id: "cal-rem-due" }),
+            ui.listRow({ title: "Reminders", detail: alertCaption, leading: ui.icon("reminders", "ico-sm"), id: "cal-rem-source" }),
+          ],
+        })}
+
+        <div class="prod-row" data-proto-id="cal-rem-actions">
+          ${rem.done
+            ? ui.button({ label: "Reopen", variant: "primary", act: "cal-rem-ask-reopen", attrs: { "data-id": rem.id }, id: "cal-rem-reopen", full: true })
+            : ui.button({ label: "Done", variant: "primary", icon: "check", act: "cal-rem-done", attrs: { "data-id": rem.id }, id: "cal-rem-done", full: true })}
+          ${!rem.done ? ui.button({ label: "10 min", variant: "secondary", icon: "clock", act: "cal-rem-snooze", attrs: { "data-id": rem.id }, id: "cal-rem-snooze" }) : ""}
+          ${ui.button({ label: "Reschedule", variant: "secondary", act: "cal-rem-ask-reschedule", attrs: { "data-id": rem.id }, id: "cal-rem-reschedule" })}
+        </div>
+
+        ${rem.notes ? ui.card({ title: "Notes", body: `<p style="margin:0;font-size:var(--text-sm)">${esc(rem.notes)}</p>`, id: "cal-rem-notes" }) : ""}
+
+        ${rem.history.length ? ui.listGroup({
+          id: "cal-rem-history",
+          heading: "Completion history",
+          rows: rem.history.map((h, i) => ui.listRow({ title: esc(h), leading: ui.icon("checkCircle", "ico-sm"), id: `cal-rem-hist-${i}` })),
+        }) : ""}
+      </div>
+    </div>
+    ${cal.reminderReview ? ui.sheet({
+      id: "cal-rem-review-sheet",
+      title: cal.reminderReview.kind === "Reopen" ? "Reopen?" : "Reschedule?",
+      description: cal.reminderReview.kind === "Reopen"
+        ? "Reopening puts this reminder back on today's schedule."
+        : "Move this reminder to tomorrow at 9:00 AM.",
+      closeAct: "cal-rem-review-cancel",
+      scrimAct: "cal-rem-review-cancel",
+      actions: cal.reminderReview.kind === "Reopen"
+        ? [
+          ui.button({ label: "No alert", variant: "secondary", act: "cal-rem-confirm-reopen", attrs: { "data-id": rem.id, "data-alert": "None" }, id: "cal-rem-reopen-noalert" }),
+          ui.button({ label: "Reopen", variant: "primary", act: "cal-rem-confirm-reopen", attrs: { "data-id": rem.id, "data-alert": "At start" }, id: "cal-rem-reopen-confirm" }),
+        ].join("")
+        : [
+          ui.button({ label: "Cancel", variant: "secondary", act: "cal-rem-review-cancel", id: "cal-rem-resched-cancel" }),
+          ui.button({ label: "Reschedule", variant: "primary", act: "cal-rem-confirm-reschedule", attrs: { "data-id": rem.id }, id: "cal-rem-resched-confirm" }),
+        ].join(""),
+    }) : ""}
+  </div>`;
+}
+
+function renderFormPage(cal) {
+  const f = cal.form;
+  const isPhoneExtras = f.destination === "phone:local" && (f.videoLink || f.people.length > 0 || f.alert !== "None");
+  return `<div class="view-layer" data-alpha-view="Calendar" data-proto-id="view-calendar-form">
+    ${ui.header({
+      title: f.editingId ? "Edit event" : "New event",
+      detail: true,
+      back: true,
+      backAct: "cal-form-back",
+      id: "cal-form-header",
+      actions: ui.button({
+        label: isPhoneExtras ? "Opens in Android Calendar" : "Save",
+        size: "sm",
+        act: "cal-form-save",
+        disabled: !f.title.trim(),
+        id: "cal-form-save",
+      }),
+    })}
+    <div class="screen-scroll">
+      <div class="prod-stack">
+        ${f.error ? ui.alert({ variant: "destructive", text: esc(f.error), id: "cal-form-error" }) : ""}
+
+        <div class="prod-field-group">
+          <label class="prod-field-label" for="cal-f-title">Title</label>
+          <input id="cal-f-title" class="field" placeholder="Event or reminder title" value="${esc(f.title)}" data-input="cal-form" data-field="title" data-proto-id="cal-form-title">
+        </div>
+
+        <div class="prod-field-group">
+          <span class="prod-field-label">Date</span>
+          <div class="cal-day-chips" data-proto-id="cal-form-day-chips">
+            ${DAYS_21.map((d) => ui.chip({
+              label: `${d.dow} ${d.num}`,
+              active: f.day === d.iso,
+              act: "cal-form-day",
+              attrs: { "data-day": d.iso },
+              id: `cal-fday-${d.iso}`,
+            })).join("")}
+          </div>
+        </div>
+
+        <div class="prod-inline-panel" data-proto-id="cal-form-time-panel">
+          <div class="prod-row-between">
+            <span style="font-weight:var(--weight-medium)">All day</span>
+            ${ui.switchEl({ checked: f.allDay, ariaLabel: "All day", act: "cal-form-toggle", attrs: { "data-field": "allDay" }, id: "cal-form-allday" })}
+          </div>
+          ${!f.allDay ? `<div class="prod-row-between">
+            <span class="prod-meta">Start</span>
+            <div class="prod-row">
+              ${ui.iconBtn({ icon: "minus", ariaLabel: "Earlier 15 minutes", act: "cal-form-nudge", attrs: { "data-which": "start", "data-delta": "-15" }, id: "cal-start-minus" })}
+              <strong class="tabular" data-proto-id="cal-start-readout">${esc(fmtMin(f.startMin))}</strong>
+              ${ui.iconBtn({ icon: "plus", ariaLabel: "Later 15 minutes", act: "cal-form-nudge", attrs: { "data-which": "start", "data-delta": "15" }, id: "cal-start-plus" })}
+            </div>
+          </div>
+          <div class="prod-row-between">
+            <span class="prod-meta">End</span>
+            <div class="prod-row">
+              ${ui.iconBtn({ icon: "minus", ariaLabel: "Shorter 15 minutes", act: "cal-form-nudge", attrs: { "data-which": "end", "data-delta": "-15" }, id: "cal-end-minus" })}
+              <strong class="tabular" data-proto-id="cal-end-readout">${esc(fmtMin(f.endMin))}</strong>
+              ${ui.iconBtn({ icon: "plus", ariaLabel: "Longer 15 minutes", act: "cal-form-nudge", attrs: { "data-which": "end", "data-delta": "15" }, id: "cal-end-plus" })}
+            </div>
+          </div>` : ""}
+        </div>
+
+        <div class="prod-field-group">
+          <label class="prod-field-label" for="cal-f-loc">Location</label>
+          <input id="cal-f-loc" class="field" placeholder="Add location" value="${esc(f.location)}" data-input="cal-form" data-field="location" data-proto-id="cal-form-location">
+        </div>
+
+        <div class="prod-field-group">
+          <span class="prod-field-label">Calendar</span>
+          <div class="prod-wrap" data-proto-id="cal-form-dest">
+            ${[
+              ["reminders", "Reminders"],
+              ["agent:alpha", "Alpha"],
+              ["google:work", "Work (Google)"],
+              ["phone:local", "This phone's calendar"],
+            ].map(([id, label]) => ui.chip({
+              label,
+              active: f.destination === id,
+              act: "cal-form-set",
+              attrs: { "data-field": "destination", "data-val": id },
+              id: `cal-dest-${id.replace(":", "-")}`,
+            })).join("")}
+          </div>
+        </div>
+
+        ${f.destination !== "reminders" ? `<div class="prod-inline-panel" data-proto-id="cal-form-extras">
+          <div class="prod-row-between">
+            <span style="font-weight:var(--weight-medium)">Video link</span>
+            ${ui.switchEl({ checked: f.videoLink, ariaLabel: "Video link", act: "cal-form-toggle", attrs: { "data-field": "videoLink" }, id: "cal-form-video" })}
+          </div>
+          <div class="prod-field-group">
+            <label class="prod-field-label" for="cal-f-person">People</label>
+            <div class="prod-row">
+              <input id="cal-f-person" class="field" placeholder="Name or email" value="${esc(f.personInput)}" data-input="cal-form" data-field="personInput" data-enter="cal-form-add-person" data-proto-id="cal-form-person-input">
+              ${ui.button({ label: "Add", size: "sm", variant: "secondary", act: "cal-form-add-person", id: "cal-form-add-person" })}
+            </div>
+            ${f.people.length ? `<div class="prod-wrap">${f.people.map((p, i) => ui.chip({
+              label: p,
+              clearAct: "cal-form-rm-person",
+              clearAttrs: { "data-idx": String(i) },
+              id: `cal-form-person-${i}`,
+            })).join("")}</div>` : ""}
+          </div>
+        </div>` : ""}
+
+        <div class="prod-field-group">
+          <span class="prod-field-label">Repeat</span>
+          <div class="prod-wrap" data-proto-id="cal-form-repeat">
+            ${["Once", "Daily", "Weekdays", "Weekly"].map((opt) => ui.chip({
+              label: opt,
+              active: f.repeat === opt,
+              act: "cal-form-set",
+              attrs: { "data-field": "repeat", "data-val": opt },
+              id: `cal-rep-${opt.toLowerCase()}`,
+            })).join("")}
+          </div>
+        </div>
+
+        <div class="prod-field-group">
+          <span class="prod-field-label">Alert</span>
+          <div class="prod-wrap" data-proto-id="cal-form-alert">
+            ${["None", "At start", "10 min", "1 hour"].map((opt) => ui.chip({
+              label: opt,
+              active: f.alert === opt,
+              act: "cal-form-set",
+              attrs: { "data-field": "alert", "data-val": opt },
+              id: `cal-alrt-${opt.toLowerCase().replace(/\s+/g, "-")}`,
+            })).join("")}
+          </div>
+        </div>
+
+        ${f.editingId && f.editingRecurring ? `<div class="prod-field-group">
+          <span class="prod-field-label">Save changes to</span>
+          <div class="prod-wrap" data-proto-id="cal-form-scope">
+            ${["This event", "This and following", "All events"].map((opt) => ui.chip({
+              label: opt,
+              active: f.saveScope === opt,
+              act: "cal-form-set",
+              attrs: { "data-field": "saveScope", "data-val": opt },
+              id: `cal-scope-${opt.toLowerCase().replace(/\s+/g, "-")}`,
+            })).join("")}
+          </div>
+        </div>` : ""}
+
+        <div class="prod-field-group">
+          <label class="prod-field-label" for="cal-f-notes">Notes</label>
+          <textarea id="cal-f-notes" class="field" placeholder="Notes" data-input="cal-form" data-field="notes" data-proto-id="cal-form-notes">${esc(f.notes)}</textarea>
+        </div>
+
+        <div class="prod-row">
+          ${ui.button({ label: "Save draft", variant: "secondary", act: "cal-form-keep-draft", id: "cal-form-keep-draft", full: true })}
+          ${ui.button({ label: "Discard", variant: "ghost", act: "cal-form-back", id: "cal-form-discard-btn" })}
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderMonthDialog(cal) {
+  const days = [];
+  // Dec 2026 starts on Tue (2 blank leading cells for Sun/Mon)
+  for (let i = 0; i < 2; i++) days.push({ num: 29 + i, muted: true, iso: "" });
+  const evDays = new Set(visibleEvents(cal).map((e) => e.day));
+  for (let d = 1; d <= 31; d++) {
+    const iso = `2026-12-${String(d).padStart(2, "0")}`;
+    days.push({ num: d, muted: false, iso, has: evDays.has(iso) });
+  }
+  return ui.dialog({
+    id: "cal-month-dialog",
+    title: monthTitle(cal.monthOffset),
+    scrimAct: "cal-month-close",
+    body: `<div class="prod-row-between">
+        <div class="prod-row">
+          ${ui.iconBtn({ icon: "chevronLeft", ariaLabel: "Previous month", act: "cal-month-shift", attrs: { "data-delta": "-1" }, id: "cal-month-prev" })}
+          ${ui.iconBtn({ icon: "chevronRight", ariaLabel: "Next month", act: "cal-month-shift", attrs: { "data-delta": "1" }, id: "cal-month-next" })}
+        </div>
+        ${ui.tabs({
+          id: "cal-layout-tabs",
+          active: cal.layout,
+          act: "cal-set-layout",
+          attrKey: "layout",
+          ariaLabel: "Calendar view",
+          items: [["Timeline", "Day"], ["Agenda", "Schedule"]],
+        })}
+      </div>
+      <div class="cal-month-grid" data-proto-id="cal-month-grid">
+        ${["S", "M", "T", "W", "T", "F", "S"].map((w) => `<span class="prod-meta">${w}</span>`).join("")}
+        ${days.map((d, idx) => `<button type="button" class="cal-month-cell${d.muted ? " muted" : ""}${d.iso === TODAY ? " today" : ""}${d.iso === cal.anchorDay ? " selected" : ""}"${d.iso ? ` data-act="cal-pick-day" data-day="${d.iso}"` : ' data-act="noop"'} data-proto-id="cal-mcell-${idx}">
+          <span>${d.num}</span>
+          <span class="cal-day-dot${d.has ? " has" : ""}"></span>
+        </button>`).join("")}
+      </div>`,
+    actions: ui.button({ label: "Close", variant: "secondary", act: "cal-month-close", id: "cal-month-close-btn" }),
+  });
+}
+
+function renderCalendarsSheet(cal) {
+  const agentCals = cal.calendars.filter((c) => c.group === "agent");
+  const googleCals = cal.calendars.filter((c) => c.group === "google");
+  const phoneCals = cal.calendars.filter((c) => c.group === "phone");
+  const gl = cal.googleLink;
+
+  const calRow = (c) => ui.listRow({
+    id: `cal-vis-${c.id.replace(":", "-")}`,
+    title: esc(c.name),
+    detail: c.readOnly ? `${c.account} · Read-only` : c.account,
+    trailing: ui.switchEl({
+      checked: c.visible,
+      ariaLabel: `Toggle ${c.name}`,
+      act: "cal-toggle-cal",
+      attrs: { "data-id": c.id },
+      id: `cal-vis-sw-${c.id.replace(":", "-")}`,
+    }),
+  });
+
+  return ui.sheet({
+    id: "cal-calendars-sheet",
+    title: "Calendars",
+    closeAct: "cal-sheets-close",
+    scrimAct: "cal-sheets-close",
+    body: `<div class="prod-stack" style="padding:0">
+      ${ui.listGroup({ id: "cal-grp-agent", heading: "Agent calendar", rows: agentCals.map(calRow) })}
+      ${ui.listGroup({ id: "cal-grp-google", heading: gl.account, rows: googleCals.map(calRow) })}
+      ${ui.listGroup({ id: "cal-grp-phone", heading: "On this phone", rows: phoneCals.map(calRow) })}
+      <div class="prod-inline-panel" data-proto-id="cal-google-link-card">
+        <div class="prod-row-between">
+          <div>
+            <strong style="font-size:var(--text-sm)">Google Calendar sync</strong>
+            <div class="prod-meta">${esc(gl.status === "Connected" ? `Connected · ${gl.syncedCalendar}` : gl.status === "Paused" ? "Sync paused" : gl.status === "Choosing" ? "Choose Google calendar to sync" : "Not connected")}</div>
+          </div>
+          ${ui.statusDot({ status: gl.status === "Connected" ? "ok" : gl.status === "Paused" ? "warn" : "idle", label: gl.status })}
+        </div>
+        ${gl.notice ? `<p class="prod-meta" style="margin:0">${esc(gl.notice)}</p>` : ""}
+        ${gl.status === "Choosing" ? `<div class="prod-wrap">${gl.candidates.map((cand) => ui.chip({
+          label: cand,
+          active: gl.syncedCalendar === cand,
+          act: "cal-google-pick",
+          attrs: { "data-cal": cand },
+          id: `cal-gcand-${cand.toLowerCase().replace(/\s+/g, "-")}`,
+        })).join("")}</div>` : ""}
+        <div class="prod-wrap">
+          ${gl.status === "NotConnected"
+            ? ui.button({ label: "Link Google Calendar", size: "sm", act: "cal-google-action", attrs: { "data-op": "link" }, id: "cal-google-link-btn" })
+            : gl.status === "Paused"
+              ? ui.button({ label: "Resume sync", size: "sm", act: "cal-google-action", attrs: { "data-op": "resume" }, id: "cal-google-resume-btn" })
+              : ui.button({ label: "Pause sync", size: "sm", variant: "secondary", act: "cal-google-action", attrs: { "data-op": "pause" }, id: "cal-google-pause-btn" })}
+          ${gl.status === "Connected" ? ui.button({ label: "Change calendar", size: "sm", variant: "ghost", act: "cal-google-action", attrs: { "data-op": "choose" }, id: "cal-google-choose-btn" }) : ""}
+          ${ui.button({ label: "Check again", size: "sm", variant: "ghost", act: "cal-google-action", attrs: { "data-op": "check" }, id: "cal-google-check-btn" })}
+        </div>
+      </div>
+    </div>`,
+    actions: ui.button({ label: "Close calendars", variant: "secondary", act: "cal-sheets-close", id: "cal-calendars-done" }),
+  });
+}
+
+function renderSearchOverlay(cal) {
+  const q = cal.searchQuery.trim().toLowerCase();
+  const matches = q
+    ? visibleEvents(cal).filter((e) => e.title.toLowerCase().includes(q) || e.location.toLowerCase().includes(q) || e.notes.toLowerCase().includes(q))
+    : visibleEvents(cal);
+  return `<div class="view-layer" data-alpha-view="Calendar" data-proto-id="view-calendar-search">
+    ${ui.header({
+      title: "Search events",
+      detail: true,
+      back: true,
+      backAct: "cal-search-close",
+      id: "cal-search-header",
+    })}
+    <div class="search-wrap" data-proto-id="cal-search-wrap">
+      <span class="search-ico">${ui.icon("search", "ico-sm")}</span>
+      <input class="search-input" placeholder="Search events" value="${esc(cal.searchQuery)}" data-input="cal-search" data-proto-id="cal-search-input" aria-label="Search events">
+    </div>
+    <div class="screen-scroll">
+      <div class="prod-stack">
+        <p class="prod-meta" style="margin:0;padding-left:0.25rem">Searching Dec 2 – Dec 23</p>
+        ${matches.length === 0 ? ui.emptyState({ icon: "search", title: "No matching events", detail: "Try another title or location.", id: "cal-search-empty" }) : ui.listGroup({
+          id: "cal-search-results",
+          rows: matches.map((e) => ui.listRow({
+            id: `cal-sr-${e.id}`,
+            title: esc(e.title),
+            detail: `${dayMeta(e.day).label} · ${e.allDay ? "All day" : fmtMin(e.startMin)} · ${e.origin}`,
+            leading: ui.icon("calendar", "ico-sm"),
+            act: "cal-open-event",
+            attrs: { "data-id": e.id },
+          })),
+        })}
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderCalendarView(S) {
+  const cal = S.cal;
+  if (cal.form) return renderFormPage(cal);
+  if (cal.searchOpen) return renderSearchOverlay(cal);
+  if (cal.selectedEventId) {
+    const ev = cal.events.find((e) => e.id === cal.selectedEventId);
+    if (ev) return renderEventDetail(cal, ev);
+  }
+  if (cal.selectedReminderId) {
+    const rem = cal.calReminders.find((r) => r.id === cal.selectedReminderId);
+    if (rem) return renderReminderDetail(cal, rem);
+  }
+
+  const invites = visibleEvents(cal).filter((e) => e.awaitingAnswer);
+  const evDays = new Set(visibleEvents(cal).map((e) => e.day));
+
+  return `<div class="view-layer" data-alpha-view="Calendar" data-proto-id="view-calendar">
+    ${ui.header({
+      title: monthTitle(cal.monthOffset),
+      view: "Calendar",
+      id: "cal-header",
+      titleControl: `<button type="button" class="cal-month-btn" data-act="cal-month-open" data-proto-id="cal-month-trigger" aria-label="Open month picker">${esc(monthTitle(cal.monthOffset))}${ui.icon("chevronDown", "ico-sm")}</button>`,
+      actions: [
+        cal.anchorDay !== TODAY ? ui.iconBtn({ icon: "calendarDays", ariaLabel: "Jump to today", act: "cal-jump-today", id: "cal-today-btn" }) : "",
+        ui.iconBtn({ icon: "search", ariaLabel: "Search events", act: "cal-search-open", id: "cal-search-btn" }),
+        ui.iconBtn({ icon: "layers", ariaLabel: "Calendars", act: "cal-calendars-open", id: "cal-layers-btn" }),
+        ui.iconBtn({ icon: "plus", ariaLabel: "New event", act: "cal-new-form", id: "cal-add-btn" }),
+      ].join(""),
+    })}
+
+    ${cal.layout === "Timeline" ? `<div class="cal-week-strip" data-proto-id="cal-week-strip">
+      ${WEEK_DAYS.map((d) => `<button type="button" class="cal-day-btn${d.iso === TODAY ? " today" : ""}${d.iso === cal.anchorDay ? " selected" : ""}" data-act="cal-pick-day" data-day="${d.iso}" data-proto-id="cal-wday-${d.iso}">
+        <span class="cal-dow">${esc(d.dow)}</span>
+        <span class="cal-num">${d.num}</span>
+        <span class="cal-day-dot${evDays.has(d.iso) ? " has" : ""}"></span>
+      </button>`).join("")}
+    </div>` : ""}
+
+    <div class="screen-scroll" data-proto-id="cal-scroll">
+      <div class="prod-stack" style="padding-top:0.5rem">
+        ${cal.accessDenied ? ui.banner({
+          id: "cal-access-banner",
+          variant: "warn",
+          text: "Calendar access needed to show events from this phone.",
+          action: ui.button({ label: "Settings", size: "sm", variant: "secondary", act: "cal-grant-access", id: "cal-access-settings" }),
+        }) : ""}
+        ${cal.partialPhone ? ui.alert({ variant: "warn", text: "Partial phone events — some local calendars could not be read.", id: "cal-partial-alert" }) : ""}
+        ${cal.loadFailed ? ui.banner({
+          id: "cal-load-failed",
+          variant: "destructive",
+          text: "Couldn't load day",
+          action: ui.button({ label: "Retry", size: "sm", variant: "secondary", act: "cal-retry-load", id: "cal-retry-btn" }),
+        }) : ""}
+        ${cal.savedDraft ? ui.banner({
+          id: "cal-draft-banner",
+          variant: "info",
+          text: `Unsaved event "${esc(cal.savedDraft.title || "Untitled")}" from Dec 9`,
+          action: `<div class="prod-row">
+            ${ui.button({ label: "Resume", size: "sm", act: "cal-draft-resume", id: "cal-draft-resume" })}
+            ${ui.button({ label: "Discard it", size: "sm", variant: "ghost", act: "cal-draft-discard", id: "cal-draft-discard" })}
+          </div>`,
+        }) : ""}
+        ${cal.pausedDeletion ? ui.banner({
+          id: "cal-paused-del",
+          variant: "warn",
+          text: `Alpha restarted before deleting ${esc(cal.pausedDeletion.title)}.`,
+          action: `<div class="prod-row">
+            ${ui.button({ label: "Keep it", size: "sm", variant: "secondary", act: "cal-paused-keep", id: "cal-paused-keep" })}
+            ${ui.button({ label: "Delete", size: "sm", variant: "destructive", act: "cal-paused-confirm", id: "cal-paused-confirm" })}
+          </div>`,
+        }) : ""}
+
+        ${S.scenario === "loading" ? ui.loadingSkeleton({ rows: 4, id: "cal-loading" }) : ""}
+
+        ${S.scenario !== "loading" && invites.length > 0 ? `<div class="prod-stack" style="padding:0" data-proto-id="cal-invites-strip">
+          ${invites.map((inv) => `<div class="cal-invite-card" data-proto-id="cal-inv-${esc(inv.id)}">
+            <div class="prod-row-between">
+              <div>
+                <div style="font-weight:var(--weight-semibold);font-size:var(--text-sm)">${esc(inv.title)}</div>
+                <div class="prod-meta">Invitation · ${esc(fmtMin(inv.startMin))} – ${esc(fmtMin(inv.endMin))}</div>
+              </div>
+              <span class="prod-pill warn">Awaiting reply</span>
+            </div>
+            <div class="prod-row">
+              ${ui.button({ label: "Accept", size: "sm", act: "cal-rsvp", attrs: { "data-id": inv.id, "data-rsvp": "Going" }, id: `cal-inv-accept-${inv.id}` })}
+              ${ui.button({ label: "Decline", size: "sm", variant: "secondary", act: "cal-rsvp", attrs: { "data-id": inv.id, "data-rsvp": "No" }, id: `cal-inv-decline-${inv.id}` })}
+            </div>
+          </div>`).join("")}
+        </div>` : ""}
+      </div>
+
+      ${S.scenario !== "loading" && !cal.loadFailed
+        ? (cal.layout === "Timeline" ? renderTimeline(cal) : renderAgenda(cal))
+        : ""}
+    </div>
+
+    ${cal.monthDialogOpen ? renderMonthDialog(cal) : ""}
+    ${cal.calendarsSheetOpen ? renderCalendarsSheet(cal) : ""}
+  </div>`;
+}
+
+function renderAssistantCalendarSlot(S) {
+  const p = S.cal.proposal;
+  if (!p || p.dismissed) return "";
+  if (p.status !== "Waiting") {
+    return `<div class="alert" role="status" data-proto-id="asst-cal-settled">
+      <span class="alert-ico ${p.status === "Saved" ? "ok" : "info"}">${ui.icon(p.status === "Saved" ? "checkCircle" : "info")}</span>
+      <div class="alert-body"><strong>${esc(p.status === "Saved" ? "Saved" : p.status)}</strong> · ${esc(p.title)} (${esc(p.when)})</div>
+      ${ui.iconBtn({ icon: "x", ariaLabel: "Dismiss calendar result", act: "cal-prop-dismiss", id: "asst-cal-dismiss" })}
+    </div>`;
+  }
+  return `<div class="decision-card" data-proto-id="asst-cal-proposal">
+    <div class="decision-body">
+      <div class="prod-row-between">
+        <span class="decision-title">${esc(p.kind)}</span>
+        ${ui.statusDot({ status: "warn", label: "Waiting for you" })}
+      </div>
+      <div class="decision-detail">Now: ${esc(p.nowSummary)}
+Title: ${esc(p.title)}
+When: ${esc(p.when)}
+Place: ${esc(p.place)}
+Guests: ${esc(p.guests || "No guests")}
+Calendar: ${esc(p.calendarName)} · ${esc(p.scope)}
+Notify guests: ${p.notifyGuests ? "Yes" : "No"}</div>
+    </div>
+    <div class="decision-footer">
+      <button type="button" class="decision-decline-btn" data-act="cal-prop-decline" data-proto-id="asst-cal-decline">Decline</button>
+      ${ui.button({ label: "Approve", size: "sm", act: "cal-prop-approve", disabled: p.incomplete, id: "asst-cal-approve" })}
+    </div>
+  </div>`;
+}
+
+function renderAvailabilityBody(cal, prefix) {
+  const av = cal.availability;
+  if (av.step === "Shared") {
+    return `<div class="prod-stack" style="padding:0" data-proto-id="${prefix}-shared">
+      ${ui.alert({ variant: "ok", text: "Shared free/busy times only with Alpha. Event titles and guests stayed on your phone.", id: `${prefix}-shared-alert` })}
+    </div>`;
+  }
+  if (av.step === "Answered") {
+    const pickedNames = cal.calendars.filter((c) => av.selectedCals.includes(c.id)).map((c) => c.name).join(", ");
+    return `<div class="prod-stack" style="padding:0" data-proto-id="${prefix}-answered">
+      <div class="prod-row-between">
+        ${ui.statusDot({ status: av.busySlots.length ? "warn" : "ok", label: av.busySlots.length ? "Busy" : "Free" })}
+        <span class="prod-meta">${esc(av.rangeLabel)}</span>
+      </div>
+      ${ui.listGroup({
+        id: `${prefix}-busy-list`,
+        rows: av.busySlots.map((slot, i) => ui.listRow({
+          id: `${prefix}-slot-${i}`,
+          title: esc(slot.time),
+          trailing: slot.tag ? `<span class="prod-pill">${esc(slot.tag)}</span>` : "",
+        })),
+      })}
+      <p class="prod-meta" style="margin:0">${esc(pickedNames || "On phone")} · Shares times only</p>
+    </div>`;
+  }
+  const count = av.selectedCals.length;
+  return `<div class="prod-stack" style="padding:0" data-proto-id="${prefix}-choosing">
+    <p class="prod-meta" style="margin:0">${esc(av.rangeLabel)} · ${count === 0 ? "Pick a calendar" : `${count} chosen`}</p>
+    ${ui.listGroup({
+      id: `${prefix}-cal-list`,
+      rows: cal.calendars.map((c) => {
+        const checked = av.selectedCals.includes(c.id);
+        return ui.listRow({
+          id: `${prefix}-pick-${c.id.replace(":", "-")}`,
+          title: esc(c.name),
+          detail: esc(c.account),
+          leading: `<span class="note-checkbox${checked ? " checked" : ""}">${checked ? ui.icon("check", "ico-xs") : ""}</span>`,
+          act: "cal-avail-toggle",
+          attrs: { "data-id": c.id },
+        });
+      }),
+    })}
+  </div>`;
+}
+
+function renderAssistantAvailabilitySlot(S) {
+  const av = S.cal.availability;
+  if (av.step === "Shared") return "";
+  return `<div class="decision-card" data-proto-id="asst-avail-card">
+    <div class="decision-body">
+      <div class="prod-row-between">
+        <span class="decision-title">Check availability</span>
+        <span class="prod-meta">${av.step === "Choosing" ? "Step 1 of 2" : "Step 2 of 2"}</span>
+      </div>
+      ${renderAvailabilityBody(S.cal, "asst-avail")}
+    </div>
+    <div class="decision-footer">
+      <button type="button" class="decision-decline-btn" data-act="cal-avail-cancel" data-proto-id="asst-avail-cancel">Cancel</button>
+      ${av.step === "Choosing"
+        ? ui.button({ label: "Check", size: "sm", act: "cal-avail-check", disabled: av.selectedCals.length === 0, id: "asst-avail-check" })
+        : ui.button({ label: "Share", size: "sm", act: "cal-avail-share", id: "asst-avail-share" })}
+    </div>
+  </div>`;
+}
+
+function renderAvailabilityOverlay(S) {
+  const av = S.cal.availability;
+  if (!av.open) return null;
+  return {
+    modal: ui.sheet({
+      id: "cal-avail-overlay",
+      title: av.step === "Answered" ? "Share availability?" : "Check availability",
+      description: av.step === "Choosing" ? "Choose which calendars Alpha may check for busy times." : "Alpha only sees busy blocks — never titles or guests.",
+      closeAct: "cal-avail-cancel",
+      scrimAct: "cal-avail-cancel",
+      body: renderAvailabilityBody(S.cal, "ov-avail"),
+      actions: av.step === "Shared"
+        ? ui.button({ label: "Done", act: "cal-avail-cancel", id: "ov-avail-done" })
+        : [
+          ui.button({ label: "Cancel", variant: "secondary", act: "cal-avail-cancel", id: "ov-avail-cancel" }),
+          av.step === "Choosing"
+            ? ui.button({ label: "Check", act: "cal-avail-check", disabled: av.selectedCals.length === 0, id: "ov-avail-check" })
+            : ui.button({ label: "Share", act: "cal-avail-share", id: "ov-avail-share" }),
+        ].join(""),
+    }),
+  };
+}
+
+function renderAgendaHomeCard(S) {
+  const cal = S.cal;
+  if (S.scenario === "empty") return "";
+  const overdueRems = cal.calReminders.filter((r) => r.overdue && !r.done);
+  const nextEvent = visibleEvents(cal)
+    .filter((e) => !e.allDay && e.day === TODAY && e.endMin > 588)
+    .sort((a, b) => a.startMin - b.startMin)[0];
+
+  if (overdueRems.length > 0) {
+    const lead = overdueRems[0];
+    const body = `<span class="home-card-text">
+        <span class="home-agenda-title">${esc(lead.title)}</span>
+      </span>
+      <span class="home-card-text home-agenda-meta-row">
+        <span class="home-agenda-when overdue">Due ${esc(fmtMin(lead.dueMin))}</span>
+      </span>
+      ${nextEvent ? `<span class="home-card-text">
+        <span class="home-agenda-next">Next: ${esc(nextEvent.title)} ${esc(fmtMin(nextEvent.startMin))}${nextEvent.origin ? ` · ${esc(nextEvent.origin)}` : ""}</span>
+      </span>` : ""}`;
+    return ui.homeCard({
+      variant: "agenda",
+      iconLabel: `${overdueRems.length} overdue`,
+      iconHtml: ui.icon("bell", "home-card-ico"),
+      count: overdueRems.length > 1 ? overdueRems.length : 0,
+      act: "nav",
+      attrs: { "data-view": "Calendar" },
+      id: "home-card-agenda",
+      body,
+    });
+  }
+
+  if (!nextEvent) return "";
+  const aside = S.scenario === "offline" ? "Not up to date" : nextEvent.origin;
+  const dayIcon = `<span class="home-agenda-day">
+    <span class="home-agenda-weekday">Wed</span>
+    <span class="home-agenda-num">9</span>
+  </span>`;
+  const body = `<span class="home-card-text">
+      <span class="home-agenda-title">${esc(nextEvent.title)}</span>
+    </span>
+    <span class="home-card-text home-agenda-meta-row">
+      <span class="home-agenda-when">${esc(fmtMin(nextEvent.startMin))} – ${esc(fmtMin(nextEvent.endMin))}</span>
+      ${aside ? `<span class="home-agenda-aside">${esc(aside)}</span>` : ""}
+    </span>`;
+  return ui.homeCard({
+    variant: "agenda",
+    iconLabel: "Wed 9",
+    iconHtml: dayIcon,
+    act: "nav",
+    attrs: { "data-view": "Calendar" },
+    id: "home-card-agenda",
+    body,
+  });
+}
+
+P.registerDomain("calendar", {
+  state: () => ({ cal: initialCalendarState() }),
+
+  views: {
+    Calendar: (S) => renderCalendarView(S),
+  },
+
+  slots: {
+    "assistant/calendar": (S) => renderAssistantCalendarSlot(S),
+    "assistant/availability": (S) => renderAssistantAvailabilitySlot(S),
+    "home/card:AgendaCard": (S) => renderAgendaHomeCard(S),
+  },
+
+  overlays: (S) => renderAvailabilityOverlay(S),
+
+  actions: {
+    "cal-month-open": (S) => { S.cal.monthDialogOpen = true; },
+    "cal-month-close": (S) => { S.cal.monthDialogOpen = false; },
+    "cal-month-shift": (S, el) => {
+      S.cal.monthOffset = Math.max(-1, Math.min(1, S.cal.monthOffset + Number(el.dataset.delta || 0)));
+    },
+    "cal-set-layout": (S, el) => {
+      S.cal.layout = el.dataset.layout || "Timeline";
+      S.cal.monthDialogOpen = false;
+    },
+    "cal-pick-day": (S, el) => {
+      S.cal.anchorDay = el.dataset.day || TODAY;
+      S.cal.monthDialogOpen = false;
+    },
+    "cal-jump-today": (S) => { S.cal.anchorDay = TODAY; },
+    "cal-search-open": (S) => { S.cal.searchOpen = true; },
+    "cal-search-close": (S) => { S.cal.searchOpen = false; S.cal.searchQuery = ""; },
+    "cal-calendars-open": (S) => { S.cal.calendarsSheetOpen = true; },
+    "cal-sheets-close": (S) => { S.cal.calendarsSheetOpen = false; S.cal.monthDialogOpen = false; },
+    "cal-toggle-cal": (S, el) => {
+      const c = S.cal.calendars.find((x) => x.id === el.dataset.id);
+      if (c) c.visible = !c.visible;
+    },
+    "cal-google-action": (S, el, ctx) => {
+      const op = el.dataset.op;
+      const gl = S.cal.googleLink;
+      if (op === "link") { gl.status = "Choosing"; gl.notice = "Choose which Google calendar syncs with Alpha."; }
+      else if (op === "pause") { gl.status = "Paused"; gl.notice = "Sync paused. Events already loaded remain visible."; ctx.showToast("Google Calendar sync paused"); }
+      else if (op === "resume") { gl.status = "Connected"; gl.notice = ""; ctx.showToast("Google Calendar sync resumed"); }
+      else if (op === "choose") { gl.status = "Choosing"; gl.notice = ""; }
+      else if (op === "check") { gl.notice = "Checked just now · up to date"; ctx.showToast("Google Calendar up to date"); }
+    },
+    "cal-google-pick": (S, el, ctx) => {
+      S.cal.googleLink.syncedCalendar = el.dataset.cal || "Work";
+      S.cal.googleLink.status = "Connected";
+      S.cal.googleLink.notice = `Syncing ${S.cal.googleLink.syncedCalendar}`;
+      ctx.showToast(`Synced ${S.cal.googleLink.syncedCalendar}`);
+    },
+    "cal-open-event": (S, el) => {
+      S.cal.selectedEventId = el.dataset.id;
+      S.cal.selectedReminderId = null;
+      S.cal.searchOpen = false;
+      S.cal.eventMenuOpen = false;
+    },
+    "cal-open-reminder": (S, el) => {
+      S.cal.selectedReminderId = el.dataset.id;
+      S.cal.selectedEventId = null;
+      S.cal.reminderReview = null;
+    },
+    "cal-close-detail": (S) => {
+      S.cal.selectedEventId = null;
+      S.cal.selectedReminderId = null;
+      S.cal.eventMenuOpen = false;
+      S.cal.reminderReview = null;
+    },
+    "cal-event-menu-toggle": (S) => { S.cal.eventMenuOpen = !S.cal.eventMenuOpen; },
+    "cal-open-maps": (S, el, ctx) => {
+      ctx.showToast(`Opening ${el.dataset.place} in Maps`);
+      ctx.navTo("Maps");
+    },
+    "cal-join-video": (S, el, ctx) => {
+      ctx.showToast(`Joining ${el.dataset.link}`);
+    },
+    "cal-open-source-note": (S, el, ctx) => {
+      ctx.navTo("Notes", { openNoteId: el.dataset.note });
+    },
+    "cal-rsvp": (S, el, ctx) => {
+      const ev = S.cal.events.find((e) => e.id === el.dataset.id);
+      if (!ev) return;
+      const next = el.dataset.rsvp;
+      if (next === "No") {
+        ctx.openConfirm({
+          id: "cal-decline-confirm",
+          title: "Decline invitation?",
+          description: `${ev.title} (${fmtMin(ev.startMin)} – ${fmtMin(ev.endMin)}). No guest notification will be sent.`,
+          cancelLabel: "Keep it",
+          confirmLabel: "Decline",
+          danger: true,
+          onConfirm: () => {
+            ev.rsvp = "No";
+            ev.awaitingAnswer = false;
+            ctx.showToast(`Declined ${ev.title}`);
+          },
+        });
+        return false;
+      }
+      ev.rsvp = next;
+      ev.awaitingAnswer = false;
+      ctx.showToast(`Replied ${next}`);
+    },
+    "cal-delete-ask": (S, el, ctx) => {
+      const ev = S.cal.events.find((e) => e.id === el.dataset.id);
+      if (!ev) return;
+      S.cal.eventMenuOpen = false;
+      const scope = el.dataset.scope || "single";
+      const guestless = ev.attendees.length === 0 && scope === "single";
+      ctx.openConfirm({
+        id: "cal-delete-confirm",
+        title: "Delete event?",
+        description: guestless
+          ? `${ev.title}. Undo available for 10 seconds.`
+          : `${ev.title} · ${ev.origin}${scope !== "single" ? ` · ${scope}` : ""}. No guest notification will be sent.`,
+        cancelLabel: guestless ? "No" : "Keep it",
+        confirmLabel: guestless ? "Yes" : "Delete",
+        danger: true,
+        onConfirm: () => {
+          const snapshot = { ...ev };
+          S.cal.events = S.cal.events.filter((x) => x.id !== ev.id);
+          S.cal.selectedEventId = null;
+          ctx.showToast(`Deleted "${snapshot.title}"`, guestless ? "Undo" : null, guestless ? () => {
+            S.cal.events = [...S.cal.events, snapshot];
+          } : null);
+        },
+      });
+      return false;
+    },
+    "cal-rem-done": (S, el, ctx) => {
+      const r = S.cal.calReminders.find((x) => x.id === el.dataset.id);
+      if (!r) return;
+      r.done = true;
+      r.overdue = false;
+      r.history = [`Completed Today at 9:48 AM`, ...r.history];
+      ctx.showToast(`Completed "${r.title}"`, "Undo", () => { r.done = false; r.overdue = true; });
+    },
+    "cal-rem-snooze": (S, el, ctx) => {
+      const r = S.cal.calReminders.find((x) => x.id === el.dataset.id);
+      if (!r) return;
+      r.dueMin += 10;
+      r.snoozed = true;
+      r.overdue = false;
+      ctx.showToast("Snoozed 10 min");
+    },
+    "cal-rem-ask-reopen": (S, el) => { S.cal.reminderReview = { kind: "Reopen", id: el.dataset.id }; },
+    "cal-rem-ask-reschedule": (S, el) => { S.cal.reminderReview = { kind: "Reschedule", id: el.dataset.id }; },
+    "cal-rem-review-cancel": (S) => { S.cal.reminderReview = null; },
+    "cal-rem-confirm-reopen": (S, el, ctx) => {
+      const r = S.cal.calReminders.find((x) => x.id === el.dataset.id);
+      if (r) {
+        r.done = false;
+        r.alert = el.dataset.alert || "At start";
+      }
+      S.cal.reminderReview = null;
+      ctx.showToast("Reminder reopened");
+    },
+    "cal-rem-confirm-reschedule": (S, el, ctx) => {
+      const r = S.cal.calReminders.find((x) => x.id === el.dataset.id);
+      if (r) {
+        r.day = "2026-12-10";
+        r.dueMin = 540;
+        r.overdue = false;
+      }
+      S.cal.reminderReview = null;
+      ctx.showToast("Rescheduled to Tomorrow 9:00 AM");
+    },
+    "cal-rem-delete": (S, el, ctx) => {
+      const r = S.cal.calReminders.find((x) => x.id === el.dataset.id);
+      if (!r) return;
+      ctx.openConfirm({
+        id: "cal-rem-del-confirm",
+        title: "Delete reminder?",
+        description: r.title,
+        confirmLabel: "Delete",
+        danger: true,
+        onConfirm: () => {
+          S.cal.calReminders = S.cal.calReminders.filter((x) => x.id !== r.id);
+          S.cal.selectedReminderId = null;
+          ctx.showToast("Deleted reminder");
+        },
+      });
+      return false;
+    },
+    "cal-new-form": (S) => {
+      S.cal.form = {
+        editingId: null,
+        editingRecurring: false,
+        title: "",
+        day: S.cal.anchorDay,
+        allDay: false,
+        startMin: 660,
+        endMin: 720,
+        location: "",
+        destination: "agent:alpha",
+        videoLink: false,
+        personInput: "",
+        people: [],
+        repeat: "Once",
+        alert: "10 min",
+        saveScope: "This event",
+        notes: "",
+        error: "",
+      };
+    },
+    "cal-edit-event": (S, el) => {
+      const ev = S.cal.events.find((e) => e.id === el.dataset.id);
+      if (!ev) return;
+      S.cal.eventMenuOpen = false;
+      S.cal.form = {
+        editingId: ev.id,
+        editingRecurring: ev.repeat !== "Once",
+        title: ev.title,
+        day: ev.day,
+        allDay: ev.allDay,
+        startMin: ev.startMin,
+        endMin: ev.endMin,
+        location: ev.location,
+        destination: ev.calendarId,
+        videoLink: Boolean(ev.videoLink),
+        personInput: "",
+        people: ev.attendees.map((a) => a.name),
+        repeat: ev.repeat,
+        alert: ev.alert,
+        saveScope: "This event",
+        notes: ev.notes,
+        error: "",
+      };
+    },
+    "cal-form-back": (S, _el, ctx) => {
+      const f = S.cal.form;
+      if (f && (f.title.trim() || f.notes.trim() || f.location.trim())) {
+        ctx.openConfirm({
+          id: "cal-discard-confirm",
+          title: "Discard calendar draft?",
+          description: "Unsaved changes will be lost.",
+          cancelLabel: "Keep editing",
+          confirmLabel: "Discard",
+          danger: true,
+          onConfirm: () => { S.cal.form = null; },
+        });
+        return false;
+      }
+      S.cal.form = null;
+    },
+    "cal-form-keep-draft": (S, _el, ctx) => {
+      S.cal.savedDraft = { ...S.cal.form };
+      S.cal.form = null;
+      ctx.showToast("Draft saved");
+    },
+    "cal-draft-resume": (S) => {
+      S.cal.form = S.cal.savedDraft;
+      S.cal.savedDraft = null;
+    },
+    "cal-draft-discard": (S, _el, ctx) => {
+      S.cal.savedDraft = null;
+      ctx.showToast("Draft discarded");
+    },
+    "cal-form-day": (S, el) => { if (S.cal.form) S.cal.form.day = el.dataset.day; },
+    "cal-form-toggle": (S, el) => { if (S.cal.form) S.cal.form[el.dataset.field] = !S.cal.form[el.dataset.field]; },
+    "cal-form-set": (S, el) => { if (S.cal.form) S.cal.form[el.dataset.field] = el.dataset.val; },
+    "cal-form-nudge": (S, el) => {
+      const f = S.cal.form;
+      if (!f) return;
+      const delta = Number(el.dataset.delta || 15);
+      if (el.dataset.which === "start") {
+        f.startMin = Math.max(0, Math.min(1380, f.startMin + delta));
+        if (f.endMin <= f.startMin) f.endMin = Math.min(1425, f.startMin + 30);
+      } else {
+        f.endMin = Math.max(f.startMin + 15, Math.min(1425, f.endMin + delta));
+      }
+    },
+    "cal-form-add-person": (S) => {
+      const f = S.cal.form;
+      if (!f || !f.personInput.trim()) return;
+      f.people = [...f.people, f.personInput.trim()];
+      f.personInput = "";
+    },
+    "cal-form-rm-person": (S, el) => {
+      const f = S.cal.form;
+      if (!f) return;
+      const idx = Number(el.dataset.idx);
+      f.people = f.people.filter((_, i) => i !== idx);
+    },
+    "cal-form-save": (S, _el, ctx) => {
+      const f = S.cal.form;
+      if (!f || !f.title.trim()) return;
+      if (f.destination === "reminders") {
+        S.cal.calReminders = [
+          ...S.cal.calReminders,
+          { id: `cal-rem-${Date.now()}`, title: f.title.trim(), day: f.day, dueMin: f.startMin, overdue: false, done: false, snoozed: false, alert: f.alert, notes: f.notes, history: [] },
+        ];
+        S.cal.form = null;
+        ctx.showToast("Reminder added");
+        return;
+      }
+      const origin = f.destination === "phone:local" ? "Phone" : f.destination === "google:work" ? "Google" : "Alpha";
+      const record = {
+        id: f.editingId || `ev-${Date.now()}`,
+        title: f.title.trim(),
+        day: f.day,
+        allDay: f.allDay,
+        startMin: f.startMin,
+        endMin: f.endMin,
+        calendarId: f.destination,
+        origin,
+        location: f.location.trim(),
+        videoLink: f.videoLink ? "meet.alpha.local/new" : "",
+        notes: f.notes.trim(),
+        repeat: f.repeat,
+        alert: f.alert,
+        rsvp: "Going",
+        awaitingAnswer: false,
+        readOnly: false,
+        unconfirmed: false,
+        sourceNoteId: null,
+        attendees: f.people.map((name) => ({ name, initials: name.slice(0, 2).toUpperCase(), role: "Invited" })),
+      };
+      if (f.editingId) {
+        S.cal.events = S.cal.events.map((e) => (e.id === f.editingId ? record : e));
+      } else {
+        S.cal.events = [...S.cal.events, record];
+      }
+      S.cal.anchorDay = record.day;
+      S.cal.form = null;
+      ctx.showToast(f.editingId ? "Event updated" : "Event saved");
+    },
+    "cal-paused-keep": (S, _el, ctx) => { S.cal.pausedDeletion = null; ctx.showToast("Kept event"); },
+    "cal-paused-confirm": (S, _el, ctx) => {
+      const p = S.cal.pausedDeletion;
+      if (p) S.cal.events = S.cal.events.filter((e) => e.id !== p.id);
+      S.cal.pausedDeletion = null;
+      ctx.showToast("Event deleted");
+    },
+    "cal-grant-access": (S, _el, ctx) => { S.cal.accessDenied = false; ctx.showToast("Calendar access enabled"); },
+    "cal-retry-load": (S, _el, ctx) => { S.cal.loadFailed = false; ctx.showToast("Reloaded day"); },
+    "cal-prop-approve": (S, _el, ctx) => {
+      const p = S.cal.proposal;
+      p.status = "Saved";
+      const ev = S.cal.events.find((e) => e.id === "ev-sync");
+      if (ev) { ev.startMin = 780; ev.endMin = 840; }
+      ctx.showToast("Calendar change saved");
+    },
+    "cal-prop-decline": (S, _el, ctx) => {
+      S.cal.proposal.status = "Declined";
+      ctx.showToast("Calendar change declined");
+    },
+    "cal-prop-dismiss": (S) => { S.cal.proposal.dismissed = true; },
+    "cal-avail-toggle": (S, el) => {
+      const id = el.dataset.id;
+      const list = S.cal.availability.selectedCals;
+      S.cal.availability.selectedCals = list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+    },
+    "cal-avail-check": (S) => {
+      if (S.cal.availability.selectedCals.length > 0) S.cal.availability.step = "Answered";
+    },
+    "cal-avail-share": (S, _el, ctx) => {
+      S.cal.availability.step = "Shared";
+      S.cal.availability.open = false;
+      ctx.showToast("Shared busy times only");
+    },
+    "cal-avail-cancel": (S) => {
+      S.cal.availability.open = false;
+      S.cal.availability.step = "Choosing";
+      S.cal.availability.selectedCals = [];
+    },
+  },
+
+  inputs: {
+    "cal-search": (S, el) => { S.cal.searchQuery = el.value; },
+    "cal-form": (S, el) => {
+      if (S.cal.form) S.cal.form[el.dataset.field] = el.value;
+    },
+  },
+
+  scenarios: {
+    happy: (S) => { S.cal = initialCalendarState(); },
+    empty: (S) => {
+      S.cal = initialCalendarState();
+      S.cal.events = [];
+      S.cal.calReminders = [];
+    },
+    offline: (S) => {
+      S.cal = initialCalendarState();
+      S.cal.partialPhone = true;
+      S.cal.googleLink.status = "Paused";
+      S.cal.googleLink.notice = "Offline — showing cached events";
+    },
+    "signed-out": (S) => {
+      S.cal = initialCalendarState();
+      S.cal.googleLink.status = "NotConnected";
+      S.cal.accessDenied = true;
+    },
+    availability: (S) => {
+      S.cal = initialCalendarState();
+      S.cal.availability.open = true;
+      S.cal.availability.step = "Choosing";
+      S.cal.availability.selectedCals = [];
+    },
+    "deletions-undo": (S) => {
+      S.cal = initialCalendarState();
+      S.cal.pausedDeletion = { id: "ev-dentist", title: "Dentist Checkup" };
+    },
+    "*": (S) => {
+      S.cal.availability.open = false;
+      S.cal.loadFailed = false;
+      S.cal.accessDenied = false;
+      S.cal.partialPhone = false;
+    },
+  },
+
+  reply: (S, text) => {
+    const t = text.toLowerCase();
+    if (t.includes("free") || t.includes("availability")) {
+      S.cal.availability.step = "Choosing";
+      S.cal.availability.selectedCals = [];
+      return { text: "Choose which calendars I may check for busy times this afternoon:", slot: "assistant/availability" };
+    }
+    if (t.includes("calendar") || t.includes("schedule") || t.includes("meeting") || t.includes("move")) {
+      S.cal.proposal.status = "Waiting";
+      S.cal.proposal.dismissed = false;
+      return { text: "I prepared a calendar change for your review:", slot: "assistant/calendar" };
+    }
+    return undefined;
+  },
+
+  onBack: (S) => {
+    const cal = S.cal;
+    if (cal.availability.open) { cal.availability.open = false; return true; }
+    if (S.view !== "Calendar") return false;
+    if (cal.reminderReview) { cal.reminderReview = null; return true; }
+    if (cal.monthDialogOpen) { cal.monthDialogOpen = false; return true; }
+    if (cal.calendarsSheetOpen) { cal.calendarsSheetOpen = false; return true; }
+    if (cal.form) { cal.form = null; return true; }
+    if (cal.searchOpen) { cal.searchOpen = false; return true; }
+    if (cal.selectedEventId || cal.selectedReminderId) {
+      cal.selectedEventId = null;
+      cal.selectedReminderId = null;
+      cal.eventMenuOpen = false;
+      return true;
+    }
+    return false;
+  },
+});
+})();

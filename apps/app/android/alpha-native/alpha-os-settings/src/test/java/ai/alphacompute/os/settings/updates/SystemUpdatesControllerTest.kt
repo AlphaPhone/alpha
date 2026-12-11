@@ -1,0 +1,341 @@
+// spec/app/update/index.md, "Native Settings shows when no compatible Core update is offered"
+package ai.alphacompute.os.settings.updates
+
+import ai.alphacompute.os.settings.bridge.CorePluginReply
+import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
+import ai.alphacompute.os.settings.bridge.SettingsJson
+import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SystemUpdatesControllerTest {
+    private val validSha = "a".repeat(64)
+    private val validSigner = "b".repeat(64)
+    private val validManifestSha = "c".repeat(64)
+
+    private class FakeUpdatesBridge : SettingsPlatformBridge {
+        override var isPlatformConnected: Boolean = true
+        override var isAgentConnected: Boolean = false
+        var diagnosticsJson: String? = null
+        var pluginHandler: (String, String, String) -> CorePluginReply = { _, _, _ ->
+            CorePluginReply(ok = false, errorCode = "UNIMPLEMENTED")
+        }
+        val calls = mutableListOf<Triple<String, String, String>>()
+
+        override fun start() {}
+        override fun close() {}
+        override suspend fun agentRequest(method: String, path: String, bodyJson: String?, timeoutMs: Long) =
+            SettingsBrokerReply(status = 404)
+        override suspend fun cloudRequest(
+            method: String,
+            path: String,
+            queryJson: String,
+            headersJson: String,
+            bodyJson: String?,
+            expectedCredentialId: String?,
+            timeoutMs: Long,
+        ) = SettingsBrokerReply(status = 404)
+        override suspend fun signInCall(method: String, argsJson: String): String? = null
+        override suspend fun corePluginCall(pluginName: String, method: String, argsJson: String): CorePluginReply {
+            calls.add(Triple(pluginName, method, argsJson))
+            return pluginHandler(pluginName, method, argsJson)
+        }
+        override suspend fun setAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean): Boolean = false
+        override suspend fun diagnosticsFactsJson(): String? = diagnosticsJson
+        override fun openExternalUrl(url: String): Boolean = true
+        override fun observePlatformEvents(listener: (String, String) -> Unit): () -> Unit = {}
+    }
+
+    private class FakeDeviceAdapter(
+        var rebootOutcome: RebootOutcome = RebootOutcome.OPENED_SYSTEM_UPDATE,
+    ) : SystemUpdatesDeviceAdapter {
+        var openedSystemUpdateCount = 0
+        var rebootReasons = mutableListOf<String>()
+
+        override fun readLocalBuildInfo() = LocalDeviceBuildInfo(
+            settingsVersionName = "1.0.0",
+            settingsVersionCode = 100L,
+            androidRelease = "16",
+            sdkInt = 36,
+            securityPatch = "2026-12-05",
+            buildDisplay = "ALPHA_NEXT_16",
+            deviceModel = "Pixel 10a",
+        )
+
+        override fun openAndroidSystemUpdateSettings(): Boolean {
+            openedSystemUpdateCount += 1
+            return true
+        }
+
+        override fun performReboot(reason: String): RebootOutcome {
+            rebootReasons.add(reason)
+            return rebootOutcome
+        }
+    }
+
+    @Test
+    fun manifestParserValidatesTheSelectedCoreOfferAndItsChannelDigest() {
+        fun parse(json: String, channelDigest: String? = validManifestSha) =
+            UpdateManifestParser.parseCoreOffer(requireNotNull(SettingsJson.parseObject(json)), channelDigest)
+        val row = """{"schema":"alpha-update/v1","versionCode":225,"versionName":"1.3.0","notes":"Security and OLED updates","variant":"core","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/alpha-225.apk","sha256":"$validSha","sizeBytes":52428800}"""
+        assertNull(parse(row.replace("\"core\"", "\"launcher\"")))
+        assertNull(parse(row, null))
+        val offer = parse(row)
+        assertNotNull(offer)
+        assertEquals(225L, offer?.versionCode)
+        assertEquals("1.3.0", offer?.versionName)
+        assertEquals("50.0 MB", offer?.formattedSize)
+        assertEquals(validManifestSha, offer?.manifestSha256)
+
+        val insecureHttp = """
+            {"schema":"alpha-update/v1","versionCode":300,"variant":"core","signerSha256":"$validSigner","apkUrl":"http://updates.alphaphone.dev/a.apk","sha256":"$validSha","sizeBytes":1000}
+        """.trimIndent()
+        assertNull(parse(insecureHttp))
+
+        val credentialUrl = """
+            {"schema":"alpha-update/v1","versionCode":300,"variant":"core","signerSha256":"$validSigner","apkUrl":"https://user:pass@updates.alphaphone.dev/a.apk","sha256":"$validSha","sizeBytes":1000}
+        """.trimIndent()
+        assertNull(parse(credentialUrl))
+
+        val badDigest = """
+            {"schema":"alpha-update/v1","versionCode":300,"variant":"core","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/a.apk","sha256":"not-hex","sizeBytes":1000}
+        """.trimIndent()
+        assertNull(parse(badDigest))
+    }
+
+    @Test
+    fun checkInstallPermissionAndRebootFlowTalkToCoreUpdateCoordinator() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val releaseManifest = """{"schema":"alpha-update/v1","versionCode":240,"versionName":"1.4.0","notes":"Faster local inference","variant":"core","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/alpha-240.apk","sha256":"$validSha","sizeBytes":62914560}"""
+        val launcherOffer = releaseManifest.replace("core", "launcher").replace("240", "999")
+        val mixedManifest = """{"schema":"alpha-update/index-v1","releases":[$launcherOffer,$releaseManifest]}"""
+        var compatible = false
+        var installResponse = """{"status":"permission-required"}"""
+        var updateState = """{"bridgeId":"headless","pending":false,"idle":true,"outcome":"installed"}"""
+
+        val bridge = FakeUpdatesBridge().apply {
+            pluginHandler = { plugin, method, _ ->
+                if (plugin != "AlphaDevice") {
+                    CorePluginReply(ok = false)
+                } else {
+                    when (method) {
+                        "diagnosticsFacts" -> CorePluginReply(
+                            ok = true,
+                            result = SettingsJson.parseObject(
+                                """{"appVersion":"1.3.0","versionCode":220,"variant":"core","buildType":"release","androidRelease":"16","sdkInt":36,"securityPatch":"2026-12-05"}""",
+                            ),
+                        )
+                        "settingsFacts" -> CorePluginReply(
+                            ok = true,
+                            result = SettingsJson.parseObject(
+                                """{"androidRelease":"16","systemUpdaterAvailable":true,"bootCount":14}""",
+                            ),
+                        )
+                        "updateState" -> CorePluginReply(
+                            ok = true,
+                            result = SettingsJson.parseObject(updateState),
+                        )
+                        "checkForUpdate" -> CorePluginReply(
+                            ok = true,
+                            result = SettingsJson.parseObject(
+                                SettingsJson.obj(
+                                    "selectedOffer" to releaseManifest.takeIf { compatible },
+                                    "manifest" to SettingsJson.quote(mixedManifest),
+                                    "manifestSha256" to SettingsJson.quote(validManifestSha),
+                                ),
+                            ),
+                        )
+                        "installUpdate" -> CorePluginReply(
+                            ok = true,
+                            result = SettingsJson.parseObject(installResponse),
+                        )
+                        "openUpdatePermissionSettings" -> CorePluginReply(
+                            ok = true,
+                            result = SettingsJson.parseObject("""{"status":"opened"}"""),
+                        )
+                        "openSettings" -> CorePluginReply(
+                            ok = true,
+                            result = SettingsJson.parseObject("""{"status":"opened","page":"system-update"}"""),
+                        )
+                        else -> CorePluginReply(ok = false)
+                    }
+                }
+            }
+        }
+        val adapter = FakeDeviceAdapter(RebootOutcome.REBOOT_INITIATED)
+        val controller = SystemUpdatesController(bridge, adapter, dispatcher) { 1_700_000_000_000L }
+
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals("1.3.0", controller.state.value.coreDiagnostics.appVersion)
+        assertEquals(220L, controller.state.value.installedCoreVersionCode)
+        assertTrue(controller.state.value.rebootRecommended)
+
+        controller.checkForUpdates()
+        advanceUntilIdle()
+        assertEquals(UpdateCheckStatus.NO_OFFER_FOR_VARIANT, controller.state.value.checkStatus)
+        assertNull(controller.state.value.availableOffer)
+        controller.installAvailableUpdate()
+        advanceUntilIdle()
+        assertFalse(bridge.calls.any { it.second == "installUpdate" })
+        compatible = true
+        controller.checkForUpdates()
+        advanceUntilIdle()
+        assertEquals(UpdateCheckStatus.UPDATE_AVAILABLE, controller.state.value.checkStatus)
+        assertEquals(240L, controller.state.value.availableOffer?.versionCode)
+
+        controller.installAvailableUpdate()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.installPermissionRequired)
+
+        controller.openInstallPermissionSettings()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.installPermissionRequired)
+
+        installResponse = """{"status":"unsupported"}"""
+        controller.installAvailableUpdate()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.errorMessage.orEmpty().contains("does not support"))
+        assertNull(controller.state.value.statusMessage)
+
+        installResponse = """{"status":"in-progress"}"""
+        updateState = """{"pending":true,"phase":"downloading"}"""
+        controller.installAvailableUpdate()
+        runCurrent()
+        assertEquals("downloading", controller.state.value.coordinatorState.phase)
+        assertNull(controller.state.value.errorMessage)
+        updateState = """{"pending":false,"idle":true}"""
+        controller.refresh()
+        runCurrent()
+
+        val observing = backgroundScope.launch(dispatcher) { controller.observeWhileVisible() }
+        runCurrent()
+        installResponse = """{"status":"started"}"""
+        updateState = """{"pending":true,"phase":"downloading"}"""
+        controller.installAvailableUpdate()
+        runCurrent()
+        assertEquals("downloading", controller.state.value.coordinatorState.phase)
+        assertNull(controller.state.value.confirmationId)
+        val launches = mutableListOf<String>()
+        controller.continueInAndroid("old") { launches.add(it) }
+        updateState = """{"pending":true,"phase":"paused","activationId":"session-b","canContinue":true}"""
+        advanceTimeBy(999)
+        runCurrent()
+        assertNull(controller.state.value.confirmationId)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals("session-b", controller.state.value.confirmationId)
+        assertFalse(controller.state.value.rebootRecommended)
+        assertTrue(launches.isEmpty())
+        controller.continueInAndroid("old") { launches.add(it) }
+        controller.continueInAndroid("session-b") { launches.add(it) }
+        controller.continueInAndroid("session-b") { launches.add(it) }
+        assertEquals(listOf("session-b"), launches)
+        assertNull(controller.state.value.confirmationId)
+        controller.confirmationReturned(false)
+        assertEquals("session-b", controller.state.value.confirmationId)
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("unavailable"))
+
+        observing.cancelAndJoin()
+        val reads = bridge.calls.count { it.second == "updateState" }
+        updateState = """{"pending":false,"installFailure":{"status":"offer-withdrawn","versionCode":240,"sha256":"${"d".repeat(64)}"}}"""
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(reads, bridge.calls.count { it.second == "updateState" })
+        val restored = backgroundScope.launch(dispatcher) { controller.observeWhileVisible() }
+        runCurrent()
+        assertEquals(240L, controller.state.value.availableOffer?.versionCode)
+        assertNull(controller.state.value.confirmationId)
+        controller.continueInAndroid("session-b") { launches.add(it) }
+        assertEquals(listOf("session-b"), launches)
+        restored.cancelAndJoin()
+
+        for (code in listOf("permission-required", "failed", "offer-withdrawn")) {
+            updateState = """{"pending":true,"phase":"downloading"}"""
+            controller.installAvailableUpdate()
+            runCurrent()
+            updateState = """{"pending":false,"installFailure":{"status":"$code","versionCode":240,"sha256":"$validSha"}}"""
+            val visible = backgroundScope.launch(dispatcher) { controller.observeWhileVisible() }
+            runCurrent()
+            when (code) {
+                "permission-required" -> assertTrue(controller.state.value.installPermissionRequired)
+                "failed" -> assertTrue(controller.state.value.errorMessage.orEmpty().contains("240 failed"))
+                else -> {
+                    assertNull(controller.state.value.availableOffer)
+                    assertEquals(UpdateCheckStatus.WITHDRAWN, controller.state.value.checkStatus)
+                }
+            }
+            visible.cancelAndJoin()
+        }
+        val reopenedController = SystemUpdatesController(bridge, adapter, dispatcher)
+        reopenedController.refresh()
+        runCurrent()
+        assertEquals(UpdateCheckStatus.WITHDRAWN, reopenedController.state.value.checkStatus)
+        assertTrue(reopenedController.state.value.statusMessage.orEmpty().contains("240"))
+        reopenedController.close()
+
+        controller.openAndroidSystemUpdate()
+        advanceUntilIdle()
+        assertTrue(bridge.calls.any { it.second == "openSettings" && it.third.contains("system-update") })
+
+        controller.requestRebootConfirmation()
+        assertTrue(controller.state.value.rebootDialogVisible)
+        controller.confirmReboot()
+        assertFalse(controller.state.value.rebootDialogVisible)
+        assertEquals(listOf("alpha_ota_update"), adapter.rebootReasons)
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("Restarting"))
+        controller.close()
+    }
+
+    @Test
+    fun checkReportsUpToDateWhenOfferVersionMatchesInstalledBuild() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sameBuildManifest = """{"schema":"alpha-update/v1","versionCode":220,"versionName":"1.3.0","variant":"core","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/alpha-220.apk","sha256":"$validSha","sizeBytes":62914560}"""
+        val bridge = FakeUpdatesBridge().apply {
+            pluginHandler = { _, method, _ ->
+                when (method) {
+                    "diagnosticsFacts" -> CorePluginReply(
+                        ok = true,
+                        result = SettingsJson.parseObject("""{"appVersion":"1.3.0","versionCode":220,"variant":"core","buildType":"release"}"""),
+                    )
+                    "updateState" -> CorePluginReply(
+                        ok = true,
+                        result = SettingsJson.parseObject("""{"pending":false,"idle":true}"""),
+                    )
+                    "checkForUpdate" -> CorePluginReply(
+                        ok = true,
+                        result = SettingsJson.parseObject(
+                            SettingsJson.obj(
+                                "selectedOffer" to sameBuildManifest,
+                                "manifestSha256" to SettingsJson.quote(validManifestSha),
+                            ),
+                        ),
+                    )
+                    else -> CorePluginReply(ok = true, result = SettingsJson.parseObject("{}"))
+                }
+            }
+        }
+        val controller = SystemUpdatesController(bridge, FakeDeviceAdapter(), dispatcher)
+        controller.refresh()
+        advanceUntilIdle()
+        controller.checkForUpdates()
+        advanceUntilIdle()
+
+        assertEquals(UpdateCheckStatus.UP_TO_DATE, controller.state.value.checkStatus)
+        assertNull(controller.state.value.availableOffer)
+        controller.close()
+    }
+}

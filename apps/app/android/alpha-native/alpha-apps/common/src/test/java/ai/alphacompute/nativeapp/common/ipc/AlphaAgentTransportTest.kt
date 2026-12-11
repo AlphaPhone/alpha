@@ -5,6 +5,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -61,7 +62,7 @@ class AlphaAgentTransportTest {
     }
 
     @Test
-    fun binderLiveDispatchesRealChatControlNotificationsAndNotesRequests() = runTest {
+    fun binderLiveDispatchesRealChatAndControlRequestsWithoutCallingRemovedRoutes() = runTest {
         val probe = FakeBinderProbe(
             bindSucceeds = true,
             statusJson = """{"ready":true,"localModel":"Gemma 4 E2B (Q4)"}""",
@@ -70,17 +71,12 @@ class AlphaAgentTransportTest {
                     AlphaBinderContract.PATH_CHAT -> BrokerResponseFrame(
                         callId = frame.callId,
                         status = 200,
-                        bodyJson = """{"reply":"Moved sync to 4:30 PM on system calendar.","toolTitle":"Calendar · Event moved","toolSummary":"Design Sync -> 4:30 PM","executionTier":"AppFunctions"}""",
+                        bodyJson = """{"reply":"Moved sync to 4:30 PM on system calendar.","toolTitle":"Calendar Event moved","toolSummary":"Design Sync -> 4:30 PM","executionTier":"AppFunctions"}""",
                     )
                     AlphaBinderContract.PATH_CONTROL_STATE -> BrokerResponseFrame(
                         callId = frame.callId,
                         status = 200,
                         bodyJson = """{"mode":"VirtualDisplay ready"}""",
-                    )
-                    AlphaBinderContract.PATH_NOTIFICATIONS_STATUS -> BrokerResponseFrame(
-                        callId = frame.callId,
-                        status = 200,
-                        bodyJson = """{"status":"Zero-GMS local summarizer active"}""",
                     )
                     AlphaBinderContract.PATH_NOTES_ASK -> BrokerResponseFrame(
                         callId = frame.callId,
@@ -98,7 +94,8 @@ class AlphaAgentTransportTest {
 
         transport.refreshRuntimeStatus()
         assertEquals("VirtualDisplay ready", transport.connectionState.value.controlBridgeStatus)
-        assertEquals("Zero-GMS local summarizer active", transport.connectionState.value.notificationsStatus)
+        assertEquals("Local privacy filter ready", transport.connectionState.value.notificationsStatus)
+        assertFalse(probe.capturedRequests.any { it.path == AlphaBinderContract.PATH_NOTIFICATIONS_STATUS })
 
         val chatReply = transport.sendAssistantPrompt("Move design sync", threadId = "thread-today")
         assertEquals("Moved sync to 4:30 PM on system calendar.", chatReply.text)
@@ -143,6 +140,58 @@ class AlphaAgentTransportTest {
         assertEquals("Quote \"test\"\nLine 2", BinderJsonCodec.extractStringField(body, "message"))
         assertEquals("t-1", BinderJsonCodec.extractStringField(body, "threadId"))
 
+        val imageBody = BinderJsonCodec.buildChatRequestBody(
+            prompt = "What's in this screenshot?",
+            threadId = "t-2",
+            attachments = listOf("data:image/jpeg;base64,AQIDBA=="),
+            images = listOf(
+                ChatImageAttachment(
+                    dataUrl = "data:image/jpeg;base64,AQIDBA==",
+                    base64Data = "AQIDBA==",
+                    mimeType = "image/jpeg",
+                    name = "shot.jpg",
+                ),
+            ),
+        )
+        assertEquals(listOf("data:image/jpeg;base64,AQIDBA=="), BinderJsonCodec.extractStringArrayField(imageBody, "attachments"))
+        assertTrue(imageBody.contains("\"images\":[{\"data\":\"AQIDBA==\",\"mimeType\":\"image/jpeg\",\"name\":\"shot.jpg\"}]"))
+
+        val convBody = BinderJsonCodec.buildConversationMessageBody(
+            prompt = "Summarize this screen",
+            threadId = "t-2",
+            images = listOf(
+                ChatImageAttachment(
+                    dataUrl = "data:image/jpeg;base64,AQIDBA==",
+                    base64Data = "AQIDBA==",
+                    mimeType = "image/jpeg",
+                    name = "shot.jpg",
+                ),
+            ),
+        )
+        assertEquals("Summarize this screen", BinderJsonCodec.extractStringField(convBody, "text"))
+        assertTrue(convBody.contains("\"images\":[{\"data\":\"AQIDBA==\",\"mimeType\":\"image/jpeg\",\"name\":\"shot.jpg\"}]"))
+        assertEquals("conv-12", BinderJsonCodec.extractConversationId("""{"conversation":{"id":"conv-12"}}"""))
+
+        val largeBase64 = "B".repeat(80_000)
+        val largeDataUrl = "data:image/jpeg;base64,$largeBase64"
+        val largeConvBody = BinderJsonCodec.buildConversationMessageBody(
+            prompt = "Check large capture",
+            threadId = "t-large",
+            attachments = listOf(largeDataUrl),
+            images = listOf(
+                ChatImageAttachment(
+                    dataUrl = largeDataUrl,
+                    base64Data = largeBase64,
+                    mimeType = "image/jpeg",
+                    name = "large.jpg",
+                ),
+            ),
+        )
+        assertTrue(largeConvBody.contains("\"data\":\"$largeBase64\""))
+        val metadataSection = largeConvBody.substringAfter("\"metadata\":")
+        assertFalse(metadataSection.contains("data:"))
+        assertTrue(metadataSection.toByteArray(Charsets.UTF_8).size < AlphaBinderContract.MAX_METADATA_BYTES)
+
         val noteReq = BinderJsonCodec.buildNoteAskRequestBody("List", "Line1", listOf("Buy \"milk\"", "Eggs"))
         assertEquals(listOf("Buy \"milk\"", "Eggs"), BinderJsonCodec.extractStringArrayField(noteReq, "uncheckedItems"))
     }
@@ -167,19 +216,20 @@ class AlphaAgentTransportTest {
     }
 
     @Test
-    fun callerLookupAndNoteAnalysisReturnGroundedResults() = runTest {
-        val transport = ResilientAlphaAgentTransport(FakeBinderProbe(bindSucceeds = false))
+    fun callerLookupDoesNotFabricateResultsOrCallRemovedAgentRouteAndNoteAnalysisStaysGrounded() = runTest {
+        val localTransport = ResilientAlphaAgentTransport(FakeBinderProbe(bindSucceeds = false))
 
-        val businessInsight = transport.lookupCallerOrVoicemail("(415) 890-2410", null)
-        assertNotNull(businessInsight)
-        assertEquals("Blue Bottle Roasters", businessInsight!!.label)
-        assertFalse(businessInsight.isVoicemailSummary)
+        assertNull(localTransport.lookupCallerOrVoicemail("(415) 890-2410", null))
+        assertNull(localTransport.lookupCallerOrVoicemail("(415) 555-0194", "Dr. Priya Nair"))
 
-        val voicemailInsight = transport.lookupCallerOrVoicemail("(415) 555-0194", "Dr. Priya Nair")
-        assertNotNull(voicemailInsight)
-        assertTrue(voicemailInsight!!.isVoicemailSummary)
+        val liveProbe = FakeBinderProbe(bindSucceeds = true)
+        val liveTransport = ResilientAlphaAgentTransport(liveProbe)
+        liveTransport.connect()
+        assertEquals(TransportMode.BINDER_LIVE, liveTransport.connectionState.value.mode)
+        assertNull(liveTransport.lookupCallerOrVoicemail("(415) 890-2410", null))
+        assertTrue(liveProbe.capturedRequests.isEmpty())
 
-        val noteAnalysis = transport.analyzeNote(
+        val noteAnalysis = localTransport.analyzeNote(
             title = "Weekend Packing",
             body = "",
             uncheckedItems = listOf("USB-C PD charger", "Passport"),
@@ -221,11 +271,6 @@ class AlphaAgentTransportTest {
                         status = 200,
                         bodyJson = """{"mode":"TierAccessibility"}""",
                     )
-                    AlphaBinderContract.PATH_NOTIFICATIONS_STATUS -> BrokerResponseFrame(
-                        callId = frame.callId,
-                        status = 200,
-                        bodyJson = """{"status":"Local privacy filter active"}""",
-                    )
                     else -> null
                 }
             }
@@ -242,10 +287,73 @@ class AlphaAgentTransportTest {
 
         transport.refreshRuntimeStatus()
         assertEquals(
-            listOf(AlphaBinderContract.PATH_CONTROL_STATE, AlphaBinderContract.PATH_NOTIFICATIONS_STATUS),
+            listOf(AlphaBinderContract.PATH_CONTROL_STATE),
             capturedPaths,
         )
         assertEquals("TierAccessibility", transport.connectionState.value.controlBridgeStatus)
-        assertEquals("Local privacy filter active", transport.connectionState.value.notificationsStatus)
+        assertEquals("Local privacy filter ready", transport.connectionState.value.notificationsStatus)
+    }
+
+    @Test
+    fun crossAppAskAlphaLaunchSpecsPreferAlwaysEnabledOverlayActionAndVoiceRouting() {
+        val promptSpecs = AlphaCrossAppIntents.buildAskAlphaLaunchSpecs(
+            initialPrompt = "  Summarize inbox  ",
+            startVoice = true,
+        )
+        assertEquals(2, promptSpecs.size)
+        assertEquals(AlphaBinderContract.ACTION_ASK_ALPHA, promptSpecs[0].action)
+        assertEquals(AlphaBinderContract.ACTION_TEXT_ASK, promptSpecs[1].action)
+        assertEquals("Summarize inbox", promptSpecs[0].initialPrompt)
+        assertEquals("Summarize inbox", promptSpecs[1].initialPrompt)
+        assertFalse(promptSpecs[0].startVoice)
+        assertFalse(promptSpecs[1].startVoice)
+
+        val voiceSpecs = AlphaCrossAppIntents.buildAskAlphaLaunchSpecs(
+            initialPrompt = "   ",
+            startVoice = true,
+        )
+        assertEquals(AlphaBinderContract.ACTION_ASK_ALPHA, voiceSpecs[0].action)
+        assertEquals(null, voiceSpecs[0].initialPrompt)
+        assertTrue(voiceSpecs[0].startVoice)
+        assertTrue(voiceSpecs[1].startVoice)
+
+        val plainSpecs = AlphaCrossAppIntents.buildAskAlphaLaunchSpecs()
+        assertEquals(AlphaBinderContract.ACTION_ASK_ALPHA, plainSpecs[0].action)
+        assertEquals(null, plainSpecs[0].initialPrompt)
+        assertFalse(plainSpecs[0].startVoice)
+    }
+
+    @Test
+    fun binderJsonCodecExtractsStringArraysContainingBracketsAndEscapedQuotes() {
+        val json = """{"summary":"Done","actionItems":["Check [urgent] ticket","Ship \"v2\" [final]","Verify"]}"""
+        val items = BinderJsonCodec.extractStringArrayField(json, "actionItems")
+        assertEquals(
+            listOf("Check [urgent] ticket", "Ship \"v2\" [final]", "Verify"),
+            items,
+        )
+    }
+
+    @Test
+    fun brokerRequestFrameDefaultsToEmptyHeadersForChannelPolicyCompatibility() = runTest {
+        val frame = BrokerRequestFrame(
+            callId = "call-default-headers",
+            method = "GET",
+            path = "/api/slack/accounts",
+        )
+        assertEquals("{}", frame.headersJson)
+        assertFalse(frame.headersJson.contains("content-type", ignoreCase = true))
+
+        val probe = FakeBinderProbe(
+            bindSucceeds = true,
+            statusJson = """{"ready":true}""",
+            handler = { req ->
+                BrokerResponseFrame(callId = req.callId, status = 200, bodyJson = """{"ok":true}""")
+            },
+        )
+        val transport = ResilientAlphaAgentTransport(probe)
+        transport.connect()
+        transport.refreshRuntimeStatus()
+        assertTrue(probe.capturedRequests.isNotEmpty())
+        assertTrue(probe.capturedRequests.all { it.headersJson == "{}" })
     }
 }

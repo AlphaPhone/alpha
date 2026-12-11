@@ -1,6 +1,13 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
+import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.IAlphaActionCallback;
+import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
+import ai.alphacompute.ipc.NativeSettingsScreen;
+import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.plugins.passwords.PasswordSurfaces;
 import android.app.DirectAction;
 import android.app.KeyguardManager;
@@ -9,7 +16,10 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Binder;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
@@ -19,150 +29,636 @@ import android.os.UserManager;
 import android.service.voice.VisibleActivityInfo;
 import android.service.voice.VoiceInteractionSession;
 import android.service.voice.VoiceInteractionSession.ActivityId;
+import android.util.Base64;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** One-use DirectAction offers from the live, single foreground Notes list. */
+/** One-use DirectAction offers from the live foreground Alpha activity. */
 final class AlphaNativeScreen {
-    private static final ComponentName NOTES = new ComponentName(
-        "ai.alphacompute.native.notes", "ai.alphacompute.nativeapp.notes.NotesActivity");
     private static final String PROTOCOL = "ai.alphacompute.screen.v1";
-    private static final String VIEW = "notes";
-    private static final String LAYER = "notes-list";
     private static final long CALL_TIMEOUT_MS = 5_000;
-    private static final long LEASE_DURATION_MS = 120_000;
+    private static final long CAMERA_DESTINATION_TIMEOUT_MS = 12_000;
+    private static final long MEDIA_START_CALL_TIMEOUT_MS = ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS
+        + ThinNotesObservation.MEDIA_START_READBACK_LIMIT_MS + 2_000;
     private static final long MAX_JSON_INTEGER = 9_007_199_254_740_991L;
-    private static final int MAX_SEARCH_LENGTH = 4_000;
+    private static final int MAX_FIELD_LENGTH = 4_000;
+    private static final ComponentName AOSP_LAUNCHER = new ComponentName("com.android.launcher3",
+        "com.android.launcher3.uioverrides.QuickstepLauncher");
+    private static final String AOSP_LAUNCHER_APK = "/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk";
+    private static final String AOSP_LAUNCHER_CERTIFICATE_SHA256 = "ZgRqByn+jRS5u1MFGyIls5b3vLB7KnV+rG/HmbGu4R4=";
+    private static final ComponentName NATIVE_ASSISTANT = new ComponentName("ai.alphacompute.native.assistant",
+        "ai.alphacompute.nativeapp.assistant.AssistantActivity");
+    private static final ComponentName PHONE_USE_HUD = new ComponentName("ai.alphacompute.os.overlay",
+        "ai.alphacompute.os.overlay.AlphaPhoneUseHudActivity");
+    private static final String HUD_VIEW = "phone-use-hud";
+    private static final String HUD_COLLAPSED = "phone-use-hud-collapsed";
+    private static final String HUD_PHONE = "phone-use-hud-phone";
+    private static final String HUD_DIGEST = "phone-use-hud-digest";
+    private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
+    private static final String NATIVE_NOTE_OPTIONS = "notes-editor-options";
+    private static final String NATIVE_NOTE_ANALYSIS = "notes-editor-analysis";
+    private static final int NATIVE_NOTES_CONTROL_LIMIT = 60;
+    private static final String NATIVE_PHONE = "ai.alphacompute.native.phone";
+    private static final String NATIVE_PHONE_KEYPAD = "phone-keypad";
+    private static final String NATIVE_PHONE_RECENTS = "phone-recents";
+    private static final String NATIVE_PHONE_CONTACTS = "phone-contacts";
+    private static final Pattern NATIVE_RECENT_POSITION = Pattern.compile("(Expand|Collapse) recent call in position ([1-9]|[1-5][0-9]|60)");
+    private static final Pattern NATIVE_CONTACT_POSITION = Pattern.compile("Open (?:favorite )?contact in position (?:[1-9]|[1-5][0-9]|60)");
+    private static final String NATIVE_MESSAGES = "ai.alphacompute.native.messages";
+    private static final String NATIVE_MESSAGES_LIST = "messages-list";
+    private static final String NATIVE_MESSAGES_THREAD = "messages-thread";
+    private static final String NATIVE_NEW_CONVERSATION = "messages-new-conversation";
+    private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position (?:[1-9]|[1-5][0-9]|60)");
+    private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
+    private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
+    private static final Pattern SAVED_NOTE_OPEN = Pattern.compile("Open note in position [1-9][0-9]{0,8}");
+    private static final Control CLEAR_SEARCH = new Control("button", "Clear search");
 
-    private record Control(String role, String label) {
-        static Control parse(Object role, Object label) {
-            if (!(role instanceof String kind) || !(label instanceof String name)) return null;
-            if (("field".equals(kind) && "Search your notes".equals(name))
-                || ("button".equals(kind) && Set.of("Single column view", "Grid view").contains(name))) {
-                return new Control(kind, name);
+    private record App(ComponentName activity, String name, Map<String, Set<Control>> layers) {
+        String view() { return PHONE_USE_HUD.equals(activity) ? HUD_VIEW : name.toLowerCase(Locale.ROOT); }
+        boolean localAssistant() { return NATIVE_ASSISTANT.equals(activity); }
+    }
+
+    private static final String ASSISTANT_CHAT = "assistant-chat";
+    private static final String ASSISTANT_VOICE_FALLBACK = "assistant-voice-fallback";
+
+    private enum AssistantDraftField {
+        COMPOSER(ASSISTANT_CHAT, "Message Alpha"),
+        VOICE_PROMPT(ASSISTANT_VOICE_FALLBACK, "Voice prompt");
+
+        final String layer;
+        final Control control;
+        final Pattern request;
+
+        AssistantDraftField(String layer, String label) {
+            this.layer = layer;
+            control = new Control("field", label);
+            request = Pattern.compile("\\s*Fill " + Pattern.quote(label) + " in the Assistant app with(?: (.*))?",
+                Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+        }
+    }
+
+    sealed interface AssistantCommand {
+        String layer();
+        Control control();
+
+        static AssistantCommand parse(String request) {
+            for (AssistantDraftField field : AssistantDraftField.values()) {
+                var fill = field.request.matcher(request);
+                if (fill.matches()) return new AssistantFill(field, fill.group(1) == null ? "" : fill.group(1));
+            }
+            String command = request.trim();
+            if (AlphaIpcContract.isExplicitScreenRead(command)
+                || "What controls are on the Assistant app?".equalsIgnoreCase(command)) return AssistantNavigation.READ;
+            for (AssistantNavigation navigation : AssistantNavigation.values()) {
+                if (navigation.control != null && ("Press " + navigation.control.label()).equalsIgnoreCase(command)) return navigation;
             }
             return null;
         }
     }
 
-    private record Offer(long revision, Map<Control, DirectAction> actions) {
-        @SuppressWarnings("deprecation")
-        static Offer parse(List<DirectAction> actions) {
-            if (actions == null || actions.isEmpty() || actions.size() > 2) return null;
-            Map<Control, DirectAction> byControl = new LinkedHashMap<>();
-            Set<String> roles = new HashSet<>();
-            Set<String> ids = new HashSet<>();
-            long revision = -1;
-            for (DirectAction action : actions) {
-                if (action == null || action.getId() == null || action.getId().isBlank() || !ids.add(action.getId())) return null;
-                Bundle extras = action.getExtras();
-                if (extras == null || !PROTOCOL.equals(extras.get("protocol"))
-                    || !VIEW.equals(extras.get("view")) || !LAYER.equals(extras.get("layer"))
-                    || !(extras.get("revision") instanceof Long version)
-                    || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
-                Control control = Control.parse(extras.get("role"), extras.get("label"));
-                if (control == null || !roles.add(control.role())) return null;
-                byControl.put(control, action);
-                revision = version;
-            }
-            return new Offer(revision, byControl);
+    record AssistantFill(AssistantDraftField field, String value) implements AssistantCommand {
+        @Override public String layer() { return field.layer; }
+        @Override public Control control() { return field.control; }
+
+        boolean valid() { return !value.isBlank() && value.length() <= MAX_FIELD_LENGTH; }
+    }
+
+    private enum AssistantNavigation implements AssistantCommand {
+        READ("", null),
+        THREADS(ASSISTANT_CHAT, "Threads"),
+        CLOSE_THREADS("assistant-threads", "Close threads"),
+        NEW_THREAD("assistant-threads", "New"),
+        RUNTIME(ASSISTANT_CHAT, "Runtime status"),
+        CLOSE_RUNTIME("assistant-runtime", "Close runtime status"),
+        CLOSE_VOICE_INPUT(ASSISTANT_VOICE_FALLBACK, "Close voice input");
+
+        private final String layer;
+        private final Control control;
+
+        AssistantNavigation(String layer, String label) {
+            this.layer = layer;
+            this.control = label == null ? null : new Control("button", label);
+        }
+
+        @Override public String layer() { return layer; }
+        @Override public Control control() { return control; }
+    }
+
+    private static final Control PHONE_RECENTS = new Control("button", "Recents");
+    private static final Control NEW_MESSAGE_DRAFT = new Control("field", "Message (optional)");
+    private static final Control PHONE_CONTACTS = new Control("button", "Contacts");
+    private static final Control PHONE_KEYPAD = new Control("button", "Keypad");
+    private static final Control PHONE_SEARCH = new Control("field", "Search contacts & places");
+    private static final Control HUD_COLLAPSE = new Control("button", "Collapse HUD sheet");
+    private static final List<App> APPS = List.of(
+        new App(AOSP_LAUNCHER, "Launcher", Map.of(
+            "launcher-home-menu", Set.of(new Control("button", "Apps list")),
+            "launcher-apps", Set.of(new Control("field", "Search apps")))),
+        new App(NATIVE_ASSISTANT, "Assistant", Map.of(
+            ASSISTANT_CHAT, Set.of(AssistantNavigation.THREADS.control(), AssistantNavigation.RUNTIME.control(), AssistantDraftField.COMPOSER.control),
+            AssistantNavigation.CLOSE_THREADS.layer(), Set.of(AssistantNavigation.CLOSE_THREADS.control(), AssistantNavigation.NEW_THREAD.control()),
+            AssistantNavigation.CLOSE_RUNTIME.layer(), Set.of(AssistantNavigation.CLOSE_RUNTIME.control()),
+            ASSISTANT_VOICE_FALLBACK, Set.of(AssistantNavigation.CLOSE_VOICE_INPUT.control(), AssistantDraftField.VOICE_PROMPT.control))),
+        new App(PHONE_USE_HUD, "Phone Use HUD", Map.of(
+            HUD_COLLAPSED, Set.of(new Control("button", "Expand HUD sheet")),
+            HUD_PHONE, Set.of(new Control("button", "Digest"), HUD_COLLAPSE),
+            HUD_DIGEST, Set.of(new Control("button", "Phone Use"), HUD_COLLAPSE))),
+        new App(new ComponentName(NATIVE_NOTES, "ai.alphacompute.nativeapp.notes.NotesActivity"),
+            "Notes", Map.of(
+                "notes-list", Set.of(new Control("field", "Search your notes"), new Control("button", "New note"), CLEAR_SEARCH,
+                    new Control("button", "Single column view"), new Control("button", "Grid view")),
+                NATIVE_NOTE_OPTIONS, Set.of(new Control("button", "Close note options")),
+                NATIVE_NOTE_ANALYSIS, Set.of(new Control("button", "Close note analysis")),
+                "notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
+                    new Control("button", "Back"), new Control("button", "More options"),
+                    new Control("button", "Pin note"), new Control("button", "Unpin note"),
+                    new Control("button", "Add checklist"), new Control("button", "List item"),
+                    new Control("button", "Default tint"), new Control("button", "Sage tint"), new Control("button", "Sand tint"),
+                    new Control("button", "Mist tint"), new Control("button", "Terracotta tint")))),
+        new App(new ComponentName(NATIVE_PHONE, "ai.alphacompute.nativeapp.phone.PhoneActivity"),
+            "Phone", Map.of(
+                NATIVE_PHONE_RECENTS, Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, CLEAR_SEARCH, new Control("button", "Contact"),
+                    new Control("button", "Save")),
+                NATIVE_PHONE_CONTACTS, Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, CLEAR_SEARCH, new Control("button", "New contact")),
+                NATIVE_PHONE_KEYPAD, Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, new Control("button", "Backspace"),
+                    new Control("button", "Add to contacts"),
+                    new Control("button", "0"), new Control("button", "1"), new Control("button", "2"),
+                    new Control("button", "3"), new Control("button", "4"), new Control("button", "5"),
+                    new Control("button", "6"), new Control("button", "7"), new Control("button", "8"),
+                    new Control("button", "9"), new Control("button", "*"), new Control("button", "#")),
+                "phone-new-contact", Set.of(new Control("field", "Name"), new Control("field", "Phone"),
+                    new Control("field", "Label (optional)"), new Control("button", "Cancel")),
+                "phone-contact-details", Set.of(new Control("button", "Close contact details")))),
+        new App(new ComponentName(NATIVE_MESSAGES, "ai.alphacompute.nativeapp.messages.MessagesActivity"),
+            "Messages", Map.of(
+                NATIVE_MESSAGES_LIST, Set.of(new Control("field", "Search messages"), CLEAR_SEARCH, new Control("button", "Start chat")),
+                NATIVE_NEW_CONVERSATION, Set.of(new Control("field", "Recipient"), new Control("field", "Phone number"),
+                    NEW_MESSAGE_DRAFT, new Control("button", "Cancel")),
+                NATIVE_MESSAGES_THREAD, Set.of(new Control("button", "Back"), new Control("button", "Attach"),
+                    new Control("field", "Text message"), new Control("field", "RCS message")),
+                "messages-attachments", Set.of(new Control("button", "Close attachments")))),
+        new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
+            "Settings", Map.of(
+                NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.RESIDENT_AGENT),
+                    new Control("button", NativeSettingsScreen.LOCAL_AI_TITLE),
+                    new Control("button", "Phone Use & APK Control"), new Control("button", NativeSettingsScreen.NOTIFICATION_SUMMARIES),
+                    new Control("button", "Sandboxed Google Play"), new Control("button", NativeSettingsScreen.Panel.THEMES.title),
+                    new Control("button", NativeSettingsScreen.LINUX_TERMINAL_BUTTON)),
+                NativeSettingsScreen.LOCAL_AI_LAYER, Set.of(new Control("button", "Back"),
+                    new Control("button", NativeSettingsScreen.REFRESH_LOCAL_AI_STATUS)),
+                NativeSettingsScreen.LOCAL_AI_METERED_LAYER, Set.of(new Control("button", NativeSettingsScreen.LOCAL_AI_METERED_CANCEL)),
+                NativeSettingsScreen.LINUX_TERMINAL_LAYER, Set.of(new Control("button", "Back"),
+                    new Control("button", NativeSettingsScreen.REFRESH_LINUX_TERMINAL_STATUS)),
+                "settings-os-phone-use", Set.of(new Control("button", "Back")),
+                NativeSettingsScreen.ProfilePreview.FOCUS.layer, Set.of(new Control("button", NativeSettingsScreen.CANCEL_PREVIEW)),
+                NativeSettingsScreen.ProfilePreview.RECORDING.layer, Set.of(new Control("button", NativeSettingsScreen.CANCEL_PREVIEW)),
+                "settings-os-notifications", Set.of(new Control("button", "Back")),
+                "settings-os-sandboxed-play", Set.of(new Control("button", "Back")),
+                "settings-os-themes", Set.of(new Control("button", "Back")))));
+
+    private enum Roots { SINGLE, HUD_WITH_UNDERLAY }
+
+    private record Target(ActivityId activity, App app, Roots roots) {}
+
+    private record Control(String role, String label) {
+        static Control parse(Object role, Object label) {
+            if (!(role instanceof String kind) || !(label instanceof String name)) return null;
+            return ("field".equals(kind) || "button".equals(kind)) && !name.isBlank() && name.length() <= 120
+                ? new Control(kind, name) : null;
         }
     }
 
-    private record Lease(ActivityId activity, String id, long expires, Offer offer) {
+    private record RecentPosition(int position, boolean expanded) {
+        static RecentPosition parse(App app, String layer, Control control) {
+            if (!NATIVE_PHONE.equals(app.activity().getPackageName()) || !NATIVE_PHONE_RECENTS.equals(layer)
+                || control == null || !"button".equals(control.role())) return null;
+            var label = NATIVE_RECENT_POSITION.matcher(control.label());
+            return label.matches() ? new RecentPosition(Integer.parseInt(label.group(2)), "Collapse".equals(label.group(1))) : null;
+        }
+    }
+
+    private static boolean opensNativeContactPosition(App app, String layer, Control control) {
+        return NATIVE_PHONE.equals(app.activity().getPackageName()) && NATIVE_PHONE_CONTACTS.equals(layer)
+            && control != null && "button".equals(control.role()) && NATIVE_CONTACT_POSITION.matcher(control.label()).matches();
+    }
+
+    private static boolean opensNativeConversationPosition(App app, String layer, Control control) {
+        return NATIVE_MESSAGES.equals(app.activity().getPackageName()) && NATIVE_MESSAGES_LIST.equals(layer)
+            && control != null && "button".equals(control.role()) && NATIVE_CONVERSATION_POSITION.matcher(control.label()).matches();
+    }
+
+    private static boolean reviewsNativeMessageDraft(App app, String layer, Control control) {
+        if (!NATIVE_MESSAGES.equals(app.activity().getPackageName())) return false;
+        if (NATIVE_NEW_CONVERSATION.equals(layer)) return NEW_MESSAGE_DRAFT.equals(control);
+        return NATIVE_MESSAGES_THREAD.equals(layer) && ("field".equals(control.role()) || "Back".equals(control.label()));
+    }
+
+    private record OfferedAction(DirectAction action, String controlId, String reviewId, String consequence, boolean disabled, String value) {
+        Bundle arguments(String value, boolean reviewed) {
+            Bundle result = new Bundle();
+            if (controlId != null) result.putString(ThinNotesObservation.ID, controlId);
+            if (value != null) result.putString(ThinNotesObservation.VALUE, value);
+            if (reviewed) result.putBoolean(ThinNotesObservation.REVIEWED, true);
+            return result;
+        }
+    }
+
+    record Offer(String view, String layer, long revision, Map<Control, OfferedAction> actions, String text) {
+        String summary() {
+            String visibleText = text.strip();
+            if (actions.isEmpty()) return visibleText;
+            List<String> controls = new ArrayList<>();
+            for (var entry : actions.entrySet()) {
+                var control = entry.getKey();
+                var action = entry.getValue();
+                String value = "field".equals(control.role()) ? "" : Objects.toString(action.value(), "");
+                String state = action.disabled() ? "disabled" : switch (value) {
+                    case "on", "off", "selected" -> action.value();
+                    default -> "";
+                };
+                controls.add(state.isEmpty() ? control.label() : control.label() + " (" + state + ")");
+            }
+            String names = "Visible controls include " + String.join(", ", controls) + ".";
+            return visibleText.isEmpty() ? names : visibleText + "\n\n" + names;
+        }
+
+        Map.Entry<Control, OfferedAction> measured(Operation operation) {
+            var matching = actions.entrySet().stream().filter(entry -> operation.names(entry.getKey())).limit(2).toList();
+            return matching.size() == 1 ? matching.getFirst() : null;
+        }
+
+        @SuppressWarnings("deprecation")
+        static Offer parse(ComponentName activity, List<DirectAction> actions, long generation) {
+            App app = appAt(activity);
+            if (app == null) return null;
+            int controlLimit = switch (app.activity().getPackageName()) {
+                case NATIVE_NOTES -> NATIVE_NOTES_CONTROL_LIMIT;
+                case NATIVE_PHONE -> app.layers().get(NATIVE_PHONE_KEYPAD).size();
+                default -> 16;
+            };
+            if (actions == null || actions.isEmpty() || actions.size() > controlLimit) return null;
+            ThinNotesObservation.Profile thin = ThinNotesObservation.profileFor(app.activity());
+            if (thin != null) return thinWeb(app, thin, actions, generation);
+            Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
+            Set<String> ids = new HashSet<>();
+            Set<Integer> recentPositions = new HashSet<>();
+            boolean expandedRecent = false;
+            long revision = -1;
+            String layer = null;
+            List<NativeSettingsScreen.Choice> choices = null;
+            for (DirectAction action : actions) {
+                if (action == null || !usableId(action.getId()) || !ids.add(action.getId())) return null;
+                Bundle extras = action.getExtras();
+                if (extras == null || !PROTOCOL.equals(extras.get("protocol"))
+                    || !app.view().equals(extras.get("view")) || !(extras.get("layer") instanceof String place)
+                    || (layer != null && !layer.equals(place))
+                    || !(extras.get("revision") instanceof Long version)
+                    || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
+                Control control = Control.parse(extras.get("role"), extras.get("label"));
+                var recent = RecentPosition.parse(app, place, control);
+                boolean position = recent != null || opensNativeContactPosition(app, place, control)
+                    || opensNativeConversationPosition(app, place, control);
+                if ((position ? extras.size() != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
+                if (recent != null) {
+                    if (!recentPositions.add(recent.position()) || (expandedRecent && recent.expanded())) return null;
+                    expandedRecent |= recent.expanded();
+                }
+                var panel = NativeSettingsScreen.Panel.at(place);
+                if (panel != null && extras.containsKey(NativeSettingsScreen.CHOICES)) {
+                    var decoded = NativeSettingsScreen.decode(panel, extras.get(NativeSettingsScreen.CHOICES));
+                    if (decoded == null || (choices != null && !choices.equals(decoded))) return null;
+                    choices = decoded;
+                }
+                byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false, null));
+                revision = version;
+                layer = place;
+            }
+            var panel = NativeSettingsScreen.Panel.at(layer);
+            if (panel != null) {
+                Map<Control, OfferedAction> visible = new LinkedHashMap<>();
+                for (var choice : choices == null ? List.<NativeSettingsScreen.Choice>of() : choices) {
+                    var button = byControl.remove(new Control("button", choice.label()));
+                    String role = panel.role(choice.label());
+                    String value = "toggle".equals(role) ? (choice.selected() ? "on" : "off") : choice.selected() ? "selected" : null;
+                    boolean ownerControl = panel == NativeSettingsScreen.Panel.PHONE_USE || panel == NativeSettingsScreen.Panel.SANDBOXED_PLAY;
+                    visible.put(new Control(role, choice.label()), new OfferedAction(button == null ? null : button.action(),
+                        null, null, null, ownerControl && button == null, value));
+                }
+                if (!byControl.keySet().equals(Set.of(new Control("button", "Back")))) return null;
+                byControl.putAll(visible);
+            }
+            var preview = NativeSettingsScreen.ProfilePreview.at(layer);
+            String title = panel != null ? panel.title : preview != null ? preview.title : switch (layer) {
+                case NativeSettingsScreen.HUB_LAYER -> NativeSettingsScreen.HUB_TITLE;
+                case NativeSettingsScreen.LOCAL_AI_LAYER -> NativeSettingsScreen.LOCAL_AI_TITLE;
+                case NativeSettingsScreen.LOCAL_AI_METERED_LAYER -> NativeSettingsScreen.LOCAL_AI_METERED_TITLE;
+                case NativeSettingsScreen.LINUX_TERMINAL_LAYER -> NativeSettingsScreen.LINUX_TERMINAL_TITLE;
+                case NATIVE_NOTE_OPTIONS -> "Note options";
+                case NATIVE_NOTE_ANALYSIS -> "Note analysis";
+                case "messages-attachments" -> "Attachments";
+                case NATIVE_NEW_CONVERSATION -> "New conversation";
+                case "phone-new-contact" -> "New contact";
+                case "phone-contact-details" -> "Contact details";
+                case HUD_COLLAPSED -> "Phone Use HUD";
+                case HUD_PHONE -> "Phone Use";
+                case HUD_DIGEST -> "Digest";
+                default -> "";
+            };
+            return new Offer(app.view(), layer, revision, byControl, title);
+        }
+
+        private static Offer thinWeb(App app, ThinNotesObservation.Profile profile, List<DirectAction> actions, long generation) {
+            DirectAction action = actions.get(0);
+            if (actions.size() != 1 || action == null || !profile.carrier().equals(action.getId())) return null;
+            Bundle extras = action.getExtras();
+            if (extras == null) return null;
+            List<String> labels = ThinNotesObservation.ACTION.equals(profile.carrier())
+                ? ThinNotesObservation.labels(extras.getString(ThinNotesObservation.LABELS)) : null;
+            String text = labels == null ? "" : String.join("\n", labels);
+            if (!extras.containsKey(ThinNotesObservation.OFFER)) {
+                return labels == null ? null : new Offer(app.view(), "notes-list", generation, Map.of(), text);
+            }
+            ThinNotesObservation.Offer offer = ThinNotesObservation.offer(profile, extras.getString(ThinNotesObservation.OFFER));
+            if (offer == null) return null;
+            Map<String, String> review = ThinNotesObservation.reviewOffer(profile, offer, extras.getString(ThinNotesObservation.REVIEW_OFFER));
+            Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
+            for (ThinNotesObservation.Control control : offer.controls()) {
+                String reviewId = "button".equals(control.role()) ? review.get(control.label()) : null;
+                byControl.put(new Control(control.role(), control.label()), new OfferedAction(
+                    control.id() == null && reviewId == null ? null : action,
+                    control.id(), reviewId, control.consequence(), control.disabled(), control.value()));
+            }
+            return new Offer(app.view(), offer.layer(), offer.revision(), byControl, offer.publicTitle() == null ? text : offer.publicTitle());
+        }
+
+        private static boolean admitted(App app, String layer, Control control) {
+            var panel = NativeSettingsScreen.Panel.at(layer);
+            return control != null && (app.layers().getOrDefault(layer, Set.of()).contains(control)
+                || (panel != null && app.layers().containsKey(layer)
+                    && "button".equals(control.role()) && panel.admitsPress(control.label()))
+                || (NATIVE_NOTES.equals(app.activity().getPackageName()) && "notes-list".equals(layer)
+                    && "button".equals(control.role()) && SAVED_NOTE_OPEN.matcher(control.label()).matches())
+                || (NATIVE_NOTES.equals(app.activity().getPackageName()) && "notes-editor".equals(layer)
+                    && (("field".equals(control.role()) && CHECKLIST_FIELD.matcher(control.label()).matches())
+                        || ("button".equals(control.role()) && CHECKLIST_TOGGLE.matcher(control.label()).matches()))));
+        }
+
+        private static String consequence(App app, String layer, Control control) {
+            String owner = app.activity().getPackageName();
+            if (reviewsNativeMessageDraft(app, layer, control)) return "destructive";
+            if (!NATIVE_NOTES.equals(owner)) return null;
+            if ("notes-editor".equals(layer)) {
+                if ("Back".equals(control.label()) || "Add checklist".equals(control.label())) return "destructive";
+                if (!"More options".equals(control.label())) return "outward";
+            }
+            return "notes-list".equals(layer) && "New note".equals(control.label()) ? "outward" : null;
+        }
+
+        private static boolean usableId(String id) {
+            return id != null && !id.isBlank() && id.length() <= 128;
+        }
+    }
+
+    private record Lease(Target target, String id, long expires, Offer offer) {
         JSONObject reply() {
             try {
-                return new JSONObject().put("screen", described(offer).put("lease", id));
+                JSONArray actionable = new JSONArray();
+                JSONArray reviewable = new JSONArray();
+                JSONArray requiresOwnerReview = new JSONArray();
+                App app = target.app();
+                var profile = ThinNotesObservation.profileFor(app.activity());
+                int index = 0;
+                for (var entry : offer.actions().entrySet()) {
+                    var target = entry.getKey();
+                    var control = entry.getValue();
+                    if (control.reviewId() != null) reviewable.put(index);
+                    else if (control.action() != null) {
+                        actionable.put(index);
+                        if (reviewsNativeMessageDraft(app, offer.layer(), target)
+                            || ThinNotesObservation.ownerReviewConsequence(profile, offer.layer(), target.role(), target.label()) != null) {
+                            requiresOwnerReview.put(index);
+                        }
+                    }
+                    index++;
+                }
+                JSONObject screen = described(offer).put("lease", id)
+                    .put("actionable", actionable).put("reviewable", reviewable).put("text", offer.text());
+                if (requiresOwnerReview.length() != 0) screen.put("requiresOwnerReview", requiresOwnerReview);
+                return new JSONObject().put("screen", screen);
             } catch (JSONException impossible) {
                 throw new IllegalStateException(impossible);
             }
         }
     }
 
+    record ReviewPreview(String nonce, String title, String detail) {
+        static ReviewPreview parse(Bundle result, ComponentName activity, String layer, String label) {
+            if (result == null || !"prepared".equals(result.getString(ThinNotesObservation.STATUS))) return null;
+            String nonce = result.getString(ThinNotesObservation.REVIEW_NONCE);
+            String title = result.getString(ThinNotesObservation.REVIEW_TITLE);
+            String detail = result.getString(ThinNotesObservation.REVIEW_DETAIL);
+            if (nonce == null || nonce.length() != 36 || !UUID.fromString(nonce).toString().equals(nonce)
+                || title == null || title.isBlank() || title.length() > 160
+                || detail == null || detail.isBlank() || detail.length() > 4_200
+                || !ThinNotesObservation.acceptsPreparedReviewCopy(ThinNotesObservation.profileFor(activity), layer, label, title, detail)) return null;
+            return new ReviewPreview(nonce, title, detail);
+        }
+
+        JSONObject reply() throws JSONException {
+            return new JSONObject().put("nonce", nonce).put("title", title).put("detail", detail);
+        }
+    }
+
+    private record Prepared(Lease lease, DirectAction action, String nonce) {}
+
     /** The pinned SDK's screen observation with no Android action handles or credentials. */
-    record Description(JSONObject metadata, BooleanSupplier current) {}
+    record Description(JSONObject metadata, String summary, BooleanSupplier current) {}
 
     private static JSONObject described(Offer offer) throws JSONException {
         JSONArray controls = new JSONArray();
-        for (Control control : offer.actions().keySet()) {
-            controls.put(new JSONObject().put("role", control.role()).put("label", control.label()));
+        for (Map.Entry<Control, OfferedAction> entry : offer.actions().entrySet()) {
+            Control control = entry.getKey();
+            OfferedAction action = entry.getValue();
+            JSONObject description = new JSONObject().put("role", control.role()).put("label", control.label())
+                .put("consequence", action.consequence()).put("value", action.value());
+            if (action.disabled()) description.put("disabled", true);
+            controls.put(description);
         }
-        return new JSONObject().put("view", VIEW).put("layer", LAYER)
+        return new JSONObject().put("view", offer.view()).put("layer", offer.layer())
             .put("revision", offer.revision()).put("controls", controls);
     }
 
     private static JSONObject metadata(Offer offer) throws JSONException {
-        JSONObject observation = new JSONObject().put("view", VIEW).put("revision", offer.revision()).put("sensitive", false);
+        JSONObject observation = new JSONObject().put("view", offer.view()).put("revision", offer.revision()).put("sensitive", false);
         return new JSONObject().put("observation", observation)
-            .put("screen", described(offer).put("text", "").put("truncated", false));
+            .put("screen", described(offer).put("text", offer.text()).put("truncated", offer.actions().isEmpty() && "notes".equals(offer.view())));
     }
 
-    private record Operation(String lease, Control control, String value) {
+    record Operation(String lease, Control control, String value) {
+        boolean names(Control candidate) {
+            return control.label().equals(candidate.label())
+                && ("field".equals(control.role()) == "field".equals(candidate.role()));
+        }
+
         static Operation parse(JSONObject input) {
+            if (input == null) return null;
             Control control = Control.parse(input.opt("role"), input.opt("label"));
             if (control == null || !(input.opt("lease") instanceof String id) || id.length() != 36) return null;
             if ("button".equals(control.role())) {
                 return input.has("value") ? null : new Operation(id, control, null);
             }
-            if (!(input.opt("value") instanceof String value) || value.length() > MAX_SEARCH_LENGTH
-                || value.codePoints().anyMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029)) return null;
+            if (!(input.opt("value") instanceof String value) || value.length() > MAX_FIELD_LENGTH
+                || value.codePoints().anyMatch(code -> (Character.isISOControl(code) && code != '\t' && code != '\n')
+                    || code == 0x2028 || code == 0x2029)) return null;
             return new Operation(id, control, value);
+        }
+
+        String draftReviewTitle() {
+            return (value == null ? "Press" : "Fill") + " “" + control.label() + "”";
+        }
+
+        String draftReviewDetail(String app, String layer) {
+            if (value == null) {
+                if ("messages".equals(app) && NATIVE_MESSAGES_THREAD.equals(layer) && "Back".equals(control.label())) {
+                    return "Messages\n\nGoing back can discard the current unsent reply.";
+                }
+                if ("files".equals(app) && ThinNotesObservation.movesFilesScannerPage(layer, control.role(), control.label())) {
+                    int from = Integer.parseInt(control.label().split(" ")[2]);
+                    int to = from + (control.label().endsWith(" earlier") ? -1 : 1);
+                    return "Move page " + from + " to position " + to + " and save this draft.";
+                }
+                if ("notes".equals(app) && "notes-checklist-draft".equals(layer) && "Turn into text".equals(control.label())) {
+                    return "Notes\n\nThis turns the checklist and pending item into text and can save the note automatically.";
+                }
+                if ("notes".equals(app) && "notes-checklist-draft".equals(layer)
+                    && (control.label().startsWith("Check item ") || control.label().startsWith("Uncheck item "))) {
+                    return "Notes\n\nThis changes the item’s checkmark and can save the checklist automatically.";
+                }
+                return "notes".equals(app) && "Done".equals(control.label())
+                    ? "Notes\n\nDone closes the editor and can save the current changes."
+                    : "Notes\n\nGoing back can save changes to the note.";
+            }
+            String text = value.isEmpty() ? "Clear the field." : value;
+            if ("notes".equals(app)) return text + "\n\nNotes\n\nThis edit can be saved automatically.";
+            if ("maps".equals(app)) return text + "\n\nMaps\n\nThis replaces the place name draft on the open card.";
+            if ("messages".equals(app)) return text + "\n\nMessages\n\n" + switch (layer) {
+                case "messages-new" -> "This saves an unaddressed New message draft.";
+                case NATIVE_NEW_CONVERSATION -> "This updates the unsent draft in New conversation.";
+                case NATIVE_MESSAGES_THREAD -> "This replaces the unsent reply in the current conversation.";
+                default -> "This saves an unsent draft in the current conversation.";
+            };
+            String label = "slack".equals(app) ? "Slack" : "Telegram";
+            return text + "\n\n" + label + "\n\nThis replaces the unsent draft in the current conversation.";
         }
     }
 
     private final VoiceInteractionSession session;
     private final Context context;
     private final Handler handler;
+    private final Consumer<CameraArrival> cameraArrived;
     private final Set<ActivityId> visibleActivities = new HashSet<>();
     private final BroadcastReceiver screenOff = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
+            cancelCameraTransition();
             forgetForeground();
         }
     };
 
     private Visibility visibility;
-    private ActivityId foregroundNotes;
+    private Target foreground;
+    private volatile boolean unsupportedAospHomeVisible;
     private volatile long foregroundGeneration;
     private Lease lease;
+    private Lease prefetched;
+    private Prepared prepared;
     private Runnable cancelRead;
     private Runnable cancelAction;
+    private CameraTransition cameraTransition;
 
-    AlphaNativeScreen(VoiceInteractionSession session, Context context, Handler handler) {
+    AlphaNativeScreen(VoiceInteractionSession session, Context context, Handler handler, Consumer<CameraArrival> cameraArrived) {
         this.session = session;
         this.context = context;
         this.handler = handler;
+        this.cameraArrived = cameraArrived;
     }
 
-    static boolean isNotesPackage(ComponentName component) {
-        return component != null && isNotesPackage(component.getPackageName());
+    static boolean isOwnedScreenPackage(String packageName) {
+        return APPS.stream().anyMatch(app -> app.activity().getPackageName().equals(packageName))
+            || (packageName != null && AlphaSuitePolicy.defaults().ruleForThinActivity(packageName, AlphaSuitePolicy.THIN_ACTIVITY) != null);
     }
 
-    static boolean isNotesPackage(String packageName) {
-        return NOTES.getPackageName().equals(packageName);
+    private static App appAt(ComponentName component) {
+        App nativeApp = APPS.stream().filter(app -> app.activity().equals(component)).findFirst().orElse(null);
+        if (nativeApp != null) return nativeApp;
+        ThinNotesObservation.Profile thin = ThinNotesObservation.profileFor(component);
+        return thin == null ? null : new App(component, thin.app().view(), Map.of());
+    }
+
+    boolean isSignedOwnedActivity(ComponentName component) {
+        return component != null && appAt(component) != null && hasOwnerSignature(component);
+    }
+
+    boolean isSelectedAospHome(ComponentName component) {
+        if (!AOSP_LAUNCHER.equals(component)) return false;
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+            var selected = context.getPackageManager().resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
+            return selected != null && selected.activityInfo != null
+                && component.equals(new ComponentName(selected.activityInfo.packageName, selected.activityInfo.name));
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    boolean unsupportedAospHomeVisible() {
+        return unsupportedAospHomeVisible;
+    }
+
+    boolean isSignedLocalAssistant(ComponentName component) {
+        return NATIVE_ASSISTANT.equals(component) && hasOwnerSignature(component);
+    }
+
+    boolean currentLocalAssistant(String packageName) {
+        return NATIVE_ASSISTANT.getPackageName().equals(packageName) && current(foreground)
+            && foreground.app().localAssistant();
     }
 
     void show(int showFlags) {
         close();
         if (Build.VERSION.SDK_INT < 33 || (showFlags & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0) return;
-        context.registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED);
-        visibility = new Visibility();
+        Visibility active = new Visibility();
+        boolean watchingPower = false;
         try {
-            session.registerVisibleActivityCallback(context.getMainExecutor(), visibility);
+            context.registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED);
+            watchingPower = true;
+            visibility = active;
+            session.registerVisibleActivityCallback(context.getMainExecutor(), active);
         } catch (RuntimeException unavailable) {
-            close();
+            visibility = null;
+            if (watchingPower) context.unregisterReceiver(screenOff);
         }
     }
 
     void close() {
+        cancelCameraTransition();
         if (visibility != null) {
             Visibility active = visibility;
             visibility = null;
@@ -173,73 +669,159 @@ final class AlphaNativeScreen {
         forgetForeground();
     }
 
-    boolean seeForeground(ActivityId activity, ComponentName component, int visibleCount) {
-        if (activity == null || visibleCount != 1 || !NOTES.equals(component) || !allowed()
-            || visibleActivities.stream().anyMatch(visible -> !visible.equals(activity))) {
+    String seeForeground(ActivityId activity, ComponentName component, int visibleCount) {
+        App app = appAt(component);
+        boolean observable = activity != null && app != null && allowsForegroundObservation();
+        if (!observable || !hasOwnerSignature(app.activity())) {
             forgetForeground();
-            return false;
+            if (observable && visibleCount == 1
+                && visibleActivities.stream().allMatch(activity::equals) && isSelectedAospHome(component)) {
+                visibility.watchUnsupportedAospHome(activity);
+            }
+            return null;
         }
-        if (!activity.equals(foregroundNotes)) forgetForeground();
-        foregroundNotes = activity;
-        return true;
+        Roots roots;
+        if (visibleCount == 1 && visibleActivities.stream().allMatch(activity::equals)) {
+            roots = Roots.SINGLE;
+        } else if (visibleCount == 2 && PHONE_USE_HUD.equals(component) && visibility.acceptsHud(activity)) {
+            roots = Roots.HUD_WITH_UNDERLAY;
+        } else {
+            forgetForeground();
+            return null;
+        }
+        Target target = new Target(activity, app, roots);
+        if (!target.equals(foreground)) forgetForeground();
+        foreground = target;
+        return app.name();
+    }
+
+    void noteNonFocusedActivity(ActivityId activity, int count) {
+        if (visibility == null || count <= 1) return;
+        visibility.retireUnsupportedAospHome();
+        if (activity != null && count == 2) visibility.noteUnderlay(activity);
     }
 
     void forgetForeground() {
-        foregroundNotes = null;
+        foreground = null;
+        if (visibility != null) visibility.retireUnsupportedAospHome();
+        else unsupportedAospHomeVisible = false;
         invalidateOffer();
         if (cancelAction != null) runNow(cancelAction);
     }
 
     void invalidate(ActivityId activity) {
-        if (foregroundNotes != null && foregroundNotes.equals(activity)) invalidateOffer();
+        if (foreground != null && foreground.activity().equals(activity)) invalidateOffer();
     }
 
     boolean foregroundAvailable() {
-        return current(foregroundNotes);
+        return current(foreground);
+    }
+
+    boolean hasLease(String id) {
+        Lease offered = lease;
+        return offered != null && offered.id().equals(id) && SystemClock.elapsedRealtime() < offered.expires()
+            && current(offered.target());
     }
 
     void read(Consumer<JSONObject> reply) {
-        ActivityId activity = foregroundNotes;
-        if (!current(activity) || cancelRead != null || cancelAction != null) {
+        Target target = foreground;
+        if (!current(target) || target.app().localAssistant() || cancelRead != null || cancelAction != null) {
             reply.accept(new JSONObject());
             return;
         }
-        if (lease != null && SystemClock.elapsedRealtime() < lease.expires()) {
-            reply.accept(lease.reply());
+        Lease captured = prefetched;
+        prefetched = null;
+        if (captured != null && lease == captured && hasLease(captured.id())) {
+            reply.accept(captured.reply());
             return;
         }
-        lease = null;
-        requestOffer(activity, offer -> {
-            if (offer != null) {
-                lease = new Lease(activity, UUID.randomUUID().toString(), SystemClock.elapsedRealtime() + LEASE_DURATION_MS, offer);
+        clearLease();
+        requestOffer(target, offer -> {
+            if (offer != null && !offer.actions().isEmpty()) {
+                lease = newLease(target, offer, SystemClock.elapsedRealtime() + ThinNotesObservation.ACTION_TURN_LIMIT_MS);
             }
             reply.accept(lease == null ? new JSONObject() : lease.reply());
         });
     }
 
-    /** Captures the current Notes list fresh for one typed or dictated turn. */
+    /** Captures the current app-owned screen fresh for one typed or dictated turn. */
     void describe(Consumer<Description> reply) {
-        ActivityId activity = foregroundNotes;
-        long generation = foregroundGeneration;
-        if (!current(activity) || PasswordSurfaces.visible() || cancelRead != null || cancelAction != null) {
+        Target target = foreground;
+        if (!current(target) || target.app().localAssistant() || cancelRead != null || cancelAction != null) {
             reply.accept(null);
             return;
         }
-        requestOffer(activity, offer -> {
+        invalidateOffer();
+        long generation = foregroundGeneration;
+        requestOffer(target, offer -> {
             if (offer == null || generation != foregroundGeneration) {
                 reply.accept(null);
                 return;
             }
             try {
-                reply.accept(new Description(metadata(offer), () -> generation == foregroundGeneration
-                    && unlockedOwner() && !PasswordSurfaces.visible()));
+                long expires = SystemClock.elapsedRealtime() + (offer.actions().isEmpty() ? 1_500 : ThinNotesObservation.ACTION_TURN_LIMIT_MS);
+                if (!offer.actions().isEmpty()) {
+                    lease = newLease(target, offer, expires);
+                    prefetched = lease;
+                }
+                reply.accept(new Description(metadata(offer), offer.summary(), () -> generation == foregroundGeneration
+                    && SystemClock.elapsedRealtime() < expires && unlockedOwner() && !PasswordSurfaces.visible()
+                    && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0));
             } catch (JSONException impossible) {
                 throw new IllegalStateException(impossible);
             }
         });
     }
 
-    private void requestOffer(ActivityId activity, Consumer<Offer> reply) {
+    void localAssistantControl(AssistantCommand command, BooleanSupplier live, Consumer<String> reply) {
+        Target target = foreground;
+        String unseen = "I couldn’t see the Assistant app’s current controls.";
+        if (!live.getAsBoolean() || !current(target) || !target.app().localAssistant()
+            || cancelRead != null || cancelAction != null) {
+            reply.accept(unseen);
+            return;
+        }
+        invalidateOffer();
+        requestOffer(target, offer -> {
+            if (!live.getAsBoolean()) return;
+            if (offer == null || !current(target)) {
+                reply.accept(unseen);
+                return;
+            }
+            if (command == AssistantNavigation.READ) {
+                var controls = offer.actions().keySet().stream().map(Control::label).toList();
+                reply.accept("The Assistant app shows " + String.join(", ", controls) + ".");
+                return;
+            }
+            OfferedAction action = command.layer().equals(offer.layer()) ? offer.actions().get(command.control()) : null;
+            if (action == null || action.action() == null) {
+                reply.accept("That control isn’t available on the Assistant app’s current screen.");
+                return;
+            }
+            boolean fill = command instanceof AssistantFill;
+            Bundle arguments = action.arguments(command instanceof AssistantFill draft ? draft.value() : null, false);
+            Runnable unknown = () -> {
+                if (live.getAsBoolean()) reply.accept(fill ? "Alpha could not confirm the Assistant draft."
+                    : "Alpha could not confirm the Assistant navigation.");
+            };
+            dispatch(action.action(), arguments, CALL_TIMEOUT_MS, result -> {
+                if (!live.getAsBoolean()) return;
+                if (!current(target)) {
+                    unknown.run();
+                    return;
+                }
+                completeAction(result, applied -> reply.accept(fill
+                    ? (applied ? "Filled " + command.control().label() + " in the Assistant app." : "Alpha couldn’t fill the Assistant draft.")
+                    : (applied ? "Done." : "Alpha couldn’t start that Assistant navigation.")), unknown);
+            }, unknown);
+        });
+    }
+
+    private static Lease newLease(Target target, Offer offer, long expires) {
+        return new Lease(target, UUID.randomUUID().toString(), expires, offer);
+    }
+
+    private void requestOffer(Target target, Consumer<Offer> reply) {
         CancellationSignal signal = new CancellationSignal();
         Runnable timeout = () -> {
             cancelRead = null;
@@ -249,14 +831,14 @@ final class AlphaNativeScreen {
         cancelRead = timeout;
         handler.postDelayed(timeout, CALL_TIMEOUT_MS);
         try {
-            session.requestDirectActions(activity, signal, context.getMainExecutor(), actions -> {
+            session.requestDirectActions(target.activity(), signal, context.getMainExecutor(), actions -> {
                 if (cancelRead != timeout) return;
                 handler.removeCallbacks(timeout);
                 cancelRead = null;
                 Offer offer = null;
-                if (current(activity)) {
+                if (current(target)) {
                     try {
-                        offer = Offer.parse(actions);
+                        offer = Offer.parse(target.app().activity(), actions, foregroundGeneration);
                     } catch (RuntimeException malformed) {
                         reply.accept(null);
                         return;
@@ -269,22 +851,291 @@ final class AlphaNativeScreen {
         }
     }
 
-    void perform(JSONObject input, Consumer<Boolean> reply, Runnable unconfirmed) {
+    void prepare(String leaseId, String label, Supplier<Runnable> yieldFocus, Consumer<ReviewPreview> reply) {
         Lease offered = lease;
-        Operation operation = Operation.parse(input);
-        if (offered == null || operation == null || !offered.id().equals(operation.lease())
-            || SystemClock.elapsedRealtime() >= offered.expires() || !current(offered.activity())) {
+        if (!hasLease(leaseId) || cancelAction != null || offered == null) {
+            reply.accept(null);
+            return;
+        }
+        prepared = null;
+        OfferedAction action = offered.offer().actions().get(new Control("button", label));
+        if (action == null || action.reviewId() == null || action.action() == null) {
+            reply.accept(null);
+            return;
+        }
+        Runnable restoreFocus = yieldFocus.get();
+        if (restoreFocus == null) {
+            reply.accept(null);
+            return;
+        }
+        Bundle arguments = new Bundle();
+        arguments.putString(ThinNotesObservation.PREPARE, action.reviewId());
+        dispatch(action.action(), arguments, CALL_TIMEOUT_MS, result -> {
+            restoreFocus.run();
+            try {
+                ReviewPreview preview = hasLease(leaseId) && lease == offered
+                    ? ReviewPreview.parse(result, offered.target().app().activity(), offered.offer().layer(), label) : null;
+                if (preview != null) prepared = new Prepared(offered, action.action(), preview.nonce());
+                reply.accept(preview);
+            } catch (RuntimeException malformed) {
+                reply.accept(null);
+            }
+        }, () -> {
+            restoreFocus.run();
+            reply.accept(null);
+        });
+    }
+
+    void commit(String leaseId, String nonce, Supplier<Runnable> yieldFocus, Consumer<Boolean> reply, Runnable unconfirmed) {
+        Prepared pending = prepared;
+        if (pending == null || !pending.nonce().equals(nonce) || pending.lease() != lease
+            || !hasLease(leaseId) || cancelAction != null) {
             reply.accept(false);
             return;
         }
-        lease = null;
-        DirectAction action = offered.offer().actions().get(operation.control());
-        if (action == null) {
+        clearLease();
+        Runnable restoreFocus = yieldFocus.get();
+        if (restoreFocus == null) {
             reply.accept(false);
             return;
         }
         Bundle arguments = new Bundle();
-        if (operation.value() != null) arguments.putString("value", operation.value());
+        arguments.putString(ThinNotesObservation.COMMIT, nonce);
+        dispatch(pending.action(), arguments, CALL_TIMEOUT_MS, result -> {
+            restoreFocus.run();
+            completeAction(result, reply, unconfirmed);
+        }, () -> {
+            restoreFocus.run();
+            unconfirmed.run();
+        });
+    }
+
+    String reviewedDraftDetail(Operation operation) {
+        Lease offered = lease;
+        if (operation == null || offered == null || !hasLease(operation.lease())) return null;
+        var selected = offered.offer().measured(operation);
+        if (selected == null) return null;
+        var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
+        Control control = selected.getKey();
+        if (reviewsNativeMessageDraft(offered.target().app(), offered.offer().layer(), control)) {
+            return selected.getValue().disabled() ? null : operation.draftReviewDetail(offered.offer().view(), offered.offer().layer());
+        }
+        if (ThinNotesObservation.ownerReviewConsequence(profile, offered.offer().layer(), control.role(), control.label()) == null) {
+            return null;
+        }
+        OfferedAction action = selected.getValue();
+        return action.controlId() != null && !action.disabled()
+            && (operation.value() == null || ThinNotesObservation.acceptsInput(
+                profile, offered.offer().layer(), control.role(), control.label(), operation.value()))
+            ? operation.draftReviewDetail(offered.offer().view(), offered.offer().layer()) : null;
+    }
+
+    void perform(JSONObject input, Supplier<Runnable> yieldFocus, Predicate<Operation> consumeReview, BooleanSupplier cameraTurnCurrent,
+        Consumer<Boolean> reply, Runnable unconfirmed) {
+        Lease offered = lease;
+        Operation operation = Operation.parse(input);
+        if (offered == null || operation == null || !offered.id().equals(operation.lease())
+            || SystemClock.elapsedRealtime() >= offered.expires() || !current(offered.target()) || cancelAction != null || cameraTransition != null) {
+            reply.accept(false);
+            return;
+        }
+        clearLease();
+        var selected = offered.offer().measured(operation);
+        if (selected == null || selected.getValue().action() == null || selected.getValue().reviewId() != null || selected.getValue().disabled()) {
+            reply.accept(false);
+            return;
+        }
+        Control control = selected.getKey();
+        OfferedAction action = selected.getValue();
+        var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
+        boolean thinReview = ThinNotesObservation.ownerReviewConsequence(
+            profile, offered.offer().layer(), control.role(), control.label()) != null;
+        boolean needsReview = thinReview || reviewsNativeMessageDraft(offered.target().app(), offered.offer().layer(), control);
+        if (needsReview && !consumeReview.test(operation)) {
+            reply.accept(false);
+            return;
+        }
+        String captureKind = AlphaCameraCaptureHandoff.kindFor(profile, offered.offer().layer(), control.role(), control.label());
+        boolean cameraReturn = ThinNotesObservation.returnsToCamera(profile, offered.offer().layer(), control.role(), control.label());
+        boolean needsFocus = captureKind != null || cameraReturn || ThinNotesObservation.needsActionFocus(profile, offered.offer().layer(), control.role(), control.label());
+        Runnable restoreFocus = needsFocus ? yieldFocus.get() : () -> {};
+        if (restoreFocus == null) {
+            reply.accept(false);
+            return;
+        }
+        if (captureKind != null) {
+            prepareCameraTransition(offered, action, captureKind, cameraTurnCurrent, restoreFocus, reply, unconfirmed);
+            return;
+        }
+        if (cameraReturn) {
+            returnToCamera(offered, action, cameraTurnCurrent, restoreFocus, reply, unconfirmed);
+            return;
+        }
+        long timeout = ThinNotesObservation.startsMediaPlayback(profile, offered.offer().layer(), control.role(), control.label())
+            ? MEDIA_START_CALL_TIMEOUT_MS : CALL_TIMEOUT_MS;
+        dispatch(action.action(), action.arguments(operation.value(), thinReview), timeout, result -> {
+            restoreFocus.run();
+            completeAction(result, reply, unconfirmed);
+        }, () -> {
+            restoreFocus.run();
+            unconfirmed.run();
+        });
+    }
+
+    private void prepareCameraTransition(Lease offered, OfferedAction action, String kind, BooleanSupplier currentTurn,
+        Runnable restoreFocus, Consumer<Boolean> reply, Runnable unconfirmed) {
+        String claim = UUID.randomUUID().toString();
+        Bundle arguments = action.arguments(null, false);
+        arguments.putString(AlphaCameraCaptureHandoff.CLAIM, claim);
+        dispatch(action.action(), arguments, CALL_TIMEOUT_MS, result -> {
+            IAlphaCameraCaptureSource source;
+            try {
+                if (!currentTurn.getAsBoolean() || !current(offered.target()) || result == null
+                    || !AlphaCameraCaptureHandoff.READY.equals(result.getString(ThinNotesObservation.STATUS)) || result.size() != 4
+                    || !claim.equals(result.getString(AlphaCameraCaptureHandoff.CLAIM))
+                    || !kind.equals(result.getString(AlphaCameraCaptureHandoff.KIND))) {
+                    restoreFocus.run();
+                    reply.accept(false);
+                    return;
+                }
+                source = IAlphaCameraCaptureSource.Stub.asInterface(result.getBinder(AlphaCameraCaptureHandoff.SOURCE));
+            } catch (RuntimeException malformed) {
+                restoreFocus.run();
+                reply.accept(false);
+                return;
+            }
+            if (source == null || cameraTransition != null) {
+                restoreFocus.run();
+                reply.accept(false);
+                return;
+            }
+            var arrival = new CameraArrival(CameraDestination.BORROWED_PHOTOS, offered.target().activity());
+            CameraTransition pending = new CameraTransition(claim, arrival, currentTurn, restoreFocus, reply, unconfirmed);
+            cameraTransition = pending;
+            handler.postDelayed(pending.timeout, CAMERA_DESTINATION_TIMEOUT_MS);
+            if (!AlphaCorePluginDispatch.launchCameraCapture(context, claim, kind, source, pending.callback)) {
+                pending.finish(CaptureResult.REFUSED);
+            }
+        }, () -> {
+            restoreFocus.run();
+            unconfirmed.run();
+        });
+    }
+
+    private void returnToCamera(Lease offered, OfferedAction action, BooleanSupplier currentTurn,
+        Runnable restoreFocus, Consumer<Boolean> reply, Runnable unconfirmed) {
+        String nonce = UUID.randomUUID().toString();
+        var arrival = new CameraArrival(CameraDestination.CAMERA, offered.target().activity());
+        CameraTransition pending = new CameraTransition(nonce, arrival, currentTurn, restoreFocus, reply, unconfirmed);
+        cameraTransition = pending;
+        handler.postDelayed(pending.timeout, CAMERA_DESTINATION_TIMEOUT_MS);
+        Bundle arguments = action.arguments(null, false);
+        arguments.putString(AlphaCameraCaptureHandoff.RETURN_NONCE, nonce);
+        arguments.putBinder(AlphaCameraCaptureHandoff.RETURN_CALLBACK, pending.callback.asBinder());
+        try {
+            session.performDirectAction(action.action(), arguments, pending.signal, context.getMainExecutor(), result -> {
+                String status = result == null ? null : result.getString(ThinNotesObservation.STATUS);
+                if ("refused".equals(status)) pending.finish(CaptureResult.REFUSED);
+            });
+        } catch (RuntimeException unavailable) {
+            pending.finish(CaptureResult.REFUSED);
+        }
+    }
+
+    enum CameraDestination {
+        BORROWED_PHOTOS(AlphaCameraCaptureHandoff.PHOTOS_PACKAGE, AlphaCameraCaptureHandoff.PHOTOS_CAPTURE_ACTIVITY,
+            AlphaCameraCaptureHandoff.DRAWN_RESULT),
+        CAMERA(AlphaCameraCaptureHandoff.CAMERA_PACKAGE, AlphaSuitePolicy.THIN_ACTIVITY,
+            AlphaCameraCaptureHandoff.RETURNED_RESULT);
+
+        final ComponentName component;
+        final String receipt;
+
+        CameraDestination(String packageName, String className, String receipt) {
+            this.component = new ComponentName(packageName, className);
+            this.receipt = receipt;
+        }
+    }
+
+    record CameraArrival(CameraDestination destination, ActivityId source) {}
+
+    private record CameraVisibility(ActivityId source, ActivityId destination, Consumer<Boolean> complete) {}
+
+    void awaitCameraVisibility(ActivityId source, ActivityId destination, Consumer<Boolean> complete) {
+        if (visibility == null) {
+            complete.accept(false);
+            return;
+        }
+        visibility.camera = new CameraVisibility(source, destination, complete);
+        visibility.settleCameraVisibility();
+    }
+
+    void cancelCameraVisibility() {
+        if (visibility != null) visibility.camera = null;
+    }
+
+    private enum CaptureResult { APPLIED, REFUSED, UNCERTAIN }
+
+    private final class CameraTransition {
+        private final String claim;
+        private final CameraArrival arrival;
+        private final CancellationSignal signal = new CancellationSignal();
+        private final BooleanSupplier currentTurn;
+        private final Runnable restoreFocus;
+        private final Consumer<Boolean> reply;
+        private final Runnable unconfirmed;
+        private final Runnable timeout = () -> finish(CaptureResult.UNCERTAIN);
+        private final IAlphaActionCallback callback = new IAlphaActionCallback.Stub() {
+            @Override public void onResult(String id, boolean switched, String result, String error) {
+                if (!claim.equals(id) || !AlphaCameraCaptureHandoff.signedOnlyPackage(
+                    context, Binder.getCallingUid(), arrival.destination().component.getPackageName())) return;
+                boolean confirmed = switched && (error == null || error.isEmpty()) && arrival.destination().receipt.equals(result);
+                handler.post(() -> finish(confirmed ? CaptureResult.APPLIED : CaptureResult.UNCERTAIN));
+            }
+        };
+
+        private CameraTransition(String claim, CameraArrival arrival, BooleanSupplier currentTurn, Runnable restoreFocus,
+            Consumer<Boolean> reply, Runnable unconfirmed) {
+            this.claim = claim;
+            this.arrival = arrival;
+            this.currentTurn = currentTurn;
+            this.restoreFocus = restoreFocus;
+            this.reply = reply;
+            this.unconfirmed = unconfirmed;
+        }
+
+        private void finish(CaptureResult outcome) {
+            if (cameraTransition != this) return;
+            cameraTransition = null;
+            handler.removeCallbacks(timeout);
+            signal.cancel();
+            boolean confirmed = outcome == CaptureResult.APPLIED && currentTurn.getAsBoolean() && allowsForegroundObservation();
+            if (confirmed) cameraArrived.accept(arrival);
+            restoreFocus.run();
+            if (outcome == CaptureResult.REFUSED) reply.accept(false);
+            else if (confirmed) reply.accept(true);
+            else unconfirmed.run();
+        }
+    }
+
+    void cancelCameraTransition() {
+        if (cameraTransition != null) cameraTransition.finish(CaptureResult.UNCERTAIN);
+    }
+
+    private static void completeAction(Bundle result, Consumer<Boolean> reply, Runnable unconfirmed) {
+        String status;
+        try {
+            status = result == null ? null : result.getString(ThinNotesObservation.STATUS);
+        } catch (RuntimeException malformed) {
+            unconfirmed.run();
+            return;
+        }
+        if ("applied".equals(status)) reply.accept(true);
+        else if ("refused".equals(status)) reply.accept(false);
+        else unconfirmed.run();
+    }
+
+    private void dispatch(DirectAction action, Bundle arguments, long timeoutMs, Consumer<Bundle> reply, Runnable unconfirmed) {
         CancellationSignal signal = new CancellationSignal();
         Runnable timeout = () -> {
             cancelAction = null;
@@ -292,31 +1143,49 @@ final class AlphaNativeScreen {
             unconfirmed.run();
         };
         cancelAction = timeout;
-        handler.postDelayed(timeout, CALL_TIMEOUT_MS);
+        handler.postDelayed(timeout, timeoutMs);
         try {
             session.performDirectAction(action, arguments, signal, context.getMainExecutor(), result -> {
                 if (cancelAction != timeout) return;
                 handler.removeCallbacks(timeout);
                 cancelAction = null;
-                String status;
-                try {
-                    status = result == null ? null : result.getString("status");
-                } catch (RuntimeException malformed) {
-                    unconfirmed.run();
-                    return;
-                }
-                if ("applied".equals(status)) reply.accept(true);
-                else if ("refused".equals(status)) reply.accept(false);
-                else unconfirmed.run();
+                reply.accept(result);
             });
         } catch (RuntimeException unavailable) {
             if (cancelAction == timeout) runNow(timeout);
         }
     }
 
-    private boolean allowed() {
-        if (visibility == null || (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) != 0) return false;
-        return unlockedOwner() && AlphaIpcContract.hasCoreSignature(context, NOTES.getPackageName());
+    private boolean allowed(App app) {
+        return allowsForegroundObservation() && hasOwnerSignature(app.activity());
+    }
+
+    boolean allowsForegroundObservation() {
+        return visibility != null && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0
+            && unlockedOwner() && !PasswordSurfaces.visible();
+    }
+
+    private boolean hasOwnerSignature(ComponentName component) {
+        return AOSP_LAUNCHER.equals(component) ? isSignedAospHome()
+            : AlphaIpcContract.hasCoreSignature(context, component.getPackageName());
+    }
+
+    private boolean isSignedAospHome() {
+        if (!isSelectedAospHome(AOSP_LAUNCHER)) return false;
+        PackageManager packages = context.getPackageManager();
+        try {
+            var installed = packages.getPackageInfo(AOSP_LAUNCHER.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+            var app = installed.applicationInfo;
+            if (app == null || !app.enabled || (app.flags & ApplicationInfo.FLAG_SYSTEM) == 0
+                || !AOSP_LAUNCHER_APK.equals(app.sourceDir)) return false;
+            var signing = installed.signingInfo;
+            var signers = signing == null ? null : signing.getApkContentsSigners();
+            if (signers == null || signers.length != 1) return false;
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(signers[0].toByteArray());
+            return AOSP_LAUNCHER_CERTIFICATE_SHA256.equals(Base64.encodeToString(digest, Base64.NO_WRAP));
+        } catch (PackageManager.NameNotFoundException | NoSuchAlgorithmException | RuntimeException unavailable) {
+            return false;
+        }
     }
 
     private boolean unlockedOwner() {
@@ -327,15 +1196,24 @@ final class AlphaNativeScreen {
             && keyguard != null && !keyguard.isDeviceLocked() && !keyguard.isKeyguardLocked();
     }
 
-    private boolean current(ActivityId activity) {
-        return activity != null && activity.equals(foregroundNotes)
-            && visibleActivities.size() == 1 && visibleActivities.contains(activity) && allowed();
+    private boolean current(Target target) {
+        if (target == null || !target.equals(foreground) || !allowed(target.app()) || !visibleActivities.contains(target.activity())) return false;
+        return switch (target.roots()) {
+            case SINGLE -> visibleActivities.size() == 1;
+            case HUD_WITH_UNDERLAY -> visibility.hasHudPair(target.activity());
+        };
     }
 
     private void invalidateOffer() {
         foregroundGeneration += 1;
-        lease = null;
+        clearLease();
         if (cancelRead != null) runNow(cancelRead);
+    }
+
+    private void clearLease() {
+        lease = null;
+        prefetched = null;
+        prepared = null;
     }
 
     private void runNow(Runnable completion) {
@@ -343,18 +1221,81 @@ final class AlphaNativeScreen {
         completion.run();
     }
 
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
     private final class Visibility implements VoiceInteractionSession.VisibleActivityCallback {
+        private ActivityId underlay;
+        private ActivityId unsupportedAospHome;
+        private CameraVisibility camera;
+        private boolean retiredHud;
+
+        private void watchUnsupportedAospHome(ActivityId activity) {
+            unsupportedAospHome = activity;
+            unsupportedAospHomeVisible = visibleActivities.contains(activity);
+        }
+
+        private void retireUnsupportedAospHome() {
+            unsupportedAospHome = null;
+            unsupportedAospHomeVisible = false;
+        }
+
+        private boolean acceptsHud(ActivityId focused) {
+            return !retiredHud && visibleActivities.size() <= 2 && !focused.equals(underlay)
+                && (underlay == null || visibleActivities.stream().allMatch(id -> id.equals(focused) || id.equals(underlay)));
+        }
+
+        private boolean hasHudPair(ActivityId focused) {
+            return acceptsHud(focused) && underlay != null && visibleActivities.size() == 2
+                && visibleActivities.contains(underlay);
+        }
+
+        private void noteUnderlay(ActivityId activity) {
+            if (retiredHud) return;
+            if (underlay != null && !underlay.equals(activity)) {
+                retireHud();
+                return;
+            }
+            underlay = activity;
+            if (foreground != null && foreground.roots() == Roots.HUD_WITH_UNDERLAY && !acceptsHud(foreground.activity())) retireHud();
+        }
+
+        private void retireHud() {
+            retiredHud = true;
+            underlay = null;
+            if (foreground != null && foreground.roots() == Roots.HUD_WITH_UNDERLAY) forgetForeground();
+        }
+
+        private void settleCameraVisibility() {
+            CameraVisibility waiting = camera;
+            if (waiting == null) return;
+            boolean other = visibleActivities.stream().anyMatch(id -> !id.equals(waiting.source()) && !id.equals(waiting.destination()));
+            if (!other && (visibleActivities.size() != 1 || !visibleActivities.contains(waiting.destination()))) return;
+            camera = null;
+            waiting.complete().accept(!other);
+        }
+
         @Override public void onVisible(VisibleActivityInfo info) {
             if (visibility != this) return;
             ActivityId visible = info.getActivityId();
             visibleActivities.add(visible);
-            if (foregroundNotes != null && !foregroundNotes.equals(visible)) forgetForeground();
+            if (unsupportedAospHome != null) {
+                if (visible.equals(unsupportedAospHome) && visibleActivities.size() == 1) unsupportedAospHomeVisible = true;
+                else retireUnsupportedAospHome();
+            }
+            if (visibleActivities.size() > 2) retireHud();
+            if (foreground != null) {
+                if (foreground.roots() == Roots.HUD_WITH_UNDERLAY) {
+                    if (!acceptsHud(foreground.activity())) retireHud();
+                } else if (!foreground.activity().equals(visible)) forgetForeground();
+            }
+            settleCameraVisibility();
         }
 
         @Override public void onInvisible(ActivityId invisible) {
             if (visibility != this) return;
-            visibleActivities.remove(invisible);
-            if (invisible.equals(foregroundNotes)) forgetForeground();
+            if (invisible.equals(unsupportedAospHome)) retireUnsupportedAospHome();
+            if (visibleActivities.remove(invisible)) retireHud();
+            if (foreground != null && invisible.equals(foreground.activity())) forgetForeground();
+            settleCameraVisibility();
         }
     }
 }

@@ -1,16 +1,26 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
-import type { AgentPlugin, ModuleContext, ModuleFactory } from "@elizaos/agent-host";
+import { type AgentPlugin, type ModuleContext, type ModuleFactory, turnNotes } from "@elizaos/agent-host";
 import { Effect } from "effect";
+import {
+  ALPHA_APP_GUIDE_SECTIONS, ALPHA_DEFERRED_PROVIDER_NAMES, ALPHA_DIRECT_DEVICE_OPS,
+  ALPHA_LAYER0_CORE_TOOLS, ALPHA_LAYER0_DOMAIN_TOOLS, ALPHA_LAYER0_META_TOOLS,
+  ALPHA_MACOS_LAYER0_DOMAIN_TOOLS, type AlphaAppGuideSection, type AlphaPlannerProfile,
+  registerAlphaHybridConfig, searchAlphaAppGuide, selectAlphaCoreTools,
+} from "./app-guide.ts";
 import { DestructiveActionGate } from "./ask-first.ts";
 import { clockActions, clockProvider, clockRoutes } from "./clock.ts";
+import { type ContactsBackend, contactsActions, selectContactsBackend } from "./contacts.ts";
 import { AlphaControlCoordinator, controlActions, controlProvider, controlRoutes } from "./control.ts";
 import { type CloudAccount, importLegacyStoreForRuntime, type LegacyStoreOpener, parseEarlierOwner } from "./legacy-import.ts";
 import { AlphaLocalLlmController, localLlmRoutes, registerLocalLlmModels } from "./local-llm.ts";
 import { AlphaMemoryGraphCoordinator, memoryGraphActions, memoryGraphProvider, memoryGraphRoutes } from "./memory-graph.ts";
-import { decidePendingReviewAction, pendingReviewsProvider } from "./pending-reviews.ts";
+import { decidePendingReviewAction, pendingReviewsProvider, readPendingReviews } from "./pending-reviews.ts";
+import { formatRecentVoiceTurnsNote, recentVoiceTurnsProvider } from "./recent-voice-turns.ts";
 import { remindersAction, remindersProvider, remindersRoutes } from "./reminders.ts";
+import { SignalCoordinator, signalActions, signalProvider, signalRoutes } from "./signal/index.ts";
 import { AlphaAppsStore } from "./store.ts";
-import type { AgentRuntimeLike } from "./types.ts";
+import type { AgentRuntimeLike, NotificationServiceLike } from "./types.ts";
+import { selectWeatherBackend, type WeatherBackend, weatherActions } from "./weather.ts";
 
 /** Product plugin name registered with eliza's resident agent. */
 export const alphaAppsPluginName = "alpha-apps";
@@ -24,9 +34,15 @@ export function createAlphaAppsPlugin(options: {
   readonly control?: AlphaControlCoordinator;
   readonly localLlm?: AlphaLocalLlmController;
   readonly memoryGraph?: AlphaMemoryGraphCoordinator;
+  readonly signal?: SignalCoordinator;
+  readonly contacts?: ContactsBackend;
+  readonly weather?: WeatherBackend;
+  readonly storageKey?: Buffer;
+  readonly notifications?: NotificationServiceLike;
   readonly launchBackend?: string;
   readonly environment?: Readonly<Record<string, string>>;
   readonly controlWaitTimeoutMs?: number;
+  readonly configurePlannerProfile?: (runtime: AgentRuntimeLike, profile: AlphaPlannerProfile) => void;
   readonly earlierImport?: {
     readonly legacyStoreDir?: string;
     readonly owner?: CloudAccount;
@@ -40,6 +56,7 @@ export function createAlphaAppsPlugin(options: {
   readonly control: AlphaControlCoordinator;
   readonly localLlm: AlphaLocalLlmController;
   readonly memoryGraph: AlphaMemoryGraphCoordinator;
+  readonly signal: SignalCoordinator;
 } {
   const store = options.store ?? new AlphaAppsStore({ stateDirectory: options.stateDirectory });
   const control = options.control ?? new AlphaControlCoordinator();
@@ -49,19 +66,81 @@ export function createAlphaAppsPlugin(options: {
     launchBackend: options.launchBackend,
     environment: options.environment,
   });
+  const signal = options.signal ?? new SignalCoordinator({
+    stateDirectory: options.stateDirectory,
+    storageKey: options.storageKey,
+    environment: options.environment,
+    notifications: options.notifications,
+  });
+  const contacts = selectContactsBackend({
+    backend: options.contacts,
+    environment: options.environment,
+  });
+  const weather = selectWeatherBackend({ backend: options.weather, environment: options.environment });
   const timeZone = options.timeZone ?? "UTC";
   const askFirst = new DestructiveActionGate();
+  const reminders = remindersAction(store, timeZone, askFirst);
+  turnNotes.set(reminders, (_runtime, message) => formatRecentVoiceTurnsNote(message));
   const plugin: AgentPlugin = {
     name: alphaAppsPluginName,
-    description: "Alpha first-party Clock, Reminders, Local LLM, Memory Graph, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
+    description: "Alpha first-party Clock, Reminders, Contacts, Weather, Signal, Local LLM, Memory Graph, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
     init: async (_config, runtime) => {
       registerLocalLlmModels(runtime, localLlm);
+      registerAlphaHybridConfig(runtime, {
+        hostApi: options.configurePlannerProfile === undefined ? undefined : { configurePlannerProfile: options.configurePlannerProfile },
+        liveContextScopes: [
+          {
+            name: "pending_reviews",
+            description: "Currently pending inline review cards awaiting owner approval or choice (never Wallet transfers).",
+            minRole: "OWNER",
+            ownerExclusive: true,
+            read: (_rt, message) => ({ pendingReviews: readPendingReviews(message) }),
+          },
+          {
+            name: "external_app",
+            description: "Foreground external app control lease and visible UI state.",
+            minRole: "OWNER",
+            ownerExclusive: true,
+            read: (rt, message) => controlProvider(control).get(rt, message as never, {} as never),
+          },
+          {
+            name: "clock",
+            description: "Current local clock, alarms, active timers, stopwatch, and world cities.",
+            minRole: "OWNER",
+            ownerExclusive: true,
+            read: (rt, message) => clockProvider(store, timeZone).get(rt, message as never, {} as never),
+          },
+          {
+            name: "reminders",
+            description: "Current reminder lists and items.",
+            minRole: "OWNER",
+            ownerExclusive: true,
+            read: (rt, message) => remindersProvider(store, timeZone).get(rt, message as never, {} as never),
+          },
+        ],
+      });
       const contexts = (runtime as { contexts?: { tryRegister?: (ctx: unknown) => void } } | undefined)?.contexts;
       contexts?.tryRegister?.({
         id: "clock",
         label: "Clock",
         description: "Alarms, countdown timers, the stopwatch, and world clock.",
         descriptionCompressed: "Alarms, timers, stopwatch, and world clock.",
+        sensitivity: "personal",
+        cacheScope: "agent",
+      });
+      contexts?.tryRegister?.({
+        id: "signal",
+        label: "Signal",
+        description: "The owner's own linked Signal account: end-to-end encrypted chats, messages, and owner-approved sends.",
+        descriptionCompressed: "The owner's Signal.",
+        sensitivity: "personal",
+        cacheScope: "agent",
+      });
+      contexts?.tryRegister?.({
+        id: "contacts",
+        label: "Contacts",
+        description: "Read-only search over the owner's phone address book.",
+        descriptionCompressed: "Phone contacts search.",
         sensitivity: "personal",
         cacheScope: "agent",
       });
@@ -79,10 +158,13 @@ export function createAlphaAppsPlugin(options: {
     },
     actions: [
       ...clockActions(store, timeZone, askFirst),
-      remindersAction(store, timeZone, askFirst),
+      reminders,
       ...controlActions(control, () => Date.now(), options.controlWaitTimeoutMs),
       ...memoryGraphActions(memoryGraph),
       decidePendingReviewAction(),
+      ...signalActions(signal),
+      ...contactsActions(contacts),
+      ...weatherActions(weather),
     ],
     providers: [
       clockProvider(store, timeZone),
@@ -90,6 +172,8 @@ export function createAlphaAppsPlugin(options: {
       controlProvider(control),
       memoryGraphProvider(memoryGraph),
       pendingReviewsProvider(),
+      recentVoiceTurnsProvider(),
+      signalProvider(signal),
     ],
     routes: [
       ...clockRoutes(store, timeZone),
@@ -97,9 +181,10 @@ export function createAlphaAppsPlugin(options: {
       ...controlRoutes(control),
       ...localLlmRoutes(localLlm),
       ...memoryGraphRoutes(memoryGraph),
+      ...signalRoutes(signal),
     ],
   };
-  return { plugin, store, control, localLlm, memoryGraph };
+  return { plugin, store, control, localLlm, memoryGraph, signal };
 }
 
 /**
@@ -108,16 +193,23 @@ export function createAlphaAppsPlugin(options: {
  * the launch names, so it is brought in only for its owner.
  * @public
  */
-export function alphaAppsModuleWith(options: { readonly openLegacyStore?: LegacyStoreOpener } = {}): ModuleFactory<never> {
+export function alphaAppsModuleWith(options: {
+  readonly openLegacyStore?: LegacyStoreOpener;
+  readonly configurePlannerProfile?: (runtime: AgentRuntimeLike, profile: AlphaPlannerProfile) => void;
+} = {}): ModuleFactory<never> {
   return (context: ModuleContext) => {
     const environment = context.launch.environment;
     const launch = context.launch as { readonly model?: { readonly backend?: string } } | undefined;
+    const rawKey = (context as { readonly storageKey?: Uint8Array } | undefined)?.storageKey;
+    const storageKey = rawKey !== undefined && rawKey.length === 32 ? Buffer.from(rawKey) : undefined;
     const { plugin } = createAlphaAppsPlugin({
       stateDirectory: context.stateDirectory,
       timeZone: context.timeZone,
       runtime: context.runtime,
+      storageKey,
       launchBackend: launch?.model?.backend,
       environment,
+      configurePlannerProfile: options.configurePlannerProfile,
       earlierImport: {
         legacyStoreDir: environment?.ALPHA_LEGACY_STORE_DIR,
         owner: parseEarlierOwner(environment?.ALPHA_LEGACY_OWNER),
@@ -161,3 +253,18 @@ export { withSlackActions } from "./slack.vibe";
 
 /** @public Used by the generated host entry to gate NOTES_DELETE when Ask before Alpha acts is on. */
 export { DestructiveActionGate, askBeforeActingOf, withNotesAskFirst } from "./ask-first.ts";
+
+/** @public Path E Layer-0 core tool manifest, direct device ops, and searchable Alpha App Guide. */
+export {
+  ALPHA_APP_GUIDE_SECTIONS,
+  ALPHA_DEFERRED_PROVIDER_NAMES,
+  ALPHA_DIRECT_DEVICE_OPS,
+  ALPHA_LAYER0_CORE_TOOLS,
+  ALPHA_LAYER0_DOMAIN_TOOLS,
+  ALPHA_LAYER0_META_TOOLS,
+  ALPHA_MACOS_LAYER0_DOMAIN_TOOLS,
+  registerAlphaHybridConfig,
+  searchAlphaAppGuide,
+  selectAlphaCoreTools,
+  type AlphaAppGuideSection,
+};

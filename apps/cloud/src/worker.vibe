@@ -1,7 +1,7 @@
 // spec/cloud/rollout.md, "Story: Serve one reviewed profile from the API Worker"; spec/cloud/rollout.md, "The API Worker serves only while its bundled profile matches the pinned digest, and otherwise asks the caller to retry"
 import { isTelegramApplicationId } from "@repo/deployment"
 import { parseProfile } from "@elizaos/cloud"
-import { readOnlyCloudWorker, observeIdentity, storeLayer, type CloudBindings, type WorkerExecution, type Store } from "@elizaos/cloud-worker"
+import { readOnlyCloudWorker, observeIdentity, storeLayer, Store, toInt, toText, type CloudBindings, type WorkerExecution, type Tx } from "@elizaos/cloud-worker"
 import { dispatchSlackEvents, slackNotifications, slackRelay, type SlackBindings } from "./slack-events.vibe"
 import { pruneSlackMailbox } from "./slack-mailbox.vibe"
 import { EdgeHeaders, EdgeRequest, EdgeResponse, isSlackBrowserReturn } from "./edge-platform.ts"
@@ -9,6 +9,9 @@ import { sha256Hex } from "./digest.ts"
 import { workerAnswer } from "../gen/cloud__rollout.effect.vibe"
 import { hostedChatFits } from "./hosted.vibe"
 import { bundledProfile, profileUnavailable, type AssetFetcher } from "./profile-asset.ts"
+import { ALPHA_VOICE_STREAM_PATH, ALPHA_VOICE_TURN_PATH, createAlphaVoiceRuntime, serveAlphaVoice, type AlphaVoiceDeps, type VoiceTurnUsage, type VoiceUsageOutcome } from "./voice-turn.vibe"
+
+export { ALPHA_VOICE_STREAM_PATH, ALPHA_VOICE_TURN_PATH, type AlphaVoiceDeps }
 
 /** The API Worker's bindings: eliza's, with the bundled profile pinned by a runtime digest. */
 export type AlphaCloudBindings = Omit<CloudBindings, "CLOUD_PROFILE" | "ASSETS"> & SlackBindings & {
@@ -54,10 +57,147 @@ async function serveMailbox(request: Request, env: AlphaCloudBindings, bound: Cl
   return response
 }
 
+function parseJsonRecord(raw: unknown): Record<string, unknown> | undefined {
+  if (typeof raw === "string") {
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined
+    } catch {
+      return undefined
+    }
+  }
+  return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw as Record<string, unknown> : undefined
+}
+
+function nonNegativeInt(value: unknown): number {
+  const num = Number(value)
+  return Number.isSafeInteger(num) && num >= 0 ? num : 0
+}
+
+/**
+ * Atomically debit a completed Alpha voice turn against the organization's open allowance period first,
+ * then its authoritative `funds` JSONB ledger (mirroring `organizations.credit_balance`), keyed by
+ * the server-minted `usage.usageId` so client-supplied `turnId` values can never bypass billing.
+ */
+export effect function recordVoiceDebitIn(tx: Tx, usage: VoiceTurnUsage, now: number): VoiceUsageOutcome!unknown {
+  const organizationId = usage.principal.organizationId
+  const costMicros = Math.max(0, Math.round(usage.costMicros))
+  const usageId = usage.usageId.trim()
+  if (usage.principal.sponsored === true || usage.principal.sponsoredSpeech === true || costMicros <= 0 || !organizationId || !usageId) {
+    return { depleted: false }
+  }
+  const locked = try tx.query("SELECT id FROM organizations WHERE id = $1 FOR UPDATE", [organizationId])
+  if (locked.length === 0) return { depleted: true }
+
+  const requestKey = `alpha_voice:${usageId}`
+  const existing = try tx.query(
+    "SELECT 1 FROM credit_entries WHERE organization_id = $1 AND kind = 'settle' AND request_key = $2 LIMIT 1",
+    [organizationId, requestKey],
+  )
+  if (existing.length > 0) return { depleted: false }
+
+  let remainingCost = costMicros
+  let remainingAllowance = 0
+  if (usage.principal.creditsOnly !== true) {
+    const periodRow = (try tx.query(
+      "SELECT key, state, revision FROM allowance_periods WHERE organization_id = $1 AND status = 'open' AND period_start <= $2 AND $2 < period_end ORDER BY period_end LIMIT 1 FOR UPDATE",
+      [organizationId, now],
+    ))[0]
+    if (periodRow !== undefined) {
+      const periodKey = toText(periodRow.key)
+      const periodState = parseJsonRecord(periodRow.state)
+      const available = periodState?.phase === "PeriodOpen" ? nonNegativeInt(periodState.available) : 0
+      const settled = periodState?.phase === "PeriodOpen" ? nonNegativeInt(periodState.settled) : 0
+      const fromAllowance = Math.min(remainingCost, available)
+      remainingAllowance = available - fromAllowance
+      remainingCost -= fromAllowance
+      if (fromAllowance > 0 && periodKey !== undefined && periodState !== undefined) {
+        const nextPeriodState = { ...periodState, available: remainingAllowance, settled: settled + fromAllowance }
+        const nextRevision = toInt(periodRow.revision) + 1
+        try tx.query(
+          "UPDATE allowance_periods SET state = $2::jsonb, revision = $3, updated_at = $4 WHERE key = $1",
+          [periodKey, JSON.stringify(nextPeriodState), nextRevision, now],
+        )
+      }
+    }
+  }
+
+  let fromCredits = 0
+  let remainingCredits = 0
+  const fundsRow = (try tx.query("SELECT state, revision FROM funds WHERE key = $1 FOR UPDATE", [organizationId]))[0]
+  if (fundsRow !== undefined) {
+    const fundsState = parseJsonRecord(fundsRow.state)
+    const creditBalance = nonNegativeInt(fundsState?.creditBalance)
+    const creditHeld = nonNegativeInt(fundsState?.creditHeld)
+    const collected = nonNegativeInt(fundsState?.collected)
+    const availableCredits = Math.max(0, creditBalance - creditHeld)
+    fromCredits = Math.min(remainingCost, availableCredits)
+    remainingCredits = availableCredits - fromCredits
+    if (fromCredits > 0 && fundsState !== undefined) {
+      const nextBalance = creditBalance - fromCredits
+      const nextFundsState = { creditBalance: nextBalance, creditHeld, collected: collected + fromCredits }
+      const nextRevision = toInt(fundsRow.revision) + 1
+      try tx.query(
+        "UPDATE funds SET state = $2::jsonb, revision = $3, updated_at = $4 WHERE key = $1",
+        [organizationId, JSON.stringify(nextFundsState), nextRevision, now],
+      )
+      try tx.query("UPDATE organizations SET credit_balance = $2 WHERE id = $1", [organizationId, remainingCredits])
+    }
+  }
+
+  if (fromCredits > 0) {
+    const entryId = `${organizationId}:alpha_voice:${usageId}`
+    try tx.query(
+      "INSERT INTO credit_entries (id, organization_id, kind, amount, request_key, created_at) VALUES ($1, $2, 'settle', $3, $4, $5) ON CONFLICT DO NOTHING",
+      [entryId, organizationId, -fromCredits, requestKey, now],
+    )
+  }
+
+  let leasedHeadroom = 0
+  const leaseRow = (try tx.query(
+    "SELECT remaining_allowance_micros, remaining_credit_micros FROM metering_leases WHERE organization_id = $1 AND phase <> 'released' AND expires_at > $2 LIMIT 1",
+    [organizationId, now],
+  ))[0]
+  if (leaseRow !== undefined) {
+    const leasedAllowance = usage.principal.creditsOnly === true ? 0 : nonNegativeInt(leaseRow.remaining_allowance_micros)
+    const leasedCredits = nonNegativeInt(leaseRow.remaining_credit_micros)
+    leasedHeadroom = leasedAllowance + leasedCredits
+  }
+  return { depleted: remainingAllowance + remainingCredits + leasedHeadroom <= 0 }
+}
+
+effect function recordVoiceDebit(usage: VoiceTurnUsage, bound: CloudBindings) {
+  const url = bound.HYPERDRIVE?.connectionString
+  if (!url || usage.principal.sponsored === true || usage.principal.sponsoredSpeech === true || usage.costMicros <= 0 || !usage.principal.organizationId) {
+    return { depleted: false }
+  }
+  const now = Date.now()
+  provide storeLayer({ kind: "pg", url }) {
+    const store = try Store
+    return try store.transaction((tx: Tx) => recordVoiceDebitIn(tx, usage, now))
+  }
+}
+
 /** Alpha Cloud's API Worker checks the bundled profile once, and serves browser return pages from ASSETS. */
-export function alphaCloudWorker(profile: string | undefined) {
+export function alphaCloudWorker(profile: string | undefined, voiceDeps?: AlphaVoiceDeps) {
   const digest = profile === undefined ? undefined : sha256Hex(profile)
   const profiledBindings = new WeakMap<AlphaCloudBindings, CloudBindings>()
+  const defaultReportUsage = async (usage: VoiceTurnUsage, bound: CloudBindings): Promise<VoiceUsageOutcome> =>
+    Effect.runPromise(
+      Effect.catch(recordVoiceDebit(usage, bound), (failure) =>
+        effect {
+          const reason = typeof failure === "object" && failure !== null && "_tag" in failure
+            ? String((failure as { readonly _tag: unknown })._tag)
+            : failure instanceof Error ? failure.name : "unknown"
+          try annotateLogs(logError("alpha voice credit debit failed"), {
+            usageId: usage.usageId,
+            organizationId: usage.principal.organizationId,
+            reason,
+          })
+          return { depleted: false }
+        }),
+    )
+  const voiceRuntime = createAlphaVoiceRuntime({ reportUsage: defaultReportUsage, ...voiceDeps })
   let chatRoutesFit: boolean | undefined
 
   function bindingsOf(env: AlphaCloudBindings): CloudBindings | undefined {
@@ -130,6 +270,9 @@ export function alphaCloudWorker(profile: string | undefined) {
         return new EdgeResponse(request.method === "HEAD" ? null : JSON.stringify(registered), {
           headers: { ...headers, "Content-Type": "application/json" },
         })
+      }
+      if (path === ALPHA_VOICE_TURN_PATH || path === ALPHA_VOICE_STREAM_PATH) {
+        return serveAlphaVoice(request, bound, voiceRuntime, (req, envBound, exec) => upstream.fetch(req, envBound, exec), execution)
       }
       return upstream.fetch(request, bound, execution)
     },

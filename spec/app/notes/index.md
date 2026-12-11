@@ -145,6 +145,8 @@ Notes coming back in front of the owner reads them as well, at once, and
 again every half minute while it stays there: when the phone wakes on it,
 and when its own task comes back to the front over Home, the list shows a
 note the agent made or changed elsewhere meanwhile, without waiting.
+If the resident was starting and Notes could not identify its owner, the
+resident becoming ready retries the existing read on that same visible visit.
 
 ```quint
 pure def canRefresh(s: Notes): bool = isOwner(s.owner)
@@ -295,6 +297,10 @@ pure def lawAWaitingDraftLeads(s: Notes, draft: int, fresh: bool): bool =
 ```
 
 ### The owner narrows the list to a folder, and clears the filter
+
+In standalone Notes, Ask Alpha can press Clear filter on the current folder
+chip while the list is settled. The unfiltered rows appear on the same shelf
+from the same reading. The offer withholds the folder name and note rows.
 
 ```quint
 pure def canFilterBy(s: Notes, folder: int): bool =
@@ -457,6 +463,16 @@ pure def lawEachKindHasItsView(kind: Kind): bool =
 > As the owner, I want to pin, move and file my notes, and to keep as a note
 > what another app hands me, with each change written once, over the
 > revision I saw, and never at odds with my folders.
+
+In standalone Notes, Ask Alpha can use Notes options to open Rename folder
+for the folder the owner selected. It can fill Folder name in that draft
+and cancel to the same selected folder. The offer carries only the public
+labels. The owner still decides whether to save a rename or delete a folder.
+An update to the rows of the same Notes list keeps its observed Notes options
+button usable. Leaving the list, changing the filtered folder or changing
+the owner or folder shelf retires the offer.
+When a read removes New folder from the open menu, its next appearance
+requires a fresh observation before Ask Alpha can press it.
 
 ### A change makes sense only for the notes and folders as they are, and names the revision it builds on
 
@@ -700,6 +716,14 @@ pure def sometimesAProposalDeclined(s: Notes): bool = s.declined and s.read.stat
 
 > As the owner, I want to select several notes from the list and move
 > them to Recently deleted together after reviewing my selection.
+
+In Launcher and standalone Notes, Ask Alpha can press Select in Notes
+options and Done while choosing notes. Both controls keep the same loaded
+shelf, folder, and rows. A change in selected notes retires Done until the
+current selection is offered again, even when the number selected is the
+same. Ask Alpha sees the Select notes title or visible count and the Done
+control in Launcher, and the fixed Select notes title and Done control in
+standalone Notes. Note names, previews, and deletion controls stay private.
 
 ### The owner selects from the visible list and reviews the selection before deleting
 

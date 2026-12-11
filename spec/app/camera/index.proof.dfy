@@ -469,24 +469,24 @@ lemma close_ensures(s: Camera, now: int, by_: app__photos__actor_Actor)
   RetiringOut();
 }
 
-lemma flip_ensures(s: Camera, by_: app__photos__actor_Actor)
-  ensures (inv(s) ==> canFlip(s, by_) ==> alwaysNoCameraWithoutAccess(flip(s, by_).state))
-  ensures (inv(s) ==> canFlip(s, by_) ==> alwaysNothingHeldAway(flip(s, by_).state))
-  ensures (inv(s) ==> canFlip(s, by_) ==> alwaysStartsAccounted(flip(s, by_).state))
-  ensures (inv(s) ==> canFlip(s, by_) ==> alwaysTorchBelongsToItsPreview(flip(s, by_).state))
-  ensures (inv(s) ==> canFlip(s, by_) ==> alwaysLensSettingsValid(flip(s, by_).state))
-  ensures (inv(s) ==> canFlip(s, by_) ==> alwaysFocusFollowsTheNewestTap(flip(s, by_).state))
-  ensures (inv(s) ==> canFlip(s, by_) ==> alwaysRecordingHoldsThePreview(flip(s, by_).state))
-  ensures (inv(s) ==> canFlip(s, by_) ==> alwaysOneShutterOnTheCamera(flip(s, by_).state))
-  ensures (inv(s) ==> canFlip(s, by_) ==> alwaysTheRequestWaitsOnTheCamera(flip(s, by_).state))
-  ensures (inv(s) ==> canFlip(s, by_) ==> stepALostPreviewFails(s, "flip", flip(s, by_).state))
-  ensures (inv(s) ==> canFlip(s, by_) ==> stepARetiredPreviewIsReleased(s, "flip", flip(s, by_).state, flip(s, by_).out))
-  ensures (inv(s) ==> canFlip(s, by_) ==> stepOneFocusWriteAtATime(s, "flip", flip(s, by_).state, flip(s, by_).out))
-  ensures (inv(s) ==> canFlip(s, by_) ==> stepSoundOnlyWithTheMicrophone(s, flip(s, by_).state, flip(s, by_).out))
-  ensures (inv(s) ==> canFlip(s, by_) ==> stepASavedVideoIsTheLast(s, flip(s, by_).state))
-  ensures (inv(s) ==> canFlip(s, by_) ==> stepTheShutterNeverFiresCovered(s, flip(s, by_).state, flip(s, by_).out))
-  ensures (inv(s) ==> canFlip(s, by_) ==> stepEachRequestIsAnsweredOnce(s, flip(s, by_).state, flip(s, by_).out))
-  ensures (inv(s) ==> canFlip(s, by_) ==> stepTheAgentFailsOnlyForCause(s, "flip", flip(s, by_).state))
+lemma flip_ensures(s: Camera, alternate: bool, by_: app__photos__actor_Actor)
+  ensures (inv(s) ==> canFlip(s, alternate, by_) ==> alwaysNoCameraWithoutAccess(flip(s, alternate, by_).state))
+  ensures (inv(s) ==> canFlip(s, alternate, by_) ==> alwaysNothingHeldAway(flip(s, alternate, by_).state))
+  ensures (inv(s) ==> canFlip(s, alternate, by_) ==> alwaysStartsAccounted(flip(s, alternate, by_).state))
+  ensures (inv(s) ==> canFlip(s, alternate, by_) ==> alwaysTorchBelongsToItsPreview(flip(s, alternate, by_).state))
+  ensures (inv(s) ==> canFlip(s, alternate, by_) ==> alwaysLensSettingsValid(flip(s, alternate, by_).state))
+  ensures (inv(s) ==> canFlip(s, alternate, by_) ==> alwaysFocusFollowsTheNewestTap(flip(s, alternate, by_).state))
+  ensures (inv(s) ==> canFlip(s, alternate, by_) ==> alwaysRecordingHoldsThePreview(flip(s, alternate, by_).state))
+  ensures (inv(s) ==> canFlip(s, alternate, by_) ==> alwaysOneShutterOnTheCamera(flip(s, alternate, by_).state))
+  ensures (inv(s) ==> canFlip(s, alternate, by_) ==> alwaysTheRequestWaitsOnTheCamera(flip(s, alternate, by_).state))
+  ensures (inv(s) ==> canFlip(s, alternate, by_) ==> stepALostPreviewFails(s, "flip", flip(s, alternate, by_).state))
+  ensures (inv(s) ==> canFlip(s, alternate, by_) ==> stepARetiredPreviewIsReleased(s, "flip", flip(s, alternate, by_).state, flip(s, alternate, by_).out))
+  ensures (inv(s) ==> canFlip(s, alternate, by_) ==> stepOneFocusWriteAtATime(s, "flip", flip(s, alternate, by_).state, flip(s, alternate, by_).out))
+  ensures (inv(s) ==> canFlip(s, alternate, by_) ==> stepSoundOnlyWithTheMicrophone(s, flip(s, alternate, by_).state, flip(s, alternate, by_).out))
+  ensures (inv(s) ==> canFlip(s, alternate, by_) ==> stepASavedVideoIsTheLast(s, flip(s, alternate, by_).state))
+  ensures (inv(s) ==> canFlip(s, alternate, by_) ==> stepTheShutterNeverFiresCovered(s, flip(s, alternate, by_).state, flip(s, alternate, by_).out))
+  ensures (inv(s) ==> canFlip(s, alternate, by_) ==> stepEachRequestIsAnsweredOnce(s, flip(s, alternate, by_).state, flip(s, alternate, by_).out))
+  ensures (inv(s) ==> canFlip(s, alternate, by_) ==> stepTheAgentFailsOnlyForCause(s, "flip", flip(s, alternate, by_).state))
 {
   StartingAccounted();
 }
@@ -768,7 +768,7 @@ lemma tick_ensures(s: Camera, now: int, by_: app__photos__actor_Actor)
         app__camera__recording_canTick, app__camera__recording_tick,
         app__camera__recording_stopping, app__camera__recording_recording, app__camera__recording_opening,
         app__camera__recording_alwaysWithinLimits, app__camera__recording_alwaysSavedIsWhole,
-        app__camera__recording_quotient_app__camera__recording, JSFloorDiv, MathAbs,
+        app__camera__recording_quotient_app__camera__recording,
         app__camera__recording_second, app__camera__recording_maxSeconds;
     }
     FilmingPreserves(s, f, now, "tick");

@@ -1,0 +1,527 @@
+package ai.alphacompute.nativeapp.telegram
+
+import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
+import ai.alphacompute.nativeapp.chatkit.JsonParser
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TelegramAppTest {
+
+    private class FakeTelegramProbe : BinderBrokerProbe {
+        var stage = "SignedOut"
+        var trouble = "Fine"
+        var passwordRequired = true
+        var qrUrl: String? = null
+        var replyDraft: String? = "Sounds great, see you at 7!"
+        val sentPayloads = mutableListOf<String>()
+        val readCalls = mutableListOf<String>()
+        val frontCalls = mutableListOf<String>()
+        val requestTimeouts = mutableListOf<Pair<String, Long>>()
+        var proposalPending = false
+        var proposalApproved = false
+        var proposalDeclined = false
+
+        override val isConnected: Boolean = true
+
+        override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+            onConnected("""{"model":"Gemma 4 E2B"}""")
+            return true
+        }
+
+        override fun unbind() {}
+
+        private fun statusBody(): String {
+            val userPart = if (stage == "Authenticated") {
+                ""","user":{"id":7,"firstName":"Nubs","username":"nubs"}"""
+            } else {
+                ""
+            }
+            val codePart = if (stage == "CodePending") {
+                ""","code":{"delivery":"app","length":5,"phone":"+14155550199"}"""
+            } else {
+                ""
+            }
+            val hintPart = if (stage == "TwoFactorRequired") ""","passwordHint":"pet"""" else ""
+            val qrPart = if (qrUrl != null) ""","qrUrl":"$qrUrl"""" else ""
+            return """{"configured":true,"auth":{"stage":"$stage","work":"Idle","trouble":"$trouble"}$userPart$codePart$hintPart$qrPart}"""
+        }
+
+        override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+            val path = frame.path.substringBefore('?')
+            requestTimeouts.add(path to timeoutMs)
+            val body = JsonParser.parseObjectOrNull(frame.bodyJson)
+            return when (path) {
+                "/api/telegram/account/status" -> BrokerResponseFrame(frame.callId, 200, statusBody())
+                "/api/telegram/account/sign-in/phone" -> {
+                    stage = "CodePending"
+                    trouble = "Fine"
+                    BrokerResponseFrame(frame.callId, 200, statusBody())
+                }
+                "/api/telegram/account/sign-in/code" -> {
+                    val code = body?.stringOrNull("code")
+                    if (code != "12345") {
+                        trouble = "WrongCode"
+                    } else {
+                        trouble = "Fine"
+                        stage = if (passwordRequired) "TwoFactorRequired" else "Authenticated"
+                    }
+                    BrokerResponseFrame(frame.callId, 200, statusBody())
+                }
+                "/api/telegram/account/sign-in/resend" -> BrokerResponseFrame(frame.callId, 200, statusBody())
+                "/api/telegram/account/sign-in/password" -> {
+                    if (body?.stringOrNull("password") == "hunter2") {
+                        trouble = "Fine"
+                        stage = "Authenticated"
+                    } else {
+                        trouble = "WrongPassword"
+                    }
+                    BrokerResponseFrame(frame.callId, 200, statusBody())
+                }
+                "/api/telegram/account/sign-in/qr" -> {
+                    stage = "QrPending"
+                    qrUrl = "tg://login?token=AQIDBAUGBwg"
+                    BrokerResponseFrame(frame.callId, 200, statusBody())
+                }
+                "/api/telegram/account/sign-in/back" -> {
+                    stage = "PhoneEntry"
+                    qrUrl = null
+                    BrokerResponseFrame(frame.callId, 200, statusBody())
+                }
+                "/api/telegram/account/sign-out" -> {
+                    stage = "SignedOut"
+                    qrUrl = null
+                    BrokerResponseFrame(frame.callId, 200, statusBody())
+                }
+                "/api/telegram/account/chats" -> BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    """
+                    {
+                      "chats": [
+                        {
+                          "chat": "user:2",
+                          "title": "Alex Rivera",
+                          "kind": "DirectMessage",
+                          "username": "alex_dev",
+                          "unread": 2,
+                          "mentions": 0,
+                          "pinned": true,
+                          "archived": false,
+                          "muteUntil": 0,
+                          "canPost": true,
+                          "lastMessage": {"id": 20, "chat": "user:2", "date": 1700000200, "text": "Dinner at 7?", "out": false}
+                        },
+                        {
+                          "chat": "channel:9",
+                          "title": "Alpha News",
+                          "kind": "BroadcastChannel",
+                          "unread": 0,
+                          "mentions": 0,
+                          "pinned": false,
+                          "archived": false,
+                          "muteUntil": 0,
+                          "canPost": false
+                        },
+                        {
+                          "chat": "user:777000",
+                          "title": "Telegram",
+                          "kind": "DirectMessage",
+                          "unread": 1,
+                          "mentions": 0,
+                          "pinned": false,
+                          "archived": false,
+                          "muteUntil": 0,
+                          "canPost": false,
+                          "lastMessage": {"id": 99, "chat": "user:777000", "date": 1700000300, "text": "Login code: 55119", "out": false}
+                        }
+                      ],
+                      "unread": 3,
+                      "mentions": 0
+                    }
+                    """.trimIndent(),
+                )
+                "/api/telegram/account/history" -> {
+                    val chat = frame.path.substringAfter("chat=").substringBefore('&')
+                    val json = if (chat == "user%3A777000" || chat == "user:777000") {
+                        """{"messages":[{"id":99,"chat":"user:777000","date":1700000300,"text":"Login code: 55119","out":false}]}"""
+                    } else {
+                        """{"messages":[{"id":20,"chat":"user:2","date":1700000200,"text":"Dinner at 7?","out":false,"fromName":"Alex Rivera"},{"id":19,"chat":"user:2","date":1700000100,"text":"Hey!","out":true}]}"""
+                    }
+                    BrokerResponseFrame(frame.callId, 200, json)
+                }
+                "/api/telegram/account/send" -> {
+                    val chat = body?.stringOrNull("chat").orEmpty()
+                    val text = body?.stringOrNull("text").orEmpty()
+                    sentPayloads.add("$chat:$text")
+                    BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"outcome":"delivered","message":{"id":21,"chat":"$chat","date":1700000250,"text":"$text","out":true}}""",
+                    )
+                }
+                "/api/telegram/account/read" -> {
+                    readCalls.add("${body?.stringOrNull("chat")}@${body?.longOrNull("upTo")}")
+                    BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                }
+                "/api/telegram/account/front" -> {
+                    frontCalls.add(body?.stringOrNull("chat").orEmpty())
+                    BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                }
+                "/api/telegram/account/search" -> BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    """{"chats":[],"messages":[{"id":20,"chat":"user:2","date":1700000200,"text":"Dinner at 7?","out":false,"fromName":"Alex Rivera"}]}""",
+                )
+                "/api/telegram/account/resolve" -> BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    """{"id":55,"firstName":"Sam","username":"sam_alpha"}""",
+                )
+                "/api/telegram/account/proposals" -> {
+                    val json = if (proposalPending) {
+                        """{"pending":{"id":1,"chat":"user:2","title":"Alex Rivera","text":"Running five minutes late","revision":1}}"""
+                    } else {
+                        """{}"""
+                    }
+                    BrokerResponseFrame(frame.callId, 200, json)
+                }
+                "/api/telegram/account/proposals/approve" -> {
+                    proposalPending = false
+                    proposalApproved = true
+                    BrokerResponseFrame(frame.callId, 200, """{"id":1,"told":"Delivered"}""")
+                }
+                "/api/telegram/account/proposals/decline" -> {
+                    proposalPending = false
+                    proposalDeclined = true
+                    BrokerResponseFrame(frame.callId, 200, """{"id":1,"told":"Untold"}""")
+                }
+                "/api/messages/reply-draft" -> BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    if (replyDraft != null) """{"draft":"$replyDraft"}""" else """{"draft":null}""",
+                )
+                else -> BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"Unknown"}}""")
+            }
+        }
+    }
+
+    @Test
+    fun phoneNormalizerAndDeepLinkParserHandleStandardInputs() {
+        assertEquals("+14155550199", TelegramPhoneNormalizer.normalize("+1", "(415) 555-0199"))
+        assertEquals("+447911123456", TelegramPhoneNormalizer.normalize("+44", "07911 123456"))
+        assertEquals("+390212345678", TelegramPhoneNormalizer.normalize("+39", "02 12345678"))
+        assertEquals("DE", TelegramPhoneNormalizer.matchCountry("+49 30 123456")?.code)
+        assertNull(TelegramPhoneNormalizer.normalize("+1", "---"))
+
+        val resolveIntent = requireNotNull(
+            TelegramIntentParser.parse("android.intent.action.VIEW", "tg://resolve?domain=alex_dev&text=Hello+there"),
+        )
+        assertEquals("alex_dev", resolveIntent.username)
+        assertEquals("Hello there", resolveIntent.draftText)
+
+        val userIntent = requireNotNull(
+            TelegramIntentParser.parse("android.intent.action.VIEW", "tg://openmessage?user_id=42&text=Hi"),
+        )
+        assertEquals("user:42", userIntent.chatId)
+        assertEquals("Hi", userIntent.draftText)
+    }
+
+    @Test
+    fun fullAuthFlowChatsSendDraftAndSignOutWorkEndToEnd() = runTest {
+        val probe = FakeTelegramProbe()
+        val client = BinderResidentAgentClient(probe, "tg-test")
+        client.connect()
+        val store = TelegramStore(TelegramApiClient(client))
+
+        store.refreshStatusAndData()
+        assertFalse(store.uiState.value.isSignedIn)
+        assertTrue(TelegramContextBuilder.fromState(store.uiState.value).sensitive)
+
+        store.updatePhoneInput("(415) 555-0199")
+        assertTrue(store.submitPhone())
+        assertEquals(TelegramAuthStage.CODE_PENDING, store.uiState.value.status?.stage)
+
+        store.updateCodeInput("00000")
+        store.submitCode()
+        assertNotNull(store.uiState.value.errorBanner)
+        assertEquals(TelegramAuthStage.CODE_PENDING, store.uiState.value.status?.stage)
+
+        store.updateCodeInput("12345")
+        store.submitCode()
+        assertEquals(TelegramAuthStage.TWO_FACTOR_REQUIRED, store.uiState.value.status?.stage)
+
+        store.updatePasswordInput("hunter2")
+        assertTrue(store.submitPassword())
+        assertTrue(store.uiState.value.isSignedIn)
+        assertEquals(3, store.uiState.value.chats.size)
+
+        store.openChat("user:2")
+        assertEquals(2, store.uiState.value.messages.size)
+        assertEquals(19L, store.uiState.value.messages.first().id)
+        assertEquals(20L, store.uiState.value.messages.last().id)
+        assertTrue(probe.readCalls.contains("user:2@20"))
+
+        assertTrue(store.generateAiDraftReply())
+        assertEquals("Sounds great, see you at 7!", store.uiState.value.composerText)
+
+        assertFalse(store.sendMessage(userInitiatedTap = false))
+        assertTrue(probe.sentPayloads.isEmpty())
+
+        assertTrue(store.sendMessage(userInitiatedTap = true))
+        assertEquals(listOf("user:2:Sounds great, see you at 7!"), probe.sentPayloads)
+        assertEquals("", store.uiState.value.composerText)
+        assertEquals(3, store.uiState.value.messages.size)
+
+        store.openChat("channel:9")
+        store.updateComposer("Should fail")
+        assertFalse(store.sendMessage(userInitiatedTap = true))
+
+        assertTrue(store.signOut())
+        assertFalse(store.uiState.value.isSignedIn)
+        assertTrue(store.uiState.value.chats.isEmpty())
+    }
+
+    @Test
+    fun screenActionsContextRedactionProposalsAndAgentOpenRespectSafety() = runTest {
+        val probe = FakeTelegramProbe().apply {
+            stage = "Authenticated"
+            proposalPending = true
+        }
+        val client = BinderResidentAgentClient(probe, "tg-test")
+        client.connect()
+        val store = TelegramStore(TelegramApiClient(client))
+        store.refreshStatusAndData()
+
+        assertNotNull(store.uiState.value.pendingProposal)
+        assertTrue(store.approvePendingProposal())
+        assertTrue(probe.proposalApproved)
+        assertNull(store.uiState.value.pendingProposal)
+
+        val frameCache = TelegramScreenFrameCache()
+        val actions = ScreenActions<Any, TelegramScreenFrame> { store.telegramScreenSurface(it) }
+        val assistant = Any()
+        val listFrame = requireNotNull(frameCache.frame(store.uiState.value))
+        val listOffer = requireNotNull(actions.offer(assistant, listFrame))
+        assertEquals("telegram-chats", listOffer.layer)
+        val searchId = listOffer.targets.single { it.label == TELEGRAM_SEARCH_LABEL }.id
+        assertTrue(actions.perform(assistant, frameCache.frame(store.uiState.value), searchId, ScreenInput.Fill("Dinner")) == true)
+        assertEquals("Dinner", store.uiState.value.searchQuery)
+
+        store.openChat("user:777000")
+        assertNull(actions.offer(assistant, frameCache.frame(store.uiState.value)))
+        val otpSnapshot = TelegramContextBuilder.fromState(store.uiState.value)
+        assertTrue(otpSnapshot.sensitive)
+        assertFalse(otpSnapshot.toBoundedSnapshotJson().contains("55119"))
+        assertFalse(store.generateAiDraftReply())
+
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        val verified = VerifiedAgentOpen(
+            uri = "alpha://telegram/chats/user:2?draft=On+my+way",
+            claimId = "tg-open-1",
+            ticket = 1,
+            nonce = "n1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(TelegramAgentOpenHandler.apply(store, verified))
+        assertEquals("user:2", store.uiState.value.activeChatId)
+        assertEquals("On my way", store.uiState.value.composerText)
+        assertTrue(probe.sentPayloads.isEmpty())
+        assertEquals(true to null, replies.single())
+    }
+
+    @Test
+    fun qrSignInAndBackToPhoneTransitionStagesCleanly() = runTest {
+        val probe = FakeTelegramProbe()
+        val client = BinderResidentAgentClient(probe, "tg-test")
+        client.connect()
+        val store = TelegramStore(TelegramApiClient(client))
+
+        store.refreshStatusAndData()
+        assertTrue(store.startQrSignIn())
+        assertEquals(TelegramAuthStage.QR_PENDING, store.uiState.value.status?.stage)
+        assertEquals("tg://login?token=AQIDBAUGBwg", store.uiState.value.status?.qrUrl)
+
+        assertTrue(store.backToPhoneEntry())
+        assertEquals(TelegramAuthStage.PHONE_ENTRY, store.uiState.value.status?.stage)
+        assertNull(store.uiState.value.status?.qrUrl)
+    }
+
+    @Test
+    fun searchResolveUsernameAndDeclineProposalWorkCorrectly() = runTest {
+        val probe = FakeTelegramProbe().apply {
+            stage = "Authenticated"
+            proposalPending = true
+        }
+        val client = BinderResidentAgentClient(probe, "tg-test")
+        client.connect()
+        val store = TelegramStore(TelegramApiClient(client))
+        store.refreshStatusAndData()
+
+        assertTrue(store.declinePendingProposal())
+        assertTrue(probe.proposalDeclined)
+        assertNull(store.uiState.value.pendingProposal)
+
+        store.updateSearchQuery("Dinner")
+        store.runSearch()
+        assertEquals(1, store.uiState.value.searchResults?.messages?.size)
+
+        assertTrue(store.resolveAndOpenUsername("@sam_alpha", prefillDraft = "Hey Sam"))
+        assertEquals("user:55", store.uiState.value.activeChatId)
+        assertEquals("Hey Sam", store.uiState.value.composerText)
+        assertTrue(probe.sentPayloads.isEmpty())
+    }
+
+    @Test
+    fun unreachableBrokerSetsUnreachableStateWithoutFakeChats() = runTest {
+        val disconnectedProbe = object : BinderBrokerProbe {
+            override val isConnected: Boolean = false
+            override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean = false
+            override fun unbind() {}
+        }
+        val client = BinderResidentAgentClient(disconnectedProbe, "tg-offline")
+        client.connect()
+        val store = TelegramStore(TelegramApiClient(client))
+
+        store.refreshStatusAndData()
+        assertTrue(store.uiState.value.unreachable)
+        assertTrue(store.uiState.value.chats.isEmpty())
+        assertFalse(store.uiState.value.isSignedIn)
+    }
+
+    @Test
+    fun receiptResolverReplyLookupAndUnreadCountsWorkCorrectly() {
+        val incoming = TelegramMessage(id = 20L, chat = "user:2", dateSec = 1700000200L, text = "Dinner at 7?", out = false)
+        val outgoingOlder = TelegramMessage(id = 19L, chat = "user:2", dateSec = 1700000100L, text = "Hey!", out = true)
+        val outgoingLatest = TelegramMessage(id = 21L, chat = "user:2", dateSec = 1700000250L, text = "On my way", out = true, replyTo = 20L)
+        val explicitRead = TelegramMessage(id = 22L, chat = "user:2", dateSec = 1700000300L, text = "Arrived", out = true, read = true)
+        val messages = listOf(outgoingOlder, incoming, outgoingLatest, explicitRead)
+
+        assertEquals(TelegramReceiptState.NONE, TelegramReceiptResolver.resolveForMessage(incoming, null, messages))
+        assertEquals(TelegramReceiptState.READ, TelegramReceiptResolver.resolveForMessage(outgoingOlder, null, messages))
+        assertEquals(TelegramReceiptState.SENT, TelegramReceiptResolver.resolveForMessage(outgoingLatest, null, messages))
+        assertEquals(TelegramReceiptState.READ, TelegramReceiptResolver.resolveForMessage(explicitRead, null, messages))
+
+        val readWatermarkChat = TelegramChat(
+            chat = "user:2",
+            title = "Alex Rivera",
+            unread = 2,
+            pinned = true,
+            lastMessage = outgoingLatest,
+            readOutboxMaxId = 21L,
+        )
+        assertEquals(TelegramReceiptState.READ, TelegramReceiptResolver.resolveForMessage(outgoingLatest, readWatermarkChat, messages))
+        assertEquals(TelegramReceiptState.READ, TelegramReceiptResolver.resolveForChatList(readWatermarkChat))
+
+        val unreadWatermarkChat = readWatermarkChat.copy(readOutboxMaxId = 18L)
+        assertEquals(TelegramReceiptState.SENT, TelegramReceiptResolver.resolveForChatList(unreadWatermarkChat))
+
+        val replyTarget = TelegramReceiptResolver.findReplyTarget(messages, outgoingLatest.replyTo)
+        assertEquals(20L, replyTarget?.id)
+        assertNull(TelegramReceiptResolver.findReplyTarget(messages, 999L))
+
+        val chats = listOf(
+            readWatermarkChat,
+            TelegramChat(chat = "channel:9", title = "Alpha News", kind = "BroadcastChannel", unread = 0),
+            TelegramChat(chat = "group:4", title = "Design", kind = "Supergroup", unread = 5),
+        )
+        assertEquals(2, TelegramReceiptResolver.unreadChatCount(chats))
+        assertTrue(chats[2].isGroupChat)
+        assertFalse(chats[0].isGroupChat)
+
+        val parsedChatJson = requireNotNull(
+            JsonParser.parseObjectOrNull(
+                """{"chat":"user:2","title":"Alex","readOutboxMaxId":25,"lastMessage":{"id":25,"chat":"user:2","date":1700000250,"text":"Hi","out":true,"read":true}}""",
+            ),
+        )
+        val parsedChat = requireNotNull(TelegramApiClient.parseChat(parsedChatJson))
+        assertEquals(25L, parsedChat.readOutboxMaxId)
+        assertEquals(true, parsedChat.lastMessage?.read)
+    }
+
+    @Test
+    fun bareAgentOpenSucceedsWhenSignedOutWhileChatUsernameAndSearchRequireAuth() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "NeedsPhone" }
+        val client = BinderResidentAgentClient(probe, "tg-signed-out")
+        client.connect()
+        val store = TelegramStore(TelegramApiClient(client))
+        store.refreshStatusAndData()
+        assertFalse(store.uiState.value.isSignedIn)
+
+        val bareReplies = mutableListOf<Pair<Boolean, String?>>()
+        val bareOpen = VerifiedAgentOpen(
+            uri = "alpha://telegram/",
+            claimId = "tg-bare",
+            ticket = 1,
+            nonce = "n-bare",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> bareReplies.add(switched to err) },
+        )
+        assertTrue(TelegramAgentOpenHandler.apply(store, bareOpen))
+        assertEquals(true to null, bareReplies.single())
+
+        val chatReplies = mutableListOf<Pair<Boolean, String?>>()
+        val chatOpen = VerifiedAgentOpen(
+            uri = "alpha://telegram/chats/user:2",
+            claimId = "tg-chat",
+            ticket = 2,
+            nonce = "n-chat",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> chatReplies.add(switched to err) },
+        )
+        assertFalse(TelegramAgentOpenHandler.apply(store, chatOpen))
+        assertEquals(false to ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY, chatReplies.single())
+
+        val userReplies = mutableListOf<Pair<Boolean, String?>>()
+        val userOpen = VerifiedAgentOpen(
+            uri = "alpha://telegram/?username=sam_alpha",
+            claimId = "tg-user",
+            ticket = 3,
+            nonce = "n-user",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> userReplies.add(switched to err) },
+        )
+        assertFalse(TelegramAgentOpenHandler.apply(store, userOpen))
+        assertEquals(false to ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY, userReplies.single())
+    }
+
+    @Test
+    fun signInEndpointsUseExtendedTimeoutWhileStatusAndBackKeepDefaultTimeout() = runTest {
+        val probe = FakeTelegramProbe()
+        val client = BinderResidentAgentClient(probe, "tg-timeout")
+        client.connect()
+        val api = TelegramApiClient(client)
+
+        api.getStatus()
+        api.submitPhone("+14155550199")
+        api.resendCode()
+        api.submitCode("12345")
+        api.submitPassword("hunter2")
+        api.startQrSignIn()
+        api.backToPhone()
+        api.signOut()
+
+        val byPath = probe.requestTimeouts.toMap()
+        assertEquals(AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS, byPath["/api/telegram/account/status"])
+        assertEquals(TelegramApiClient.SIGN_IN_TIMEOUT_MS, byPath["/api/telegram/account/sign-in/phone"])
+        assertEquals(TelegramApiClient.SIGN_IN_TIMEOUT_MS, byPath["/api/telegram/account/sign-in/resend"])
+        assertEquals(TelegramApiClient.SIGN_IN_TIMEOUT_MS, byPath["/api/telegram/account/sign-in/code"])
+        assertEquals(TelegramApiClient.SIGN_IN_TIMEOUT_MS, byPath["/api/telegram/account/sign-in/password"])
+        assertEquals(TelegramApiClient.SIGN_IN_TIMEOUT_MS, byPath["/api/telegram/account/sign-in/qr"])
+        assertEquals(AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS, byPath["/api/telegram/account/sign-in/back"])
+        assertEquals(AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS, byPath["/api/telegram/account/sign-out"])
+    }
+}

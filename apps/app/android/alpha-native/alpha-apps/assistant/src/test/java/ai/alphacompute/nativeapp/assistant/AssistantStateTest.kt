@@ -1,39 +1,59 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AntiSlopGuard
+import ai.alphacompute.nativeapp.common.ipc.AssistantAgentReply
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
+import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.ToolReceiptCategory
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AssistantStateTest {
 
-    private class FakeVoiceBridge(
-        private val mode: VoiceCaptureMode,
-    ) : AssistantVoiceBridge {
+    private class FakeVoiceBridge : AssistantVoiceBridge {
+        private val captureHistory = VoiceCaptureHistory()
+        var recognitionAvailable = true
         var partialCallback: ((String) -> Unit)? = null
         var finalCallback: ((String) -> Unit)? = null
+        var endedCallback: (() -> Unit)? = null
         var endCalls = 0
 
-        override fun hasMicPermission(): Boolean = mode == VoiceCaptureMode.LISTENING_SPEECH_API
-        override fun isRecognizerAvailable(): Boolean = mode == VoiceCaptureMode.LISTENING_SPEECH_API
+        override fun hasMicPermission(): Boolean = recognitionAvailable
+        override fun isRecognizerAvailable(): Boolean = recognitionAvailable
 
         override fun beginCapture(
             onPartial: (String) -> Unit,
             onFinal: (String) -> Unit,
             onEnded: () -> Unit,
         ): VoiceCaptureMode {
+            if (!recognitionAvailable) return captureHistory.preflightRefusal()
+            captureHistory.recordAttempt()
             partialCallback = onPartial
             finalCallback = onFinal
-            return mode
+            endedCallback = onEnded
+            return VoiceCaptureMode.LISTENING_SPEECH_API
         }
 
         override fun endCapture() {
@@ -54,6 +74,255 @@ class AssistantStateTest {
         val transport = ResilientAlphaAgentTransport(probe = probe)
         transport.connect()
         return AssistantStore(transport, persistence, voiceBridge)
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun localNavigationWaitsForTheActualDestinationAndKeepsTheSameDraft() = runTest {
+        val voice = FakeVoiceBridge().apply { recognitionAvailable = false }
+        val store = createStore(voiceBridge = voice)
+        store.startNewThread()
+        store.updateComposer("Private unsent fixture")
+        val threadId = store.uiState.value.activeThreadId
+        var panel = AssistantPanel.CHAT
+        lateinit var actions: ScreenActions<Any, AssistantNavigationFrame>
+        lateinit var navigation: AssistantScreenNavigation
+        var rendered: AssistantNavigationFrame? = null
+        navigation = AssistantScreenNavigation(
+            { store.uiState.value },
+            store::updateComposer,
+            { state, value -> store.updateVoiceTranscript(state.voiceVisit, value, state) },
+            { true },
+            store::startNewThread,
+        ) { frame ->
+            if (rendered !== frame) actions.invalidate()
+            rendered = frame
+        }
+        actions = ScreenActions(navigation::describe)
+        val owner = Any()
+        fun offer() = actions.offer(owner, navigation.current())
+        suspend fun press(id: String) = actions.perform(owner, navigation.current(), id, ScreenInput.Press)
+        val navigate: suspend (AssistantNavigationControl) -> Boolean = { control ->
+            if (control == AssistantNavigationControl.OPEN_RUNTIME || control == AssistantNavigationControl.CLOSE_RUNTIME) {
+                store.setRuntimeSheetOpen(control == AssistantNavigationControl.OPEN_RUNTIME)
+            }
+            val accepted = if (control == AssistantNavigationControl.CLOSE_VOICE_INPUT) {
+                val current = store.uiState.value
+                store.closeVoiceSheet(current.voiceVisit, current)
+            } else true
+            if (accepted) {
+                panel = control.to
+                navigation.current()
+            }
+            accepted
+        }
+        fun commit() = navigation.committed(store.uiState.value, { panel }, navigate)
+        navigation.placed(AssistantNavigationControl.OPEN_THREADS) { true }
+        navigation.placed(AssistantNavigationControl.OPEN_RUNTIME) { true }
+        navigation.placed(AssistantComposerControl) { true }
+        commit()
+
+        val chat = requireNotNull(offer())
+        assertEquals(listOf("Threads", "Runtime status", "Message Alpha"), chat.targets.map { it.label })
+        val drawerReceipt = async(start = CoroutineStart.UNDISPATCHED) { press(chat.targets[0].id) }
+        assertFalse(drawerReceipt.isCompleted)
+        assertNull(offer())
+        navigation.placed(AssistantNavigationControl.CLOSE_THREADS) { true }
+        assertTrue(drawerReceipt.await() == true)
+        val drawer = requireNotNull(offer())
+        assertEquals("assistant-threads" to "Close threads", drawer.layer to drawer.targets.single().label)
+        assertFalse(press(chat.targets[1].id) == true)
+        assertTrue(press(drawer.targets.single().id) == true)
+
+        val reopenedChat = requireNotNull(offer())
+        val runtimeReceipt = async(start = CoroutineStart.UNDISPATCHED) { press(reopenedChat.targets[1].id) }
+        commit()
+        assertFalse(runtimeReceipt.isCompleted)
+        navigation.placed(AssistantNavigationControl.CLOSE_RUNTIME) { true }
+        assertTrue(runtimeReceipt.await() == true)
+        val runtime = requireNotNull(offer())
+        assertEquals("assistant-runtime" to "Close runtime status", runtime.layer to runtime.targets.single().label)
+        val returnReceipt = async(start = CoroutineStart.UNDISPATCHED) { press(runtime.targets.single().id) }
+        commit()
+        assertFalse(returnReceipt.isCompleted)
+        navigation.removed(AssistantNavigationControl.CLOSE_RUNTIME)
+        assertTrue(returnReceipt.await() == true)
+        assertEquals(threadId to "Private unsent fixture", store.uiState.value.let { it.activeThreadId to it.composerText })
+
+        val literal = "  New unsent café draft\n"
+        val draft = requireNotNull(offer()).targets.single { it.label == "Message Alpha" }
+        val fillReceipt = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(owner, navigation.current(), draft.id, ScreenInput.Fill(literal))
+        }
+        assertFalse(fillReceipt.isCompleted)
+        assertNull(offer())
+        assertEquals(literal, store.uiState.value.composerText)
+        commit()
+        assertTrue(fillReceipt.await() == true)
+        assertEquals(threadId, store.uiState.value.activeThreadId)
+        assertFalse(actions.perform(owner, navigation.current(), draft.id, ScreenInput.Fill("stale")) == true)
+        navigation.removed(AssistantComposerControl)
+        assertTrue(requireNotNull(offer()).targets.none { it.role == "field" })
+        assertEquals(literal, store.uiState.value.composerText)
+        assertTrue(store.uiState.value.activeThread?.turns.orEmpty().isEmpty())
+
+        val closeInput = AssistantNavigationControl.CLOSE_VOICE_INPUT
+        store.openVoiceSheet()
+        panel = AssistantPanel.VOICE_FALLBACK
+        commit()
+        assertNull(offer())
+        navigation.placed(closeInput) { true }
+        assertEquals("Close voice input", requireNotNull(offer()).targets.single().label)
+        navigation.placed(AssistantVoicePromptControl) { true }
+        val fallback = requireNotNull(offer())
+        assertEquals("assistant-voice-fallback", fallback.layer)
+        assertEquals(listOf("Close voice input" to "button", "Voice prompt" to "field"), fallback.targets.map { it.label to it.role })
+        val emptyInput = fallback.targets.first().id
+        val prompt = fallback.targets.last().id
+        val voiceLiteral = "  Retain unsent voice input\n"
+        assertFalse(actions.perform(Any(), navigation.current(), prompt, ScreenInput.Fill("other caller")) == true)
+        assertFalse(press(prompt) == true)
+        val voiceReceipt = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(owner, navigation.current(), prompt, ScreenInput.Fill(voiceLiteral))
+        }
+        assertFalse(voiceReceipt.isCompleted)
+        assertNull(offer())
+        assertEquals(voiceLiteral, store.uiState.value.voiceInput?.transcript)
+        commit()
+        assertTrue(voiceReceipt.await() == true)
+        assertEquals("Voice prompt" to "field", requireNotNull(offer()).targets.single().let { it.label to it.role })
+        assertFalse(press(emptyInput) == true)
+        val typed = store.uiState.value
+        assertFalse(store.closeVoiceSheet(typed.voiceVisit, typed))
+        assertEquals(voiceLiteral, store.uiState.value.voiceInput?.transcript)
+        store.closeVoiceSheet()
+        panel = AssistantPanel.CHAT
+        commit()
+        navigation.removed(closeInput)
+        navigation.removed(AssistantVoicePromptControl)
+
+        store.openVoiceSheet()
+        panel = AssistantPanel.VOICE_FALLBACK
+        commit()
+        navigation.placed(closeInput) { true }
+        val captured = store.uiState.value
+        store.updateComposer("Owner's updated chat draft")
+        assertFalse(store.closeVoiceSheet(captured.voiceVisit, captured))
+        assertEquals("Owner's updated chat draft", store.uiState.value.composerText)
+        store.updateComposer(literal)
+        commit()
+        val currentClose = requireNotNull(offer()).targets.single().id
+        assertFalse(press(emptyInput) == true)
+        assertFalse(actions.perform(owner, navigation.current(), prompt, ScreenInput.Fill("stale prompt")) == true)
+        val fallbackReceipt = async(start = CoroutineStart.UNDISPATCHED) { press(currentClose) }
+        commit()
+        assertFalse(fallbackReceipt.isCompleted)
+        assertNull(offer())
+        navigation.removed(closeInput)
+        assertTrue(fallbackReceipt.await() == true)
+        assertEquals(threadId to literal, store.uiState.value.let { it.activeThreadId to it.composerText })
+
+        voice.recognitionAvailable = true
+        store.openVoiceSheet()
+        panel = AssistantPanel.VOICE_FALLBACK
+        navigation.placed(AssistantVoicePromptControl) { true }
+        commit()
+        assertNull(offer())
+        voice.partialCallback?.invoke("Retain actual recognition")
+        voice.endedCallback?.invoke()
+        commit()
+        assertNull(offer())
+        val recognized = store.uiState.value
+        assertFalse(store.updateVoiceTranscript(recognized.voiceVisit, "unavailable edit", recognized))
+        assertEquals("Retain actual recognition", store.uiState.value.voiceInput?.transcript)
+        assertTrue(store.uiState.value.activeThread?.turns.orEmpty().isEmpty())
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun threadsNewKeepsOwnerDraftsAndWaitsForTheNewEmptyChatToBeDrawn() = runTest {
+        val persistence = InMemoryAssistantPersistence()
+        val prior = AssistantThread("prior", "Private conversation title", "Earlier", emptyList())
+        val priorTurn = AssistantTurn("prior-turn", TurnAuthor.USER, "Private conversation message", "Earlier")
+        persistence.saveThreadHeader(prior, 1)
+        persistence.appendTurn(prior.id, priorTurn, 1)
+        val store = createStore(persistence)
+        val before = persistence.loadThreads()
+        var panel: AssistantPanel? = AssistantPanel.THREADS
+        var importing = false
+        lateinit var actions: ScreenActions<Any, AssistantNavigationFrame>
+        var rendered: AssistantNavigationFrame? = null
+        val navigation = AssistantScreenNavigation(
+            { store.uiState.value },
+            store::updateComposer,
+            { state, value -> store.updateVoiceTranscript(state.voiceVisit, value, state) },
+            { !importing },
+            { state -> if (importing) null else store.startNewThread(state) },
+        ) { frame ->
+            if (rendered !== frame) actions.invalidate()
+            rendered = frame
+        }
+        actions = ScreenActions(navigation::describe)
+        val owner = Any()
+        val close = AssistantNavigationControl.CLOSE_THREADS
+        val new = AssistantNewThreadControl
+        fun commit() = navigation.committed(store.uiState.value, { panel }) { control ->
+            if (control != close) false else {
+                panel = null
+                true
+            }
+        }
+        fun offer() = requireNotNull(actions.offer(owner, navigation.current()))
+        fun newId() = offer().targets.single { it.label == new.label }.id
+        suspend fun press(id: String) = actions.perform(owner, navigation.current(), id, ScreenInput.Press)
+        fun closeOnly() = assertEquals(listOf(close.label), offer().targets.map { it.label })
+
+        navigation.placed(close) { true }
+        navigation.placed(new) { true }
+        commit()
+        val beforeEdit = newId()
+        store.updateComposer(" ")
+        commit()
+        closeOnly()
+        assertEquals(false, press(beforeEdit))
+        assertEquals(" ", store.uiState.value.composerText)
+        store.updateComposer("")
+        commit()
+        val beforeImport = newId()
+        importing = true
+        closeOnly()
+        assertEquals(false, press(beforeImport))
+        assertEquals(before, persistence.loadThreads())
+        importing = false
+        val oldVisit = newId()
+        panel = null
+        commit()
+        assertNull(actions.offer(owner, navigation.current()))
+        panel = AssistantPanel.THREADS
+        commit()
+        assertEquals(false, press(oldVisit))
+        val id = newId()
+        val receipt = async(start = CoroutineStart.UNDISPATCHED) { press(id) }
+        assertFalse(receipt.isCompleted)
+        val written = requireNotNull(store.uiState.value.activeThread)
+        assertFalse(written.id == prior.id)
+        assertEquals(listOf(written) + before, persistence.loadThreads())
+        assertTrue(written.turns.isEmpty())
+
+        panel = AssistantPanel.CHAT
+        navigation.placed(AssistantNavigationControl.OPEN_THREADS) { true }
+        commit()
+        runCurrent()
+        assertFalse(receipt.isCompleted)
+        navigation.placed(AssistantComposerControl) { true }
+        runCurrent()
+        assertTrue(receipt.isCompleted)
+        assertEquals(true, receipt.await())
+        assertEquals("assistant-chat", offer().layer)
+        assertEquals("" to written.id, store.uiState.value.let { it.composerText to it.activeThreadId })
+        assertEquals(false, press(id))
+        assertEquals(listOf(written) + before, persistence.loadThreads())
     }
 
     @Test
@@ -122,38 +391,225 @@ class AssistantStateTest {
                 )
             }
         }
-        val fakeVoice = FakeVoiceBridge(VoiceCaptureMode.LISTENING_SPEECH_API)
+        val fakeVoice = FakeVoiceBridge()
         val store = createStore(voiceBridge = fakeVoice, probe = liveProbe)
 
         var autoSubmitted: String? = null
-        store.openVoiceSheet { autoSubmitted = it }
-        assertEquals(VoiceCaptureMode.LISTENING_SPEECH_API, store.uiState.value.voiceMode)
+        store.openVoiceSheet { _, finalText -> autoSubmitted = finalText }
+        assertEquals(VoiceCaptureMode.LISTENING_SPEECH_API, store.uiState.value.voiceInput?.mode)
 
         fakeVoice.partialCallback?.invoke("Check my evening")
-        assertEquals("Check my evening", store.uiState.value.voiceTranscript)
+        assertEquals("Check my evening", store.uiState.value.voiceInput?.transcript)
 
         fakeVoice.finalCallback?.invoke("Check my evening calendar")
         assertEquals("Check my evening calendar", autoSubmitted)
 
         store.submitPrompt(explicitPrompt = autoSubmitted)
         assertTrue(capturedPaths.contains("POST ${AlphaBinderContract.PATH_CHAT}"))
-        val last = store.uiState.value.activeThread.turns.last()
+        val last = store.uiState.value.activeThread!!.turns.last()
         assertEquals("Calendar clear after 5 PM.", last.text)
         assertFalse(AntiSlopGuard.containsCannedAck(last.text))
+
+        store.openVoiceSheet { _, finalText -> autoSubmitted = finalText }
+        val retired = store.uiState.value.voiceVisit
+        val lateFinal = requireNotNull(fakeVoice.finalCallback)
+        fakeVoice.endedCallback?.invoke()
+        assertEquals(VoiceCaptureMode.MANUAL_FALLBACK, store.uiState.value.voiceInput?.mode)
+        assertFalse(store.uiState.value.canCloseEmptyVoiceInput)
+        store.closeVoiceSheet()
+
+        fakeVoice.recognitionAvailable = false
+        store.openVoiceSheet { _, finalText -> autoSubmitted = finalText }
+        val current = store.uiState.value
+        assertEquals(VoiceCaptureMode.MANUAL_FALLBACK, current.voiceInput?.mode)
+        assertFalse(store.closeVoiceSheet(current.voiceVisit, current))
+        lateFinal("Retired recognition result")
+        store.submitVoiceTranscript(retired, "Retired voice submission")
+        assertEquals("Check my evening calendar", autoSubmitted)
+        assertEquals(last, store.uiState.value.activeThread?.turns?.last())
+        assertTrue(store.uiState.value === current)
+
+        store.updateVoiceTranscript(current.voiceVisit, "Owner's unsent voice draft")
+        assertEquals("Owner's unsent voice draft", store.uiState.value.voiceInput?.transcript)
     }
 
     @Test
-    fun defaultThreadIncludesStructuredReceiptsAndZeroCannedAcks() {
+    fun startsEmptyWithoutSeededDemoThreadsAndHandlesShareSheetIntents() = runTest {
         val store = createStore()
-        val turns = store.uiState.value.activeThread.turns
-        assertEquals(4, turns.size)
+        assertTrue(store.uiState.value.threads.isEmpty())
+        assertNull(store.uiState.value.activeThread)
 
-        val receipts = turns.flatMap { it.receipts }
-        assertTrue(receipts.any { it.category == ToolReceiptCategory.CALENDAR })
-        assertTrue(receipts.any { it.category == ToolReceiptCategory.MESSAGES })
-        assertTrue(receipts.any { it.category == ToolReceiptCategory.PHONE_USE })
-        turns.filter { it.author == TurnAuthor.ASSISTANT }.forEach { turn ->
-            assertFalse("Unexpected canned ack: ${turn.text}", AntiSlopGuard.containsCannedAck(turn.text))
+        val sharedTextDraft = AssistantShareIntentParser.extractDraft(
+            action = "android.intent.action.SEND",
+            mimeType = "text/plain",
+            subject = "Log excerpt",
+            text = "NullPointerException at Main.kt:42",
+            streamUris = emptyList(),
+        )
+        assertEquals("Log excerpt\nNullPointerException at Main.kt:42", sharedTextDraft)
+
+        val sharedMultiDraft = AssistantShareIntentParser.extractDraft(
+            action = "android.intent.action.SEND_MULTIPLE",
+            mimeType = "image/*",
+            subject = null,
+            text = null,
+            streamUris = listOf("content://media/1/img1.png", "content://media/1/img2.png"),
+        )
+        assertEquals("Shared 2 images", sharedMultiDraft)
+
+        store.applySharedDraft(sharedTextDraft!!)
+        assertEquals("Log excerpt\nNullPointerException at Main.kt:42", store.uiState.value.composerText)
+        assertTrue(store.uiState.value.threads.isEmpty())
+
+        store.submitPrompt()
+        assertEquals(1, store.uiState.value.threads.size)
+        val active = store.uiState.value.activeThread!!
+        assertEquals(2, active.turns.size)
+        assertEquals(TurnAuthor.USER, active.turns[0].author)
+        assertFalse(AntiSlopGuard.containsCannedAck(active.turns[1].text))
+    }
+
+    @Test
+    fun contextBuilderOmitsRawTurnBodiesAndAgentOpenHandlesNewAndPromptDraft() = runTest {
+        val store = createStore()
+        store.submitPrompt(explicitPrompt = "Private prompt secret-body-9921")
+        val state = store.uiState.value
+        val snapshot = AssistantContextBuilder.fromState(state)
+        val wireJson = snapshot.toBoundedSnapshotJson()
+        assertEquals("assistant", snapshot.view)
+        assertEquals("chat", snapshot.screen)
+        assertEquals(state.activeThreadId, snapshot.focusedEntityId)
+        assertFalse(wireJson.contains("secret-body-9921"))
+
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        val openPrompt = VerifiedAgentOpen(
+            uri = "alpha://assistant/new?prompt=Summarize+today",
+            claimId = "c-1",
+            ticket = 1,
+            nonce = "n-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(AssistantAgentOpenHandler.apply(store, openPrompt))
+        assertEquals("Summarize today", store.uiState.value.composerText)
+        assertEquals(2, store.uiState.value.threads.size)
+        assertTrue(store.uiState.value.activeThread!!.turns.isEmpty())
+        assertEquals(listOf(true to null), replies)
+
+        val wrongHost = VerifiedAgentOpen(
+            uri = "alpha://notes/new",
+            claimId = "c-2",
+            ticket = 2,
+            nonce = "n-2",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertFalse(AssistantAgentOpenHandler.apply(store, wrongHost))
+        assertEquals(false to "RouteRefused", replies.last())
+    }
+
+    @Test
+    fun submitPromptResetsSendingOnTransportFailureAndRetryReusesUserTurn() = runTest {
+        var shouldFail = true
+        val flakyTransport = object : AlphaAgentTransport {
+            override val connectionState: StateFlow<AgentConnectionState> =
+                MutableStateFlow(AgentConnectionState(modelLabel = ""))
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun refreshRuntimeStatus() = Unit
+            override suspend fun sendAssistantPrompt(prompt: String, threadId: String?): AssistantAgentReply {
+                if (shouldFail) {
+                    throw IllegalStateException("Local model timed out")
+                }
+                return AssistantAgentReply(text = "Logs look clean.")
+            }
+            override suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight? = null
+            override suspend fun analyzeNote(title: String, body: String, uncheckedItems: List<String>): NoteAgentAnalysis {
+                return NoteAgentAnalysis(summary = "ok", actionItems = emptyList())
+            }
         }
+        val persistence = InMemoryAssistantPersistence()
+        val store = AssistantStore(flakyTransport, persistence)
+        assertEquals(AlphaBinderContract.DEFAULT_LOCAL_MODEL, store.currentModelLabel())
+
+        store.submitPrompt(explicitPrompt = "Summarize logs")
+        assertFalse(store.uiState.value.isSending)
+        assertEquals("Local model timed out", store.uiState.value.lastError)
+        assertEquals("Summarize logs", store.uiState.value.retryablePrompt)
+        assertEquals(1, store.uiState.value.activeThread!!.turns.size)
+        assertEquals(TurnAuthor.USER, store.uiState.value.activeThread!!.turns.single().author)
+
+        shouldFail = false
+        store.submitPrompt(explicitPrompt = store.uiState.value.retryablePrompt)
+        assertFalse(store.uiState.value.isSending)
+        assertNull(store.uiState.value.lastError)
+        assertNull(store.uiState.value.retryablePrompt)
+        val turns = store.uiState.value.activeThread!!.turns
+        assertEquals(2, turns.size)
+        assertEquals(TurnAuthor.USER, turns[0].author)
+        assertEquals("Summarize logs", turns[0].text)
+        assertEquals(TurnAuthor.ASSISTANT, turns[1].author)
+        assertEquals("Logs look clean.", turns[1].text)
+        assertEquals(2, persistence.loadThreads().single().turns.size)
+
+        shouldFail = true
+        store.submitPrompt(explicitPrompt = "Follow up")
+        assertEquals("Local model timed out", store.uiState.value.lastError)
+        assertNull(store.startNewThread(store.uiState.value))
+        assertEquals("Follow up", store.uiState.value.retryablePrompt)
+        store.startNewThread()
+        assertNull(store.uiState.value.lastError)
+        assertNull(store.uiState.value.retryablePrompt)
+    }
+
+    @Test
+    fun assistantActivityHandsOffActiveVoiceOnlyWhenBackgroundedAcrossApps() {
+        assertTrue(AssistantActivity.shouldHandoffVoiceOnStop(true, false, false))
+        assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(false, false, false))
+        assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(true, true, false))
+        assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(true, false, true))
+    }
+
+    @Test
+    fun onboardingGateTriggersOnlyOnCleanUnconfiguredLaunch() {
+        assertTrue(
+            AssistantOnboardingGate.shouldCheckWelcomeForIntent(
+                action = "android.intent.action.MAIN",
+                hasDirectPayload = false,
+                hasExistingThreads = false,
+            ),
+        )
+        assertTrue(
+            AssistantOnboardingGate.shouldCheckWelcomeForIntent(
+                action = "ai.alphacompute.native.assistant.OPEN",
+                hasDirectPayload = false,
+                hasExistingThreads = false,
+            ),
+        )
+        assertFalse(
+            AssistantOnboardingGate.shouldCheckWelcomeForIntent(
+                action = "android.intent.action.SEND",
+                hasDirectPayload = false,
+                hasExistingThreads = false,
+            ),
+        )
+        assertFalse(
+            AssistantOnboardingGate.shouldCheckWelcomeForIntent(
+                action = "android.intent.action.MAIN",
+                hasDirectPayload = true,
+                hasExistingThreads = false,
+            ),
+        )
+        assertFalse(
+            AssistantOnboardingGate.shouldCheckWelcomeForIntent(
+                action = "android.intent.action.MAIN",
+                hasDirectPayload = false,
+                hasExistingThreads = true,
+            ),
+        )
+        assertTrue(AssistantOnboardingGate.needsWelcomeFromStatus(oobeCompleted = 0, configured = 0))
+        assertFalse(AssistantOnboardingGate.needsWelcomeFromStatus(oobeCompleted = 1, configured = 0))
+        assertFalse(AssistantOnboardingGate.needsWelcomeFromStatus(oobeCompleted = 0, configured = 1))
+        assertFalse(AssistantOnboardingGate.needsWelcomeFromStatus(oobeCompleted = 1, configured = 1))
     }
 }

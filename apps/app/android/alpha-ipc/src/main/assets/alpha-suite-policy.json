@@ -367,6 +367,7 @@
       "allowedAgentRoutePrefixes": [
         "/api/health",
         "/api/status",
+        "/api/conversations",
         "/api/chat",
         "/api/alpha/control/state",
         "/api/alpha/notifications/status"
@@ -382,8 +383,7 @@
       "applicationId": "ai.alphacompute.native.phone",
       "allowedAgentRoutePrefixes": [
         "/api/health",
-        "/api/status",
-        "/api/views/phone/lookup"
+        "/api/status"
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": [],
@@ -396,7 +396,8 @@
       "applicationId": "ai.alphacompute.native.messages",
       "allowedAgentRoutePrefixes": [
         "/api/health",
-        "/api/status"
+        "/api/status",
+        "/api/messages/reply-draft"
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": [],
@@ -410,7 +411,11 @@
       "allowedAgentRoutePrefixes": [
         "/api/health",
         "/api/status",
-        "/api/notes/ask"
+        "/api/notes/state",
+        "/api/notes/interact",
+        "/api/notes/trash",
+        "/api/notes/ask",
+        "/api/alpha/notes/transcription"
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": [],
@@ -424,6 +429,8 @@
       "allowedAgentRoutePrefixes": [
         "/api/health",
         "/api/status",
+        "/api/conversations",
+        "/api/chat",
         "/api/alpha/control/state",
         "/api/alpha/control/stop",
         "/api/alpha/notifications/status"
@@ -439,7 +446,248 @@
       "applicationId": "ai.alphacompute.os.settings",
       "allowedAgentRoutePrefixes": [
         "/api/health",
+        "/api/status",
+        "/api/auth/me",
+        "/api/alpha/local-llm"
+      ],
+      "allowedCloudRoutePrefixes": [
+        "/api/v1/user",
+        "/api/v1/referrals",
+        "/api/v1/subscriptions/",
+        "/api/v1/subscription/",
+        "/api/v1/billing/",
+        "/api/v1/eliza/google/"
+      ],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_contacts",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.contacts",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
         "/api/status"
+      ],
+      "allowedCloudRoutePrefixes": [],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_browser",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.browser",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status",
+        "/api/auth/me"
+      ],
+      "allowedCloudRoutePrefixes": [],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_inbox",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.inbox",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status"
+      ],
+      "allowedCloudRoutePrefixes": [
+        "/api/v1/user",
+        "/api/v1/eliza/google/status",
+        "/api/v1/eliza/google/accounts",
+        "/api/v1/eliza/google/connect/initiate",
+        "/api/v1/eliza/google/disconnect",
+        "/api/v1/eliza/google/gmail/"
+      ],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_telegram",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.telegram",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status",
+        "/api/messages/reply-draft",
+        "/api/telegram/account"
+      ],
+      "allowedCloudRoutePrefixes": [],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_slack",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.slack",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status",
+        "/api/messages/reply-draft",
+        "/api/slack"
+      ],
+      "allowedCloudRoutePrefixes": [],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_signal",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.signal",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status",
+        "/api/messages/reply-draft",
+        "/api/signal/account"
+      ],
+      "allowedCloudRoutePrefixes": [],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_calendar",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.calendar",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status",
+        "/api/auth/me",
+        "/api/lifeops/calendar"
+      ],
+      "allowedCloudRoutePrefixes": [
+        "/api/v1/user",
+        "/api/v1/eliza/google/status",
+        "/api/v1/eliza/google/accounts",
+        "/api/v1/eliza/google/calendar/"
+      ],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_clock",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.clock",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status",
+        "/api/alpha/clock"
+      ],
+      "allowedCloudRoutePrefixes": [],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_reminders",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.reminders",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status",
+        "/api/alpha/reminders",
+        "/api/scheduled-tasks"
+      ],
+      "allowedCloudRoutePrefixes": [],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_camera",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.camera",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status"
+      ],
+      "allowedCloudRoutePrefixes": [],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_photos",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.photos",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status"
+      ],
+      "allowedCloudRoutePrefixes": [],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_maps",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.maps",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status"
+      ],
+      "allowedCloudRoutePrefixes": [
+        "/api/v1/user",
+        "/api/v1/maps/"
+      ],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_files",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.files",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status"
+      ],
+      "allowedCloudRoutePrefixes": [],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_workflows",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.workflows",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status",
+        "/api/auth/me",
+        "/api/workflow/",
+        "/api/triggers",
+        "/api/scheduled-tasks",
+        "/api/notifications",
+        "/api/approvals",
+        "/api/lifeops/calendar",
+        "/api/alpha/reminders"
+      ],
+      "allowedCloudRoutePrefixes": [],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_wallet",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.wallet",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status",
+        "/api/wallet",
+        "/api/approvals"
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": [],

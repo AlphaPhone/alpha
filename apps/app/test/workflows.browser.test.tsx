@@ -1,18 +1,24 @@
 import { Effect } from "effect";
 import { expect, it, onTestFinished } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { Machine as Clock } from "../gen/app__workflows__clock.effect.vibe";
+import assistant from "../src/assistant/index.tsx";
 import { fillElement, seeScreen } from "../src/assistant/screen-dom.ts";
-import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
-import { holdHomeRole, scene } from "./fakes/scene.ts";
-import { bindDirect, deviceReceipts } from "./review-support.tsx";
+import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
+import workflows from "../src/workflows/index.tsx";
+import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
+import { holdHomeRole, scene, services } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
+import { fakeWorld } from "./fakes/world.vibe";
+import { bindDirect, deviceReceipts, proposeDirect, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
-async function openWorkflowControl(id: string, label: string) {
+async function openWorkflowControl(id: string, operation: Parameters<typeof textReview>[2]) {
   const world = { ...scene(), phone: true, image: true };
   holdHomeRole(world);
-  const review = textReview(world.notes.owner, id, { type: "screen_press", label });
+  const review = textReview(world.notes.owner, id, operation);
   world.telephony.textReview = review;
   const { alpha } = await open(world, only("home", "assistant", "notice", "view:Workflows"));
   await coverLifted(alpha);
@@ -24,7 +30,7 @@ async function openWorkflowControl(id: string, label: string) {
 it('Ask to refresh Workflows from the filter sheet (spec/app/workflows/list.md, "Story: Find a workflow")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
-  const { alpha, world, review } = await openWorkflowControl("press-refresh-workflows", "Refresh list");
+  const { alpha, world, review } = await openWorkflowControl("press-refresh-workflows", { type: "screen_press", label: "Refresh list" });
 
   const rows = page.getByRole("list", { name: "Workflows", exact: true });
   await expect.element(rows.getByText("Desk check", { exact: true })).toBeVisible();
@@ -41,15 +47,15 @@ it('Ask to refresh Workflows from the filter sheet (spec/app/workflows/list.md, 
   world.ask.nextReplyChunks = ["Refreshing your workflows."];
   world.ask.nextActions = () => bindDirect(world, review);
   await filters.getByRole("button", { name: "Send", exact: true }).click();
-  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-refresh-workflows" })]);
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-refresh-workflows" }) as unknown]);
   const metadata = world.ask.metadata.at(-1);
   expect(metadata).toMatchObject({ screen: { view: "workflows", layer: "Filter workflows" } });
   expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([
-    expect.objectContaining({ label: "Refresh list", role: "button" }),
-  ]));
+    expect.objectContaining({ label: "Refresh list", role: "button" }) as unknown,
+  ]) as unknown);
   expect(metadata).not.toHaveProperty("screen.controls", expect.arrayContaining([
-    expect.objectContaining({ label: "Send" }),
-  ]));
+    expect.objectContaining({ label: "Send" }) as unknown,
+  ]) as unknown);
   await expect.element(filters).not.toBeInTheDocument();
   await expect.element(rows.getByText("Refreshed desk check", { exact: true })).toBeVisible();
   expect({ changes: world.workflows.changes, created: world.workflows.created, run: world.workflows.run }).toEqual({
@@ -58,10 +64,108 @@ it('Ask to refresh Workflows from the filter sheet (spec/app/workflows/list.md, 
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Cancels and discards in the Launcher prompt (spec/app/workflows/generate.md, "Story: Have the agent draft a workflow")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  world.workflows.catalogGeneration = 1;
+  const reviews = {
+    Cancel: textReview(world.notes.owner, "launcher-workflow-cancel", { type: "screen_press", label: "Cancel" }),
+    Discard: textReview(world.notes.owner, "launcher-workflow-discard", { type: "screen_press", label: "Discard" }),
+  };
+  world.telephony.textReview = reviews.Cancel;
+  world.workflows.generatedDraft = {
+    version: 1, name: "Private generated name", description: "Private generated description", trigger: { kind: "manual" },
+    steps: [{ id: "private-step", kind: "Read", operation: "supplied_text", text: "Private generated words" }],
+  };
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const replied = Promise.withResolvers<void>();
+  let generationCount = 0;
+  const { agent } = services(world);
+  const { alpha } = await openOver(fakeWorld(world, { agent: async (request) => {
+    if (new URL(request.url).pathname === "/api/workflow/phone/generate" && ++generationCount === 1) {
+      const response = await agent(request);
+      requested.resolve();
+      await release.promise;
+      replied.resolve();
+      return response;
+    }
+    return agent(request);
+  } }), only("home", "assistant", "notice", "view:Workflows"), world);
+  await coverLifted(alpha);
+  await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Workflows" })));
+  await page.getByRole("button", { name: "Add to Workflows", exact: true }).click();
+  await page.getByRole("button", { name: "More options", exact: true }).click();
+  await page.getByRole("button", { name: "Steps", exact: true }).click();
+  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  await name.fill("Retained Launcher draft");
+  await page.getByRole("textbox", { name: "Text", exact: true }).fill("Retained supplied text");
+  await page.getByRole("button", { name: "Add step", exact: true }).click();
+  const originalName = name.element();
+  const draftStep = page.getByRole("list", { name: "Workflow steps", exact: true }).getByRole("listitem");
+  await expect.element(draftStep).toHaveTextContent("Supplied text");
+  const originalStep = draftStep.element();
+  const openPrompt = page.getByRole("button", { name: "Describe to Alpha", exact: true });
+  const sheet = page.getByRole("dialog", { name: "Describe a workflow", exact: true });
+  const prompt = sheet.getByRole("textbox", { name: "What should it do?", exact: true });
+  const generate = sheet.getByRole("button", { name: "Draft workflow", exact: true });
+  const askToPress = async (label: "Cancel" | "Discard") => {
+    const review = reviews[label];
+    world.telephony.textReview = review;
+    const conversation = sheet.getByRole("button", { name: "Open conversation" });
+    expect(conversation.elements()).toHaveLength(1);
+    await conversation.click();
+    await sheet.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Working on the current prompt."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await sheet.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "workflows", layer: "Describe a workflow",
+      controls: [{ role: "button", label }] } });
+    expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(/Private|Supplied text|Use draft|What should it do/u);
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: review.proposal.id })]);
+  };
+  await openPrompt.click();
+  await prompt.fill("Private prompt retained after cancel");
+  try {
+    await generate.click();
+    await requested.promise;
+    await expect.element(generate).toBeDisabled();
+    await askToPress("Cancel");
+    await expect.element(sheet).not.toBeInTheDocument();
+    expect(name.element()).toBe(originalName);
+    if ((await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).assistant !== "Bar") await alpha.back();
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    await openPrompt.click();
+    await expect.element(prompt).toHaveValue("Private prompt retained after cancel");
+  } finally {
+    release.resolve();
+  }
+  await replied.promise;
+  await expect.element(generate).toBeEnabled();
+  await generate.click();
+  const useDraft = sheet.getByRole("button", { name: "Use draft", exact: true });
+  await expect.element(useDraft).toBeEnabled();
+  const retainedPrompt = prompt.element();
+  const retainedSheet = sheet.element();
+  await askToPress("Discard");
+  await expect.element(useDraft).not.toBeInTheDocument();
+  expect(sheet.element()).toBe(retainedSheet);
+  expect(prompt.element()).toBe(retainedPrompt);
+  await expect.element(prompt).toHaveValue("Private prompt retained after cancel");
+  await sheet.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect.element(sheet).not.toBeInTheDocument();
+  expect(draftStep.element()).toBe(originalStep);
+  expect([generationCount, world.workflows.created, world.workflows.changes, world.workflows.run]).toEqual([2, [], [], false]);
+}, 30_000);
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Ask to rename a workflow (spec/app/workflows/index.md, "Story: Change a workflow")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
-  const { alpha, world, review } = await openWorkflowControl("press-workflow-change", "Change");
+  const { alpha, world, review } = await openWorkflowControl("press-workflow-change", { type: "screen_press", label: "Change" });
 
   const workflow = page.getByRole("list", { name: "Workflows", exact: true }).getByText("Monthly statement", { exact: true });
   await workflow.click();
@@ -74,13 +178,13 @@ it('Ask to rename a workflow (spec/app/workflows/index.md, "Story: Change a work
   world.ask.nextReplyChunks = ["Opening the workflow name."];
   world.ask.nextActions = () => bindDirect(world, review);
   await menu.getByRole("button", { name: "Send", exact: true }).click();
-  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-workflow-change" })]);
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-workflow-change" }) as unknown]);
   const metadata = world.ask.metadata.at(-1);
   expect(metadata).toMatchObject({ screen: { view: "workflows", layer: "Workflow actions" } });
   expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([
-    expect.objectContaining({ label: "Change", role: "button" }),
-    expect.objectContaining({ label: "Remove workflow", consequence: "destructive" }),
-  ]));
+    expect.objectContaining({ label: "Change", role: "button" }) as unknown,
+    expect.objectContaining({ label: "Remove workflow", consequence: "destructive" }) as unknown,
+  ]) as unknown);
   await expect.element(menu).not.toBeInTheDocument();
   const field = page.getByRole("textbox", { name: "Workflow name" });
   await expect.element(field).toHaveValue("Monthly statement");
@@ -94,4 +198,306 @@ it('Ask to rename a workflow (spec/app/workflows/index.md, "Story: Change a work
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect.element(field).not.toBeInTheDocument();
   expect(world.workflows.changes).toEqual([]);
+});
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask to open a finished run from Launcher history (spec/app/workflows/sheet.md, "Story: Read a run\'s sheet")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  world.workflows.run = true;
+  const label = "Open finished run in position 1";
+  const operationId = "launcher-open-first-finished-run";
+  const runId = "monthly-statement-r1";
+  const runPath = `/api/workflow/executions/${runId}`;
+  const output = "Your statement is ready.";
+  const review = textReview(world.notes.owner, operationId, { type: "screen_press", label });
+  world.telephony.textReview = review;
+  const release = Promise.withResolvers<void>();
+  const runReads: string[] = [];
+  const workflowWrites: string[] = [];
+  const outputAtReceipt: boolean[] = [];
+  const details = page.getByRole("region", { name: "Run details", exact: true });
+  const result = details.getByText(output, { exact: true });
+  const { agent } = services(world);
+  const { alpha } = await openOver(fakeWorld(world, { agent: async (request) => {
+    const path = new URL(request.url).pathname;
+    if (/^\/api\/workflow\/executions\/[^/]+$/u.test(path) && request.method === "GET") {
+      runReads.push(path);
+      if (path === runPath) await release.promise;
+    }
+    if (path.startsWith("/api/workflow/") && request.method !== "GET") workflowWrites.push(path);
+    if (path.endsWith(`/proposals/${operationId}/receipt`) && request.method === "POST") outputAtReceipt.push(result.query() !== null);
+    return agent(request);
+  } }), only("home", "assistant", "notice", "view:Workflows"), world);
+  await coverLifted(alpha);
+  await setAskFirst(alpha, false);
+  await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Workflows" })));
+  await page.getByRole("list", { name: "Workflows", exact: true }).getByText("Monthly statement", { exact: true }).click();
+  const history = page.getByRole("region", { name: "Run history", exact: true });
+  const execution = history.getByRole("button", { name: "Finished execution", exact: true });
+  await expect.element(execution).toBeEnabled();
+  const date = execution.element().textContent?.replace(/Finished$/u, "").trim();
+  if (!date) throw new Error("The owner’s run row did not show its date");
+  expect(runReads).toEqual([]);
+
+  const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+  const openConversation = dock.getByRole("button", { name: "Open conversation", exact: true });
+  const message = dock.getByRole("textbox", { name: "Message Alpha", exact: true });
+  const send = dock.getByRole("button", { name: "Send", exact: true });
+  const privateValues = [date, "2026-11-24", runId, output];
+  const expectPrivateValuesWithheld = (metadata: unknown) => {
+    for (const value of privateValues) expect(JSON.stringify(metadata)).not.toContain(value);
+  };
+  let loadingPane: Element;
+  try {
+    await openConversation.click();
+    await message.fill(`Press ${label}`);
+    execution.element().scrollIntoView({ block: "center" });
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Opening the first finished run."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await send.click();
+    const control: unknown = expect.objectContaining({ label, role: "button" });
+    const controls: unknown = expect.arrayContaining([control]);
+    await expect.poll(() => world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "workflows", controls } });
+    expectPrivateValuesWithheld(world.ask.metadata.at(-1));
+    await expect.poll(async () => {
+      await later(alpha, 150);
+      return runReads;
+    }).toEqual([runPath]);
+    await expect.element(details).toBeVisible();
+    loadingPane = details.element();
+    await later(alpha, 300);
+    await expect.element(result).not.toBeInTheDocument();
+    expect(review.receipts).toEqual([]);
+  } finally {
+    release.resolve();
+  }
+  const receipt: unknown = expect.objectContaining({ outcome: "applied", operationId });
+  await deviceReceipts(alpha, review).toEqual([receipt]);
+  await expect.element(result).toBeVisible();
+  expect(details.element()).toBe(loadingPane);
+  expect(outputAtReceipt).toEqual([true]);
+  expect(runReads).toEqual([runPath]);
+
+  if (openConversation.query() !== null) await openConversation.click();
+  await message.fill("Tell me how to navigate Workflows from here.");
+  world.ask.nextReplyChunks = ["Here are the available controls."];
+  world.ask.nextActions = () => [];
+  await send.click();
+  await expect.poll(() => world.ask.metadata?.length).toBe(2);
+  const opened = world.ask.metadata.at(-1);
+  expect(opened).toMatchObject({ screen: { view: "workflows" } });
+  expectPrivateValuesWithheld(opened);
+  expect(workflowWrites).toEqual([]);
+}, 30_000);
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask Alpha drafts a Workflows Clock alarm (spec/app/workflows/clock.md, "Story: Describe an alarm for Clock")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const label = "Morning focus";
+  const { alpha, world, review } = await openWorkflowControl("fill-clock-handoff-label", { type: "screen_fill", label: "Alarm label", value: label });
+  const asking = assistant.runtime(alpha);
+  const workflow = workflows.runtime(alpha);
+  world.ask.metadata = [];
+  world.settings.clockAnswer = "opened";
+  await setAskFirst(alpha, false);
+  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Workflows");
+
+  await page.getByRole("button", { name: "Add to Workflows", exact: true }).click();
+  const opener = page.getByRole("button", { name: "Clock alarms", exact: true });
+  await opener.click();
+  const clock = page.getByRole("dialog", { name: "Clock alarms", exact: true });
+  const field = clock.getByRole("textbox", { name: "Alarm label", exact: true });
+  const dock = clock.getByRole("region", { name: "Ask Alpha", exact: true });
+  await expect.element(field).toHaveValue("");
+  await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
+  const ask = async (prompt: string, action: () => readonly unknown[]) => {
+    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(prompt);
+    world.ask.nextReplyChunks = ["I can work with this Clock draft."];
+    world.ask.nextActions = action;
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+  };
+  const propose = (id: string, name: string) => proposeDirect(world, review, id, { type: "screen_press", label: name });
+  await ask(`Fill Alarm label with ${label}`, () => bindDirect(world, review));
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-clock-handoff-label" }) as unknown]);
+  await expect.element(field).toHaveValue(label);
+  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "workflows", layer: "Clock alarms", controls: expect.arrayContaining([
+    expect.objectContaining({ label: "Alarm label", role: "field" }) as unknown,
+    expect.objectContaining({ label: "Review Clock request", role: "button" }) as unknown,
+  ]) as unknown } });
+  expect(world.ask.metadata.at(-1)).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Add to Workflows" }) as unknown]) as unknown);
+
+  await ask("Press Review Clock request", propose("review-clock-handoff", "Review Clock request"));
+  await deviceReceipts(alpha, review).toEqual([
+    expect.objectContaining({ outcome: "applied", operationId: "fill-clock-handoff-label" }) as unknown,
+    expect.objectContaining({ outcome: "applied", operationId: "review-clock-handoff" }) as unknown,
+  ]);
+  const confirmation = clock.getByRole("button", { name: "Confirm Clock request", exact: true });
+  await expect.element(confirmation).toBeVisible();
+  await ask("Press Confirm Clock request", propose("refuse-clock-handoff", "Confirm Clock request"));
+  expect(world.ask.metadata.at(-1)).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Confirm Clock request" }) as unknown]) as unknown);
+  expect(review.claims).not.toContain("refuse-clock-handoff");
+  expect((await workflow.runPromise(Clock.use((machine) => machine.get()))).handoff.id).toBe(0);
+  await clock.getByRole("button", { name: "Cancel Clock review", exact: true }).click();
+
+  await dock.getByRole("textbox", { name: "Message Alpha" }).click();
+  await userEvent.keyboard("{Escape}");
+  await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+  await expect.element(clock).toBeVisible();
+  await alpha.back();
+  await expect.element(clock).not.toBeInTheDocument();
+  await expect.element(opener).toHaveFocus();
+});
+
+it.each([{ account: "signed in", signedIn: true }, { account: "signed out", signedIn: false }])(
+  'Edit the current standalone Clock alarm draft while $account (spec/app/workflows/clock.md, "Story: Describe an alarm for Clock")', async ({ signedIn }) => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, signedIn, residentAvailable: signedIn };
+  const { alpha } = await openOver(fakeWorld(world), only("notice", "view:Workflows"), { world, surface: { mode: "app", view: "Workflows" } });
+  const workflow = workflows.runtime(alpha);
+  const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+  await page.getByRole("button", { name: "Add to Workflows", exact: true }).click();
+  const openClock = page.getByRole("button", { name: "Clock alarms", exact: true });
+  const clock = page.getByRole("dialog", { name: "Clock alarms", exact: true });
+  const label = clock.getByRole("textbox", { name: "Alarm label", exact: true });
+  const time = clock.getByLabelText("Alarm time", { exact: true });
+  const fields = () => bridge?.read()?.offer;
+  const handle = (name: string) => {
+    const id = fields()?.controls.find(({ label }) => label === name)?.id;
+    if (id === undefined) throw new Error(`No offered ${name} control`);
+    return id;
+  };
+  const perform = async (name: string, value?: string) => {
+    const id = handle(name);
+    const result = bridge?.perform(id, value);
+    await expect.poll(() => result === "pending" ? bridge?.status(id) : result).toBe("applied");
+  };
+  await expect.element(openClock).toBeVisible();
+  await expect.poll(() => fields()?.controls.some(({ label }) => label === "Clock alarms")).toBe(true);
+  const retiredOpener = handle("Clock alarms");
+  await perform("Clock alarms");
+  await until(alpha, workflow, Clock, (state) => state.history.status === "Loaded");
+  await expect.element(label).toBeVisible();
+  const initialDraft = fields();
+  expect(initialDraft?.layer).toBe("workflows-clock-alarms");
+  expect(initialDraft?.controls.filter(({ role }) => role !== "toggle").map(({ role, label }) => ({ role, label }))).toEqual([
+    { role: "button", label: "Close Clock" },
+    { role: "field", label: "Alarm time" },
+    { role: "field", label: "Alarm label" },
+  ]);
+  expect(bridge?.perform(handle("Alarm time"), "24:00")).toBe("refused");
+  const oldLabel = handle("Alarm label");
+  await label.fill("Private owner words");
+  await expect.element(label).toHaveValue("Private owner words");
+  expect(bridge?.perform(oldLabel, "Stale words")).toBe("refused");
+
+  await perform("Alarm time", "06:35");
+  await perform("Alarm label", "Private new words");
+  await expect.element(time).toHaveValue("06:35");
+  await expect.element(label).toHaveValue("Private new words");
+  expect(JSON.stringify(fields())).not.toMatch(/06:35|Private|Review|Confirm/u);
+  const draft = clock.element();
+  const repeat = (day: string) => clock.getByRole("button", { name: `Repeat on ${day}`, exact: true });
+  repeat("Mon").element().scrollIntoView({ block: "center" });
+  await expect.element(repeat("Mon")).toBeVisible();
+  const choices = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const drawnDays = () => fields()?.controls.filter(({ role, label }) => role === "toggle" && label.startsWith("Repeat on "))
+    .map(({ label, value }) => ({ label, value }));
+  expect(drawnDays()).toEqual(choices.map((day) => ({ label: `Repeat on ${day}`, value: "off" })));
+  const selectedDays = () => choices.filter((day) => repeat(day).element().getAttribute("aria-pressed") === "true");
+  expect(selectedDays()).toEqual([]);
+  const staleMonday = handle("Repeat on Mon");
+  await repeat("Tue").click();
+  await expect.element(repeat("Tue")).toHaveAttribute("aria-pressed", "true");
+  expect(bridge?.perform(staleMonday)).toBe("refused");
+  await perform("Repeat on Mon");
+  expect(selectedDays()).toEqual(["Mon", "Tue"]);
+  await perform("Repeat on Tue");
+  expect(selectedDays()).toEqual(["Mon"]);
+  expect(drawnDays()).toEqual(choices.map((day) => ({ label: `Repeat on ${day}`, value: day === "Mon" ? "on" : "off" })));
+  expect(clock.element()).toBe(draft);
+  await expect.element(time).toHaveValue("06:35");
+  await expect.element(label).toHaveValue("Private new words");
+  expect(world.clock.alarms).toEqual([]);
+  const staleReview = handle("Repeat on Mon");
+  await clock.getByRole("button", { name: "Review Clock request", exact: true }).click();
+  await expect.element(clock.getByRole("button", { name: "Confirm Clock request", exact: true })).toBeVisible();
+  expect(fields()?.layer).not.toBe("workflows-clock-alarms");
+  expect(bridge?.perform(staleReview)).toBe("refused");
+  await clock.getByRole("button", { name: "Cancel Clock review", exact: true }).click();
+  const staleVisit = handle("Repeat on Mon");
+  clock.getByRole("button", { name: "Close Clock", exact: true }).element().scrollIntoView({ block: "center" });
+  await perform("Close Clock");
+  await expect.element(openClock).toBeVisible();
+  expect(bridge?.perform(retiredOpener)).toBe("refused");
+  await perform("Clock alarms");
+  await until(alpha, workflow, Clock, (state) => state.history.status === "Loaded");
+  await expect.element(time).toHaveValue("06:35");
+  await expect.element(label).toHaveValue("Private new words");
+  expect(bridge?.perform(staleVisit)).toBe("refused");
+  expect(selectedDays()).toEqual(["Mon"]);
+  expect(drawnDays()).toEqual(choices.map((day) => ({ label: `Repeat on ${day}`, value: day === "Mon" ? "on" : "off" })));
+  const snooze = clock.getByRole("button", { name: "Snooze", exact: true });
+  const setAlarm = clock.getByRole("button", { name: "Set alarm", exact: true });
+  const showAlarms = clock.getByRole("button", { name: "Show alarms", exact: true });
+  const dismiss = clock.getByRole("button", { name: "Dismiss", exact: true });
+  const minutes = clock.getByRole("spinbutton", { name: "Snooze minutes", exact: true });
+  const sameClock = clock.element();
+  snooze.element().scrollIntoView({ block: "center" });
+  const alarmField = handle("Alarm time");
+  await perform("Snooze");
+  await expect.element(snooze).toHaveAttribute("aria-pressed", "true");
+  await expect.element(minutes).toBeVisible();
+  expect(bridge?.perform(alarmField, "09:00")).toBe("refused");
+  expect(fields()?.controls.map(({ label }) => label)).toEqual(["Close Clock", "Set alarm", "Show alarms", "Dismiss", "Snooze minutes"]);
+  const priorMinutes = handle("Snooze minutes");
+  await setAlarm.click();
+  await snooze.click();
+  await expect.element(minutes).toBeVisible();
+  expect(bridge?.perform(priorMinutes, "44")).toBe("refused");
+  for (const invalid of ["0", "61", "2.5", "5e1"]) {
+    expect(bridge?.perform(handle("Snooze minutes"), invalid)).toBe("refused");
+  }
+  await perform("Snooze minutes", "17");
+  await expect.element(minutes).toHaveValue(17);
+  expect(fields()?.controls.find(({ label }) => label === "Snooze minutes")).not.toHaveProperty("value");
+  const staleSnooze = handle("Snooze minutes");
+  await clock.getByRole("button", { name: "Review Clock request", exact: true }).click();
+  await expect.element(clock.getByRole("button", { name: "Confirm Clock request", exact: true })).toBeVisible();
+  expect(fields()?.layer).not.toBe("workflows-clock-alarms");
+  expect(bridge?.perform(staleSnooze, "25")).toBe("refused");
+  await clock.getByRole("button", { name: "Cancel Clock review", exact: true }).click();
+  showAlarms.element().scrollIntoView({ block: "center" });
+  const priorDismiss = handle("Dismiss");
+  await showAlarms.click();
+  await expect.element(showAlarms).toHaveAttribute("aria-pressed", "true");
+  await snooze.click();
+  await expect.element(minutes).toHaveValue(17);
+  expect(bridge?.perform(priorDismiss)).toBe("refused");
+  await perform("Show alarms");
+  await expect.element(showAlarms).toHaveAttribute("aria-pressed", "true");
+  await expect.element(minutes).not.toBeInTheDocument();
+  expect(fields()?.controls.map(({ label }) => label)).toEqual(["Close Clock", "Set alarm", "Snooze", "Dismiss"]);
+  await perform("Dismiss");
+  await expect.element(dismiss).toHaveAttribute("aria-pressed", "true");
+  await expect.element(showAlarms).toHaveAttribute("aria-pressed", "false");
+  await expect.element(label).not.toBeInTheDocument();
+  expect(fields()?.controls.map(({ label }) => label)).toEqual(["Close Clock", "Set alarm", "Show alarms", "Snooze"]);
+  await perform("Snooze");
+  await expect.element(minutes).toHaveValue(17);
+  setAlarm.element().scrollIntoView({ block: "center" });
+  await perform("Set alarm");
+  expect(clock.element()).toBe(sameClock);
+  await expect.element(time).toHaveValue("06:35");
+  await expect.element(label).toHaveValue("Private new words");
+  expect(selectedDays()).toEqual(["Mon"]);
+  expect(world.clock.alarms).toEqual([]);
+  expect(world.settings.opened.filter((opened) => opened.startsWith("clock "))).toEqual([]);
+  expect((await workflow.runPromise(Clock.use((machine) => machine.get()))).handoff.id).toBe(0);
 });

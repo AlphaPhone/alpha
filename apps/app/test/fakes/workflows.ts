@@ -1,6 +1,6 @@
 import type { NotificationsNativePlugin, PendingNoticeTap } from "@elizaos/os-bridges";
 import { Effect } from "effect";
-import { type DigestResult, type WorkflowPhoneReview, workflowSha } from "@elizaos/plugin-workflow-client";
+import { type DigestResult, type PhoneWorkflowSpec, type WorkflowPhoneReview, workflowSha } from "@elizaos/plugin-workflow-client";
 import type { NativeDigestSnapshot } from "../../src/platform/hosted-digests.vibe";
 import { answered, type Faked, rejection } from "./phone.ts";
 import { type Route, readJsonBody } from "./routes.ts";
@@ -215,6 +215,8 @@ interface ScheduledTask {
 }
 
 export interface WorkflowsScene {
+  catalogGeneration?: 1;
+  generatedDraft?: PhoneWorkflowSpec;
   readonly prompts: Map<string, Prompt>;
   readonly tasks: ScheduledTask[];
   readonly taskActions: Array<{ taskId: string; verb: string }>;
@@ -233,6 +235,8 @@ export interface WorkflowsScene {
   readonly decisions: Array<{ version: string; digest: string; approved: boolean }>;
   run: boolean;
   stage: "Running" | "Waiting" | "Device" | "Done";
+  olderExecutions?: number;
+  executionListReads: number;
   phoneReview?: WorkflowPhoneReview;
   deviceReceipt?: Promise<void>;
   receiptReads: number;
@@ -262,7 +266,7 @@ export const workflowsScene = (): WorkflowsScene => ({
   }],
   taskActions: [],
   promptEdits: [],
-  admissions: [], changes: [], statement: { ...record }, created: [], saves: new Map(), decisions: [], run: false, stage: "Done", receiptReads: 0, approvalTitle: "Review the statement preview", failingPrompts: false,
+  admissions: [], changes: [], statement: { ...record }, created: [], saves: new Map(), decisions: [], run: false, stage: "Done", executionListReads: 0, receiptReads: 0, approvalTitle: "Review the statement preview", failingPrompts: false,
 });
 
 function execution(world: WorkflowsScene) {
@@ -344,11 +348,18 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
         }
         case "/api/scheduled-tasks": return Response.json({ tasks: world.tasks });
         case "/api/workflow/workflows": return Response.json({ workflows: [...world.statement.removed ? [] : [world.statement], ...world.created] });
-        case "/api/workflow/phone/catalog": return Response.json(catalog);
+        case "/api/workflow/phone/catalog": return Response.json({ ...catalog, generationProtocol: world.catalogGeneration });
         case "/api/workflow/removed-workflows": return Response.json({ workflows: world.statement.removed ? [world.statement, removed] : [removed] });
         case `/api/workflow/workflows/${record.id}`: return Response.json(world.statement);
         case `/api/workflow/workflows/${removed.id}`: return Response.json(removed);
-        case `/api/workflow/workflows/${record.id}/executions`: return Response.json({ executions: world.run ? [execution(world)] : [] });
+        case `/api/workflow/workflows/${record.id}/executions`: {
+          world.executionListReads += 1;
+          const earlier = Array.from({ length: world.olderExecutions ?? 0 }, (_, index) => ({
+            ...receipt, id: `earlier-statement-${index + 1}`,
+            startedAt: new Date(Date.parse(receipt.startedAt) - (index + 1) * 86_400_000).toISOString(),
+          }));
+          return Response.json({ executions: world.run ? [execution(world), ...earlier] : earlier });
+        }
         case `/api/workflow/workflows/${removed.id}/executions`: return Response.json({ executions: [] });
         case executionPath:
           world.receiptReads += 1;
@@ -447,11 +458,14 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
           return Response.json({ receipt: { mutationId: body.mutationId, workflowId, versionId } });
         });
       }
-      // spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"
-      if (url.pathname === "/api/workflow/phone/validate") {
+      // spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"; spec/app/workflows/generate.md, "Story: Have the agent draft a workflow"
+      const generating = url.pathname === "/api/workflow/phone/generate";
+      if (generating || url.pathname === "/api/workflow/phone/validate") {
         return readJsonBody(request).then(async (body) => {
           if (body.catalogRevision !== catalog.catalogRevision || body.compilerRevision !== catalog.compilerRevision) return Response.json({}, { status: 409 });
-          return Response.json({ spec: body.spec, specDigest: await digest(body.spec), catalogRevision: catalog.catalogRevision, compilerRevision: catalog.compilerRevision, active: false });
+          const spec = generating ? world.generatedDraft : body.spec;
+          if (generating && spec === undefined) return Response.json({}, { status: 422 });
+          return Response.json({ spec, specDigest: await digest(spec), catalogRevision: catalog.catalogRevision, compilerRevision: catalog.compilerRevision, active: false });
         });
       }
       if (url.pathname === "/api/workflow/phone/workflows") {

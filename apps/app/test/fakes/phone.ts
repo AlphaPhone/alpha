@@ -43,6 +43,33 @@ export const answered = <T>(work: () => T) => new Promise<T>((resolve) => resolv
 
 const base64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (one) => String.fromCharCode(one)).join(""));
 
+/** A six-second tone, packed as the phone's voicemail audio reply. */
+export function voicemailTone(options: Readonly<Record<string, unknown>>) {
+  const rate = 8_000;
+  const length = rate * 6;
+  const bytes = new Uint8Array(44 + length);
+  const view = new DataView(bytes.buffer);
+  const word = (at: number, text: string) => {
+    for (let index = 0; index < text.length; index += 1) bytes[at + index] = text.charCodeAt(index);
+  };
+  word(0, "RIFF");
+  view.setUint32(4, 36 + length, true);
+  word(8, "WAVEfmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate, true);
+  view.setUint16(32, 1, true);
+  view.setUint16(34, 8, true);
+  word(36, "data");
+  view.setUint32(40, length, true);
+  for (let at = 0; at < length; at += 1) bytes[44 + at] = 128 + Math.round(40 * Math.sin((2 * Math.PI * 440 * at) / rate));
+  let binary = "";
+  for (const one of bytes) binary += String.fromCharCode(one);
+  return Promise.resolve({ id: options.id, mimeType: "audio/wav", size: bytes.length, data: btoa(binary) });
+}
+
 /**
  * `AgentPlugin.java`, the `ElizaAgent` plugin: `request` answers `{ status, data }`, where data is the JSON of the
  * agent's body, null for none, or its text; `requestStream` answers `{ id }`, then emits a head and each chunk as
@@ -249,7 +276,7 @@ export function elizaCloud(cloud: Answering, signedIn: () => boolean, lease: Mai
  * `SecureStorePlugin.kt`, the `ElizaSecureStore` plugin: every call resolves, and says in `ok`, `error` and `outcome`
  * how it went. The fake grants the slots the host's policy opens to the page.
  */
-export function elizaSecureStore(secrets: Map<string, string>, permits: (key: string) => boolean): Faked {
+export function elizaSecureStore(secrets: Map<string, string>, permits: (key: string) => boolean, wait?: (key: string) => Promise<void> | undefined): Faked {
   const denied: ElizaSecureStoreResult = { ok: false, error: "denied", outcome: "Refused" };
   return plugin<ElizaSecureStorePlugin>(() => ({
     get: ({ key }) => Promise.resolve(!permits(key) ? { ok: false, error: "denied" } : secrets.has(key) ? { ok: true, value: secrets.get(key)! } : { ok: false, error: "not_found" }),
@@ -263,12 +290,14 @@ export function elizaSecureStore(secrets: Map<string, string>, permits: (key: st
       secrets.delete(key);
       return Promise.resolve({ ok: true, outcome: "Removed" });
     },
-    compareAndExchange({ key, expected, value }) {
-      if (!permits(key)) return Promise.resolve(denied);
-      if ((secrets.get(key) ?? null) !== expected) return Promise.resolve({ ok: false, error: "conflict", outcome: "Conflict" });
+    async compareAndExchange({ key, expected, value }) {
+      if (!permits(key)) return denied;
+      const held = wait?.(key);
+      if (held) await held;
+      if ((secrets.get(key) ?? null) !== expected) return { ok: false, error: "conflict", outcome: "Conflict" };
       if (value === null) secrets.delete(key);
       else secrets.set(key, value);
-      return Promise.resolve({ ok: true, outcome: value === null ? "Removed" : "Written" });
+      return { ok: true, outcome: value === null ? "Removed" : "Written" };
     },
     status: () => Promise.resolve({ ok: true, available: true, backend: "android_keystore", accessibility: "credential_encrypted_device_only", synchronized: false, accessGroup: "app_only" }),
   }));
@@ -337,12 +366,36 @@ function legacySmsDrafts(earlier: NativeMethods | undefined) {
 export interface UnavailableListener { readonly plugin: string; readonly event: string; readonly reason: "not-dispatched" | "rejected" }
 
 type Hear = (data: unknown, error?: { message: string }) => void;
+interface PluginHeader { readonly name: string; methods: { name: string; rtype?: string }[] }
 interface Capacitor {
-  PluginHeaders?: { name: string; methods: { name: string; rtype?: string }[] }[];
+  PluginHeaders?: PluginHeader[];
   nativePromise?: (plugin: string, method: string, options: unknown) => Promise<unknown>;
   nativeCallback?: (plugin: string, method: string, options: { eventName?: string; callbackId?: string }, heard?: Hear) => string | null;
 }
 
+const registeredHeaders = new WeakMap<Capacitor, Map<string, PluginHeader>>();
+const listenerCleanup = [{ name: "removeListener" }];
+
+function holdHeaders(capacitor: Capacitor, plugins: Readonly<Record<string, NativeMethods>>): () => void {
+  const previous = capacitor.PluginHeaders;
+  const previousMethods = new Map(previous?.map((header) => [header.name, header.methods]));
+  const known = registeredHeaders.get(capacitor) ?? new Map(previous?.map((header) => [header.name, header]));
+  registeredHeaders.set(capacitor, known);
+  for (const header of known.values()) header.methods = listenerCleanup;
+  capacitor.PluginHeaders = Object.entries(plugins).map(([name, methods]) => {
+    const header = known.get(name) ?? { name, methods: [] };
+    header.methods = [...Object.keys(methods).map((method) => ({ name: method, rtype: "promise" })), { name: "addListener" }, { name: "removeListener" }];
+    known.set(name, header);
+    return header;
+  });
+  return () => {
+    for (const header of known.values()) header.methods = previousMethods.get(header.name) ?? listenerCleanup;
+    if (previous === undefined) delete capacitor.PluginHeaders;
+    else capacitor.PluginHeaders = previous;
+  };
+}
+
+let nextListenerId = 0;
 let currentHearing = new Map<string, Map<string, Hear>>();
 
 /** Number of active Capacitor listeners currently registered for `plugin` and `event`. */
@@ -359,11 +412,12 @@ export function listenerCount(name: string, event: string): number {
 export function plugIn(plugins: Readonly<Record<string, Faked>>, unavailable?: UnavailableListener): () => void {
   const page = globalThis as { Capacitor?: Capacitor; androidBridge?: object };
   const capacitor = (page.Capacitor ??= {});
-  const previousHeaders = capacitor.PluginHeaders;
+  const previousBridge = page.androidBridge;
   const previousPromise = capacitor.nativePromise;
   const previousCallback = capacitor.nativeCallback;
   const hearing = new Map<string, Map<string, Hear>>();
   const cleanups: (() => void)[] = [];
+  const previousHearing = currentHearing;
   currentHearing = hearing;
   const heard = (name: string, event: string) => hearing.get(`${name} ${event}`) ?? hearing.set(`${name} ${event}`, new Map()).get(`${name} ${event}`)!;
   const made = Object.fromEntries(Object.entries(plugins).map(([name, make]) => [
@@ -374,18 +428,18 @@ export function plugIn(plugins: Readonly<Record<string, Faked>>, unavailable?: U
     ) as NativeMethods,
   ]));
   const web = typeof window === "undefined" ? undefined : window as Window & { alphaLegacySmsDrafts?: ReturnType<typeof legacySmsDrafts> };
-  const legacy = made.ElizaTelephony === undefined ? undefined : legacySmsDrafts(made.AlphaConnection);
+  const legacy = made.ElizaTelephony === undefined || made.AlphaLegacyMessagesDraft !== undefined
+    ? undefined : legacySmsDrafts(made.AlphaConnection);
   if (web && legacy) web.alphaLegacySmsDrafts = legacy;
-  let listeners = 0;
   page.androidBridge = {};
-  capacitor.PluginHeaders = Object.entries(made).map(([name, methods]) => ({ name, methods: [...Object.keys(methods).map((method) => ({ name: method, rtype: "promise" })), { name: "addListener" }, { name: "removeListener" }] }));
+  const releaseHeaders = holdHeaders(capacitor, made);
   capacitor.nativePromise = (name, method, options) => Promise.resolve().then(() => {
     const call = made[name]?.[method];
     if (call === undefined) throw rejection(`${name}.${method} is not implemented`, "UNIMPLEMENTED");
     return call(options ?? {});
   });
   capacitor.nativeCallback = (name, method, options, hear) => {
-    const id = options.callbackId ?? String(++listeners);
+    const id = options.callbackId ?? String(++nextListenerId);
     if (method === "addListener" && name === unavailable?.plugin && options.eventName === unavailable.event) {
       if (unavailable.reason === "not-dispatched") return null;
       void Promise.resolve().then(() => hear?.(null, { message: "Native listener unavailable" }));
@@ -398,10 +452,11 @@ export function plugIn(plugins: Readonly<Record<string, Faked>>, unavailable?: U
   return () => {
     for (const cleanup of cleanups.splice(0)) cleanup();
     hearing.clear();
+    currentHearing = previousHearing;
     if (web && web.alphaLegacySmsDrafts === legacy) delete web.alphaLegacySmsDrafts;
-    delete page.androidBridge;
-    if (previousHeaders === undefined) delete capacitor.PluginHeaders;
-    else capacitor.PluginHeaders = previousHeaders;
+    if (previousBridge === undefined) delete page.androidBridge;
+    else page.androidBridge = previousBridge;
+    releaseHeaders();
     if (previousPromise === undefined) delete capacitor.nativePromise;
     else capacitor.nativePromise = previousPromise;
     if (previousCallback === undefined) capacitor.nativeCallback = () => "";

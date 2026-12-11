@@ -583,6 +583,11 @@ the pill's buttons opens the sheet, which follows the finger as it does from
 the bar, as the pill in Alpha before VibeStack did; a press there that does
 not move stays that button's tap.
 
+Core's floating pill over standalone apps uses the same compact blue mark,
+Type and Talk controls. Its rounded surface ends at the pill, leaving the
+app visible around it. The mark opens the sheet without raising the
+keyboard, Type focuses Message Alpha, and Talk starts a spoken turn.
+
 ```quint
 pure def pill(phone: S::Shell, tucked: bool): bool =
   phone.assistant == S::Bar and (tucked or (phone.trail.length() > 0 and not(S::showing(phone, S::Browser))))

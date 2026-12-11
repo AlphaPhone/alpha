@@ -1,7 +1,7 @@
 package ai.alphacompute.os.overlay.ui.hud
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -18,7 +18,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,21 +34,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CreditCard
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.PauseCircle
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -63,18 +47,26 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ai.alphacompute.os.overlay.HudPane
+import ai.alphacompute.os.overlay.hudResizeLabel
 import ai.alphacompute.os.overlay.model.ExecutionSurface
 import ai.alphacompute.os.overlay.model.HudLifecycleState
 import ai.alphacompute.os.overlay.model.HudSheetTab
@@ -82,38 +74,55 @@ import ai.alphacompute.os.overlay.model.PhoneUseHudState
 import ai.alphacompute.os.overlay.model.PhoneUseStep
 import ai.alphacompute.os.overlay.model.StepReadbackStatus
 import ai.alphacompute.os.overlay.model.TakeoverTrigger
+import ai.alphacompute.os.overlay.navigationPane
 import ai.alphacompute.os.overlay.ui.assist.tierIcon
+import ai.alphacompute.os.overlay.ui.components.AlphaLucideIcons
+import ai.alphacompute.os.overlay.ui.components.AlphaOverlayMotion
+import ai.alphacompute.os.overlay.ui.components.AlphaShimmerText
+import ai.alphacompute.os.overlay.ui.components.rememberReducedMotion
+import ai.alphacompute.os.overlay.ui.theme.LocalAlphaOverlayDockTokens
 import ai.alphacompute.os.overlay.ui.theme.LocalAlphaOverlayStatusColors
+
+private fun LayoutCoordinates.isPlacedInWindow(): Boolean =
+    isAttached && boundsInWindow().let { it.width > 0f && it.height > 0f }
 
 /**
  * Pure native Android 16 Phone Use Live HUD, Human Takeover Overlay, and Notification Digest Sheet.
  *
- * Components:
- * 1. Top-aligned elevated floating status pill with pulsing status dot, surface indicator
- *    ("Phone Use · VirtualDisplay" / "Phone Use · Foreground"), and instant red "Stop" pill button.
- * 2. Expandable compact Material 3 sheet featuring:
- *    - 4-tier control ladder badge & dual-mode VirtualDisplay/Foreground switcher
- *    - Verified step list with observed post-action readback checkmarks (invariant #2)
- *    - Toggleable Human Takeover Card (Sign-in / Payment / Permission) with "Take Over" & "Stop"
- *    - Compact Native Notification Digest tab with fail-closed privacy-redacted 2FA badge
+ * Renders only live state polled from Alpha Core over `IAlphaAgentBroker` with honest idle,
+ * disconnected, error, takeover, and stop states and zero local demo or simulation controls.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PhoneUseHudScreen(
+internal fun PhoneUseHudScreen(
     state: PhoneUseHudState,
     onInstantStop: () -> Unit,
-    onRestartLease: () -> Unit,
     onToggleSheetExpanded: () -> Unit,
     onSelectTab: (HudSheetTab) -> Unit,
-    onSwitchSurface: (ExecutionSurface) -> Unit,
+    onHudRendered: (HudPane?) -> Unit,
     onOwnerTakeOver: () -> Unit,
     onReconcileAndResume: () -> Unit,
-    onTriggerTakeover: (TakeoverTrigger) -> Unit,
-    onToggleTakeoverCard: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val statusColors = LocalAlphaOverlayStatusColors.current
+    val tokens = LocalAlphaOverlayDockTokens.current
+    val reducedMotion = rememberReducedMotion()
+    val riseMs = AlphaOverlayMotion.resolveDurationMs(AlphaOverlayMotion.DURATION_RISE_MS, reducedMotion)
+    val sheet = remember { MutableTransitionState(state.sheetExpanded) }
+    var resizePlaced by remember { mutableStateOf(false) }
+    var tabsPlaced by remember { mutableStateOf(false) }
+    val rendered = state.navigationPane()?.takeIf { pane ->
+        resizePlaced && sheet.isIdle && sheet.currentState == pane.expanded &&
+            (!pane.expanded || tabsPlaced)
+    }
+    DisposableEffect(onHudRendered) {
+        onDispose { onHudRendered(null) }
+    }
+    SideEffect {
+        sheet.targetState = state.sheetExpanded
+        onHudRendered(rendered)
+    }
 
     Box(
         modifier = modifier
@@ -125,12 +134,13 @@ fun PhoneUseHudScreen(
                 onClick = onDismiss,
             ),
     ) {
-        // 1. Top-aligned authentic Android floating status pill
         FloatingStatusPill(
             state = state,
+            reducedMotion = reducedMotion,
             onToggleExpand = onToggleSheetExpanded,
+            onTogglePlaced = { resizePlaced = it },
             onStop = onInstantStop,
-            onRestart = onRestartLease,
+            onDismiss = onDismiss,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
@@ -143,16 +153,23 @@ fun PhoneUseHudScreen(
                 ),
         )
 
-        // 2. Expandable compact step, takeover & notification digest sheet
         AnimatedVisibility(
-            visible = state.sheetExpanded,
-            enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
-            exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
+            visibleState = sheet,
+            enter = fadeIn(tween(riseMs, easing = AlphaOverlayMotion.EaseStandard)) +
+                expandVertically(
+                    animationSpec = tween(riseMs, easing = AlphaOverlayMotion.EaseStandard),
+                    expandFrom = Alignment.Bottom,
+                ),
+            exit = fadeOut(tween(AlphaOverlayMotion.resolveDurationMs(AlphaOverlayMotion.DURATION_BASE_MS, reducedMotion))) +
+                shrinkVertically(shrinkTowards = Alignment.Bottom),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .widthIn(max = 600.dp),
         ) {
+            DisposableEffect(Unit) {
+                onDispose { tabsPlaced = false }
+            }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -161,18 +178,21 @@ fun PhoneUseHudScreen(
                         indication = null,
                         onClick = {},
                     ),
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                tonalElevation = 3.dp,
-                shadowElevation = 18.dp,
+                shape = RoundedCornerShape(
+                    topStart = tokens.chatSheetRadius,
+                    topEnd = tokens.chatSheetRadius,
+                ),
+                color = tokens.sheetSurface,
+                border = BorderStroke(1.dp, tokens.border),
+                shadowElevation = 20.dp,
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 18.dp),
+                        .padding(horizontal = 18.dp)
+                        .padding(bottom = 8.dp),
                 ) {
-                    // Drag handle
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -181,17 +201,14 @@ fun PhoneUseHudScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(width = 36.dp, height = 4.dp)
+                                .size(width = 40.dp, height = 4.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.36f),
-                                ),
+                                .background(tokens.border),
                         )
                     }
 
-                    // Material 3 segmented tab switcher: Phone Use vs Native Notification Digest
                     SingleChoiceSegmentedButtonRow(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().onGloballyPositioned { tabsPlaced = it.isPlacedInWindow() },
                     ) {
                         HudSheetTab.entries.forEachIndexed { index, tab ->
                             SegmentedButton(
@@ -219,24 +236,25 @@ fun PhoneUseHudScreen(
                             .fillMaxWidth()
                             .heightIn(max = 520.dp)
                             .verticalScroll(rememberScrollState())
-                            .padding(bottom = 16.dp),
+                            .padding(bottom = 28.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         when (state.activeTab) {
                             HudSheetTab.PHONE_USE -> {
                                 PhoneUseSheetBody(
                                     state = state,
-                                    onSwitchSurface = onSwitchSurface,
                                     onOwnerTakeOver = onOwnerTakeOver,
                                     onReconcileAndResume = onReconcileAndResume,
                                     onInstantStop = onInstantStop,
-                                    onRestartLease = onRestartLease,
-                                    onTriggerTakeover = onTriggerTakeover,
-                                    onToggleTakeoverCard = onToggleTakeoverCard,
                                 )
                             }
                             HudSheetTab.NOTIFICATION_DIGEST -> {
-                                NotificationDigestSection(entries = state.digestEntries)
+                                NotificationDigestSection(
+                                    entries = state.digestEntries,
+                                    brokerConnected = state.brokerConnected,
+                                    digestLoaded = state.digestLoaded,
+                                    errorMessage = state.digestError,
+                                )
                             }
                         }
                     }
@@ -249,51 +267,53 @@ fun PhoneUseHudScreen(
 @Composable
 private fun FloatingStatusPill(
     state: PhoneUseHudState,
+    reducedMotion: Boolean,
     onToggleExpand: () -> Unit,
+    onTogglePlaced: (Boolean) -> Unit,
     onStop: () -> Unit,
-    onRestart: () -> Unit,
+    onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val statusColors = LocalAlphaOverlayStatusColors.current
-    val pulseTransition = rememberInfiniteTransition(label = "hud_status_dot")
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "hud_dot_alpha",
-    )
+    val tokens = LocalAlphaOverlayDockTokens.current
+    val activePulse = state.lifecycle == HudLifecycleState.RUNNING ||
+        state.lifecycle == HudLifecycleState.PAUSED_FOR_TAKEOVER
+
+    val dotAlpha = if (activePulse && !reducedMotion) {
+        val pulseTransition = rememberInfiniteTransition(label = "hud_status_dot")
+        val pulse by pulseTransition.animateFloat(
+            initialValue = 0.4f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1000, easing = AlphaOverlayMotion.EaseEmphasized),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "hud_dot_alpha",
+        )
+        pulse
+    } else if (activePulse) {
+        1.0f
+    } else {
+        0.55f
+    }
 
     val dotColor: Color = when (state.lifecycle) {
         HudLifecycleState.RUNNING -> statusColors.liveDot
         HudLifecycleState.PAUSED_FOR_TAKEOVER -> statusColors.caution
-        HudLifecycleState.IDLE, HudLifecycleState.STOPPED -> MaterialTheme.colorScheme.outline
-    }
-    val dotAlpha = if (state.lifecycle == HudLifecycleState.RUNNING ||
-        state.lifecycle == HudLifecycleState.PAUSED_FOR_TAKEOVER
-    ) {
-        pulseAlpha
-    } else {
-        0.6f
+        HudLifecycleState.IDLE, HudLifecycleState.STOPPED -> tokens.muted
     }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 6.dp,
+        shape = RoundedCornerShape(tokens.dockRadius),
+        color = tokens.dockSurface,
         shadowElevation = 10.dp,
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-        ),
+        border = BorderStroke(width = 1.dp, color = tokens.border),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = 14.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -310,17 +330,27 @@ private fun FloatingStatusPill(
                     .weight(1f)
                     .clickable(onClick = onToggleExpand),
             ) {
+                if (state.lifecycle == HudLifecycleState.RUNNING) {
+                    AlphaShimmerText(
+                        text = state.statusPillTitle,
+                        baseColor = tokens.ink,
+                        highlightColor = tokens.accent,
+                        style = MaterialTheme.typography.labelLarge,
+                        reducedMotion = reducedMotion,
+                    )
+                } else {
+                    Text(
+                        text = state.statusPillTitle,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = tokens.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
-                    text = state.statusPillTitle,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${state.targetAppName} · ${state.usedOps}/${state.maxOps} steps · ${state.activeTier.displayName}",
+                    text = state.statusPillSubtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = tokens.muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -328,17 +358,17 @@ private fun FloatingStatusPill(
 
             IconButton(
                 onClick = onToggleExpand,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(36.dp).onGloballyPositioned { onTogglePlaced(it.isPlacedInWindow()) },
             ) {
                 Icon(
                     imageVector = if (state.sheetExpanded) {
-                        Icons.Rounded.ExpandLess
+                        AlphaLucideIcons.ChevronUp
                     } else {
-                        Icons.Rounded.ExpandMore
+                        AlphaLucideIcons.ChevronDown
                     },
-                    contentDescription = if (state.sheetExpanded) "Collapse HUD sheet" else "Expand HUD sheet",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
+                    contentDescription = hudResizeLabel(state.sheetExpanded),
+                    tint = tokens.muted,
+                    modifier = Modifier.size(19.dp),
                 )
             }
 
@@ -351,13 +381,13 @@ private fun FloatingStatusPill(
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Stop,
+                            imageVector = AlphaLucideIcons.SquareFilled,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onError,
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(12.dp),
                         )
                         Text(
                             text = "Stop",
@@ -367,28 +397,16 @@ private fun FloatingStatusPill(
                     }
                 }
             } else {
-                Surface(
-                    onClick = onRestart,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(36.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = "Resume",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
+                    Icon(
+                        imageVector = AlphaLucideIcons.Close,
+                        contentDescription = "Close HUD",
+                        tint = tokens.muted,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
@@ -398,23 +416,44 @@ private fun FloatingStatusPill(
 @Composable
 private fun PhoneUseSheetBody(
     state: PhoneUseHudState,
-    onSwitchSurface: (ExecutionSurface) -> Unit,
     onOwnerTakeOver: () -> Unit,
     onReconcileAndResume: () -> Unit,
     onInstantStop: () -> Unit,
-    onRestartLease: () -> Unit,
-    onTriggerTakeover: (TakeoverTrigger) -> Unit,
-    onToggleTakeoverCard: () -> Unit,
 ) {
-    // Active 4-tier ladder badge + dual-mode execution surface bar
+    val tokens = LocalAlphaOverlayDockTokens.current
+
+    if (state.actionError != null) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.errorContainer,
+        ) {
+            Text(
+                text = state.actionError,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            )
+        }
+    }
+
+    if (state.lifecycle == HudLifecycleState.IDLE) {
+        val (title, detail) = if (state.brokerConnected) {
+            "No active Phone Use session" to
+                "When Alpha operates an app on your behalf, live steps, readback verification, and an instant Stop control appear here."
+        } else {
+            "Alpha Core is not connected" to
+                "Open Alpha Phone to inspect live Phone Use sessions and control leases."
+        }
+        HudStatusCard(title = title, detail = detail)
+        return
+    }
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-        ),
+        color = tokens.composerSurface,
+        border = BorderStroke(width = 1.dp, color = tokens.border),
     ) {
         Row(
             modifier = Modifier
@@ -425,7 +464,8 @@ private fun PhoneUseSheetBody(
         ) {
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
+                color = tokens.dockSurface,
+                border = BorderStroke(1.dp, tokens.border),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -435,152 +475,122 @@ private fun PhoneUseSheetBody(
                     Icon(
                         imageVector = tierIcon(state.activeTier),
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        tint = tokens.accent,
                         modifier = Modifier.size(14.dp),
                     )
                     Text(
                         text = state.activeTier.displayName,
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = tokens.ink,
                         maxLines = 1,
                     )
                 }
             }
-
-            val nextSurface = if (state.surface == ExecutionSurface.VIRTUAL_DISPLAY) {
-                ExecutionSurface.FOREGROUND
-            } else {
-                ExecutionSurface.VIRTUAL_DISPLAY
-            }
-            val canToggleSurface = state.lifecycle == HudLifecycleState.RUNNING
 
             Surface(
-                onClick = { if (canToggleSurface) onSwitchSurface(nextSurface) },
-                enabled = canToggleSurface,
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                color = tokens.dockSurface,
+                border = BorderStroke(1.dp, tokens.border),
             ) {
-                Row(
+                Text(
+                    text = if (state.surface == ExecutionSurface.VIRTUAL_DISPLAY) {
+                        "VirtualDisplay #${state.displayId}"
+                    } else {
+                        "Foreground"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.ink,
+                    maxLines = 1,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SwapHoriz,
-                        contentDescription = null,
-                        tint = if (canToggleSurface) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = if (state.surface == ExecutionSurface.VIRTUAL_DISPLAY) {
-                            "VirtualDisplay #${state.displayId}"
-                        } else {
-                            "Foreground"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                    )
-                }
+                )
             }
         }
     }
 
-    // Verified execution steps with observed readback checkmarks (invariant #2)
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-        ),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            state.steps.forEachIndexed { index, step ->
-                PhoneUseStepRow(step = step)
-                if (index < state.steps.lastIndex) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 14.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                    )
+    if (state.steps.isNotEmpty()) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = tokens.composerSurface,
+            border = BorderStroke(width = 1.dp, color = tokens.border),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                state.steps.forEachIndexed { index, step ->
+                    PhoneUseStepRow(step = step)
+                    if (index < state.steps.lastIndex) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                            color = tokens.border,
+                        )
+                    }
                 }
             }
         }
+    } else if (state.lifecycle == HudLifecycleState.RUNNING) {
+        val targetLabel = state.targetAppName.ifBlank { state.targetPackage.ifBlank { "active app" } }
+        HudStatusCard(
+            title = "Lease active for $targetLabel",
+            detail = "Waiting for the next verified Phone Use action.",
+        )
     }
 
-    // Toggleable Human Takeover Card (Sign-in / Payment / Permission)
     if (state.lifecycle == HudLifecycleState.PAUSED_FOR_TAKEOVER && state.takeoverCardExpanded) {
         HumanTakeoverCard(
             trigger = state.takeoverTrigger,
-            targetAppName = state.targetAppName,
+            targetAppName = state.targetAppName.ifBlank { state.targetPackage.ifBlank { "Active app" } },
             ownerInControl = state.ownerInControl,
-            onSelectTrigger = onTriggerTakeover,
+            brokerConnected = state.brokerConnected,
             onTakeOver = onOwnerTakeOver,
             onReconcileAndResume = onReconcileAndResume,
             onStop = onInstantStop,
         )
     } else if (state.lifecycle == HudLifecycleState.RUNNING) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        Text(
+            text = if (state.latestSnapId > 0) {
+                "Readback snap #${state.latestSnapId} - Lease active"
+            } else {
+                "Lease active"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = tokens.muted,
+        )
+    } else if (state.lifecycle == HudLifecycleState.STOPPED) {
+        HudStatusCard(
+            title = "Session halted",
+            detail = "Lease revoked and VirtualDisplay released.",
+        )
+    }
+}
+
+@Composable
+private fun HudStatusCard(
+    title: String,
+    detail: String,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalAlphaOverlayDockTokens.current
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = tokens.composerSurface,
+        border = BorderStroke(1.dp, tokens.border),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = "Readback snap #${state.latestSnapId} · Lease active",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = tokens.ink,
             )
-            TextButton(
-                onClick = onToggleTakeoverCard,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = "Preview takeover",
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
-        }
-    } else if (state.lifecycle == HudLifecycleState.STOPPED) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Session halted",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = "Lease revoked and VirtualDisplay released.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                FilledTonalButton(onClick = onRestartLease) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Restart")
-                }
-            }
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.muted,
+            )
         }
     }
 }
@@ -591,6 +601,7 @@ private fun PhoneUseStepRow(
     modifier: Modifier = Modifier,
 ) {
     val statusColors = LocalAlphaOverlayStatusColors.current
+    val tokens = LocalAlphaOverlayDockTokens.current
 
     Row(
         modifier = modifier
@@ -603,13 +614,13 @@ private fun PhoneUseStepRow(
             modifier = Modifier
                 .size(28.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                .background(tokens.dockSurface),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = tierIcon(step.tier),
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = tokens.accent,
                 modifier = Modifier.size(15.dp),
             )
         }
@@ -621,14 +632,14 @@ private fun PhoneUseStepRow(
             Text(
                 text = step.summary,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = tokens.ink,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = step.tier.displayName,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = tokens.muted,
             )
         }
 
@@ -639,13 +650,13 @@ private fun PhoneUseStepRow(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
+                        imageVector = AlphaLucideIcons.CircleCheck,
                         contentDescription = "Observed readback verified",
                         tint = statusColors.verified,
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = "Snap #${step.readbackSnapId}",
+                        text = if (step.readbackSnapId != null) "Snap #${step.readbackSnapId}" else "Verified",
                         style = MaterialTheme.typography.labelSmall,
                         color = statusColors.verified,
                     )
@@ -657,7 +668,7 @@ private fun PhoneUseStepRow(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.PauseCircle,
+                        imageVector = AlphaLucideIcons.CirclePause,
                         contentDescription = "Paused for human takeover",
                         tint = statusColors.caution,
                         modifier = Modifier.size(16.dp),
@@ -675,7 +686,7 @@ private fun PhoneUseStepRow(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ErrorOutline,
+                        imageVector = AlphaLucideIcons.CircleAlert,
                         contentDescription = "Blocked stale readback",
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(16.dp),
@@ -691,37 +702,32 @@ private fun PhoneUseStepRow(
                 Text(
                     text = "Active",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = tokens.accent,
                 )
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HumanTakeoverCard(
     trigger: TakeoverTrigger,
     targetAppName: String,
     ownerInControl: Boolean,
-    onSelectTrigger: (TakeoverTrigger) -> Unit,
+    brokerConnected: Boolean,
     onTakeOver: () -> Unit,
     onReconcileAndResume: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val statusColors = LocalAlphaOverlayStatusColors.current
+    val tokens = LocalAlphaOverlayDockTokens.current
     val resolvedTrigger = if (trigger == TakeoverTrigger.NONE) TakeoverTrigger.SIGN_IN else trigger
-    val scenarioOptions = listOf(
-        TakeoverTrigger.SIGN_IN,
-        TakeoverTrigger.PAYMENT,
-        TakeoverTrigger.PERMISSION,
-    )
 
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = tokens.composerSurface,
         border = BorderStroke(
             width = 1.dp,
             color = statusColors.caution.copy(alpha = 0.55f),
@@ -761,12 +767,12 @@ private fun HumanTakeoverCard(
                             resolvedTrigger.title
                         },
                         style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = tokens.ink,
                     )
                     Text(
-                        text = "$targetAppName surfaced from VirtualDisplay",
+                        text = "$targetAppName paused for owner control",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = tokens.muted,
                     )
                 }
 
@@ -775,7 +781,7 @@ private fun HumanTakeoverCard(
                     color = statusColors.cautionContainer,
                 ) {
                     Text(
-                        text = "Takeover",
+                        text = resolvedTrigger.badgeLabel.ifBlank { "Takeover" },
                         style = MaterialTheme.typography.labelSmall,
                         color = statusColors.onCautionContainer,
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
@@ -790,30 +796,8 @@ private fun HumanTakeoverCard(
                     resolvedTrigger.defaultGuidance
                 },
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = tokens.muted,
             )
-
-            if (!ownerInControl) {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    scenarioOptions.forEachIndexed { index, option ->
-                        SegmentedButton(
-                            selected = resolvedTrigger == option,
-                            onClick = { onSelectTrigger(option) },
-                            shape = SegmentedButtonDefaults.itemShape(
-                                index = index,
-                                count = scenarioOptions.size,
-                            ),
-                            label = {
-                                Text(
-                                    text = option.badgeLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                )
-                            },
-                        )
-                    }
-                }
-            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -822,10 +806,15 @@ private fun HumanTakeoverCard(
                 if (ownerInControl) {
                     Button(
                         onClick = onReconcileAndResume,
+                        enabled = brokerConnected,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.alphaBlue,
+                            contentColor = tokens.onAlphaBlue,
+                        ),
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.VerifiedUser,
+                            imageVector = AlphaLucideIcons.ShieldCheck,
                             contentDescription = null,
                             modifier = Modifier.size(17.dp),
                         )
@@ -835,6 +824,10 @@ private fun HumanTakeoverCard(
                 } else {
                     Button(
                         onClick = onTakeOver,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.alphaBlue,
+                            contentColor = tokens.onAlphaBlue,
+                        ),
                         modifier = Modifier.weight(1f),
                     ) {
                         Text("Take Over")
@@ -850,11 +843,11 @@ private fun HumanTakeoverCard(
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Stop,
+                        imageVector = AlphaLucideIcons.SquareFilled,
                         contentDescription = null,
-                        modifier = Modifier.size(17.dp),
+                        modifier = Modifier.size(14.dp),
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text("Stop")
                 }
             }
@@ -863,8 +856,8 @@ private fun HumanTakeoverCard(
 }
 
 private fun takeoverIcon(trigger: TakeoverTrigger): ImageVector = when (trigger) {
-    TakeoverTrigger.SIGN_IN -> Icons.Rounded.Lock
-    TakeoverTrigger.PAYMENT -> Icons.Rounded.CreditCard
-    TakeoverTrigger.PERMISSION -> Icons.Rounded.Security
-    TakeoverTrigger.PROTECTED_SCREEN, TakeoverTrigger.NONE -> Icons.Rounded.Shield
+    TakeoverTrigger.NONE, TakeoverTrigger.SIGN_IN -> AlphaLucideIcons.Lock
+    TakeoverTrigger.PAYMENT -> AlphaLucideIcons.CreditCard
+    TakeoverTrigger.PERMISSION -> AlphaLucideIcons.ShieldAlert
+    TakeoverTrigger.PROTECTED_SCREEN -> AlphaLucideIcons.Shield
 }

@@ -1,0 +1,566 @@
+name: release-suite-apks
+run-name: ${{ format('Release suite APKs{0}{1}{2}', inputs.version_code != '' && format(' v{0}', inputs.version_code) || '', inputs.include_headless_core && ' (+core)' || '', inputs.include_thin_suite && ' (+thin)' || '') }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: Optional positive integer versionCode for suite APKs (defaults to 1 for pure-native, 707 for thin-suite, and 121 for Headless Core)
+        required: false
+        type: string
+      include_headless_core:
+        description: Also build, verify (no CATEGORY_HOME), and sign Headless Core (alpha-core-headless-release.apk) alongside the pure-native APKs
+        required: false
+        default: true
+        type: boolean
+      include_thin_suite:
+        description: Also build and sign thin-suite Capacitor APKs alongside the 21 pure-native APKs
+        required: false
+        default: false
+        type: boolean
+      publish_release:
+        description: Publish signed APKs and SHA256SUMS.txt to an isolated prerelease tag (suite-v<version>)
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-suite-apks
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TURBO_TELEMETRY_DISABLED: "1"
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      resolved-version: ${{ steps.validate.outputs.resolved_version }}
+      apk-count: ${{ steps.stage.outputs.apk_count }}
+      include-headless-core: ${{ steps.validate.outputs.include_headless_core }}
+    steps:
+      - name: Validate dispatch inputs
+        id: validate
+        shell: bash
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+          RUN_NUMBER: ${{ github.run_number }}
+          INCLUDE_HEADLESS_CORE: ${{ inputs.include_headless_core }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$VERSION_CODE" ]]; then
+            if [[ ! "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]] || (( 10#$VERSION_CODE > 2100000000 )); then
+              echo "version_code must be a positive integer between 1 and 2100000000." >&2
+              exit 1
+            fi
+            resolved="$VERSION_CODE"
+          else
+            resolved="$RUN_NUMBER"
+          fi
+          [[ "$resolved" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid resolved release version." >&2; exit 1; }
+          include_core=$([[ "$INCLUDE_HEADLESS_CORE" == "true" ]] && echo true || echo false)
+          echo "resolved_version=$resolved" >> "$GITHUB_OUTPUT"
+          echo "include_headless_core=$include_core" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          cache-disabled: true
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: ${{ inputs.include_headless_core && 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.22.1' || 'platform-tools platforms;android-36 build-tools;36.0.0' }}
+          log-accepted-android-sdk-licenses: false
+      - name: Add pinned CMake to PATH for Headless Core speech build
+        if: inputs.include_headless_core
+        shell: bash
+        run: printf '%s\n' "$ANDROID_HOME/cmake/3.22.1/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        if: inputs.include_headless_core
+        with:
+          python-version: "3.12"
+      - name: Install speech model converter dependencies
+        if: inputs.include_headless_core
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.8.0+cpu'
+          python3 -m pip install 'numpy==2.2.6' 'zstandard==0.23.0' 'librosa==0.11.0' 'onnx==1.21.0' 'PyYAML==6.0.2' 'tqdm==4.67.1' 'requests==2.34.2'
+      - uses: ./.github/actions/setup
+        if: inputs.include_thin_suite || inputs.include_headless_core
+        with:
+          job: release-suite-apks
+          verification: "false"
+          cache-verification: "false"
+          eliza: "true"
+      - name: Prepare workspace and pinned Eliza for suite builds
+        if: inputs.include_thin_suite || inputs.include_headless_core
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm eliza
+          node vibestack/spec.ts tasks //#gen @repo/app#gen @repo/cloud#build @repo/design-system#build @repo/eliza-harness#build @repo/launcher-records#build @repo/ui#build
+      - name: Build unsigned pure-native release APKs
+        working-directory: apps/app/android/alpha-native
+        shell: bash
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m"
+        run: |
+          set -euo pipefail
+          unset ELIZAOS_KEYSTORE_PATH ELIZAOS_KEYSTORE_PASSWORD ELIZAOS_KEY_ALIAS ELIZAOS_KEY_PASSWORD
+          unset ALPHA_APP_RELEASE_KEYSTORE_B64 ALPHA_APP_RELEASE_KEYSTORE_PASSWORD
+          if [[ -n "$VERSION_CODE" ]]; then
+            export ALPHA_VERSION_CODE="$VERSION_CODE"
+            export ELIZAOS_VERSION_CODE="$VERSION_CODE"
+          fi
+          ./gradlew --no-daemon assembleRelease
+      - name: Build and verify unsigned Headless Core release APK
+        if: inputs.include_headless_core
+        shell: bash
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+          SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID }}
+          TELEGRAM_API_ID: ${{ vars.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          ELIZA_DEV_ALLOW_TEST_MOCKS: ""
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m"
+        run: |
+          set -euo pipefail
+          unset ELIZAOS_KEYSTORE_PATH ELIZAOS_KEYSTORE_PASSWORD ELIZAOS_KEY_ALIAS ELIZAOS_KEY_PASSWORD
+          unset ALPHA_APP_RELEASE_KEYSTORE_B64 ALPHA_APP_RELEASE_KEYSTORE_PASSWORD
+          [[ "$TELEGRAM_API_ID" =~ ^[1-9][0-9]*$ && "$TELEGRAM_API_HASH" =~ ^[0-9a-fA-F]{32}$ ]] || {
+            echo "Android Telegram registration is unavailable." >&2
+            exit 1
+          }
+          if [[ -n "$VERSION_CODE" ]]; then
+            export ALPHA_VERSION_CODE="$VERSION_CODE"
+            export ELIZAOS_VERSION_CODE="$VERSION_CODE"
+          fi
+          pnpm --filter @repo/app android build --release --flavor core
+          core_apk="apps/app/artifacts/core-release-unsigned.apk"
+          [[ -f "$core_apk" ]] || { echo "Missing expected unsigned Headless Core APK: $core_apk" >&2; exit 1; }
+          aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          python3 - "$core_apk" "$VERSION_CODE" "$aapt2" <<'PYAPK'
+          import os
+          import re
+          import subprocess
+          import sys
+          from zipfile import ZipFile
+
+          apk_path, expected_version, aapt2 = sys.argv[1:4]
+          badging = subprocess.check_output([aapt2, "dump", "badging", apk_path], text=True)
+          xmltree = subprocess.check_output([aapt2, "dump", "xmltree", apk_path, "--file", "AndroidManifest.xml"], text=True)
+          pkg_match = re.search(r"^package: name='([^']+)' versionCode='(\d+)'", badging, re.M)
+          if not pkg_match or pkg_match.group(1) != "ai.alphacompute.alphaphone":
+              raise SystemExit(f"Unexpected Headless Core package badging: {badging.splitlines()[:1]}")
+          if expected_version and pkg_match.group(2) != expected_version:
+              raise SystemExit(f"Headless Core versionCode {pkg_match.group(2)} != requested {expected_version}")
+          if "android.intent.category.HOME" in xmltree:
+              raise SystemExit("Refusing Headless Core APK: manifest declares android.intent.category.HOME.")
+          if "android.permission.BIND_AUTOFILL_SERVICE" not in xmltree:
+              raise SystemExit("Refusing Headless Core APK: manifest lacks android.permission.BIND_AUTOFILL_SERVICE.")
+
+          stack = []
+          main_activity_found = False
+          main_activity_exported = None
+          for line in xmltree.splitlines():
+              stripped = line.lstrip(" ")
+              indent = len(line) - len(stripped)
+              if stripped.startswith("E: "):
+                  tag = stripped.split()[1]
+                  while stack and stack[-1][0] >= indent:
+                      stack.pop()
+                  stack.append([indent, tag, None])
+              elif stripped.startswith("A: ") and stack:
+                  if ':name(' in stripped and '="' in stripped:
+                      val = stripped.split('="', 1)[1].split('"', 1)[0]
+                      stack[-1][2] = val
+                      tags = [entry[1] for entry in stack]
+                      if "application" in tags and stack[-1][1] == "category" and val in ("android.intent.category.HOME", "android.intent.category.LAUNCHER"):
+                          raise SystemExit(f"Refusing Headless Core APK: <application> component declares forbidden category {val}.")
+                      if stack[-1][1] == "activity" and val in (".MainActivity", "ai.alphacompute.alphaphone.MainActivity"):
+                          main_activity_found = True
+                  if ':exported(' in stripped and stack[-1][1] == "activity" and stack[-1][2] in (".MainActivity", "ai.alphacompute.alphaphone.MainActivity"):
+                      main_activity_exported = stripped.split("=", 1)[1].strip()
+          if not main_activity_found or main_activity_exported not in ("false", "(type 0x12)0x0"):
+              raise SystemExit(f"Refusing Headless Core APK: .MainActivity must be exported=false (found={main_activity_found}, exported={main_activity_exported}).")
+
+          registration = os.environ["TELEGRAM_API_HASH"]
+          settings = (
+              ("TELEGRAM_API_ID", os.environ["TELEGRAM_API_ID"], "false"),
+              ("TELEGRAM_API_HASH", registration, "true"),
+          )
+          with ZipFile(apk_path) as apk:
+              names = set(apk.namelist())
+              if "lib/arm64-v8a/libeliza_node.so" not in names:
+                  raise SystemExit("Headless Core APK lacks lib/arm64-v8a/libeliza_node.so.")
+              entry = "assets/agent/agent.mjs"
+              if entry not in names:
+                  raise SystemExit("Headless Core APK lacks its resident agent.")
+              agent = apk.read(entry).decode("utf-8")
+              for name, value, secret in settings:
+                  if not re.search(rf"""\[\s*["']{name}["']\s*,\s*["']{value}["']\s*,\s*{secret}\s*,?\s*\]""", agent):
+                      raise SystemExit("Headless Core resident agent lacks its Telegram registration.")
+              registration_bytes = registration.encode("ascii")
+              if any(
+                  registration_bytes in apk.read(asset)
+                  for asset in apk.infolist()
+                  if asset.filename.startswith("assets/public/") and not asset.is_dir()
+              ):
+                  raise SystemExit("Headless Core web assets contain a Telegram registration secret.")
+          PYAPK
+      - name: Build unsigned thin-suite release APKs
+        if: inputs.include_thin_suite
+        shell: bash
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m"
+        run: |
+          set -euo pipefail
+          unset ELIZAOS_KEYSTORE_PATH ELIZAOS_KEYSTORE_PASSWORD ELIZAOS_KEY_ALIAS ELIZAOS_KEY_PASSWORD
+          unset ALPHA_APP_RELEASE_KEYSTORE_B64 ALPHA_APP_RELEASE_KEYSTORE_PASSWORD
+          args=(apps/app/android/suite/build-thin.ts --all --release)
+          if [[ -n "$VERSION_CODE" ]]; then
+            args+=(--version-code "$VERSION_CODE")
+          fi
+          node "${args[@]}"
+      - name: Stage unsigned APKs and write checksums
+        id: stage
+        shell: bash
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+          RESOLVED_VERSION: ${{ steps.validate.outputs.resolved_version }}
+          INCLUDE_HEADLESS_CORE: ${{ steps.validate.outputs.include_headless_core }}
+          INCLUDE_THIN_SUITE: ${{ inputs.include_thin_suite }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/unsigned-apks"
+          rm -rf "$out"
+          mkdir -p "$out"
+          native_root="apps/app/android/alpha-native"
+          declare -A native_apks=(
+            ["alpha-os-settings-release-unsigned.apk"]="$native_root/alpha-os-settings/build/outputs/apk/release/alpha-os-settings-release-unsigned.apk"
+            ["alpha-overlay-release-unsigned.apk"]="$native_root/alpha-overlay/build/outputs/apk/release/alpha-overlay-release-unsigned.apk"
+            ["alpha-native-assistant-release-unsigned.apk"]="$native_root/alpha-apps/assistant/build/outputs/apk/release/assistant-release-unsigned.apk"
+            ["alpha-native-phone-release-unsigned.apk"]="$native_root/alpha-apps/phone/build/outputs/apk/release/phone-release-unsigned.apk"
+            ["alpha-native-messages-release-unsigned.apk"]="$native_root/alpha-apps/messages/build/outputs/apk/release/messages-release-unsigned.apk"
+            ["alpha-native-notes-release-unsigned.apk"]="$native_root/alpha-apps/notes/build/outputs/apk/release/notes-release-unsigned.apk"
+            ["alpha-native-contacts-release-unsigned.apk"]="$native_root/alpha-apps/contacts/build/outputs/apk/release/contacts-release-unsigned.apk"
+            ["alpha-native-browser-release-unsigned.apk"]="$native_root/alpha-apps/browser/build/outputs/apk/release/browser-release-unsigned.apk"
+            ["alpha-native-inbox-release-unsigned.apk"]="$native_root/alpha-apps/inbox/build/outputs/apk/release/inbox-release-unsigned.apk"
+            ["alpha-native-telegram-release-unsigned.apk"]="$native_root/alpha-apps/telegram/build/outputs/apk/release/telegram-release-unsigned.apk"
+            ["alpha-native-slack-release-unsigned.apk"]="$native_root/alpha-apps/slack/build/outputs/apk/release/slack-release-unsigned.apk"
+            ["alpha-native-signal-release-unsigned.apk"]="$native_root/alpha-apps/signal/build/outputs/apk/release/signal-release-unsigned.apk"
+            ["alpha-native-calendar-release-unsigned.apk"]="$native_root/alpha-apps/calendar/build/outputs/apk/release/calendar-release-unsigned.apk"
+            ["alpha-native-clock-release-unsigned.apk"]="$native_root/alpha-apps/clock/build/outputs/apk/release/clock-release-unsigned.apk"
+            ["alpha-native-reminders-release-unsigned.apk"]="$native_root/alpha-apps/reminders/build/outputs/apk/release/reminders-release-unsigned.apk"
+            ["alpha-native-camera-release-unsigned.apk"]="$native_root/alpha-apps/camera/build/outputs/apk/release/camera-release-unsigned.apk"
+            ["alpha-native-photos-release-unsigned.apk"]="$native_root/alpha-apps/photos/build/outputs/apk/release/photos-release-unsigned.apk"
+            ["alpha-native-maps-release-unsigned.apk"]="$native_root/alpha-apps/maps/build/outputs/apk/release/maps-release-unsigned.apk"
+            ["alpha-native-files-release-unsigned.apk"]="$native_root/alpha-apps/files/build/outputs/apk/release/files-release-unsigned.apk"
+            ["alpha-native-workflows-release-unsigned.apk"]="$native_root/alpha-apps/workflows/build/outputs/apk/release/workflows-release-unsigned.apk"
+            ["alpha-native-wallet-release-unsigned.apk"]="$native_root/alpha-apps/wallet/build/outputs/apk/release/wallet-release-unsigned.apk"
+          )
+          for dest in "${!native_apks[@]}"; do
+            src="${native_apks[$dest]}"
+            [[ -f "$src" ]] || { echo "Missing expected unsigned native APK: $src" >&2; exit 1; }
+            cp "$src" "$out/$dest"
+          done
+          core_count=0
+          if [[ "$INCLUDE_HEADLESS_CORE" == "true" ]]; then
+            core_src="apps/app/artifacts/core-release-unsigned.apk"
+            [[ -f "$core_src" ]] || { echo "Missing expected unsigned Headless Core APK: $core_src" >&2; exit 1; }
+            cp "$core_src" "$out/alpha-core-headless-release-unsigned.apk"
+            core_count=1
+          fi
+          thin_count=0
+          if [[ "$INCLUDE_THIN_SUITE" == "true" ]]; then
+            shopt -s nullglob
+            for src in apps/app/android/suite/out/*-release.apk; do
+              base=$(basename "$src" -release.apk)
+              cp "$src" "$out/alpha-thin-${base}-release-unsigned.apk"
+              thin_count=$((thin_count + 1))
+            done
+            shopt -u nullglob
+            (( thin_count > 0 )) || { echo "Expected at least one thin-suite release APK." >&2; exit 1; }
+          fi
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          mapfile -t staged < <(cd "$out" && LC_ALL=C ls -1 *.apk)
+          apk_count="${#staged[@]}"
+          expected_count=$((21 + core_count + thin_count))
+          (( apk_count == expected_count )) || {
+            echo "Unexpected total APK count: found $apk_count, expected $expected_count" >&2
+            exit 1
+          }
+          for name in "${staged[@]}"; do
+            if "$apksigner" verify "$out/$name" >/dev/null 2>&1; then
+              echo "Refusing already-signed APK in unsigned build output: $name" >&2
+              exit 1
+            fi
+          done
+          (cd "$out" && LC_ALL=C sha256sum "${staged[@]}" > SHA256SUMS.txt)
+          (cd "$out" && sha256sum -c SHA256SUMS.txt)
+          jq -n \
+            --arg sourceSha "$GITHUB_SHA" \
+            --arg runId "$GITHUB_RUN_ID" \
+            --arg runAttempt "$GITHUB_RUN_ATTEMPT" \
+            --arg requestedVersionCode "$VERSION_CODE" \
+            --arg resolvedVersion "$RESOLVED_VERSION" \
+            --argjson includeHeadlessCore "$( [[ "$INCLUDE_HEADLESS_CORE" == "true" ]] && echo true || echo false )" \
+            --argjson includeThinSuite "$( [[ "$INCLUDE_THIN_SUITE" == "true" ]] && echo true || echo false )" \
+            --arg headlessCoreApk "$( [[ "$INCLUDE_HEADLESS_CORE" == "true" ]] && echo "alpha-core-headless-release.apk" || echo "" )" \
+            --argjson apkCount "$apk_count" \
+            '{sourceSha:$sourceSha,runId:$runId,runAttempt:$runAttempt,requestedVersionCode:$requestedVersionCode,resolvedVersion:$resolvedVersion,includeHeadlessCore:$includeHeadlessCore,includeThinSuite:$includeThinSuite,headlessCoreApk:(if $headlessCoreApk == "" then null else $headlessCoreApk end),apkCount:$apkCount}' \
+            > "$out/build-manifest.json"
+          echo "apk_count=$apk_count" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: suite-apks-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unsigned-apks
+          retention-days: 7
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            apps/app/aosp/signing/release-signer.json
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: build-tools;36.0.0
+          log-accepted-android-sdk-licenses: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: suite-apks-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unsigned-apks
+      - name: Verify unsigned APKs, sign with Alpha release key, and verify signer digests
+        shell: bash
+        env:
+          ALPHA_APP_RELEASE_KEYSTORE_B64: ${{ secrets.ALPHA_APP_RELEASE_KEYSTORE_B64 }}
+          ALPHA_APP_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ALPHA_APP_RELEASE_KEYSTORE_PASSWORD }}
+          EXPECTED_APK_COUNT: ${{ needs.build.outputs.apk-count }}
+          INCLUDE_HEADLESS_CORE: ${{ needs.build.outputs.include-headless-core }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          ulimit -c 0
+          unsigned="$RUNNER_TEMP/unsigned-apks"
+          signed="$RUNNER_TEMP/signed-apks"
+          aligned="$RUNNER_TEMP/aligned-apks"
+          keys="$RUNNER_TEMP/keys"
+          rm -rf "$signed" "$aligned" "$keys"
+          mkdir -p "$signed" "$aligned"
+          install -d -m 700 "$keys"
+          trap 'rm -rf "$keys" "$aligned"' EXIT
+          [[ -n "$ALPHA_APP_RELEASE_KEYSTORE_B64" && -n "$ALPHA_APP_RELEASE_KEYSTORE_PASSWORD" ]] || {
+            echo "Release keystore secrets are unavailable." >&2
+            exit 1
+          }
+          (cd "$unsigned" && sha256sum -c SHA256SUMS.txt)
+          expected_signer=$(jq -er '.signerSha256' apps/app/aosp/signing/release-signer.json | tr '[:upper:]' '[:lower:]')
+          [[ "$expected_signer" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid signerSha256 in release-signer.json." >&2; exit 1; }
+          printf '%s' "$ALPHA_APP_RELEASE_KEYSTORE_B64" | base64 -d > "$keys/release.p12"
+          chmod 600 "$keys/release.p12"
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          zipalign="$ANDROID_HOME/build-tools/36.0.0/zipalign"
+          aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          mapfile -t inputs < <(cd "$unsigned" && LC_ALL=C ls -1 *-unsigned.apk)
+          [[ "${#inputs[@]}" -eq "$EXPECTED_APK_COUNT" && "${#inputs[@]}" -gt 0 ]] || {
+            echo "Unsigned APK count mismatch: found ${#inputs[@]}, expected $EXPECTED_APK_COUNT" >&2
+            exit 1
+          }
+          for name in "${inputs[@]}"; do
+            src="$unsigned/$name"
+            out_name="${name%-unsigned.apk}.apk"
+            to_sign="$src"
+            if [[ "$name" == "alpha-core-headless-release-unsigned.apk" ]]; then
+              if ! "$zipalign" -c -P 16 4 "$src" >/dev/null 2>&1; then
+                to_sign="$aligned/$name"
+                "$zipalign" -f -P 16 4 "$src" "$to_sign"
+              fi
+            else
+              if ! "$zipalign" -c -p 4 "$src" >/dev/null 2>&1; then
+                to_sign="$aligned/$name"
+                "$zipalign" -f -p 4 "$src" "$to_sign"
+              fi
+            fi
+            "$apksigner" sign \
+              --ks "$keys/release.p12" \
+              --ks-type PKCS12 \
+              --ks-key-alias alpha-release \
+              --ks-pass env:ALPHA_APP_RELEASE_KEYSTORE_PASSWORD \
+              --key-pass env:ALPHA_APP_RELEASE_KEYSTORE_PASSWORD \
+              --v4-signing-enabled false \
+              --out "$signed/$out_name" \
+              "$to_sign"
+          done
+          rm -rf "$keys" "$aligned"
+          mapfile -t outputs < <(cd "$signed" && LC_ALL=C ls -1 *.apk)
+          [[ "${#outputs[@]}" -eq "$EXPECTED_APK_COUNT" ]] || {
+            echo "Signed APK count mismatch: found ${#outputs[@]}, expected $EXPECTED_APK_COUNT" >&2
+            exit 1
+          }
+          if [[ "$INCLUDE_HEADLESS_CORE" == "true" ]]; then
+            core_signed="$signed/alpha-core-headless-release.apk"
+            [[ -f "$core_signed" ]] || { echo "Missing signed Headless Core APK: $core_signed" >&2; exit 1; }
+            "$zipalign" -c -P 16 4 "$core_signed" >/dev/null || {
+              echo "Refusing signed Headless Core APK: failed 16 KB page alignment verification" >&2
+              exit 1
+            }
+            xmltree=$("$aapt2" dump xmltree "$core_signed" --file AndroidManifest.xml)
+            if grep -Fq "android.intent.category.HOME" <<< "$xmltree"; then
+              echo "Refusing signed Headless Core APK: manifest declares android.intent.category.HOME" >&2
+              exit 1
+            fi
+            if ! grep -Fq "android.permission.BIND_AUTOFILL_SERVICE" <<< "$xmltree"; then
+              echo "Refusing signed Headless Core APK: manifest lacks android.permission.BIND_AUTOFILL_SERVICE" >&2
+              exit 1
+            fi
+            badging=$("$aapt2" dump badging "$core_signed")
+            if ! grep -Eq "^package: name='ai\.alphacompute\.alphaphone'" <<< "$badging"; then
+              echo "Refusing signed Headless Core APK: unexpected package identity" >&2
+              exit 1
+            fi
+          fi
+          {
+            echo "### Signed Suite APKs"
+            echo ""
+            echo "| APK | Bytes | SHA-256 | Signer SHA-256 |"
+            echo "| --- | ---: | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for out_name in "${outputs[@]}"; do
+            apk_path="$signed/$out_name"
+            cert_output=$("$apksigner" verify --print-certs "$apk_path")
+            signer_count=$(printf '%s\n' "$cert_output" | grep -Ec '^Signer #[0-9]+ certificate SHA-256 digest:' || true)
+            actual_signer=$(printf '%s\n' "$cert_output" | sed -n 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*//p' | tr '[:upper:]' '[:lower:]')
+            if [[ "$signer_count" -ne 1 || "$actual_signer" != "$expected_signer" ]]; then
+              echo "Signer verification failed for $out_name (count=$signer_count actual=$actual_signer expected=$expected_signer)" >&2
+              exit 1
+            fi
+            bytes=$(wc -c < "$apk_path" | tr -d '[:space:]')
+            digest=$(sha256sum "$apk_path" | cut -d ' ' -f 1)
+            echo "| \`$out_name\` | $bytes | \`$digest\` | \`$actual_signer\` |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          cp "$unsigned/build-manifest.json" "$signed/build-manifest.json"
+          (cd "$signed" && LC_ALL=C sha256sum "${outputs[@]}" > SHA256SUMS.txt)
+          (cd "$signed" && sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: suite-apks-signed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed-apks
+          retention-days: 30
+          if-no-files-found: error
+
+  publish:
+    needs: [build, sign]
+    if: github.event_name == 'workflow_dispatch' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.publish_release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            apps/app/aosp/signing/release-signer.json
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: build-tools;36.0.0
+          log-accepted-android-sdk-licenses: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: suite-apks-signed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed-apks
+      - name: Re-verify signed APKs and publish isolated suite prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESOLVED_VERSION: ${{ needs.build.outputs.resolved-version }}
+          EXPECTED_APK_COUNT: ${{ needs.build.outputs.apk-count }}
+          INCLUDE_HEADLESS_CORE: ${{ needs.build.outputs.include-headless-core }}
+        run: |
+          set -euo pipefail
+          signed="$RUNNER_TEMP/signed-apks"
+          [[ "$RESOLVED_VERSION" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid resolved version: $RESOLVED_VERSION" >&2; exit 1; }
+          tag="suite-v${RESOLVED_VERSION}"
+          [[ "$tag" != "app-stable-alphacompute" && "$tag" != "os-stable" ]] || { echo "Refusing to touch production channel tag: $tag" >&2; exit 1; }
+          (cd "$signed" && sha256sum -c SHA256SUMS.txt)
+          expected_signer=$(jq -er '.signerSha256' apps/app/aosp/signing/release-signer.json | tr '[:upper:]' '[:lower:]')
+          [[ "$expected_signer" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid signerSha256 in release-signer.json." >&2; exit 1; }
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          mapfile -t apks < <(cd "$signed" && LC_ALL=C ls -1 *.apk)
+          [[ "${#apks[@]}" -eq "$EXPECTED_APK_COUNT" && "${#apks[@]}" -gt 0 ]] || {
+            echo "Signed APK count mismatch before publish: found ${#apks[@]}, expected $EXPECTED_APK_COUNT" >&2
+            exit 1
+          }
+          if [[ "$INCLUDE_HEADLESS_CORE" == "true" ]]; then
+            core_signed="$signed/alpha-core-headless-release.apk"
+            [[ -f "$core_signed" ]] || { echo "Missing signed Headless Core APK before publish: $core_signed" >&2; exit 1; }
+            xmltree=$("$aapt2" dump xmltree "$core_signed" --file AndroidManifest.xml)
+            if grep -Fq "android.intent.category.HOME" <<< "$xmltree"; then
+              echo "Refusing publish: Headless Core APK declares android.intent.category.HOME" >&2
+              exit 1
+            fi
+          fi
+          for name in "${apks[@]}"; do
+            cert_output=$("$apksigner" verify --print-certs "$signed/$name")
+            signer_count=$(printf '%s\n' "$cert_output" | grep -Ec '^Signer #[0-9]+ certificate SHA-256 digest:' || true)
+            actual_signer=$(printf '%s\n' "$cert_output" | sed -n 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*//p' | tr '[:upper:]' '[:lower:]')
+            if [[ "$signer_count" -ne 1 || "$actual_signer" != "$expected_signer" ]]; then
+              echo "Signer re-verification failed before publish for $name" >&2
+              exit 1
+            fi
+          done
+          assets=()
+          for name in "${apks[@]}"; do
+            assets+=("$signed/$name")
+          done
+          assets+=("$signed/SHA256SUMS.txt" "$signed/build-manifest.json")
+          notes=$(printf 'Signed Alpha suite APKs for `%s` (run `%s`, signer `%s`). Isolated prerelease separate from `app-stable-alphacompute` and `os-stable`.' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$expected_signer")
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" --repo "$GITHUB_REPOSITORY" "${assets[@]}" --clobber
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --prerelease --latest=false --notes "$notes"
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" "${assets[@]}" \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --latest=false \
+              --title "Alpha Suite APKs v${RESOLVED_VERSION}" \
+              --notes "$notes"
+          fi
+          echo "Published ${#apks[@]} signed APKs to prerelease tag \`$tag\`." >> "$GITHUB_STEP_SUMMARY"

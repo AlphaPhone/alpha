@@ -4,18 +4,21 @@
 // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 // spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"
 // spec/app/messages/index.md, "The agent reads only the recent texts the owner asked about, and changes nothing"
+// spec/app/calendar/sharing.md, "The days the owner asked about are read from the calendars Calendar shows, with titles and times alone"
 // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
 import { InboxDiscardDialog } from "@repo/ui";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Effect } from "effect";
+import { Effect, Layer, Stream } from "effect";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Messages } from "../gen/app__messages.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import * as Shell from "../gen/app__shell.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
+import { Agent, type Reached } from "../src/platform/agent.vibe";
+import { forgetOwner, launchOwnerOf, ownerAt } from "../src/platform/owner.vibe";
 import { closeAll, drawn, later, only, press, underAct, until } from "./alpha.tsx";
 import { prepared } from "./fakes/notes.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
@@ -50,6 +53,43 @@ const bootApp = (world: Scene, askFirst: boolean, sheet = true) => openAssistant
 const declineButtons = () => [...document.querySelectorAll("button")].filter((one) => one.textContent === "Decline");
 
 describe("Approvals mode, Legible text consequence, compound reviews, and Voice reads", () => {
+  it.each(["stay", "leave", "return"] as const)(`checks the original Calendar create approval after Android grants access (%s) (spec/app/calendar/actions.md, "Creating on the phone asks Android for access first; a refusal fails before the phone's review")`, async (visit) => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const review = textReview(world.notes.owner, "calendar-create", {
+      type: "calendar_create", source: { sourceId: "local", sourceRevision: "1".repeat(64) },
+      fields: { title: "Dentist", description: "", location: "", start: "2026-12-07T12:00:00.000Z", end: "2026-12-07T13:00:00.000Z", timeZone: "UTC" },
+    });
+    world.telephony.textReview = review;
+    const { alpha, area } = await bootApp(world, true);
+    world.ask.nextReplyChunks = ["Review the new event."];
+    world.ask.nextActions = () => {
+      review.proposal.payload.requestMessageId = lastOwnerTurn(world).messageId;
+      return [reviewProposal(review.proposal.id)];
+    };
+    await sendTyped(alpha, area, "Add Dentist to my phone calendar.");
+    await drawn(() => vi.waitFor(() => expect(approveButtons()).toHaveLength(1)));
+    const grant = Promise.withResolvers<void>();
+    world.calendar.accessGate = grant.promise;
+    const asked = world.calendar.asked;
+    try {
+      await drawn(() => approveButtons()[0]?.click());
+      await vi.waitFor(() => expect(world.calendar.asked).toBe(asked + 1));
+      if (visit !== "stay") {
+        await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((shell) => shell.send({ type: "openView", view: "Notes" }))));
+        await until(alpha, area, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Notes");
+      }
+      if (visit === "return") {
+        await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((shell) => shell.send({ type: "goHome" }))));
+        await until(alpha, area, Conversation, (s) => s.context.showing.tag === "Home");
+      }
+    } finally {
+      grant.resolve();
+    }
+    await drawn(() => vi.waitFor(() => expect(review.receipts).toHaveLength(1)));
+    expect(world.calendar.reviewed).toEqual(visit === "stay" ? ["calendar_create calendar-create"] : []);
+    expect(review.receipts[0]).toMatchObject({ operationId: "calendar-create", outcome: visit === "stay" ? "applied" : "failed" });
+  });
+
   // spec/app/settings/preferences.md, "Asked to change the appearance, the agent chooses it as the owner would, and never the legible text"
   it("withholds Legible text from Ask Alpha screen controls so screen_press never runs even with Ask before Alpha acts off", async () => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
@@ -283,6 +323,36 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     expect(document.querySelector<HTMLInputElement>("input[aria-label='Title']")?.value).toBe("test event");
   });
 
+  // spec/app/calendar/sharing.md, "The days the owner asked about are read from the calendars Calendar shows, with titles and times alone"
+  it("in Voice with Ask before Alpha acts off, reads the next event from the phone's own calendar with no card and no phone review, and speaks the read-completion answer", async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false, now: 86_400_000 };
+    world.calendar.granted = true;
+    const review = textReview(world.notes.owner, "voice-next", { type: "calendar_read_next" });
+    review.completionReply = "Dentist is your next event.";
+    world.telephony.textReview = review;
+    const soon = world.now + 3_600_000;
+    world.calendar.phoneEvents.push(
+      { id: "p-later", calendarId: "local", title: "Dinner", begin: soon + 7_200_000, end: soon + 10_800_000, allDay: false, recurring: false },
+      { id: "p-next", calendarId: "local", title: "Dentist", begin: soon, end: soon + 1_800_000, allDay: false, recurring: false },
+      { id: "p-started", calendarId: "local", title: "Standup", begin: world.now - 600_000, end: soon, allDay: false, recurring: false },
+    );
+
+    const { alpha, area } = await bootApp(world, false, false);
+    await startVoice(alpha, area);
+    world.ask.nextReplyChunks = ["Checking your phone's calendar."];
+    world.ask.nextActions = () => bindDirectRead(world, review);
+    await drawn(() => speak(world, "What's next on my calendar?"));
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.phase === "Listening" && s.mic === "On" && !s.reviewPending);
+    await drawn(() => vi.waitFor(() => expect(review.completions).toHaveLength(1), { timeout: 10_000 }));
+    expect(review.receipts).toMatchObject([{ outcome: "applied", operationId: "voice-next", result: { kind: "calendar_read_next" } }]);
+    expect(review.receipts[0]).toHaveProperty("result.event", {
+      title: "Dentist", start: new Date(soon).toISOString(), end: new Date(soon + 1_800_000).toISOString(),
+      allDay: false, timing: "upcoming", timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+    expect([approveButtons(), world.calendar.reviewed]).toEqual([[], []]);
+    expect(world.voice.spoken.map((said) => said.text)).toContain(review.completionReply);
+  });
+
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
   it("in Voice with Ask before Alpha acts off, shows sms_reply_selected review card over open Messages and drafts on Approve", async () => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
@@ -345,5 +415,80 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     await drawn(() => speak(world, "Turn on dark mode"));
     await drawn(() => vi.waitFor(() => expect(review.receipts).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "voice-ask-dark" })), { timeout: 10_000 }));
     expect([approveButtons(), document.documentElement.classList.contains("dark")]).toEqual([[], true]);
+  });
+
+  it("caches ownerAt and launchOwnerOf per running agent epoch and invalidates on visibility change, forgetOwner, epoch change, or non-running state", async () => {
+    let state: "running" | "starting" = "running";
+    let epoch = 1;
+    let ownerId = "agent-1";
+    let identityId = "identity-1";
+    let failNext = false;
+    let authMeCalls = 0;
+    let capsCalls = 0;
+    const fakeAgent = {
+      call: (request: Parameters<Reached["call"]>[0]) => Effect.suspend((): Effect.Effect<unknown, unknown> => {
+        if (request.url === "/api/auth/me") {
+          authMeCalls += 1;
+          if (failNext) {
+            failNext = false;
+            return Effect.fail({ _tag: "Refused" as const, status: 503 });
+          }
+          return Effect.succeed({ identity: { kind: "owner", id: ownerId }, access: { role: "OWNER", mode: "local" } });
+        }
+        if (request.url === "/api/client-devices/capabilities") {
+          capsCalls += 1;
+          return Effect.succeed({ protocol: 1, agentId: ownerId, identityId });
+        }
+        return Effect.fail({ _tag: "Unsent" as const, cause: request.url });
+      }),
+      events: () => Stream.empty,
+      feed: () => Stream.empty,
+      runtime: {} as Reached["runtime"],
+      life: {
+        status: () => Effect.sync(() => ({ available: true, state, epoch, requestBodyLimit: 1_048_576 })),
+        changes: Stream.empty,
+        start: () => Effect.sync(() => ({ available: true, state, epoch, requestBodyLimit: 1_048_576 })),
+        stop: () => Effect.sync(() => ({ available: true, state: "stopped" as const, epoch, requestBodyLimit: 1_048_576 })),
+        review: () => Effect.fail({ _tag: "Unsent" as const, cause: "unused" }),
+        archive: () => Effect.fail({ _tag: "Unsent" as const, cause: "unused" }),
+        reviewMessages: () => Effect.fail({ _tag: "Unsent" as const, cause: "unused" }),
+      },
+    } as unknown as Reached;
+    const layer = Layer.succeed(Agent, fakeAgent);
+    const readOwner = () => Effect.runPromise(Effect.provide(ownerAt(), layer));
+    const readLaunch = (id: string) => Effect.runPromise(Effect.provide(launchOwnerOf(id), layer));
+
+    expect(await readOwner()).toBe("agent-1");
+    expect(await readOwner()).toBe("agent-1");
+    expect(await readLaunch("agent-1")).toEqual({ agentId: "agent-1", identityId: "identity-1" });
+    expect(await readLaunch("agent-1")).toEqual({ agentId: "agent-1", identityId: "identity-1" });
+    expect([authMeCalls, capsCalls]).toEqual([1, 1]);
+
+    identityId = "identity-foreground";
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(await readOwner()).toBe("agent-1");
+    expect(await readLaunch("agent-1")).toEqual({ agentId: "agent-1", identityId: "identity-foreground" });
+    expect([authMeCalls, capsCalls]).toEqual([2, 2]);
+
+    ownerId = "agent-fresh";
+    identityId = "identity-fresh";
+    await Effect.runPromise(Effect.provide(forgetOwner(), layer));
+    expect(await readOwner()).toBe("agent-fresh");
+    expect(await readLaunch("agent-fresh")).toEqual({ agentId: "agent-fresh", identityId: "identity-fresh" });
+    expect([authMeCalls, capsCalls]).toEqual([3, 3]);
+
+    epoch = 2;
+    ownerId = "agent-2";
+    identityId = "identity-2";
+    expect(await readOwner()).toBe("agent-2");
+    expect(await readLaunch("agent-2")).toEqual({ agentId: "agent-2", identityId: "identity-2" });
+    expect(await readOwner()).toBe("agent-2");
+    expect([authMeCalls, capsCalls]).toEqual([4, 4]);
+
+    state = "starting";
+    failNext = true;
+    await expect(readOwner()).rejects.toBeDefined();
+    expect(await readOwner()).toBe("agent-2");
+    expect(authMeCalls).toBe(6);
   });
 });

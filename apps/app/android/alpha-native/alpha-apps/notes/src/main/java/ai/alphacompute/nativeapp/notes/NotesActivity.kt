@@ -1,65 +1,180 @@
 package ai.alphacompute.nativeapp.notes
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
-import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
+import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.TransportMode
+import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
-import android.app.DirectAction
-import android.app.KeyguardManager
-import android.app.VoiceInteractor
-import android.content.LocusId
+import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.BadParcelableException
-import android.os.Build
 import android.os.Bundle
-import android.os.CancellationSignal
-import android.view.WindowManager
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
-import java.util.function.Consumer
+import java.io.File
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-class NotesActivity : ComponentActivity() {
+class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
+    private data class Placement(val visit: NotesEditorVisit?, val coordinates: LayoutCoordinates)
+
     private lateinit var transport: AlphaAgentTransport
+    private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var database: AlphaNotesDatabase
+    private lateinit var voiceRecorder: NotesVoiceRecorder
+    private lateinit var voicePlayer: NotesVoicePlayer
     private lateinit var store: NotesStore
-    private lateinit var screenActions: NotesScreenActions<VoiceInteractor>
-    private var topResumed = false
+    private var transportConnected = false
+    private val pendingUpsertJobs = mutableMapOf<String, Job>()
+    private var isActivityResumed by mutableStateOf(false)
     private var displayedNotes: NotesUiState? = null
+    private var pendingRecordNoteId: String? = null
+    private var activeRecordingClipId: String? = null
+    private val drawnScreen = MutableStateFlow<NotesScreenFrame?>(null)
+    private val placedControls = mutableMapOf<NotesScreenControl, Placement>()
+    private var listViewport: LayoutCoordinates? = null
+    private var listSnackbar: LayoutCoordinates? = null
+    private val coverPlacements = mutableMapOf<NotesScreenCover, LayoutCoordinates>()
+    private val screenFrames = NotesScreenFrames { expected, control ->
+        drawnScreen.first { drawn ->
+            (drawn != null && drawn.state === expected && control in drawn.visible) || store.uiState.value !== expected
+        }
+        val drawn = currentScreen()
+        drawn != null && drawn.state === expected && control in drawn.visible
+    }
+
+    private val recordAudioPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            store.setRecordAudioPermission(granted)
+            val targetNoteId = pendingRecordNoteId
+            pendingRecordNoteId = null
+            if (granted && targetNoteId != null) {
+                startVoiceRecording(targetNoteId)
+            } else if (!granted && targetNoteId != null) {
+                store.cancelVoiceRecording("Microphone permission is required to record voice notes.")
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        transport = AlphaAgentTransportFactory.create(applicationContext)
+        val brokerProbe = AndroidBinderBrokerProbe(applicationContext)
+        transport = ResilientAlphaAgentTransport(probe = brokerProbe)
+        contextPublisher = AlphaContextPublisher.create(applicationContext, "notes")
         database = AlphaNotesDatabase(applicationContext)
+        voiceRecorder = NotesVoiceRecorder(applicationContext)
+        voicePlayer = NotesVoicePlayer()
         store = NotesStore(
             transport = transport,
             persistence = SqliteNotesPersistence(database),
+            voiceTranscriber = BinderNotesVoiceTranscriber(probe = brokerProbe),
+            agentClient = NotesAgentClient(probe = brokerProbe),
+            onSyncEvent = ::handleSyncEvent,
         )
-        screenActions = NotesScreenActions(store)
+        store.setRecordAudioPermission(hasRecordAudioPermission())
+        ensureTransportConnected()
         handleIncomingIntent(intent)
+
+        lifecycleScope.launch {
+            transport.connectionState.collect { conn ->
+                val isLive = conn.mode == TransportMode.BINDER_LIVE
+                store.setAgentLive(isLive)
+                if (isLive) {
+                    store.syncWithAgent()
+                }
+            }
+        }
 
         setContent {
             AlphaAppTheme {
                 val uiState = store.uiState.collectAsState().value
+                val contextSnapshot = remember(uiState) { NotesContextBuilder.fromState(uiState) }
+
+                LaunchedEffect(isActivityResumed, contextSnapshot) {
+                    if (isActivityResumed) {
+                        contextPublisher.publish(contextSnapshot)
+                    }
+                }
+
+                LaunchedEffect(isActivityResumed, uiState.agentLive) {
+                    while (isActive && isActivityResumed && uiState.agentLive) {
+                        delay(10_000L)
+                        if (store.uiState.value.editor == null) {
+                            store.syncWithAgent()
+                        }
+                    }
+                }
+
+                LaunchedEffect(uiState.voiceRecording?.isRecording) {
+                    while (isActive && uiState.voiceRecording?.isRecording == true) {
+                        store.updateVoiceRecordingMeter(
+                            elapsedMs = voiceRecorder.elapsedMs(),
+                            normalizedLevel = voiceRecorder.readNormalizedAmplitude(),
+                        )
+                        delay(60L)
+                    }
+                }
+
+                LaunchedEffect(uiState.voicePlayback.clipId, uiState.voicePlayback.isPlaying) {
+                    while (isActive && uiState.voicePlayback.isPlaying) {
+                        val polled = voicePlayer.pollState()
+                        store.updateVoicePlayback(polled)
+                        if (!polled.isPlaying) break
+                        delay(150L)
+                    }
+                }
 
                 BackHandler(enabled = uiState.editingNoteId != null) {
-                    store.closeEditor()
+                    closeEditorSafely()
                 }
 
                 NotesScreen(
                     uiState = uiState,
                     onSearchChange = store::updateSearch,
+                    onSearchPillPlaced = { pill, visible ->
+                        screenFrames.searchPills.placed(pill, visible)
+                        currentScreen()
+                    },
                     onToggleLayoutMode = store::toggleLayoutMode,
                     onOpenNote = store::openNote,
                     onCreateNote = { store.createNote() },
-                    onCloseEditor = store::closeEditor,
+                    onCloseEditor = ::closeEditorSafely,
+                    onEditorMenuChange = store::setEditorMenuOpen,
+                    onControlPlaced = ::controlPlaced,
+                    onListPlaced = { coordinates ->
+                        listViewport = coordinates
+                        currentScreen()
+                    },
+                    onSnackbarPlaced = { coordinates ->
+                        listSnackbar = coordinates
+                        currentScreen()
+                    },
+                    onSavedCardPlaced = ::savedCardPlaced,
+                    onCoverChanged = ::coverChanged,
+                    onCoverControlPlaced = ::coverControlPlaced,
                     onUpdateTitle = store::updateNoteTitle,
                     onUpdateBody = store::updateNoteBody,
                     onTogglePin = store::togglePin,
@@ -68,15 +183,44 @@ class NotesActivity : ComponentActivity() {
                     onAddChecklistItem = { noteId -> store.addChecklistItem(noteId) },
                     onUpdateChecklistItemText = store::updateChecklistItemText,
                     onRemoveChecklistItem = store::removeChecklistItem,
-                    onConvertBodyToChecklist = store::convertBodyToChecklist,
-                    onDeleteNote = store::deleteNote,
-                    onAskAlpha = { noteId ->
-                        lifecycleScope.launch { store.askAlphaAboutNote(noteId) }
+                    onClearCompletedChecklist = store::clearCompletedChecklistItems,
+                    onAddToChecklist = store::addToChecklist,
+                    onDeleteNote = ::deleteNoteSafely,
+                    onUndoDelete = store::undoDelete,
+                    onDismissUndoDelete = store::dismissUndoDelete,
+                    onRestoreTrashedNote = { noteId, deletedAtIso ->
+                        lifecycleScope.launch { store.restoreTrashedNote(noteId, deletedAtIso) }
                     },
-                    onDismissAlphaAnalysis = store::dismissAlphaAnalysis,
+                    onEraseTrashedNote = { noteId, deletedAtIso ->
+                        lifecycleScope.launch { store.eraseTrashedNote(noteId, deletedAtIso) }
+                    },
+                    onEmptyTrash = {
+                        lifecycleScope.launch { store.emptyTrash() }
+                    },
+                    onAskAlpha = { visit ->
+                        lifecycleScope.launch { store.askAlphaAboutNote(visit) }
+                    },
+                    onDismissAlphaAnalysis = { store.dismissAlphaAnalysis(it) },
                     onAppendAlphaAnalysis = store::appendAnalysisToNote,
+                    onToggleVoiceRecording = ::toggleVoiceRecording,
+                    onCancelVoiceRecording = ::cancelVoiceRecording,
+                    onTogglePlayVoiceClip = ::togglePlayVoiceClip,
+                    onSeekVoiceClip = ::seekVoiceClip,
+                    onTranscribeVoiceClip = { noteId, clipId ->
+                        lifecycleScope.launch { store.transcribeVoiceClip(noteId, clipId) }
+                    },
+                    onDeleteVoiceClip = ::deleteVoiceClip,
+                    onDismissVoiceStatus = store::clearVoiceStatusMessage,
+                    onSelectFolder = store::selectFolder,
+                    onCreateFolder = store::createFolder,
+                    onRenameFolder = store::renameFolder,
+                    onDeleteFolder = store::deleteFolder,
+                    onMoveNoteToFolder = store::moveNoteToFolder,
                 )
-                SideEffect { displayedNotes = uiState }
+                SideEffect {
+                    displayedNotes = uiState
+                    currentScreen()
+                }
             }
         }
     }
@@ -89,104 +233,290 @@ class NotesActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        transport.connect()
+        ensureTransportConnected()
+        contextPublisher.connect()
     }
 
-    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
-        super.onTopResumedActivityChanged(isTopResumedActivity)
-        topResumed = isTopResumedActivity
-        if (!isTopResumedActivity) screenActions.invalidate()
+    override fun onResume() {
+        super.onResume()
+        store.setRecordAudioPermission(hasRecordAudioPermission())
+        isActivityResumed = true
+        lifecycleScope.launch { store.syncWithAgent() }
+    }
+
+    override fun onPause() {
+        isActivityResumed = false
+        flushPendingUpserts()
+        stopActiveRecordingIfAny()
+        if (store.uiState.value.voicePlayback.isPlaying) {
+            voicePlayer.stop()
+            store.updateVoicePlayback(VoicePlaybackUiState())
+        }
+        contextPublisher.clear()
+        super.onPause()
     }
 
     override fun onStop() {
-        topResumed = false
-        screenActions.invalidate()
-        transport.disconnect()
+        contextPublisher.disconnect()
+        if (transportConnected) {
+            transportConnected = false
+            transport.disconnect()
+        }
         super.onStop()
     }
 
+    private fun ensureTransportConnected() {
+        if (transportConnected) return
+        transportConnected = true
+        transport.connect()
+    }
+
     override fun onDestroy() {
+        voiceRecorder.release()
+        voicePlayer.release()
+        contextPublisher.close()
         database.close()
         super.onDestroy()
     }
 
-    override fun onGetDirectActions(cancellationSignal: CancellationSignal, callback: Consumer<List<DirectAction>>) {
-        val caller = screenActionCaller(cancellationSignal)
-        val offer = caller?.takeUnless { cancellationSignal.isCanceled }?.let(screenActions::offer)
-        callback.accept(if (offer == null) emptyList() else listOf(
-            screenDirectAction(offer.searchId, offer.revision, "field", NOTES_SEARCH_LABEL),
-            screenDirectAction(offer.layoutId, offer.revision, "button", offer.layoutLabel),
-        ))
+    protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        screenFrames.searchPills.foregroundChanged(topResumed)
     }
 
-    override fun onPerformDirectAction(
-        actionId: String,
-        arguments: Bundle,
-        cancellationSignal: CancellationSignal,
-        resultListener: Consumer<Bundle>,
-    ) {
-        val caller = screenActionCaller(cancellationSignal)
-        val input = if (caller == null) null else readScreenInput(arguments)
-        val applied = caller != null && input != null && !cancellationSignal.isCanceled &&
-            screenActions.perform(caller, actionId, input)
-        resultListener.accept(Bundle().apply { putString("status", if (applied) "applied" else "refused") })
-    }
-
-    private fun screenActionCaller(cancellationSignal: CancellationSignal): VoiceInteractor? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !topResumed ||
-            isFinishing || isDestroyed || cancellationSignal.isCanceled ||
-            (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0 ||
-            displayedNotes !== store.uiState.value
-        ) return null
-        val keyguard = getSystemService(KeyguardManager::class.java) ?: return null
-        if (keyguard.isKeyguardLocked || keyguard.isDeviceLocked) return null
-        val caller = voiceInteractor ?: return null
-        val callerPackage = if (caller.isDestroyed) null else runCatching { caller.packageName }.getOrNull()
-        if (callerPackage != ALPHA_ASSISTANT_PACKAGE ||
-            packageManager.checkSignatures(packageName, ALPHA_ASSISTANT_PACKAGE) != PackageManager.SIGNATURE_MATCH
-        ) return null
-        return caller
-    }
-
-    private fun screenDirectAction(id: String, revision: Long, role: String, label: String): DirectAction =
-        DirectAction.Builder(id).setLocusId(LocusId("notes-list")).setExtras(Bundle().apply {
-            putString("protocol", "ai.alphacompute.screen.v1")
-            putString("view", "notes")
-            putString("layer", "notes-list")
-            putLong("revision", revision)
-            putString("role", role)
-            putString("label", label)
-        }).build()
-
-    private fun readScreenInput(arguments: Bundle): NotesScreenInput? = try {
-        when {
-            arguments.isEmpty -> NotesScreenInput.Press
-            arguments.size() == 1 -> arguments.getString("value")?.let { NotesScreenInput.Fill(it) }
-            else -> null
+    override fun currentScreen(): NotesScreenFrame? {
+        val state = displayedNotes?.takeIf { it === store.uiState.value }
+        placedControls.entries.removeAll { (control, placed) ->
+            (control is NotesScreenControl.ChecklistField || control is NotesScreenControl.ChecklistToggle ||
+                control is NotesScreenControl.SavedCard) &&
+                !placed.coordinates.isAttached
         }
-    } catch (_: BadParcelableException) {
-        null
+        val viewport = listViewport?.visibleWindowBounds()
+        val listObstructions = listOfNotNull(
+            placedControls[NotesScreenControl.NEW_NOTE]?.coordinates?.visibleWindowBounds(),
+            listSnackbar?.visibleWindowBounds(),
+        )
+        val visible = if (state == null) emptySet() else placedControls.filter { (control, placed) ->
+            placed.visit === state.editor?.visit && placed.coordinates.isAttached && when (control) {
+                is NotesScreenControl.SavedCard -> viewport != null && placed.coordinates.drawnInside(viewport, listObstructions)
+                else -> !placed.coordinates.boundsInRoot().isEmpty
+            }
+        }.keys
+        val placedCover = coverPlacements.entries.singleOrNull { (_, coordinates) ->
+            coordinates.isAttached && !coordinates.boundsInRoot().isEmpty
+        }?.key
+        return screenFrames.capture(state, visible, placedCover).also { frame ->
+            screenRendered(frame)
+            drawnScreen.value = frame
+        }
+    }
+
+    override fun describeScreen(state: NotesScreenFrame) = store.notesScreenSurface(state)
+
+    private fun hasRecordAudioPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun toggleVoiceRecording(noteId: String) {
+        val active = store.uiState.value.voiceRecording
+        if (active?.isRecording == true || voiceRecorder.isRecording) {
+            stopActiveRecordingIfAny(fallbackNoteId = noteId)
+            return
+        }
+        if (!hasRecordAudioPermission()) {
+            pendingRecordNoteId = noteId
+            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        startVoiceRecording(noteId)
+    }
+
+    private fun startVoiceRecording(noteId: String) {
+        voicePlayer.stop()
+        store.updateVoicePlayback(VoicePlaybackUiState())
+        val clipId = "voice-${System.currentTimeMillis()}"
+        if (voiceRecorder.start(clipId)) {
+            activeRecordingClipId = clipId
+            store.beginVoiceRecording(noteId)
+        } else {
+            activeRecordingClipId = null
+            store.cancelVoiceRecording("Microphone is unavailable right now.")
+        }
+    }
+
+    private fun stopActiveRecordingIfAny(fallbackNoteId: String? = null) {
+        val activeNoteId = store.uiState.value.voiceRecording?.noteId ?: fallbackNoteId
+        if (!voiceRecorder.isRecording && activeNoteId == null) return
+        val saved = voiceRecorder.stopAndSave()
+        val clipId = activeRecordingClipId
+        activeRecordingClipId = null
+        if (saved != null && activeNoteId != null) {
+            store.finishVoiceRecording(
+                noteId = activeNoteId,
+                filePath = saved.filePath,
+                durationMs = saved.durationMs,
+                clipId = clipId,
+            )
+        } else if (store.uiState.value.voiceRecording?.isRecording == true) {
+            store.cancelVoiceRecording("Recording was too short to save.")
+        }
+    }
+
+    private fun cancelVoiceRecording() {
+        voiceRecorder.cancelAndDelete()
+        activeRecordingClipId = null
+        store.cancelVoiceRecording("Voice recording discarded.")
+    }
+
+    private fun togglePlayVoiceClip(clip: VoiceNoteClip) {
+        if (voiceRecorder.isRecording) {
+            stopActiveRecordingIfAny()
+        }
+        val state = voicePlayer.togglePlay(
+            clipId = clip.id,
+            filePath = clip.filePath,
+            fallbackDurationMs = clip.durationMs,
+        )
+        store.updateVoicePlayback(state)
+    }
+
+    private fun seekVoiceClip(clipId: String, positionMs: Long) {
+        val state = voicePlayer.seekTo(clipId, positionMs)
+        if (state.clipId == clipId) {
+            store.updateVoicePlayback(state)
+        }
+    }
+
+    private fun deleteVoiceClip(noteId: String, clipId: String) {
+        val clip = store.uiState.value.notes
+            .firstOrNull { it.id == noteId }
+            ?.voiceClips
+            ?.firstOrNull { it.id == clipId }
+        if (store.uiState.value.voicePlayback.clipId == clipId) {
+            voicePlayer.stop()
+        }
+        store.removeVoiceClip(noteId, clipId)
+        if (clip != null && clip.filePath.isNotBlank()) {
+            runCatching { File(clip.filePath).delete() }
+        }
+    }
+
+    private fun closeEditorSafely() {
+        stopActiveRecordingIfAny()
+        voicePlayer.stop()
+        store.updateVoicePlayback(VoicePlaybackUiState())
+        store.closeEditor()
+    }
+
+    private fun deleteNoteSafely(noteId: String) {
+        val activeNoteId = store.uiState.value.voiceRecording?.noteId
+        if (activeNoteId == noteId) {
+            voiceRecorder.cancelAndDelete()
+            activeRecordingClipId = null
+            store.cancelVoiceRecording()
+        }
+        voicePlayer.stop()
+        store.updateVoicePlayback(VoicePlaybackUiState())
+        store.deleteNote(noteId)
+    }
+
+    private fun savedCardPlaced(card: NotesScreenControl.SavedCard, coordinates: LayoutCoordinates?) {
+        if (coordinates == null) placedControls.remove(card) else placedControls[card] = Placement(null, coordinates)
+        currentScreen()
+    }
+
+    private fun LayoutCoordinates.visibleWindowBounds(): Rect? =
+        if (isAttached) boundsInWindow().takeUnless { it.isEmpty } else null
+
+    private fun LayoutCoordinates.drawnInside(viewport: Rect, obstructions: List<Rect>): Boolean {
+        val bounds = visibleWindowBounds() ?: return false
+        return bounds.width + 1 >= size.width && bounds.height + 1 >= size.height &&
+            bounds.left >= viewport.left && bounds.top >= viewport.top &&
+            bounds.right <= viewport.right && bounds.bottom <= viewport.bottom &&
+            obstructions.none(bounds::overlaps)
+    }
+
+    private fun controlPlaced(control: NotesScreenControl, visit: NotesEditorVisit?, coordinates: LayoutCoordinates) {
+        if (control is NotesScreenControl.ChecklistToggle) {
+            placedControls.remove(control.copy(checked = !control.checked))
+        }
+        placedControls[control] = Placement(visit, coordinates)
+        currentScreen()
+    }
+
+    private fun coverControlPlaced(cover: NotesScreenCover, coordinates: LayoutCoordinates) {
+        coverPlacements[cover] = coordinates
+        currentScreen()
+    }
+
+    private fun coverChanged(cover: NotesScreenCover, mounted: Boolean) {
+        if (!mounted) coverPlacements.remove(cover)
+        screenFrames.coverChanged(cover, mounted)
+        currentScreen()
+    }
+
+    private fun handleSyncEvent(event: NotesSyncEvent) {
+        when (event) {
+            is NotesSyncEvent.Upsert -> {
+                pendingUpsertJobs.remove(event.noteId)?.cancel()
+                pendingUpsertJobs[event.noteId] = lifecycleScope.launch {
+                    if (!event.immediate) {
+                        delay(500L)
+                    }
+                    store.pushUpsert(event.noteId)
+                    pendingUpsertJobs.remove(event.noteId)
+                }
+            }
+            is NotesSyncEvent.Delete -> {
+                pendingUpsertJobs.remove(event.noteId)?.cancel()
+                lifecycleScope.launch { store.pushDelete(event.noteId) }
+            }
+            is NotesSyncEvent.Restore -> {
+                pendingUpsertJobs.remove(event.noteId)?.cancel()
+                lifecycleScope.launch { store.pushRestore(event.noteId, event.deletedAtIso) }
+            }
+        }
+    }
+
+    private fun flushPendingUpserts() {
+        val pendingIds = (pendingUpsertJobs.keys + store.pendingDirtyNoteIds()).toSet()
+        pendingUpsertJobs.values.forEach { it.cancel() }
+        pendingUpsertJobs.clear()
+        if (pendingIds.isNotEmpty()) {
+            lifecycleScope.launch {
+                for (noteId in pendingIds) {
+                    store.pushUpsert(noteId)
+                }
+            }
+        }
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
-        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty().trim()
-            val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty().trim()
-            if (sharedText.isNotEmpty() || sharedSubject.isNotEmpty()) {
-                store.createNote(initialTitle = sharedSubject, initialBody = sharedText, openInEditor = true)
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+            ensureTransportConnected()
+            lifecycleScope.launch {
+                NotesAgentOpenHandler.apply(store, verified)
             }
             return
         }
-        val createTitle = intent.getStringExtra(EXTRA_CREATE_TITLE)?.trim().orEmpty()
-        val createBody = intent.getStringExtra(EXTRA_CREATE_BODY)?.trim().orEmpty()
-        if (createTitle.isNotEmpty() || createBody.isNotEmpty()) {
-            store.createNote(initialTitle = createTitle, initialBody = createBody, openInEditor = false)
-        }
+        val parsed = NotesIntentParser.parse(
+            action = intent.action,
+            mimeType = intent.type,
+            subjectExtra = intent.getStringExtra(Intent.EXTRA_SUBJECT),
+            textExtra = intent.getStringExtra(Intent.EXTRA_TEXT),
+            createTitleExtra = intent.getStringExtra(EXTRA_CREATE_TITLE),
+            createBodyExtra = intent.getStringExtra(EXTRA_CREATE_BODY),
+            useStylusMode = intent.getBooleanExtra(NotesIntentParser.EXTRA_USE_STYLUS_MODE, false),
+        ) ?: return
+        store.createNote(
+            initialTitle = parsed.title,
+            initialBody = parsed.body,
+            openInEditor = parsed.openInEditor,
+        )
     }
 
     companion object {
-        private const val ALPHA_ASSISTANT_PACKAGE = "ai.alphacompute.alphaphone"
         const val EXTRA_CREATE_TITLE = "create_title"
         const val EXTRA_CREATE_BODY = "create_body"
     }

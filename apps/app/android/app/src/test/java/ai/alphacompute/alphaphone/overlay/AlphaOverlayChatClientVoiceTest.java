@@ -3,24 +3,74 @@ package ai.alphacompute.alphaphone.overlay;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaCloudSpeechPlugin;
 import ai.alphacompute.alphaphone.AlphaLocalSpeechPlugin;
 import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
+import ai.alphacompute.control.AlphaAccessibilityService;
+import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.IAlphaContextRegistry;
+import ai.alphacompute.ipc.ThinNotesObservation;
+import ai.eliza.os.agent.AgentChannel;
+import ai.eliza.os.agent.AgentSocketClient;
+import ai.eliza.os.agent.ChannelPolicy;
 import android.app.Application;
+import android.app.DirectAction;
+import android.app.KeyguardManager;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.ResolveInfo;
+import android.content.pm.ServiceInfo;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
+import android.graphics.Rect;
+import android.os.Binder;
+import android.os.Bundle;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
+import android.os.SystemClock;
+import android.view.WindowManager;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.SequenceInputStream;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.cert.CertificateFactory;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import org.json.JSONException;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -29,11 +79,17 @@ import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowBinder;
+import org.robolectric.shadows.ShadowChoreographer;
+import org.robolectric.shadows.ShadowKeyguardManager;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowSettings;
+import org.robolectric.shadows.ShadowSystemClock;
 
 /**
  * Verifies native floating overlay voice capture, collapse cancellation, recordingId resolution,
@@ -44,24 +100,56 @@ import org.robolectric.shadows.ShadowSettings;
 public final class AlphaOverlayChatClientVoiceTest {
     private Application app;
 
+    private record AskedLease(AlphaOverlayChatClient.LeaseConsent consent, String appLabel) {}
+
     private static final class RecordingListener implements AlphaOverlayChatClient.Listener {
         final List<Boolean> listeningStates = new ArrayList<>();
+        final List<Boolean> playbackStates = new ArrayList<>();
         final List<String> statusTexts = new ArrayList<>();
         final List<String> transcripts = new ArrayList<>();
 
         final List<String> assistantUpdates = new ArrayList<>();
+        final List<String> progressLabels = new ArrayList<>();
+        final List<List<AlphaOverlayChatClient.StepSummary>> progressSteps = new ArrayList<>();
+        final List<String> assistantReplies = new ArrayList<>();
+        final List<String> assistantErrors = new ArrayList<>();
+        final List<AskedLease> leaseRequests = new CopyOnWriteArrayList<>();
+        final List<AlphaOverlayChatClient.ControlStopOutcome> controlStops = new CopyOnWriteArrayList<>();
+        final List<Boolean> controlStates = new CopyOnWriteArrayList<>();
+        final CountDownLatch assistantSettled = new CountDownLatch(1);
+        final CountDownLatch controlStopSettled = new CountDownLatch(1);
+        final CountDownLatch controlStateRead = new CountDownLatch(1);
         @Override public void onAssistantDelta(String accumulatedText) { assistantUpdates.add(accumulatedText); }
-        @Override public void onAssistantDone(String finalText, boolean spoken) {}
-        @Override public void onAssistantError(String message) {}
+        @Override public void onAssistantProgress(String label, List<AlphaOverlayChatClient.StepSummary> steps) {
+            progressLabels.add(label);
+            progressSteps.add(steps);
+        }
+        @Override public void onAssistantDone(String finalText, boolean spoken) {
+            assistantReplies.add(finalText);
+            assistantSettled.countDown();
+        }
+        @Override public void onAssistantError(String message) {
+            assistantErrors.add(message);
+            assistantSettled.countDown();
+        }
         @Override public void onVoiceState(boolean listening, String statusText) {
             listeningStates.add(listening);
             statusTexts.add(statusText);
         }
-        @Override public void onVoiceTranscript(String transcript) {
-            transcripts.add(transcript);
+        @Override public void onVoicePlaybackState(boolean speaking) {
+            playbackStates.add(speaking);
         }
-        @Override public void onLeaseRequested(String packageName, String appLabel) {}
-        @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
+        @Override public void onLeaseRequested(AlphaOverlayChatClient.LeaseConsent consent, String appLabel) {
+            leaseRequests.add(new AskedLease(consent, appLabel));
+        }
+        @Override public void onControlStop(AlphaOverlayChatClient.ControlStopOutcome outcome) {
+            controlStops.add(outcome);
+            controlStopSettled.countDown();
+        }
+        @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {
+            controlStates.add(active);
+            controlStateRead.countDown();
+        }
     }
 
     @Before
@@ -96,6 +184,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             client.consumeEventObject(steps("done", "not_done", "proposed", "proposed", "done", "running"), reply, null, false);
             client.consumeEventObject(new JSONObject().put("type", "token").put("text", "draft").put("provisional", true), reply, null, false);
             assertEquals("", reply.words.toString());
+            assertTrue(listener.assistantUpdates.isEmpty());
             client.consumeEventObject(new JSONObject().put("type", "token").put("text", "Ready."), reply, null, false);
             assertEquals("Ready.", reply.words.toString());
             client.consumeEventObject(new JSONObject().put("type", "done").put("fullText", ""), reply, null, false);
@@ -103,10 +192,898 @@ public final class AlphaOverlayChatClientVoiceTest {
             AlphaOverlayChatClient.StreamedReply quiet = new AlphaOverlayChatClient.StreamedReply("Check Maps without commentary");
             client.consumeEventObject(cue, quiet, null, false);
             client.consumeEventObject(failed, quiet, null, false);
-            assertEquals(List.of("Sure.", "That step didn’t finish. Next I’ll open Maps.",
-                "The view is ready to open. Next I’ll work in Notes.", "I’ve prepared that action. Next I’ll work in Notes.",
-                "I’ve finished that step. Next I’ll work in Notes.", "Ready.", ""), listener.assistantUpdates);
+            assertEquals(List.of("Ready.", ""), listener.assistantUpdates);
+            assertEquals(
+                List.of("Sure.", "Using Notes", "Using Notes", "Using Maps", "Using Notes", "Using Notes", "Using Notes"),
+                listener.progressLabels
+            );
+            assertEquals(7, listener.progressSteps.size());
+            assertTrue(listener.progressSteps.get(0).isEmpty());
+            assertEquals(
+                List.of(
+                    new AlphaOverlayChatClient.StepSummary("Using Notes", "done"),
+                    new AlphaOverlayChatClient.StepSummary("Using Notes", "not_done"),
+                    new AlphaOverlayChatClient.StepSummary("Using Maps", "running")
+                ),
+                listener.progressSteps.get(3)
+            );
             assertEquals("", reply.words.toString());
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void osSettingsCanDescribeTheWholeHubAndNavigateBackFromLocalAiAndLinuxTerminal() {
+        var settings = new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity");
+        var initialHubControls = List.of(
+            settingsAction("settings-os-hub", "Local AI"),
+            settingsAction("settings-os-hub", "Phone Use & APK Control"),
+            settingsAction("settings-os-hub", "Notification summaries"),
+            settingsAction("settings-os-hub", "Sandboxed Google Play"),
+            settingsAction("settings-os-hub", "Themes & navigation"),
+            settingsAction("settings-os-hub", "Linux Terminal (AVF)")
+        );
+        var hub = AlphaNativeScreen.Offer.parse(settings, initialHubControls, 1);
+        assertNotNull(hub);
+        assertEquals("Alpha OS", hub.text());
+        assertEquals(6, hub.actions().size());
+        var resident = settingsAction("settings-os-hub", "Resident Agent");
+        resident.getExtras().putString("text", "Private runtime status fixture");
+        var hubControls = new ArrayList<>(initialHubControls);
+        hubControls.add(0, resident);
+        var residentHub = AlphaNativeScreen.Offer.parse(settings, hubControls, 1);
+        assertNotNull(residentHub);
+        assertEquals(7, residentHub.actions().size());
+        assertTrue(residentHub.summary().contains("Resident Agent, Local AI"));
+        assertFalse(residentHub.summary().contains("Private runtime status fixture"));
+        assertNull(AlphaNativeScreen.Offer.parse(new ComponentName(settings.getPackageName(), "OtherActivity"), List.of(resident), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(nativeAction("settings", "settings-os-hub", "field", "Resident Agent")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(settingsAction("settings-os-local-ai", "Resident Agent")), 1));
+
+        var back = settingsAction("settings-os-local-ai", "Back");
+        var refresh = settingsAction("settings-os-local-ai", "Refresh local AI status");
+        var localAi = AlphaNativeScreen.Offer.parse(settings, List.of(back, refresh), 2);
+        assertNotNull(localAi);
+        assertEquals("Local AI", localAi.text());
+        assertEquals(2, localAi.actions().size());
+        assertNull(AlphaNativeScreen.Offer.parse(settings,
+            List.of(back, settingsAction("settings-os-local-ai", "Delete model")), 2));
+
+        var metered = "settings-os-local-ai-cellular-confirmation";
+        var cancel = settingsAction(metered, "Cancel");
+        cancel.getExtras().putString("text", "Private model fixture");
+        var confirmation = AlphaNativeScreen.Offer.parse(settings, List.of(cancel), 3);
+        assertNotNull(confirmation);
+        assertEquals("Cellular download confirmation", confirmation.text());
+        assertEquals("Cellular download confirmation\n\nVisible controls include Cancel.", confirmation.summary());
+        assertEquals(1, confirmation.actions().size());
+        assertNull(AlphaNativeScreen.Offer.parse(new ComponentName(settings.getPackageName(), "OtherActivity"), List.of(cancel), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(back, cancel), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(cancel, settingsAction(metered, "Use cellular")), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(nativeAction("settings", metered, "field", "Cancel")), 3));
+
+        var terminalBack = settingsAction("settings-os-linux-terminal", "Back");
+        var terminalRefresh = settingsAction("settings-os-linux-terminal", "Refresh status");
+        terminalRefresh.getExtras().putString("text", "Private endpoint and bearer fixture");
+        var terminal = AlphaNativeScreen.Offer.parse(settings, List.of(terminalBack, terminalRefresh), 3);
+        assertNotNull(terminal);
+        assertEquals("Linux Terminal\n\nVisible controls include Back, Refresh status.", terminal.summary());
+        assertEquals(2, terminal.actions().size());
+        assertNull(AlphaNativeScreen.Offer.parse(new ComponentName(settings.getPackageName(), "OtherActivity"), List.of(terminalRefresh), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(settingsAction("settings-os-local-ai", "Refresh status")), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(nativeAction("settings", "settings-os-linux-terminal", "field", "Refresh status")), 3));
+        for (String withheld : List.of("Copy setup", "Launch Linux Terminal", "Enable loopback CLI bridge", "Rotate token")) {
+            assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(terminalBack, settingsAction("settings-os-linux-terminal", withheld)), 3));
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void aospHomeOffersOnlyItsMountedMenuButtonOrDrawerSearch() {
+        var launcher = new ComponentName("com.android.launcher3", "com.android.launcher3.uioverrides.QuickstepLauncher");
+        var appsList = nativeAction("launcher", "launcher-home-menu", "button", "Apps list");
+        var searchApps = nativeAction("launcher", "launcher-apps", "field", "Search apps");
+        var menu = AlphaNativeScreen.Offer.parse(launcher, List.of(appsList), 1);
+        assertNotNull(menu);
+        assertEquals("launcher-home-menu", menu.layer());
+        assertEquals(1, menu.actions().size());
+        var drawer = AlphaNativeScreen.Offer.parse(launcher, List.of(searchApps), 2);
+        assertNotNull(drawer);
+        assertEquals("launcher-apps", drawer.layer());
+        assertEquals(1, drawer.actions().size());
+        assertNull(AlphaNativeScreen.Offer.parse(launcher, List.of(appsList, searchApps), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(launcher,
+            List.of(nativeAction("launcher", "launcher-apps", "button", "Uninstall")), 4));
+        assertNull(AlphaNativeScreen.Offer.parse(launcher,
+            List.of(nativeAction("launcher", "launcher-home-menu", "field", "Search apps")), 5));
+        var widgetPicker = new ComponentName("com.android.launcher3", "com.android.launcher3.QuickstepWidgetPickerActivity");
+        assertNull(AlphaNativeScreen.Offer.parse(widgetPicker, List.of(appsList), 6));
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void onlyTheImageSignedSelectedQuickstepHomeCanOfferLauncherActions() throws Exception {
+        String packageName = "com.android.launcher3";
+        String activityName = "com.android.launcher3.uioverrides.QuickstepLauncher";
+        String apk = "/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk";
+        var launcher = new ComponentName(packageName, activityName);
+        var picker = new ComponentName(packageName, "com.android.launcher3.QuickstepWidgetPickerActivity");
+        var home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+        var packages = Shadows.shadowOf(app.getPackageManager());
+        var screen = new AlphaNativeScreen(null, app, null, arrival -> {});
+        var signer = releaseCertificate("releasekey");
+        var wrongSigner = releaseCertificate("alphaphone_app");
+        var expected = launcherPackage(launcher, apk, List.of(signer));
+
+        packages.installPackage(expected);
+        var resolved = new ResolveInfo();
+        resolved.isDefault = true;
+        resolved.activityInfo = expected.activities[0];
+        packages.setResolveInfosForIntent(home, List.of(resolved));
+        assertTrue(screen.isSelectedAospHome(launcher));
+        assertTrue(screen.isSignedOwnedActivity(launcher));
+        assertFalse(screen.isSelectedAospHome(picker));
+        assertFalse(screen.isSignedOwnedActivity(picker));
+
+        packages.setResolveInfosForIntent(home, List.of());
+        assertFalse(screen.isSelectedAospHome(launcher));
+        assertFalse(screen.isSignedOwnedActivity(launcher));
+        packages.setResolveInfosForIntent(home, List.of(resolved));
+
+        packages.installPackage(launcherPackage(launcher, "/data/app/Launcher3QuickStep.apk", List.of(signer)));
+        assertFalse(screen.isSignedOwnedActivity(launcher));
+        packages.installPackage(launcherPackage(launcher, apk, List.of(wrongSigner)));
+        assertTrue(screen.isSelectedAospHome(launcher));
+        assertFalse(screen.isSignedOwnedActivity(launcher));
+        packages.installPackage(launcherPackage(launcher, apk, List.of(signer, wrongSigner)));
+        assertFalse(screen.isSignedOwnedActivity(launcher));
+    }
+
+    private static Signature releaseCertificate(String name) throws Exception {
+        var file = Path.of("..", "..", "aosp", "signing", "public", name + ".x509.pem");
+        try (var stream = Files.newInputStream(file)) {
+            return new Signature(CertificateFactory.getInstance("X.509")
+                .generateCertificate(stream).getEncoded());
+        }
+    }
+
+    private static PackageInfo launcherPackage(ComponentName component, String apk, List<Signature> signers) {
+        var installed = new PackageInfo();
+        installed.packageName = component.getPackageName();
+        installed.applicationInfo = new ApplicationInfo();
+        installed.applicationInfo.packageName = installed.packageName;
+        installed.applicationInfo.enabled = true;
+        installed.applicationInfo.sourceDir = apk;
+        installed.applicationInfo.flags = ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_INSTALLED;
+        installed.signingInfo = new SigningInfo();
+        Shadows.shadowOf(installed.signingInfo).setSignatures(signers.toArray(Signature[]::new));
+        var activity = new ActivityInfo();
+        activity.packageName = installed.packageName;
+        activity.name = component.getClassName();
+        activity.applicationInfo = installed.applicationInfo;
+        activity.enabled = true;
+        activity.exported = true;
+        installed.activities = new ActivityInfo[] {activity};
+        return installed;
+    }
+
+    private static DirectAction settingsAction(String layer, String label) {
+        return nativeAction("settings", layer, "button", label);
+    }
+
+    private static DirectAction nativeAction(String view, String layer, String role, String label) {
+        var extras = new Bundle();
+        extras.putString("protocol", "ai.alphacompute.screen.v1");
+        extras.putString("view", view);
+        extras.putString("layer", layer);
+        extras.putLong("revision", 1);
+        extras.putString("role", role);
+        extras.putString("label", label);
+        return new DirectAction.Builder(label).setExtras(extras).build();
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void aCoreScreenTurnDoesNotReopenItsDeadlineWhilePreparingAnAction() throws JSONException {
+        var visible = new AtomicBoolean(true);
+        var shown = new AtomicBoolean(false);
+        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill Album name with a synthetic title", visible::get,
+            ignored -> {}, (title, detail, callback) -> shown.set(true), () -> () -> {});
+        ShadowSystemClock.advanceBy(Duration.ofMillis(127_600));
+        assertTrue(turn.current());
+        visible.set(false);
+        assertFalse(turn.current());
+        visible.set(true);
+        ShadowSystemClock.advanceBy(Duration.ofMillis(52_399));
+        assertTrue(turn.current());
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1));
+        assertFalse(turn.current());
+        assertNull(turn.yieldFocus());
+        var approval = new ArrayList<Boolean>();
+        turn.review("Fill Album name", "A synthetic title", null, approval::add);
+        assertFalse(shown.get());
+        assertEquals(List.of(false), approval);
+    }
+
+    // spec/app/clock/alarms.md, "Story: Manage my alarms"
+    @Test
+    public void preparedClockDiscardShowsOnlyTheFixedOwnerReview() {
+        var clock = new ComponentName("ai.alphacompute.clock", AlphaSuitePolicy.THIN_ACTIVITY);
+        String nonce = UUID.randomUUID().toString();
+        String title = "Discard alarm changes?";
+        String detail = "Close this editor and discard its unsaved changes. The saved alarm stays unchanged.";
+        Bundle reply = new Bundle();
+        reply.putString(ThinNotesObservation.STATUS, "prepared");
+        reply.putString(ThinNotesObservation.REVIEW_NONCE, nonce);
+        reply.putString(ThinNotesObservation.REVIEW_TITLE, title);
+        reply.putString(ThinNotesObservation.REVIEW_DETAIL, detail);
+        String editor = "clock-alarm-edit";
+        assertEquals(new AlphaNativeScreen.ReviewPreview(nonce, title, detail), AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Cancel"));
+        reply.putString(ThinNotesObservation.REVIEW_DETAIL, detail + " Private alarm label");
+        assertNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Cancel"));
+        reply.putString(ThinNotesObservation.REVIEW_DETAIL, detail);
+        reply.putString(ThinNotesObservation.REVIEW_TITLE, "A different alarm action");
+        assertNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Cancel"));
+        String saveTitle = "Save alarm changes?";
+        String saveDetail = "Save this alarm's edited time. It will stay off.";
+        reply.putString(ThinNotesObservation.REVIEW_TITLE, saveTitle);
+        reply.putString(ThinNotesObservation.REVIEW_DETAIL, saveDetail);
+        assertEquals(new AlphaNativeScreen.ReviewPreview(nonce, saveTitle, saveDetail),
+            AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Save"));
+        assertNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Cancel"));
+        reply.putString(ThinNotesObservation.REVIEW_TITLE, title);
+        reply.putString(ThinNotesObservation.REVIEW_DETAIL, detail);
+        assertNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Save"));
+        reply.putString(ThinNotesObservation.REVIEW_TITLE, "Remove World Clock city");
+        reply.putString(ThinNotesObservation.REVIEW_DETAIL, "Remove Rome from World Clock.");
+        assertNotNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, "clock-city-options", "Remove"));
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void aNoteDraftReviewIsOnlyForTheExactOfferedEditAndCanRunOnce() throws JSONException {
+        var choose = new AtomicReference<Consumer<Boolean>>();
+        var results = new ArrayList<Boolean>();
+        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill the title", () -> true,
+            ignored -> {}, (title, detail, callback) -> choose.set(callback), () -> () -> {});
+        var request = new JSONObject().put("lease", UUID.randomUUID().toString()).put("role", "field")
+            .put("label", "Title").put("value", "First draft");
+        var previous = AlphaNativeScreen.Operation.parse(request);
+        turn.review(previous.draftReviewTitle(), previous.draftReviewDetail("notes", "notes-editor"), previous, results::add);
+        Consumer<Boolean> oldApproval = choose.get();
+        var exact = AlphaNativeScreen.Operation.parse(request.put("value", "Current draft"));
+        turn.review(exact.draftReviewTitle(), exact.draftReviewDetail("notes", "notes-editor"), exact, results::add);
+        oldApproval.accept(true);
+        assertFalse(turn.consumeActionReview(previous));
+        assertFalse(turn.consumeActionReview(exact));
+        choose.get().accept(true);
+        assertFalse(turn.consumeActionReview(previous));
+        var anotherLease = AlphaNativeScreen.Operation.parse(request.put("lease", UUID.randomUUID().toString()));
+        assertFalse(turn.consumeActionReview(anotherLease));
+        assertTrue(turn.consumeActionReview(exact));
+        assertFalse(turn.consumeActionReview(exact));
+        var done = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", UUID.randomUUID().toString())
+            .put("role", "button").put("label", "Done"));
+        var back = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", done.lease())
+            .put("role", "button").put("label", "Back to notes"));
+        assertEquals("Press “Done”", done.draftReviewTitle());
+        assertEquals("Notes\n\nDone closes the editor and can save the current changes.", done.draftReviewDetail("notes", "notes-checklist-draft"));
+        turn.review(done.draftReviewTitle(), done.draftReviewDetail("notes", "notes-checklist-draft"), done, results::add);
+        assertFalse(turn.consumeActionReview(done));
+        choose.get().accept(true);
+        assertFalse(turn.consumeActionReview(back));
+        assertTrue(turn.consumeActionReview(done));
+        assertFalse(turn.consumeActionReview(done));
+        var add = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", done.lease())
+            .put("role", "button").put("label", "Add item"));
+        var addPreview = new AlphaNativeScreen.ReviewPreview(UUID.randomUUID().toString(), "Add checklist item", "Checklist “Groceries”. Item “Local peaches”.");
+        turn.prepared(addPreview);
+        turn.review(addPreview.title(), addPreview.detail(), null, results::add);
+        assertFalse(turn.consumeReview(addPreview.nonce()));
+        choose.get().accept(true);
+        assertFalse(turn.consumeActionReview(add));
+        assertFalse(turn.consumeReview(UUID.randomUUID().toString()));
+        assertTrue(turn.consumeReview(addPreview.nonce()));
+        assertFalse(turn.consumeReview(addPreview.nonce()));
+        var format = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", done.lease())
+            .put("role", "button").put("label", "Turn into text"));
+        String formatDetail = format.draftReviewDetail("notes", "notes-checklist-draft");
+        assertEquals("Notes\n\nThis turns the checklist and pending item into text and can save the note automatically.", formatDetail);
+        turn.review(format.draftReviewTitle(), formatDetail, format, results::add);
+        assertFalse(turn.consumeActionReview(format));
+        choose.get().accept(true);
+        assertFalse(turn.consumeActionReview(add));
+        assertTrue(turn.consumeActionReview(format));
+        assertFalse(turn.consumeActionReview(format));
+        var tick = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", done.lease())
+            .put("role", "button").put("label", "Check item 2"));
+        var untick = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", done.lease())
+            .put("role", "button").put("label", "Uncheck item 2"));
+        String tickDetail = tick.draftReviewDetail("notes", "notes-checklist-draft");
+        assertEquals("Notes\n\nThis changes the item’s checkmark and can save the checklist automatically.", tickDetail);
+        turn.review(tick.draftReviewTitle(), tickDetail, tick, results::add);
+        assertFalse(turn.consumeActionReview(tick));
+        choose.get().accept(true);
+        assertFalse(turn.consumeActionReview(untick));
+        assertTrue(turn.consumeActionReview(tick));
+        assertFalse(turn.consumeActionReview(tick));
+        assertEquals(List.of(false, true, true, true, true, true), results);
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void unavailableOwnedScreenAnswersTheCommandAndLeavesOtherTurnsToChat() {
+        String fill = "Fill Title with After allowing access";
+        assertNull(AlphaOverlayChatClient.missingOwnedScreenReply(fill, false, true));
+
+        for (String prompt : List.of(fill, "Press Save", "tap back", "Click New note", "Press *", "Press #", "Press 10 min",
+            "fill title with lowercase labels")) {
+            assertEquals("I couldn’t see the active app screen. Reopen Ask Alpha and try again.",
+                AlphaOverlayChatClient.missingOwnedScreenReply(prompt, true, true));
+        }
+        assertEquals("Turn on See screen to use the app’s controls.",
+            AlphaOverlayChatClient.missingOwnedScreenReply(fill, true, false));
+        for (String prompt : List.of("Fill me in with today’s news", "Press release ideas", "Tap into these ideas",
+            "Explain how to fill Title with this text", "Fill Title with", "Fill Title with first\nsecond")) {
+            assertNull(AlphaOverlayChatClient.missingOwnedScreenReply(prompt, true, true));
+        }
+        assertNull(AlphaOverlayChatClient.missingOwnedScreenReply("Tap Back", false, true));
+        String unsupported = "Ask Alpha can’t use controls on this Launcher build.";
+        assertEquals(unsupported, AlphaOverlayChatClient.unsupportedAospHomeReply("Press Apps list", true));
+        assertEquals(unsupported, AlphaOverlayChatClient.unsupportedAospHomeReply("fill Search apps with Calendar", true));
+        assertNull(AlphaOverlayChatClient.unsupportedAospHomeReply("Press Apps list", false));
+        for (String prompt : List.of("Press Save", "Fill Search apps with", "Can you press Apps list?",
+            "Press Apps list then call someone", "Fill Search apps with first\nsecond")) {
+            assertNull(AlphaOverlayChatClient.unsupportedAospHomeReply(prompt, true));
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void describingTheScreenUsesOnlyCurrentEvidenceEvenWithoutAnAgent() throws Exception {
+        var hidden = new AlphaOverlayChatClient.ScreenSnapshot(
+            "ai.alphacompute.inbox", "Inbox", null, false, true, "", 0);
+        var visible = new AlphaOverlayChatClient.ScreenSnapshot(
+            "com.example.calendar", "Calendar", null, false, false, "Visible on screen: Today", 1);
+        assertScreenReadReply("Describe the screen", hidden, true,
+            "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
+        assertScreenReadReply("Look at my screen", hidden, true,
+            "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
+        assertScreenReadReply("What do you see?", hidden, true,
+            "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
+        assertScreenReadReply("What controls are on this screen?", visible, false,
+            "Turn on See screen to describe the active app screen.");
+
+        assertScreenReadReply("Describe the screen", visible, true,
+            "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
+
+        var browser = new AlphaOverlayChatClient.ScreenSnapshot("ai.alphacompute.browser", "Browser", null, false, true, "", 0);
+        for (boolean currentOffer : new boolean[]{true, false}) {
+            RecordingListener listener = new RecordingListener();
+            try (var client = new AlphaOverlayChatClient(app, listener)) {
+                var screenAccess = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                    turn -> { throw new AssertionError("A description cannot start a screen action"); }, () -> null);
+                client.sendPrompt("Describe the screen", browser, true, false,
+                    (current, reply) -> reply.accept(new AlphaNativeScreen.Description(new JSONObject(),
+                        "Find in page is open in Browser.", () -> current.getAsBoolean() && currentOffer)),
+                    screenAccess, () -> false, null);
+                assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(currentOffer ? "Find in page is open in Browser."
+                    : "I couldn’t see the active app screen. Reopen Ask Alpha and try again."), listener.assistantReplies);
+                assertTrue(listener.assistantErrors.isEmpty());
+            }
+        }
+
+        try (var client = new AlphaOverlayChatClient(app, new RecordingListener())) {
+            var unobserved = new AlphaOverlayChatClient.ScreenSnapshot(
+                "com.example.calendar", "Calendar", null, false, false, "App: Calendar", 0);
+            assertNull(client.existingTurnPayload("What controls are on this screen?", unobserved, true, true));
+            JSONObject grounded = client.existingTurnPayload("What controls are on this screen?", visible, true, true);
+            assertTrue(grounded.getString("text").contains("Visible on screen: Today"));
+            String ordinaryChat = "Describe the screen door in the story";
+            assertEquals(ordinaryChat, client.existingTurnPayload(ordinaryChat, hidden, true, false).getString("text"));
+        }
+    }
+
+    private void assertScreenReadReply(String prompt, AlphaOverlayChatClient.ScreenSnapshot screen, boolean seeScreen,
+        String expected) throws Exception {
+        RecordingListener listener = new RecordingListener();
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            client.sendPrompt(prompt, screen, seeScreen, false, null, null, () -> false, null);
+            assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
+            assertEquals(List.of(expected), listener.assistantReplies);
+            assertTrue(listener.assistantErrors.isEmpty());
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void aStalledConversationStreamAbortsAndReportsOneFailure() throws Exception {
+        stalledConversationStream("");
+        stalledConversationStream("Part of the reply.");
+    }
+
+    private void stalledConversationStream(String partial) throws Exception {
+        ChannelPolicy policy = new ChannelPolicy();
+        assertTrue(policy.loadRouteTable(ChannelPolicy.CallerKind.RENDERER,
+            "[{\"method\":\"POST\",\"path\":\"/api/conversations/fixture/messages/stream\",\"stream\":true}]"));
+        CountDownLatch peerReading = new CountDownLatch(1);
+        CountDownLatch peerClosed = new CountDownLatch(1);
+        AgentSocketClient socket = new AgentSocketClient(path -> new AgentSocketClient.Link() {
+            private final ByteArrayOutputStream request = new ByteArrayOutputStream();
+            @Override public OutputStream output() { return request; }
+            @Override public InputStream input() throws IOException {
+                peerReading.countDown();
+                InputStream held = new InputStream() {
+                    @Override public int read() throws IOException {
+                        try {
+                            if (!peerClosed.await(5, TimeUnit.SECONDS)) throw new IOException("Stream was left open");
+                            return -1;
+                        } catch (InterruptedException stopped) {
+                            Thread.currentThread().interrupt();
+                            throw new IOException(stopped);
+                        }
+                    }
+                };
+                try {
+                    String id = new JSONObject(request.toString(StandardCharsets.UTF_8)).getString("id");
+                    String first = new JSONObject().put("id", id).put("stream", "response").put("status", 200) + "\n";
+                    if (!partial.isEmpty()) {
+                        String data = "data: " + new JSONObject().put("type", "delta").put("text", partial) + "\n\n";
+                        first += new JSONObject().put("id", id).put("stream", "chunk")
+                            .put("dataBase64", Base64.getEncoder().encodeToString(data.getBytes(StandardCharsets.UTF_8))) + "\n";
+                    }
+                    return new SequenceInputStream(new ByteArrayInputStream(first.getBytes(StandardCharsets.UTF_8)), held);
+                } catch (JSONException invalid) {
+                    throw new IOException(invalid);
+                }
+            }
+            @Override public void close() { peerClosed.countDown(); }
+        }, System::nanoTime);
+        AgentChannel channel = new AgentChannel(policy, socket);
+        assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/fixture.sock")));
+        RecordingListener listener = new RecordingListener();
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+            byte[] request = "{\"text\":\"Hello\"}".getBytes(StandardCharsets.UTF_8);
+            client.streamTurn(channel, "fixture", request, null, false, new AlphaOverlayChatClient.StreamedReply("Hello"), 1_000, () -> false);
+
+            assertEquals(0, peerReading.getCount());
+            assertEquals(0, peerClosed.getCount());
+            assertTrue(policy.pending().isEmpty());
+            assertTrue(policy.recent().stream().anyMatch(out -> out instanceof ChannelPolicy.Settled settled
+                && settled.outcome().kind() == ChannelPolicy.OutcomeKind.ABORTED));
+            assertEquals(partial.isEmpty() ? List.of() : List.of(partial), listener.assistantUpdates);
+            String failure = "Alpha could not complete that turn.";
+            assertEquals(List.of(partial.isEmpty() ? failure : partial + "\n\n" + failure), listener.assistantErrors);
+            assertTrue(listener.assistantReplies.isEmpty());
+        }
+    }
+
+    // spec/app/control/overlay.md, "The agent is told to stop only when the owner taps Stop, and asked for a lease only when the owner approves its asking"
+    @Test
+    public void phoneUseApprovalPostsOnlyTheCurrentResidentRequestWithTheFixedBounds() throws Exception {
+        RecordingListener listener = new RecordingListener();
+        AlphaOverlayChatClient.ScreenSnapshot captured = new AlphaOverlayChatClient.ScreenSnapshot(
+            "com.example.captured", "Captured screen", null, false, false, "Captured controls", 1);
+        String operation = "app_open_url";
+        try (var peer = new PhoneUsePeer(captured.packageName); var client = new AlphaOverlayChatClient(app, listener)) {
+            long firstAt = Math.max(1, System.currentTimeMillis() - 1_000);
+            JSONObject first = phoneUseRequest(firstAt, operation);
+            peer.liveRequest(first);
+            peer.stream(client, captured, phoneUseFrame("done", false, first));
+            assertEquals(1, listener.leaseRequests.size());
+            AskedLease firstCard = listener.leaseRequests.get(0);
+            assertEquals(new AlphaOverlayChatClient.LeaseRequest(PhoneUsePeer.TARGET, firstAt, operation), firstCard.consent().request());
+            assertEquals(captured, firstCard.consent().source());
+            assertEquals("Firefox", firstCard.appLabel());
+            assertTrue(peer.leasePosts.isEmpty());
+            assertEquals(AlphaOverlayChatClient.LeaseOutcome.REFUSED,
+                client.approveControlLease(peer.channel, firstCard.consent(), () -> false));
+            assertTrue(peer.leasePosts.isEmpty());
+
+            long currentAt = firstAt + 1;
+            JSONObject replacement = phoneUseRequest(currentAt, operation);
+            peer.liveRequest(replacement);
+            assertEquals(AlphaOverlayChatClient.LeaseOutcome.REFUSED,
+                client.approveControlLease(peer.channel, firstCard.consent(), () -> true));
+            assertTrue(peer.leasePosts.isEmpty());
+
+            peer.stream(client, captured, phoneUseFrame("done", false, replacement));
+            assertEquals(2, listener.leaseRequests.size());
+            var current = listener.leaseRequests.get(1).consent();
+            assertEquals(new AlphaOverlayChatClient.LeaseRequest(PhoneUsePeer.TARGET, currentAt, operation), current.request());
+            assertTrue(peer.leasePosts.isEmpty());
+            assertEquals(AlphaOverlayChatClient.LeaseOutcome.GRANTED,
+                client.approveControlLease(peer.channel, current, () -> true));
+
+            assertEquals(1, peer.leasePosts.size());
+            JSONObject approval = peer.leasePosts.get(0);
+            assertEquals(4, approval.length());
+            assertEquals(PhoneUsePeer.TARGET, approval.getString("packageName"));
+            assertTrue(approval.get("requestedAt") instanceof Number);
+            assertEquals(currentAt, approval.getLong("requestedAt"));
+            assertEquals(6, approval.get("maxOps"));
+            assertEquals(60_000, approval.get("durationMs"));
+            assertEquals(AlphaOverlayChatClient.LeaseOutcome.REFUSED,
+                client.approveControlLease(peer.channel, current, () -> true));
+            assertEquals(1, peer.leasePosts.size());
+        }
+    }
+
+    // spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app"
+    @Test
+    public void phoneUseConsentRequiresAnExactCurrentRequestInTheTerminalActionResult() throws Exception {
+        RecordingListener listener = new RecordingListener();
+        AlphaOverlayChatClient.ScreenSnapshot captured = new AlphaOverlayChatClient.ScreenSnapshot(
+            PhoneUsePeer.TARGET, "Firefox", null, false, false, "Captured before the request", 1);
+        try (var peer = new PhoneUsePeer(captured.packageName); var client = new AlphaOverlayChatClient(app, listener)) {
+            long requestedAt = Math.max(1, System.currentTimeMillis() - 1_000);
+            JSONObject requested = phoneUseRequest(requestedAt, "ui_click");
+            peer.liveRequest(requested);
+            JSONObject malformed = phoneUseRequest(requestedAt, "ui_click").put("requestedAt", Long.toString(requestedAt));
+            for (JSONObject invalid : List.of(
+                phoneUseFrame("reply_ready", false, requested).put("code", "LEASE_REQUIRED"),
+                phoneUseFrame("done", true, requested),
+                phoneUseFrame("done", false, malformed))) {
+                peer.stream(client, captured, invalid);
+                assertTrue(listener.leaseRequests.isEmpty());
+                assertTrue(peer.leasePosts.isEmpty());
+            }
+
+            peer.liveRequest(phoneUseRequest(requestedAt + 1, "ui_click"));
+            peer.stream(client, captured, phoneUseFrame("done", false, requested));
+            assertTrue(listener.leaseRequests.isEmpty());
+            assertTrue(peer.leasePosts.isEmpty());
+        }
+    }
+
+    // spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease"
+    @Test
+    public void namedPhoneUseApprovalLeavesTheFieldUntouchedUntilTheNextOwnerRequest() throws Exception {
+        var captured = namedPhoneUseScreen();
+        var named = AlphaOverlayChatClient.namedPhoneUse("Fill Search with a  synthetic draft");
+        assertNotNull(named);
+        assertNull(AlphaOverlayChatClient.namedPhoneUse("Please fill me in with today’s news"));
+        var listener = new RecordingListener();
+        var expanded = new AtomicBoolean(true);
+        var observation = new AtomicReference<>(namedPhoneUseObservation(captured.packageName, 42));
+        List<Boolean> published = new ArrayList<>();
+        try (var peer = new PhoneUsePeer(captured.packageName); var client = new AlphaOverlayChatClient(app, listener)) {
+            JSONObject request = phoneUseRequest(System.currentTimeMillis(), "ui_set_text");
+            peer.liveRequest(request);
+            peer.namedProbe = new JSONObject().put("status", "approval-required").put("request", request);
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, expanded::get, observation::get, current -> {
+                published.add(current.live().getAsBoolean());
+                return CompletableFuture.completedFuture(12);
+            }, null);
+            assertEquals(List.of("Allow Phone Use, then repeat your request."), listener.assistantReplies);
+            assertEquals(1, listener.leaseRequests.size());
+            assertEquals(1, peer.namedPosts.size());
+            JSONObject probe = peer.namedPosts.get(0);
+            assertEquals(5, probe.length());
+            assertEquals("probe", probe.getString("phase"));
+            assertEquals(12, probe.getInt("snapshotId"));
+            assertEquals("Search", probe.getString("label"));
+            assertFalse(probe.has("text"));
+
+            var consent = listener.leaseRequests.get(0).consent();
+            assertEquals(AlphaOverlayChatClient.LeaseOutcome.GRANTED, client.approveControlLease(peer.channel, consent, () -> true));
+            assertEquals(1, peer.namedPosts.size());
+
+            peer.namedProbe = namedReady();
+            peer.afterNamedAct = () -> {
+                expanded.set(false);
+                observation.set(namedPhoneUseObservation(captured.packageName, 42));
+            };
+            peer.namedReceipt = new JSONObject().put("status", "done").put("postSnapshotId", 13).put("textVerified", true);
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, expanded::get, observation::get, current -> {
+                published.add(current.live().getAsBoolean());
+                return CompletableFuture.completedFuture(12);
+            }, null);
+            assertEquals(List.of("Allow Phone Use, then repeat your request.", "Filled the field."), listener.assistantReplies);
+            assertEquals(3, peer.namedPosts.size());
+            assertFalse(peer.namedPosts.get(1).has("text"));
+            JSONObject act = peer.namedPosts.get(2);
+            assertEquals("act", act.getString("phase"));
+            assertEquals("a  synthetic draft", act.getString("text"));
+            assertEquals("w42_n5", act.getString("nodeId"));
+            assertEquals(12, act.getLong("snapshotId"));
+            assertEquals(1, act.getLong("leaseId"));
+            assertEquals(List.of(true, true), published);
+        }
+    }
+
+    // spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease"
+    @Test
+    public void namedPhoneUseRequiresTheLiveSourceAndAnAttestedActionReceipt() throws Exception {
+        var captured = namedPhoneUseScreen();
+        var named = AlphaOverlayChatClient.namedPhoneUse("Press Search tabs");
+        assertNotNull(named);
+        var listener = new RecordingListener();
+        var observationsPublished = new AtomicInteger();
+        var assigned = new AtomicInteger(12);
+        try (var peer = new PhoneUsePeer(captured.packageName); var client = new AlphaOverlayChatClient(app, listener)) {
+            peer.liveRequest(JSONObject.NULL);
+            peer.namedProbe = namedReady();
+            var observation = new AtomicReference<>(namedPhoneUseObservation(captured.packageName, 42));
+            Function<AlphaOverlayChatClient.NamedPublication, CompletableFuture<Integer>> publish = current -> {
+                assertTrue(current.live().getAsBoolean());
+                observationsPublished.incrementAndGet();
+                return CompletableFuture.completedFuture(assigned.get());
+            };
+            client.runNamedPhoneUse(peer.channel, named, captured, false, false, () -> true, () -> true, observation::get, publish, null);
+            assertTrue(peer.namedPosts.isEmpty());
+            assertEquals(0, observationsPublished.get());
+
+            assigned.set(11);
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
+            assertEquals(1, peer.namedPosts.size());
+            assertEquals(11, peer.namedPosts.get(0).getInt("snapshotId"));
+            assigned.set(12);
+
+            peer.afterNamedProbe = () -> observation.set(namedPhoneUseObservation(captured.packageName, 43));
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
+            assertEquals(2, peer.namedPosts.size());
+            assertEquals("probe", peer.namedPosts.get(1).getString("phase"));
+
+            observation.set(namedPhoneUseObservation(captured.packageName, 42));
+            peer.afterNamedProbe = () -> {};
+            peer.namedReceipt = new JSONObject().put("status", "done").put("postSnapshotId", 12).put("pressAccepted", true);
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
+            assertEquals("I couldn’t confirm that action. Check the app before trying again.", listener.assistantReplies.get(3));
+            assertEquals(4, peer.namedPosts.size());
+            assertFalse(peer.namedPosts.get(3).has("text"));
+
+            peer.namedReceipt.put("postSnapshotId", 13);
+            peer.afterNamedAct = () -> observation.set(namedPhoneUseObservation(captured.packageName, 43));
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
+            assertEquals("Android accepted the button press.", listener.assistantReplies.get(4));
+
+            observation.set(namedPhoneUseObservation(captured.packageName, 42));
+            var active = new AtomicBoolean(true);
+            peer.afterNamedAct = () -> active.set(false);
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, active::get, () -> true, observation::get, publish, null);
+            assertEquals(5, listener.assistantReplies.size());
+            assertEquals(8, peer.namedPosts.size());
+            assertEquals(5, observationsPublished.get());
+        }
+    }
+
+    private static AlphaOverlayChatClient.ScreenSnapshot namedPhoneUseScreen() {
+        return new AlphaOverlayChatClient.ScreenSnapshot(PhoneUsePeer.TARGET, "Firefox", null, false, false, "", 1, 42);
+    }
+
+    private static AlphaAccessibilityService.CapturedObservation namedPhoneUseObservation(String packageName, int windowId) {
+        return new AlphaAccessibilityService.CapturedObservation(0, packageName, "FixtureActivity", null,
+            AlphaControlPolicy.ScreenProtection.ScreenClear, 1, windowId, List.of());
+    }
+
+    private static JSONObject namedReady() throws JSONException {
+        return new JSONObject().put("status", "ready").put("snapshotId", 12).put("leaseId", 1).put("nodeId", "w42_n5");
+    }
+
+    private static JSONObject phoneUseRequest(long requestedAt, String operation) throws JSONException {
+        return new JSONObject().put("packageName", PhoneUsePeer.TARGET)
+            .put("requestedAt", requestedAt).put("requestedOp", operation);
+    }
+
+    private static JSONObject phoneUseFrame(String type, boolean provisional, JSONObject request) throws JSONException {
+        var data = new JSONObject().put("code", "LEASE_REQUIRED").put("leaseRequest", request);
+        var result = new JSONObject().put("action", "DEVICE_CONTROL").put("success", false).put("data", data);
+        return new JSONObject().put("type", type).put("provisional", provisional)
+            .put("fullText", "I need permission to use the phone.").put("actionResults", new JSONArray().put(result));
+    }
+
+    @Test
+    public void phoneUseStopReachesBothAuthoritiesWhileChatIsBlocked() throws Exception {
+        RecordingListener listener = new RecordingListener();
+        try (var peer = new PhoneUsePeer(PhoneUsePeer.TARGET); var client = new AlphaOverlayChatClient(app, listener)) {
+            peer.blockChat = true;
+            peer.stopReplyCodes(200, 200);
+            var workerField = AlphaOverlayChatClient.class.getDeclaredField("worker");
+            workerField.setAccessible(true);
+            var worker = (ExecutorService) workerField.get(client);
+            var releaseWorker = new CountDownLatch(1);
+            var prompt = worker.submit(() -> {
+                try {
+                    peer.stream(client, null);
+                } finally {
+                    assertTrue(releaseWorker.await(5, TimeUnit.SECONDS));
+                }
+                return null;
+            });
+            try {
+                assertTrue(peer.chatOpened.await(5, TimeUnit.SECONDS));
+                client.cancelControl(peer.channel);
+                assertTrue(peer.stopRequests.await(5, TimeUnit.SECONDS));
+                assertTrue(peer.chatClosed.await(5, TimeUnit.SECONDS));
+                assertFalse(prompt.isDone());
+                client.cancelControl(peer.channel);
+                assertTrue(listener.controlStates.isEmpty());
+                assertTrue(listener.controlStops.isEmpty());
+                peer.releaseStop.countDown();
+                assertTrue(listener.controlStopSettled.await(5, TimeUnit.SECONDS));
+                assertTrue(listener.controlStateRead.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(AlphaOverlayChatClient.ControlStopOutcome.STOPPED), listener.controlStops);
+                assertEquals(List.of(false), listener.controlStates);
+                assertEquals(2, peer.stopPosts.size());
+                assertTrue(peer.stopPosts.stream().allMatch(body -> "kill_switch".equals(body.opt("reason")) && body.length() == 1));
+            } finally {
+                peer.releaseStop.countDown();
+                peer.releaseChat.countDown();
+                releaseWorker.countDown();
+            }
+            prompt.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    public void phoneUseStopRefusalOrPartialAcknowledgmentNeverReportsInactive() throws Exception {
+        for (var expected : List.of(AlphaOverlayChatClient.ControlStopOutcome.REFUSED, AlphaOverlayChatClient.ControlStopOutcome.UNKNOWN)) {
+            RecordingListener listener = new RecordingListener();
+            try (var peer = new PhoneUsePeer(PhoneUsePeer.TARGET); var client = new AlphaOverlayChatClient(app, listener)) {
+                boolean refused = expected == AlphaOverlayChatClient.ControlStopOutcome.REFUSED;
+                peer.stopReplyCodes(refused ? 403 : 200, refused ? 403 : 503);
+                peer.releaseStop.countDown();
+                client.cancelControl(peer.channel);
+                assertTrue(listener.controlStopSettled.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(expected), listener.controlStops);
+                assertEquals(2, peer.stopPosts.size());
+                assertTrue(listener.controlStates.isEmpty());
+            }
+        }
+    }
+
+    private static final class PhoneUsePeer implements AutoCloseable {
+        private static final String TARGET = "org.mozilla.firefox";
+        private static final String STREAM = "/api/conversations/fixture/messages/stream";
+        private static final String STATE = "/api/alpha/control/state";
+        private static final String LEASE = "/api/alpha/control/lease";
+        private static final String STOP = "/api/alpha/control/stop";
+        private static final String INTERRUPT = "/api/alpha-control/interrupt";
+        private static final String NAMED = "/api/alpha-control/named";
+        private final List<JSONObject> leasePosts = new CopyOnWriteArrayList<>();
+        private final List<JSONObject> stopPosts = new CopyOnWriteArrayList<>();
+        private final List<JSONObject> namedPosts = new CopyOnWriteArrayList<>();
+        private final CountDownLatch chatOpened = new CountDownLatch(1);
+        private final CountDownLatch chatClosed = new CountDownLatch(1);
+        private final CountDownLatch releaseChat = new CountDownLatch(1);
+        private final CountDownLatch stopRequests = new CountDownLatch(2);
+        private final CountDownLatch releaseStop = new CountDownLatch(1);
+        private final AgentChannel channel;
+        private final String foregroundPackage;
+        private volatile String state;
+        private volatile String events;
+        private volatile boolean blockChat;
+        private volatile int stopCode;
+        private volatile int interruptCode;
+        private volatile JSONObject namedProbe;
+        private volatile JSONObject namedReceipt;
+        private volatile Runnable afterNamedProbe = () -> {};
+        private volatile Runnable afterNamedAct = () -> {};
+
+        PhoneUsePeer(String foregroundPackage) {
+            this.foregroundPackage = foregroundPackage;
+            ChannelPolicy policy = new ChannelPolicy();
+            assertTrue(policy.loadRouteTable(ChannelPolicy.CallerKind.RENDERER, """
+                [
+                  {"method":"POST","path":"/api/conversations/fixture/messages/stream","stream":true},
+                  {"method":"GET","path":"/api/alpha/control/state"},
+                  {"method":"POST","path":"/api/alpha/control/lease"},
+                  {"method":"POST","path":"/api/alpha/control/stop"}
+                ]
+                """));
+            assertTrue(policy.loadRouteTable(ChannelPolicy.CallerKind.NATIVE, """
+                [
+                  {"method":"POST","path":"/api/alpha-control/interrupt"},
+                  {"method":"POST","path":"/api/alpha-control/named","maxBodyBytes":32768}
+                ]
+                """));
+            AgentSocketClient socket = new AgentSocketClient(path -> new AgentSocketClient.Link() {
+                private final ByteArrayOutputStream written = new ByteArrayOutputStream();
+                private volatile boolean blockedChat;
+                @Override public OutputStream output() { return written; }
+                @Override public InputStream input() throws IOException {
+                    try {
+                        var request = new JSONObject(written.toString(StandardCharsets.UTF_8));
+                        if (blockChat && STREAM.equals(request.getJSONObject("payload").getString("path"))) {
+                            blockedChat = true;
+                            chatOpened.countDown();
+                            awaitFixture(releaseChat);
+                        }
+                        return new ByteArrayInputStream(respond(request).getBytes(StandardCharsets.UTF_8));
+                    } catch (JSONException malformed) {
+                        throw new IOException(malformed);
+                    }
+                }
+                @Override public void close() { if (blockedChat) chatClosed.countDown(); }
+            }, System::nanoTime);
+            channel = new AgentChannel(policy, socket);
+            assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/phone-use-fixture.sock")));
+        }
+
+        void liveRequest(Object request) throws JSONException {
+            var foreground = new JSONObject().put("packageName", foregroundPackage).put("activityName", "FixtureActivity")
+                .put("protection", "ScreenClear").put("targetKind", "AllowedApp");
+            state = new JSONObject().put("tier", "TierAccessibility").put("foreground", foreground)
+                .put("lease", new JSONObject().put("status", "LeaseInactive")).put("leaseRequest", request)
+                .put("needsReconcile", false).put("takeover", "TakeoverNone").put("pending", JSONObject.NULL)
+                .put("killed", false).toString();
+        }
+
+        void stopReplyCodes(int stop, int interrupt) {
+            stopCode = stop;
+            interruptCode = interrupt;
+        }
+
+        void stream(AlphaOverlayChatClient client, AlphaOverlayChatClient.ScreenSnapshot captured, JSONObject... frames) throws Exception {
+            StringBuilder text = new StringBuilder();
+            for (JSONObject frame : frames) text.append("data: ").append(frame).append("\n\n");
+            events = Base64.getEncoder().encodeToString(text.toString().getBytes(StandardCharsets.UTF_8));
+            String prompt = "Use Firefox for this action";
+            byte[] body = new JSONObject().put("text", prompt).toString().getBytes(StandardCharsets.UTF_8);
+            client.streamTurn(channel, "fixture", body, captured, false, new AlphaOverlayChatClient.StreamedReply(prompt), 5_000, () -> true);
+        }
+
+        private String respond(JSONObject request) throws JSONException, IOException {
+            String id = request.getString("id");
+            JSONObject payload = request.getJSONObject("payload");
+            String path = payload.getString("path");
+            String method = payload.getString("method");
+            if (STREAM.equals(path) && "POST".equals(method)) {
+                return new JSONObject().put("id", id).put("stream", "response").put("status", 200)
+                    .put("headers", new JSONObject().put("content-type", "text/event-stream")) + "\n"
+                    + new JSONObject().put("id", id).put("stream", "chunk").put("dataBase64", events) + "\n"
+                    + new JSONObject().put("id", id).put("stream", "complete") + "\n";
+            }
+            String body;
+            int status = 200;
+            if (STATE.equals(path) && "GET".equals(method)) {
+                body = state;
+            } else if (LEASE.equals(path) && "POST".equals(method)) {
+                byte[] approval = Base64.getDecoder().decode(payload.getString("bodyBase64"));
+                leasePosts.add(new JSONObject(new String(approval, StandardCharsets.UTF_8)));
+                var lease = new JSONObject().put("status", "LeaseActive").put("packageName", TARGET)
+                    .put("mode", "ModeForeground").put("displayId", 0).put("leaseId", 1).put("maxOps", 6)
+                    .put("usedOps", 0).put("expiresAtMs", System.currentTimeMillis() + 60_000);
+                body = new JSONObject().put("lease", lease).toString();
+                state = new JSONObject(state).put("lease", lease).put("leaseRequest", JSONObject.NULL).toString();
+            } else if (NAMED.equals(path) && "POST".equals(method)) {
+                var named = new JSONObject(new String(Base64.getDecoder().decode(payload.getString("bodyBase64")), StandardCharsets.UTF_8));
+                namedPosts.add(named);
+                boolean probe = "probe".equals(named.getString("phase"));
+                JSONObject result = probe ? namedProbe : namedReceipt;
+                if (result == null) throw new IOException("Unexpected named Phone Use phase");
+                (probe ? afterNamedProbe : afterNamedAct).run();
+                body = result.toString();
+            } else if ((STOP.equals(path) || INTERRUPT.equals(path)) && "POST".equals(method)) {
+                byte[] intent = Base64.getDecoder().decode(payload.getString("bodyBase64"));
+                stopPosts.add(new JSONObject(new String(intent, StandardCharsets.UTF_8)));
+                stopRequests.countDown();
+                awaitFixture(releaseStop);
+                status = STOP.equals(path) ? stopCode : interruptCode;
+                var revoked = new JSONObject().put("status", "LeaseRevoked").put("packageName", TARGET)
+                    .put("mode", "ModeForeground").put("displayId", 0);
+                var stopped = new JSONObject().put("killed", true).put("lease", revoked)
+                    .put("pending", JSONObject.NULL).put("leaseRequest", JSONObject.NULL);
+                body = status == 200 ? stopped.toString() : "{\"error\":\"STOP_UNAVAILABLE\"}";
+                if (status == 200) state = body;
+            } else {
+                throw new IOException("Unexpected Phone Use fixture route");
+            }
+            var result = new JSONObject().put("status", status).put("headers", new JSONObject()).put("body", body);
+            return new JSONObject().put("id", id).put("ok", true).put("result", result) + "\n";
+        }
+
+        @Override public void close() { channel.retire(1); }
+
+        private static void awaitFixture(CountDownLatch release) throws IOException {
+            try {
+                if (!release.await(5, TimeUnit.SECONDS)) throw new IOException("Phone Use fixture timed out");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Phone Use fixture interrupted", interrupted);
+            }
         }
     }
 
@@ -171,8 +1148,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         });
 
         try {
-            client.toggleVoiceInput();
-            client.toggleVoiceInput();
+            client.toggleVoiceInput(listener.transcripts::add);
+            client.toggleVoiceInput(listener.transcripts::add);
 
             assertEquals(
                 List.of(
@@ -233,11 +1210,11 @@ public final class AlphaOverlayChatClientVoiceTest {
         });
 
         try {
-            client.toggleVoiceInput();
-            client.toggleVoiceInput();
+            client.toggleVoiceInput(listener.transcripts::add);
+            client.toggleVoiceInput(listener.transcripts::add);
             nextTranscript.set("Good morning. AI is changing everything.");
-            client.toggleVoiceInput();
-            client.toggleVoiceInput();
+            client.toggleVoiceInput(listener.transcripts::add);
+            client.toggleVoiceInput(listener.transcripts::add);
 
             assertEquals(
                 List.of(
@@ -252,24 +1229,28 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
-    public void sheetCollapseCancelsActiveRecordingWithoutTranscribing() {
+    public void sheetCollapseRetiresBothActiveRecordingAndPendingRecognition() throws JSONException {
         List<String> calls = new ArrayList<>();
+        List<Consumer<JSONObject>> recordingStarts = new ArrayList<>();
+        List<Consumer<JSONObject>> recognized = new ArrayList<>();
+        List<String> recordingIds = new ArrayList<>();
         RecordingListener listener = new RecordingListener();
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
             calls.add(plugin + "." + method);
-            if ("startRecording".equals(method)) {
-                try {
-                    resolve.accept(new JSONObject().put("recordingId", "rec-1"));
-                } catch (JSONException impossible) {
-                    throw new AssertionError(impossible);
+            switch (method) {
+                case "startRecording" -> recordingStarts.add(resolve);
+                case "stopRecording" -> resolve.accept(new JSONObject());
+                case "transcribeLocalRecording" -> {
+                    recordingIds.add(options.optString("recordingId"));
+                    recognized.add(resolve);
                 }
             }
             return true;
         });
 
         try {
-            client.toggleVoiceInput();
-            client.onSheetCollapsed();
+            client.toggleVoiceInput(listener.transcripts::add);
+            client.onSheetCollapsed(true);
 
             assertEquals(
                 List.of("AlphaVoiceCloud.startRecording", "AlphaVoiceCloud.cancelRecording"),
@@ -278,6 +1259,25 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertTrue(listener.transcripts.isEmpty());
             assertFalse(listener.listeningStates.get(listener.listeningStates.size() - 1));
             assertEquals("", listener.statusTexts.get(listener.statusTexts.size() - 1));
+
+            client.toggleVoiceInput(listener.transcripts::add);
+            recordingStarts.get(1).accept(new JSONObject().put("recordingId", "old-capture"));
+            client.toggleVoiceInput(listener.transcripts::add);
+            client.onSheetCollapsed();
+            assertEquals("AlphaVoiceCloud.cancel", calls.get(calls.size() - 1));
+
+            client.toggleVoiceInput(listener.transcripts::add);
+            recordingStarts.get(2).accept(new JSONObject().put("recordingId", "current-capture"));
+            recordingStarts.get(0).accept(new JSONObject().put("recordingId", "late-start"));
+            recognized.get(0).accept(new JSONObject().put("text", "late transcript"));
+            assertTrue(listener.transcripts.isEmpty());
+            assertEquals("Listening...", listener.statusTexts.get(listener.statusTexts.size() - 1));
+            client.toggleVoiceInput(listener.transcripts::add);
+            assertEquals(List.of("old-capture", "current-capture"), recordingIds);
+
+            recognized.get(1).accept(new JSONObject().put("text", "current transcript"));
+            recognized.get(1).accept(new JSONObject().put("text", "duplicate transcript"));
+            assertEquals(List.of("current transcript"), listener.transcripts);
         } finally {
             client.close();
         }
@@ -384,20 +1384,207 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
-    public void floatingOverlayHidesOverNativeAssistantAndPhoneUseHud() {
+    public void preserveVoiceOnCollapseKeepsAmbientCaptureAcrossAppSwitchAndExplicitStopCancels() throws JSONException {
+        List<String> calls = new ArrayList<>();
+        List<Consumer<JSONObject>> recognition = new ArrayList<>();
+        RecordingListener listener = new RecordingListener();
+        AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            calls.add(plugin + "." + method);
+            if ("startRecording".equals(method) || "stopRecording".equals(method)) {
+                try {
+                    resolve.accept(new JSONObject().put("recordingId", "rec-live"));
+                } catch (JSONException impossible) {
+                    throw new AssertionError(impossible);
+                }
+            }
+            if ("transcribeLocalRecording".equals(method)) recognition.add(resolve);
+            return true;
+        });
+
+        try {
+            client.toggleAmbientVoiceInput(listener.transcripts::add);
+            assertTrue(client.isVoiceActivityActive());
+            client.retireSheetVoiceCapture();
+            client.onSheetCollapsed(true);
+            assertEquals(List.of("AlphaVoiceCloud.startRecording"), calls);
+            assertTrue(client.isVoiceActivityActive());
+
+            client.toggleAmbientVoiceInput(transcript -> { throw new AssertionError(transcript); });
+            client.onSheetCollapsed(true);
+            assertTrue(client.isVoiceActivityActive());
+            recognition.get(0).accept(new JSONObject().put("text", "kept across app switch"));
+            assertEquals(List.of("kept across app switch"), listener.transcripts);
+            assertFalse(client.isVoiceActivityActive());
+
+            client.toggleAmbientVoiceInput(listener.transcripts::add);
+            client.stopActiveVoiceSession();
+            assertEquals("AlphaVoiceCloud.cancelRecording", calls.get(calls.size() - 1));
+            assertFalse(client.isVoiceActivityActive());
+
+            client.toggleAmbientVoiceInput(listener.transcripts::add);
+            client.toggleAmbientVoiceInput(listener.transcripts::add);
+            client.stopActiveVoiceSession();
+            assertEquals("AlphaVoiceCloud.cancel", calls.get(calls.size() - 1));
+            recognition.get(1).accept(new JSONObject().put("text", "late transcript"));
+            assertEquals(List.of("kept across app switch"), listener.transcripts);
+            assertFalse(client.isVoiceActivityActive());
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
+    public void cloudVoiceModeSpeaksRepliesAndTracksPlaybackState() throws Exception {
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_VOICE_MODE, "cloud"));
+        List<String> played = new ArrayList<>();
+        RecordingListener listener = new RecordingListener();
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            if ("synthesizeLocal".equals(method)) {
+                try {
+                    resolve.accept(new JSONObject().put("playbackId", "cloud-reply-1"));
+                } catch (JSONException impossible) {
+                    throw new AssertionError(impossible);
+                }
+            }
+            if ("play".equals(method)) {
+                played.add(options.optString("playbackId"));
+                resolve.accept(new JSONObject());
+            }
+            return true;
+        })) {
+            client.speakText("Opening Signal now.");
+            assertEquals(List.of("cloud-reply-1"), played);
+            assertEquals(List.of(true, false), listener.playbackStates);
+            assertFalse(client.isVoiceActivityActive());
+        }
+    }
+
+    @Test
+    public void foregroundServiceTypePromotesMicrophoneOnlyWithPermissionAndMediaPlaybackDuringSpeech() {
+        assertEquals(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            AlphaFloatingOverlayService.resolveForegroundServiceTypes(false, false, false)
+        );
+        assertEquals(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            AlphaFloatingOverlayService.resolveForegroundServiceTypes(false, true, false)
+        );
+        assertEquals(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            AlphaFloatingOverlayService.resolveForegroundServiceTypes(true, true, false)
+        );
+        assertEquals(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            AlphaFloatingOverlayService.resolveForegroundServiceTypes(false, true, true)
+        );
+        assertEquals(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            AlphaFloatingOverlayService.resolveForegroundServiceTypes(true, true, true)
+        );
+    }
+
+    @Test
+    public void managedWorkProfileAndBackgroundUserNeverStartFloatingOverlayService() {
+        android.os.UserManager users = app.getSystemService(android.os.UserManager.class);
+        assertNotNull(users);
+        org.robolectric.shadows.ShadowUserManager shadowUsers = org.robolectric.Shadows.shadowOf(users);
+        shadowUsers.setUserForeground(true);
+        shadowUsers.setManagedProfile(false);
+        try {
+            assertTrue(AlphaFloatingOverlayService.isForegroundPrimaryUser(app));
+
+            shadowUsers.setUserForeground(false);
+            assertFalse(AlphaFloatingOverlayService.isForegroundPrimaryUser(app));
+            assertFalse(AlphaFloatingOverlayService.start(app));
+            assertNull(org.robolectric.Shadows.shadowOf(app).getNextStartedService());
+
+            org.robolectric.android.controller.ServiceController<AlphaFloatingOverlayService> bgController =
+                org.robolectric.Robolectric.buildService(AlphaFloatingOverlayService.class).create();
+            int bgStartMode = bgController.get().onStartCommand(
+                new android.content.Intent(app, AlphaFloatingOverlayService.class),
+                0,
+                7
+            );
+            assertEquals(android.app.Service.START_NOT_STICKY, bgStartMode);
+            bgController.destroy();
+
+            shadowUsers.setUserForeground(true);
+            shadowUsers.setManagedProfile(true);
+            assertFalse(AlphaFloatingOverlayService.isForegroundPrimaryUser(app));
+            assertFalse(AlphaFloatingOverlayService.start(app));
+            assertNull(org.robolectric.Shadows.shadowOf(app).getNextStartedService());
+
+            org.robolectric.android.controller.ServiceController<AlphaFloatingOverlayService> workController =
+                org.robolectric.Robolectric.buildService(AlphaFloatingOverlayService.class).create();
+            int workStartMode = workController.get().onStartCommand(
+                new android.content.Intent(app, AlphaFloatingOverlayService.class),
+                0,
+                8
+            );
+            assertEquals(android.app.Service.START_NOT_STICKY, workStartMode);
+            workController.destroy();
+        } finally {
+            shadowUsers.setManagedProfile(false);
+            shadowUsers.setUserForeground(true);
+        }
+    }
+
+    @Test
+    public void floatingOverlayStaysVisibleOverNativeAppsHidesOverSensitivePackagesAndClassifiesModes() throws Exception {
         AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
         try {
             controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
             ShadowLooper.shadowMainLooper().idle();
             assertFalse(controller.isSensitiveHidden());
+            assertEquals(AlphaFloatingOverlayController.AppMode.STANDARD, controller.currentAppMode());
 
-            controller.onForegroundWindowChanged("ai.alphacompute.os.overlay", "AlphaPhoneUseHudActivity", false, false);
-            ShadowLooper.shadowMainLooper().idle();
-            assertTrue(controller.isSensitiveHidden());
+            for (String nativePackage : List.of(
+                "ai.alphacompute.os.settings",
+                "ai.alphacompute.native.assistant",
+                "ai.alphacompute.native.phone",
+                "ai.alphacompute.native.messages",
+                "ai.alphacompute.native.notes"
+            )) {
+                controller.onForegroundWindowChanged(nativePackage, "MainActivity", false, false);
+                ShadowLooper.shadowMainLooper().idle();
+                assertFalse("Expected overlay visible over " + nativePackage, controller.isSensitiveHidden());
+            }
 
-            controller.onForegroundWindowChanged("ai.alphacompute.native.assistant", "AssistantActivity", false, false);
-            ShadowLooper.shadowMainLooper().idle();
-            assertTrue(controller.isSensitiveHidden());
+            assertEquals(AlphaFloatingOverlayController.AppMode.ASSISTANT,
+                AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.native.assistant", "AssistantActivity"));
+            assertEquals(AlphaFloatingOverlayController.AppMode.CALL,
+                AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.native.phone", "InCallActivity"));
+            assertEquals(AlphaFloatingOverlayController.AppMode.CAMERA,
+                AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.camera", "ThinAppActivity"));
+            assertEquals(AlphaFloatingOverlayController.AppMode.NAVIGATION,
+                AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.maps", "ThinAppActivity"));
+            assertEquals(AlphaFloatingOverlayController.AppMode.NATIVE_APP,
+                AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.native.notes", "NotesActivity"));
+            assertTrue(AlphaFloatingOverlayController.AppMode.CAMERA.compactPill());
+            assertTrue(AlphaFloatingOverlayController.AppMode.CALL.compactPill());
+            assertTrue(AlphaFloatingOverlayController.AppMode.NAVIGATION.compactPill());
+            assertFalse(AlphaFloatingOverlayController.AppMode.NATIVE_APP.compactPill());
+
+            try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, new RecordingListener())) {
+                client.setForegroundAppMode(AlphaFloatingOverlayController.AppMode.CAMERA.wireName());
+                AlphaOverlayChatClient.ScreenSnapshot snap = new AlphaOverlayChatClient.ScreenSnapshot(
+                    "ai.alphacompute.camera", "Camera", null, false, false, "Camera view", 1
+                );
+                JSONObject payload = client.existingTurnPayload("Take a photo", snap, true, false);
+                assertEquals("camera", payload.getJSONObject("metadata").getJSONObject("overlayContext").getString("appMode"));
+            }
+
+            for (String sensitivePackage : List.of(
+                "ai.alphacompute.os.overlay",
+                "com.android.packageinstaller",
+                "com.x8bit.bitwarden"
+            )) {
+                controller.onForegroundWindowChanged(sensitivePackage, "MainActivity", false, false);
+                ShadowLooper.shadowMainLooper().idle();
+                assertTrue("Expected overlay hidden over " + sensitivePackage, controller.isSensitiveHidden());
+            }
 
             controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
             ShadowLooper.shadowMainLooper().idle();
@@ -405,6 +1592,406 @@ public final class AlphaOverlayChatClientVoiceTest {
         } finally {
             controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
             ShadowLooper.shadowMainLooper().idle();
+        }
+    }
+
+    // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha at rest, until Ask Alpha rises"
+    @Test
+    public void floatingOverlayLetsSignedCommsOwnTheRestingBarWithoutAccessibility() throws Exception {
+        assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            true, true, true, false, false, AlphaFloatingOverlayController.Mode.PILL
+        ));
+        assertTrue(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            false, false, true, false, false, AlphaFloatingOverlayController.Mode.PILL
+        ));
+        assertTrue(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            false, true, false, false, false, AlphaFloatingOverlayController.Mode.PILL
+        ));
+        assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            false, true, true, false, false, AlphaFloatingOverlayController.Mode.PILL
+        ));
+        assertTrue(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            false, true, true, true, false, AlphaFloatingOverlayController.Mode.PILL
+        ));
+        assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            true, false, false, false, false, AlphaFloatingOverlayController.Mode.SHEET
+        ));
+        assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            true, false, false, false, true, AlphaFloatingOverlayController.Mode.CONTROL_ACTIVE
+        ));
+        assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            false, false, false, true, AlphaFloatingOverlayController.Mode.VOICE_ACTIVE
+        ));
+        assertTrue(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            false, true, true, false, false, AlphaFloatingOverlayController.Mode.HIDDEN
+        ));
+
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            IBinder service = registryHost.get().onBind(new Intent(AlphaIpcContract.ACTION_CONTEXT_REGISTRY));
+            IAlphaContextRegistry registry = IAlphaContextRegistry.Stub.asInterface(new Binder() {
+                @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+                    throws RemoteException {
+                    return service.transact(code, data, reply, flags);
+                }
+            });
+            controller.onAccessibilityDisconnected();
+            controller.attachFallbackService(app);
+            drainOverlayFrame();
+            assertFalse(controller.isSheetExpanded());
+            assertTrue(controller.isRootVisible());
+
+            controller.expandFromAssist("widget", "Check status", false);
+            drainOverlayFrame();
+            assertTrue(controller.isSheetExpanded());
+            assertTrue(controller.isRootVisible());
+
+            controller.collapseToPill();
+            drainOverlayFrame();
+            assertFalse(controller.isSheetExpanded());
+            assertTrue(controller.isRootVisible());
+
+            var packages = Shadows.shadowOf(app.getPackageManager());
+            var signer = new Signature("01");
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
+            var comms = List.of("ai.alphacompute.native.phone", "ai.alphacompute.native.messages",
+                "ai.alphacompute.phone", "ai.alphacompute.messages", "ai.alphacompute.contacts");
+            var bars = new ArrayList<OverlayFixtureBar>();
+            for (int index = 0; index < comms.size(); index++) {
+                int uid = 22_001 + index;
+                installOverlayFixtureCaller(comms.get(index), signer, uid);
+                var bar = new OverlayFixtureBar(uid);
+                bars.add(bar);
+                bar.report(registry, true);
+                drainOverlayFrame();
+                assertFalse("Expected the app bar to own " + comms.get(index), controller.isRootVisible());
+                assertFalse(controller.isSensitiveHidden());
+                assertEquals(0, controller.currentWindowFlags());
+                if (index < comms.size() - 1) {
+                    bar.report(registry, false);
+                    drainOverlayFrame();
+                    assertTrue(controller.isRootVisible());
+                }
+            }
+            OverlayFixtureBar phoneBar = bars.getFirst();
+            OverlayFixtureBar contactsBar = bars.getLast();
+            phoneBar.report(registry, false);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+            phoneBar.report(registry, true);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+
+            controller.expandFromAssist("widget", "Check status", false);
+            drainOverlayFrame();
+            assertTrue(controller.isSheetExpanded());
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+            controller.collapseToPill();
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+
+            controller.onVoicePlaybackState(true);
+            drainOverlayFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.VOICE_ACTIVE, controller.currentMode());
+            assertTrue(controller.isRootVisible());
+            controller.onVoicePlaybackState(false);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+
+            controller.onControlState(true, comms.getFirst(), "Phone", 1, 2);
+            drainOverlayFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.CONTROL_ACTIVE, controller.currentMode());
+            assertTrue(controller.isRootVisible());
+            controller.onControlState(false, "", "", 0, 0);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+
+            contactsBar.report(registry, false);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+
+            var returningPhoneBar = new OverlayFixtureBar(phoneBar.uid());
+            returningPhoneBar.report(registry, true);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+            Shadows.shadowOf(returningPhoneBar.token()).getDeathRecipients().forEach(IBinder.DeathRecipient::binderDied);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+
+            contactsBar.report(registry, true);
+            new OverlayFixtureBar(contactsBar.uid(), new Binder(), SystemClock.elapsedRealtimeNanos()
+                + TimeUnit.MINUTES.toNanos(1)).report(registry, true);
+            installOverlayFixtureCaller("ai.alphacompute.native.phone.preview", signer, 22_010);
+            new OverlayFixtureBar(22_010).report(registry, true);
+            installOverlayFixtureCaller("ai.alphacompute.native.notes", signer, 22_011);
+            new OverlayFixtureBar(22_011).report(registry, true);
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(comms.getFirst()), new Signature("02"));
+            new OverlayFixtureBar(phoneBar.uid()).report(registry, true);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+
+            controller.onVoiceState(true, "Listening...");
+            drainOverlayFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.VOICE_ACTIVE, controller.currentMode());
+            assertTrue(controller.isRootVisible());
+
+            controller.onForegroundWindowChanged("com.x8bit.bitwarden", "VaultActivity", false, false);
+            drainOverlayFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.HIDDEN, controller.currentMode());
+            assertFalse(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags());
+
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            drainOverlayFrame();
+            controller.onVoiceState(true, "Listening...");
+            drainOverlayFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.VOICE_ACTIVE, controller.currentMode());
+
+            KeyguardManager keyguard = app.getSystemService(KeyguardManager.class);
+            ShadowKeyguardManager shadowKeyguard = Shadows.shadowOf(keyguard);
+            shadowKeyguard.setKeyguardLocked(true);
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            drainOverlayFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.HIDDEN, controller.currentMode());
+            assertFalse(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags());
+            shadowKeyguard.setKeyguardLocked(false);
+        } finally {
+            ShadowBinder.reset();
+            registryHost.destroy();
+            Shadows.shadowOf(app.getSystemService(KeyguardManager.class)).setKeyguardLocked(false);
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            controller.detachFallbackService(app);
+            drainOverlayFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    private record OverlayFixtureBar(int uid, Binder token, long topSinceNanos) {
+        OverlayFixtureBar(int uid) {
+            this(uid, new Binder(), SystemClock.elapsedRealtimeNanos());
+        }
+
+        void report(IAlphaContextRegistry registry, boolean visible) throws RemoteException {
+            ShadowBinder.setCallingUid(uid);
+            try {
+                registry.setForegroundAppBar(token, topSinceNanos, visible);
+            } finally {
+                ShadowBinder.reset();
+            }
+        }
+    }
+
+    private void installOverlayFixtureCaller(String name, Signature signer, int uid) {
+        var installed = new PackageInfo();
+        installed.packageName = name;
+        installed.applicationInfo = new ApplicationInfo();
+        installed.applicationInfo.packageName = name;
+        installed.applicationInfo.uid = uid;
+        useOverlayFixtureSigner(installed, signer);
+        var packages = Shadows.shadowOf(app.getPackageManager());
+        packages.installPackage(installed);
+        packages.setPackagesForUid(uid, name);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void useOverlayFixtureSigner(PackageInfo installed, Signature signature) {
+        installed.signatures = new Signature[] {signature};
+        installed.signingInfo = new SigningInfo();
+        Shadows.shadowOf(installed.signingInfo).setSignatures(installed.signatures);
+    }
+
+    @Test
+    public void floatingOverlayResolvePaletteRespectsAlphaThemeAndSystemDarkMode() {
+        AlphaFloatingOverlayController.OverlayPalette tokyoNight =
+            AlphaFloatingOverlayController.resolvePalette("tokyo-night", false);
+        assertTrue(tokyoNight.isDark());
+        assertEquals(0xFF1C2131, tokyoNight.surface());
+
+        for (String darkTheme : List.of("ink-dark", "gruvbox", "catppuccin", "everforest")) {
+            AlphaFloatingOverlayController.OverlayPalette palette =
+                AlphaFloatingOverlayController.resolvePalette(darkTheme, false);
+            assertTrue("Expected dark palette for " + darkTheme, palette.isDark());
+        }
+
+        AlphaFloatingOverlayController.OverlayPalette crispLight =
+            AlphaFloatingOverlayController.resolvePalette("crisp-light", true);
+        assertFalse(crispLight.isDark());
+        assertEquals(0xFFFFFFFF, crispLight.surface());
+
+        assertTrue(AlphaFloatingOverlayController.resolvePalette("material-you", true).isDark());
+        assertFalse(AlphaFloatingOverlayController.resolvePalette("material-you", false).isDark());
+        assertTrue(AlphaFloatingOverlayController.resolvePalette(null, true).isDark());
+        assertFalse(AlphaFloatingOverlayController.resolvePalette(null, false).isDark());
+    }
+
+    @Test
+    public void floatingOverlayCollapsesSheetOnSensitiveOrKeyguardAndMarksInvisibleWindowNotTouchable() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        KeyguardManager keyguard = app.getSystemService(KeyguardManager.class);
+        ShadowKeyguardManager shadowKeyguard = Shadows.shadowOf(keyguard);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.attachFallbackService(app);
+            drainOverlayFrame();
+
+            controller.expandFromAssist("widget", "Check status", false);
+            drainOverlayFrame();
+            assertTrue(controller.isSheetExpanded());
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+
+            controller.onForegroundWindowChanged("com.x8bit.bitwarden", "VaultActivity", false, false);
+            drainOverlayFrame();
+            assertFalse(controller.isSheetExpanded());
+            assertFalse(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags());
+
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            drainOverlayFrame();
+            controller.expandFromAssist("widget", "Check status", false);
+            drainOverlayFrame();
+            assertTrue(controller.isSheetExpanded());
+            assertTrue(controller.isRootVisible());
+
+            shadowKeyguard.setKeyguardLocked(true);
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            drainOverlayFrame();
+            assertFalse(controller.isSheetExpanded());
+            assertFalse(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags());
+            shadowKeyguard.setKeyguardLocked(false);
+
+            controller.onControlStep("com.google.android.deskclock", "tap", true);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+
+            Rect pillBounds = controller.rootScreenBounds();
+            controller.onDodgeCoordinates(pillBounds.centerX(), pillBounds.centerY(), 200L);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+            assertTrue((controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+            assertTrue((controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0);
+
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(250));
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+
+            shadowKeyguard.setKeyguardLocked(true);
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+            assertTrue((controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+            assertTrue((controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0);
+
+            shadowKeyguard.setKeyguardLocked(false);
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(1100));
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+
+            controller.onControlState(false, "", "", 0, 0);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        } finally {
+            shadowKeyguard.setKeyguardLocked(false);
+            controller.onControlState(false, "", "", 0, 0);
+            controller.detachFallbackService(app);
+            drainOverlayFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    private static void drainOverlayFrame() {
+        ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
+        ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
+    }
+
+    @Test
+    public void floatingOverlayPendingExpandSurvivesMidAttachVisibilityRefresh() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.expandFromAssist("widget", "Check weather", false);
+            drainOverlayFrame();
+            assertTrue(controller.hasPendingExpand());
+
+            controller.attachFallbackService(app);
+            drainOverlayFrame();
+            assertFalse(controller.hasPendingExpand());
+            assertTrue(controller.isSheetExpanded());
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+
+            controller.collapseToPill();
+            drainOverlayFrame();
+            assertFalse(controller.isSheetExpanded());
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        } finally {
+            controller.detachFallbackService(app);
+            drainOverlayFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void handleSpeechEventRelaysLiveCaptureFramesTranscriptsAndBargeIn() throws Exception {
+        List<Float> levels = new ArrayList<>();
+        List<String> partials = new ArrayList<>();
+        List<String> finals = new ArrayList<>();
+        List<String> speechCalls = new ArrayList<>();
+        AlphaOverlayChatClient.Listener listener = new AlphaOverlayChatClient.Listener() {
+            @Override public void onAssistantDelta(String accumulatedText) {}
+            @Override public void onAssistantDone(String finalText, boolean spoken) {}
+            @Override public void onAssistantError(String message) {}
+            @Override public void onVoiceState(boolean listening, String statusText) {}
+            @Override public void onVoicePartialTranscript(String partial) { partials.add(partial); }
+            @Override public void onVoiceTranscript(String transcript) { finals.add(transcript); }
+            @Override public void onVoiceLevelChanged(float normalizedLevel) { levels.add(normalizedLevel); }
+            @Override public void onLeaseRequested(String packageName, String appLabel) {}
+            @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
+        };
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            speechCalls.add(plugin + "." + method);
+            return true;
+        })) {
+            client.handleSpeechEvent("liveCaptureFrames", new JSONObject().put("peak", 0.42d), 100L);
+            client.handleSpeechEvent(
+                "liveCaptureTranscript",
+                new JSONObject()
+                    .put("soFar", new JSONObject().put("text", "open cal"))
+                    .put("final", new JSONObject().put("text", "open calendar")),
+                120L
+            );
+            assertEquals(1, levels.size());
+            assertEquals(List.of("open cal"), partials);
+            assertEquals(List.of("open calendar"), finals);
+
+            client.speakText("Reading a long answer.");
+            client.handleSpeechEvent("liveCaptureBargeIn", new JSONObject().put("reason", "voiceOnset"), 200L);
+            assertTrue(speechCalls.contains("AlphaVoiceCloud.stopPlayback"));
+            assertTrue(speechCalls.contains("AlphaVoiceCloud.startRecording"));
         }
     }
 

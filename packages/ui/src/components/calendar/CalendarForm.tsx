@@ -1,4 +1,4 @@
-import { type ComponentProps, type ReactNode, useId } from "react";
+import { type ComponentProps, type ReactNode, type Ref, useId } from "react";
 import { ChevronLeft, Clock, Minus, Plus, Search, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { aboveDockFootPadding, dockReserve } from "../../lib/styles.ts";
@@ -9,6 +9,12 @@ type InputProps = Omit<ComponentProps<"input">, "children" | "dangerouslySetInne
 export type CalendarFormPageProps = ComponentProps<"div"> & {
   /** Leaves the form: Back. */
   onBack: () => void;
+  /** The standalone view reached by Back. */
+  backLayer?: string;
+  /** The page Back returns to. */
+  backLabel?: string;
+  /** Whether to describe Save as consequential in an app-owned screen offer. */
+  thinSave?: boolean;
   /** Saves; left out while Save is off, which the button then says. */
   onSave?: () => void;
   /** The form's other actions in the header, such as Finish in Android Calendar in place of Save. */
@@ -18,14 +24,14 @@ export type CalendarFormPageProps = ComponentProps<"div"> & {
 };
 
 /** A new or changed event, rising over the days as Alpha's earlier build drew it (v119 45f6bed30 template.html:1362 `class="enter"`): Back and Save, then its fields. */
-export function CalendarFormPage({ onBack, onSave, actions, saving = false, className, children, ...props }: CalendarFormPageProps) {
+export function CalendarFormPage({ onBack, backLayer, backLabel = "Back to calendar", thinSave = false, onSave, actions, saving = false, className, children, ...props }: CalendarFormPageProps) {
   return (
-    <div data-alpha-subview="calendar-form" className={cn("absolute inset-0 z-50 flex flex-col bg-background motion-safe:animate-rise", className)} {...props}>
+    <div role="group" aria-label="Calendar draft" data-alpha-subview="calendar-form" className={cn("absolute inset-0 z-50 flex flex-col bg-background motion-safe:animate-rise", className)} {...props}>
       <div data-host-chrome="" className="flex h-13 shrink-0 items-center gap-0.5 pr-4 pl-2">
-        <CalendarHeaderAction aria-label="Back to calendar" onClick={onBack}><ChevronLeft aria-hidden /></CalendarHeaderAction>
+        <CalendarHeaderAction aria-label={backLabel} data-alpha-thin-control={backLayer} onClick={onBack}><ChevronLeft aria-hidden /></CalendarHeaderAction>
         <span className="grow" />
         {actions ?? (
-          <button type="button" aria-label="Save event" aria-disabled={!onSave || saving} aria-busy={saving || undefined} onClick={saving ? undefined : onSave}
+          <button type="button" aria-label="Save event" aria-disabled={!onSave || saving} aria-busy={saving || undefined} data-consequence="outward" data-alpha-thin-control={thinSave ? "" : undefined} onClick={saving ? undefined : onSave}
             className={cn(focusRing, "h-13 min-w-13 rounded-action px-4.5 text-base leading-plain font-semibold transition-colors duration-base motion-reduce:transition-none",
               onSave ? "bg-alpha text-alpha-foreground" : "bg-secondary text-muted-foreground")}>Save</button>
         )}
@@ -111,6 +117,8 @@ export function CalendarFormCard({ className, ...props }: ComponentProps<"div">)
   return <div className={cn("flex flex-col rounded-lg bg-secondary", className)} {...props} />;
 }
 
+type CalendarTimeStep = { readonly layer: string; readonly ref: Ref<HTMLButtonElement> };
+
 export type CalendarTimeRowProps = {
   /** The row's icon, or nothing to keep its place. */
   icon?: ReactNode;
@@ -119,26 +127,30 @@ export type CalendarTimeRowProps = {
   /** The field's name, read aloud. */
   label: string;
   value: string;
+  /** Whether the mounted field is offered in standalone Calendar. */
+  thinField?: boolean;
   onChange: (value: string) => void;
   earlierLabel: string;
   laterLabel: string;
   onEarlier?: () => void;
   onLater?: () => void;
+  thinEarlier?: CalendarTimeStep;
+  thinLater?: CalendarTimeStep;
 };
 
 /** A start or end time: its time field, and buttons a quarter of an hour earlier or later. */
-export function CalendarTimeRow({ icon, caption, label, value, onChange, earlierLabel, laterLabel, onEarlier, onLater }: CalendarTimeRowProps) {
+export function CalendarTimeRow({ icon, caption, label, value, thinField = false, onChange, earlierLabel, laterLabel, onEarlier, onLater, thinEarlier, thinLater }: CalendarTimeRowProps) {
   const inputId = useId();
   const step = cn(focusRing, "inline-flex size-13 shrink-0 items-center justify-center rounded-tile bg-background disabled:opacity-50");
   return (
     <div className="box-border flex min-h-14 items-center gap-3.5 py-1">
       <span aria-hidden className={cn("flex shrink-0 text-muted-foreground [&_svg]:size-5.5", icon === null && "w-6")}>{icon === undefined ? <Clock /> : icon}</span>
       <label htmlFor={inputId} className="min-w-0 flex-[1_1_0] text-sm leading-plain">{caption}
-        <input id={inputId} aria-label={label} type="time" step={60} value={value} onChange={(event) => onChange(event.target.value)}
+        <input id={inputId} aria-label={label} type="time" step={60} value={value} data-alpha-thin-control={thinField ? "" : undefined} onChange={(event) => onChange(event.target.value)}
           className={cn(focusRing, "block min-h-11 w-full min-w-0 rounded-sm border-0 bg-transparent pl-px text-date text-foreground scheme-normal")} />
       </label>
-      <button type="button" aria-label={earlierLabel} disabled={!onEarlier} onClick={onEarlier} className={step}><Minus aria-hidden className="size-4.5" /></button>
-      <button type="button" aria-label={laterLabel} disabled={!onLater} onClick={onLater} className={step}><Plus aria-hidden className="size-4.5" /></button>
+      <button ref={thinEarlier?.ref} type="button" aria-label={earlierLabel} data-alpha-thin-control={thinEarlier?.layer} disabled={!onEarlier} onClick={onEarlier} className={step}><Minus aria-hidden className="size-4.5" /></button>
+      <button ref={thinLater?.ref} type="button" aria-label={laterLabel} data-alpha-thin-control={thinLater?.layer} disabled={!onLater} onClick={onLater} className={step}><Plus aria-hidden className="size-4.5" /></button>
     </div>
   );
 }
@@ -242,10 +254,12 @@ export type CalendarPickerFieldProps = InputProps & {
   onDone: () => void;
   /** Read aloud for the close button. */
   doneLabel: string;
+  /** The mounted form the close action returns to. */
+  thinDone?: { readonly layer: string; readonly ready: string };
 };
 
 /** A field to find someone or something by name, with a button that closes it: on the page's own color, inside a group. */
-export function CalendarPickerField({ onDone, doneLabel, id, "aria-label": ariaLabel, className, ...props }: CalendarPickerFieldProps) {
+export function CalendarPickerField({ onDone, doneLabel, thinDone, id, "aria-label": ariaLabel, className, ...props }: CalendarPickerFieldProps) {
   const generatedId = useId();
   const inputId = id ?? generatedId;
   return (
@@ -253,7 +267,8 @@ export function CalendarPickerField({ onDone, doneLabel, id, "aria-label": ariaL
       <Search aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
       <label htmlFor={inputId} className="sr-only">{ariaLabel}</label>
       <input id={inputId} aria-label={ariaLabel} className={cn(bare, "h-11.5")} {...props} />
-      <button type="button" aria-label={doneLabel} onClick={onDone} className={cn(focusRing, "inline-flex size-13 shrink-0 items-center justify-center rounded-tile active:bg-accent")}><X aria-hidden className="size-4.5" /></button>
+      <button type="button" aria-label={doneLabel} data-alpha-thin-control={thinDone?.layer} data-alpha-thin-ready={thinDone?.ready}
+        onClick={onDone} className={cn(focusRing, "inline-flex size-13 shrink-0 items-center justify-center rounded-tile active:bg-accent")}><X aria-hidden className="size-4.5" /></button>
     </div>
   );
 }
@@ -261,15 +276,17 @@ export function CalendarPickerField({ onDone, doneLabel, id, "aria-label": ariaL
 export type CalendarSearchBarProps = InputProps & {
   /** Closes search. */
   onClose: () => void;
+  /** Standalone view scope after closing search. */
+  closeLayer?: string;
 };
 
 /** Search over the days, under the header: a quiet pill with its field and Close. */
-export function CalendarSearchBar({ onClose, className, ...props }: CalendarSearchBarProps) {
+export function CalendarSearchBar({ onClose, closeLayer, className, ...props }: CalendarSearchBarProps) {
   return (
     <div role="search" className={cn(fieldFocus, "mx-4 mb-2 flex shrink-0 items-center gap-1 rounded-tile bg-secondary pr-1 pl-3.5", className)}>
       <Search aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
       <input type="search" aria-label="Search events" enterKeyHint="search" autoComplete="off" className={cn(bare, "h-11 p-0 [&::-webkit-search-cancel-button]:appearance-none")} {...props} />
-      <button type="button" aria-label="Close search" onClick={onClose} className={cn(focusRing, "inline-flex size-11 shrink-0 items-center justify-center rounded-tile active:bg-accent [&_svg]:size-5.5")}><X aria-hidden /></button>
+      <button type="button" aria-label="Close search" data-alpha-thin-control={closeLayer} onClick={onClose} className={cn(focusRing, "inline-flex size-11 shrink-0 items-center justify-center rounded-tile active:bg-accent [&_svg]:size-5.5")}><X aria-hidden /></button>
     </div>
   );
 }

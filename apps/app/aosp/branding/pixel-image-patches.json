@@ -1,5 +1,8 @@
 [
   "alarm-volume/alpha-alarm-volume.patch",
   "shared-storage/alpha-shared-storage.patch",
-  "verified-boot/alpha-stallion-verified-boot.patch"
+  "usb-debugging/alpha-usb-debugging.patch",
+  "verified-boot/alpha-stallion-verified-boot.patch",
+  "launcher-home-priority/alpha-launcher3-home-priority.patch",
+  "keyboard-default-theme/alpha-latinime-default-theme.patch"
 ]

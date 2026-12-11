@@ -8,6 +8,15 @@ sync with the resident agent.
 > As the owner, I want to add cities to my World Clock, reorder them, and
 > remove them without duplicates.
 
+In standalone Clock, Ask Alpha can press Clear beside a settled city query.
+The same open picker shows the empty search and full city catalog again.
+The Add city sheet has a Close add city button for returning to World Clock.
+In Launcher and the standalone Clock, Ask Alpha can press it on the current
+picker after the search settles. An earlier request cannot dismiss a picker
+whose search or pinned city order changed while the request was pending.
+Closing drops the search and leaves the same World Clock and pinned city order
+in view.
+
 ### World Clock keeps an ordered list of unique positive city ids up to twenty-four
 
 ```quint
@@ -26,6 +35,14 @@ pure val syncedValues = Set(List(), List(1, 2), List(3, 1))
 
 ### Adding a city appends it once while under the limit
 
+Ask Alpha can press **Add city in result position N** for a fully visible,
+enabled city result once the picker has drawn the search. The position is
+its place in the displayed result list, including already pinned cities.
+In standalone Clock the offer carries the position and leaves the search
+text and city details on the phone. A request expires when its picker,
+query, visible row or pinned order changes. Confirmation waits for the
+same World Clock to return and show the newly appended city.
+
 ```quint
 pure val weight_addCity = 4
 
@@ -38,6 +55,12 @@ pure def addCity(s: WorldClock, cityId: int): WorldClock =
 
 ### Removing a city drops it from the list
 
+Ask Alpha can request **Remove** from the current pinned city's menu.
+The standalone menu shows the label without a direct action handle. The
+owner's local review names the city. Approval applies once to the same
+menu, card and ordered list. Confirmation waits for the same World Clock
+to show the remaining cards in order, or the empty state when none remain.
+
 ```quint
 pure def canRemoveCity(s: WorldClock, cityId: int): bool = s.cities.includes(cityId)
 
@@ -46,6 +69,14 @@ pure def removeCity(s: WorldClock, cityId: int): WorldClock =
 ```
 
 ### Moving a city places it immediately before or after another pinned city without changing the set of cities
+
+Ask Alpha can open the options of a fully visible pinned card. Standalone
+Clock names each opener **City options in position N** and describes the
+open menu without the city name. **Move up** and **Move down** are offered
+when the matching neighbor exists. A move expires when the menu visit or
+pinned order changes. Confirmation waits for the same World Clock to show
+the same city cards in the new order after the menu closes. Launcher
+checks that result while the same Ask Alpha turn remains current.
 
 ```quint
 pure def placedCity(cities: List[int], cityId: int, onto: int, behind: bool): List[int] =

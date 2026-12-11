@@ -1,0 +1,726 @@
+package ai.alphacompute.nativeapp.maps
+
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MapsLogicTest {
+
+    @Test
+    fun webMercatorProjectionRoundTripsAndCalculatesVisibleTiles() {
+        val sf = GeoPoint(37.7749, -122.4194)
+        val px = MapsProjection.latLngToWorldPixel(sf, zoom = 14.0)
+        val back = MapsProjection.worldPixelToLatLng(px.x, px.y, zoom = 14.0)
+        assertEquals(sf.latitude, back.latitude, 0.0001)
+        assertEquals(sf.longitude, back.longitude, 0.0001)
+
+        val tiles = MapsProjection.visibleTiles(
+            center = sf,
+            zoom = 13.5,
+            viewportWidthPx = 1080f,
+            viewportHeightPx = 1920f,
+        )
+        assertTrue(tiles.isNotEmpty())
+        assertTrue(tiles.all { it.coord.z == 13 && it.coord.x in 0 until 8192 && it.coord.y in 0 until 8192 })
+
+        val darkUrl = MapTileStyle.DARK.buildPrimaryUrl(TileCoord(13, 1309, 3166))
+        assertEquals("https://tile.openstreetmap.org/13/1309/3166.png", darkUrl)
+        val lightUrl = MapTileStyle.LIGHT.buildPrimaryUrl(TileCoord(13, 1309, 3166))
+        assertEquals("https://tile.openstreetmap.org/13/1309/3166.png", lightUrl)
+        val fallbackUrl = MapTileStyle.DARK.buildFallbackUrl(TileCoord(13, 1309, 3166))
+        assertEquals("https://tile.openstreetmap.de/13/1309/3166.png", fallbackUrl)
+        assertTrue(MapTileStyle.DARK.applyDarkOledFilter)
+        assertFalse(MapTileStyle.LIGHT.applyDarkOledFilter)
+        assertEquals("AlphaMaps/1.0 (+https://alphacompute.ai)", AndroidMapsTileLoader.USER_AGENT)
+        assertEquals("osm_13_1309_3166.png", TileCacheKey(MapTileStyle.DARK, TileCoord(13, 1309, 3166)).fileName())
+    }
+
+    @Test
+    fun darkOledColorMatrixInvertsLuminanceWhilePreservingWaterHueAndTextLegibility() {
+        val (landR, landG, landB) = MapTileColorFilter.applyRgb(MapTileColorFilter.DARK_OLED_MATRIX, 242f, 239f, 233f)
+        assertTrue(landR < 30f && landG < 30f && landB < 36f)
+        assertTrue(landB >= landR)
+
+        val (textR, textG, textB) = MapTileColorFilter.applyRgb(MapTileColorFilter.DARK_OLED_MATRIX, 24f, 24f, 24f)
+        assertTrue(textR > 200f && textG > 200f && textB > 210f)
+
+        val (waterR, waterG, waterB) = MapTileColorFilter.applyRgb(MapTileColorFilter.DARK_OLED_MATRIX, 170f, 211f, 223f)
+        assertTrue(waterB > waterR && waterB > waterG && waterB < 120f)
+
+        val (parkR, parkG, parkB) = MapTileColorFilter.applyRgb(MapTileColorFilter.DARK_OLED_MATRIX, 200f, 250f, 204f)
+        assertTrue(parkG > parkR && parkG > parkB && parkG < 60f)
+    }
+
+    @Test
+    fun boundedLruCacheEvictsOldestEntriesAndRespectsMaxBytes() {
+        val cache = BoundedByteLruCache(maxBytes = 10)
+        val k1 = TileCacheKey(MapTileStyle.DARK, TileCoord(5, 1, 1))
+        val k2 = TileCacheKey(MapTileStyle.DARK, TileCoord(5, 2, 1))
+        val k3 = TileCacheKey(MapTileStyle.DARK, TileCoord(5, 3, 1))
+
+        cache.put(k1, ByteArray(4) { 1 })
+        cache.put(k2, ByteArray(4) { 2 })
+        assertNotNull(cache.get(k1))
+        cache.put(k3, ByteArray(4) { 3 })
+
+        assertNotNull(cache.get(k1))
+        assertNull(cache.get(k2))
+        assertNotNull(cache.get(k3))
+        assertEquals(8, cache.sizeBytes())
+    }
+
+    @Test
+    fun geoAndGoogleNavigationIntentParserExtractsCoordsLabelsAndModes() {
+        val geoLabeled = requireNotNull(MapsIntentParser.parseUri("geo:37.7749,-122.4194?z=15&q=37.7749,-122.4194(Ferry+Building)"))
+        assertEquals(37.7749, geoLabeled.targetPoint!!.latitude, 0.0001)
+        assertEquals("Ferry Building", geoLabeled.label)
+        assertEquals(15.0, geoLabeled.zoom!!, 0.01)
+
+        val geoQuery = requireNotNull(MapsIntentParser.parseUri("geo:0,0?q=coffee+shops"))
+        assertEquals("coffee shops", geoQuery.query)
+        assertNull(geoQuery.targetPoint)
+
+        val navIntent = requireNotNull(MapsIntentParser.parseUri("google.navigation:q=43.7312,7.4211&mode=w"))
+        assertTrue(navIntent.startNavigation)
+        assertEquals(TravelMode.WALK, navIntent.travelMode)
+        assertEquals(43.7312, navIntent.targetPoint!!.latitude, 0.0001)
+    }
+
+    @Test
+    fun hybridRemoteServicePrefersAlphaCloudAndFallsBackToNominatimAndOsrm() = runTest {
+        val cloudSearchJson = """
+            {
+              "providerId": "alpha-cloud",
+              "attribution": "Alpha Cloud Maps",
+              "places": [
+                {
+                  "id": "p-1",
+                  "name": "Harbour Cafe",
+                  "address": "6 Quai Antoine 1er, Monaco",
+                  "coordinate": {"latitude": 43.7312, "longitude": 7.4211},
+                  "categories": ["cafe"]
+                }
+              ]
+            }
+        """.trimIndent()
+        val cloudRouteJson = """
+            {
+              "providerId": "alpha-cloud",
+              "attribution": "Alpha Cloud Maps",
+              "routes": [
+                {
+                  "mode": "drive",
+                  "distanceMeters": 1900,
+                  "durationSeconds": 240,
+                  "geometry": [
+                    {"latitude": 43.7300, "longitude": 7.4200},
+                    {"latitude": 43.7312, "longitude": 7.4211}
+                  ],
+                  "steps": [
+                    {"instruction": "Head north", "maneuver": "depart", "distanceMeters": 900, "coordinate": {"latitude": 43.7300, "longitude": 7.4200}},
+                    {"instruction": "Arrive at Harbour Cafe", "maneuver": "arrive", "distanceMeters": 0, "coordinate": {"latitude": 43.7312, "longitude": 7.4211}}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        var cloudOnline = true
+        val recordedPaths = mutableListOf<String>()
+        val probe = object : MapsCloudBrokerProbe {
+            override val isConnected: Boolean
+                get() = cloudOnline
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun request(request: CloudProxyRequest, timeoutMs: Long): CloudProxyResponse {
+                recordedPaths += request.path
+                return when (request.path) {
+                    MapsCloudContract.PATH_PLACES_SEARCH -> CloudProxyResponse(request.callId, 200, cloudSearchJson)
+                    MapsCloudContract.PATH_ROUTES -> CloudProxyResponse(request.callId, 200, cloudRouteJson)
+                    else -> CloudProxyResponse(request.callId, 404, "")
+                }
+            }
+        }
+
+        val nominatimJson = """
+            [
+              {
+                "place_id": "991",
+                "name": "Blue Bottle",
+                "display_name": "Blue Bottle, 66 Mint St, San Francisco",
+                "lat": "37.7825",
+                "lon": "-122.4077",
+                "type": "cafe"
+              }
+            ]
+        """.trimIndent()
+        val osrmJson = """
+            {
+              "routes": [
+                {
+                  "distance": 1250.0,
+                  "duration": 900.0,
+                  "geometry": {
+                    "type": "LineString",
+                    "coordinates": [[-122.4194, 37.7749], [-122.4077, 37.7825]]
+                  },
+                  "legs": [
+                    {
+                      "steps": [
+                        {"name": "Market St", "distance": 1250.0, "maneuver": {"type": "depart", "modifier": "right", "location": [-122.4194, 37.7749]}},
+                        {"name": "Mint St", "distance": 0.0, "maneuver": {"type": "arrive", "location": [-122.4077, 37.7825]}}
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val httpGateway = object : MapsHttpGateway {
+            override suspend fun getText(url: String): String? = when {
+                url.contains("nominatim.openstreetmap.org") -> nominatimJson
+                url.contains("router.project-osrm.org") -> osrmJson
+                else -> null
+            }
+        }
+
+        val service = HybridMapsRemoteService(cloudProbe = probe, httpGateway = httpGateway)
+        val cloudPlaces = service.searchPlaces("Harbour", GeoPoint(43.73, 7.42))
+        assertEquals(MapsDataSource.ALPHA_CLOUD, cloudPlaces.source)
+        assertEquals("Harbour Cafe", cloudPlaces.places.single().name)
+
+        val cloudRoute = requireNotNull(service.fetchRoute(GeoPoint(43.7300, 7.4200), GeoPoint(43.7312, 7.4211), TravelMode.DRIVE))
+        assertEquals(MapsDataSource.ALPHA_CLOUD, cloudRoute.source)
+        assertEquals(2, cloudRoute.steps.size)
+        assertEquals(listOf(MapsCloudContract.PATH_PLACES_SEARCH, MapsCloudContract.PATH_ROUTES), recordedPaths)
+
+        cloudOnline = false
+        val osmPlaces = service.searchPlaces("Blue Bottle", GeoPoint(37.7749, -122.4194))
+        assertEquals(MapsDataSource.OPENSTREETMAP, osmPlaces.source)
+        assertEquals("Blue Bottle", osmPlaces.places.single().name)
+
+        val osrmRoute = requireNotNull(service.fetchRoute(GeoPoint(37.7749, -122.4194), GeoPoint(37.7825, -122.4077), TravelMode.WALK))
+        assertEquals(MapsDataSource.OPENSTREETMAP, osrmRoute.source)
+        assertEquals("Start on Market St", osrmRoute.steps.first().instruction)
+    }
+
+    @Test
+    fun savedPlacesHomeWorkFavoritesPersistAndDirectionsNavigationWorks() = runTest {
+        val db = InMemorySavedPlacesPersistence()
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
+                return MapsSearchOutcome(
+                    places = listOf(
+                        MapPlace(
+                            id = "p-hq",
+                            name = "Alpha HQ",
+                            address = "500 Howard St, San Francisco",
+                            point = GeoPoint(37.7880, -122.3965),
+                            source = MapsDataSource.ALPHA_CLOUD,
+                        ),
+                    ),
+                    source = MapsDataSource.ALPHA_CLOUD,
+                    attribution = "Alpha Cloud Maps",
+                )
+            }
+
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan {
+                return RoutePlan(
+                    mode = mode,
+                    distanceMeters = 2400.0,
+                    durationSeconds = 420.0,
+                    geometry = listOf(from, to),
+                    steps = listOf(
+                        RouteStep("Head east on Howard St", "depart", 2400.0, from),
+                        RouteStep("Arrive at Alpha HQ", "arrive", 0.0, to),
+                    ),
+                    attribution = "Alpha Cloud Maps",
+                    source = MapsDataSource.ALPHA_CLOUD,
+                )
+            }
+        }
+
+        val store = MapsStore(remoteService = remote, persistence = db)
+        assertTrue(store.uiState.value.savedPlaces.isEmpty())
+
+        store.onUserLocationUpdated(GeoPoint(37.7749, -122.4194), 8f)
+        val found = store.submitSearch("Alpha HQ")
+        assertEquals(1, found.size)
+        store.selectPlace(found.single())
+        store.saveSelectedPlace(SavedPlaceSlot.WORK)
+        store.saveSelectedPlace(SavedPlaceSlot.FAVORITE)
+        assertNotNull(store.uiState.value.workPlace)
+        assertEquals(1, store.uiState.value.favoritePlaces.size)
+
+        val route = requireNotNull(store.requestDirectionsToSelected(TravelMode.DRIVE))
+        assertEquals(2400.0, route.distanceMeters, 0.01)
+        store.startNavigation()
+        assertTrue(store.uiState.value.isNavigating)
+        assertEquals(0, store.uiState.value.activeStepIndex)
+        store.advanceNavigationStep()
+        assertEquals(1, store.uiState.value.activeStepIndex)
+        store.advanceNavigationStep()
+        assertFalse(store.uiState.value.isNavigating)
+
+        val relaunched = MapsStore(remoteService = remote, persistence = db)
+        assertEquals("Alpha HQ", relaunched.uiState.value.workPlace?.name)
+    }
+
+    @Test
+    fun screenActionsAndAgentOpenControlMapsCleanly() = runTest {
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
+                return MapsSearchOutcome(
+                    places = listOf(MapPlace("p-1", "Golden Gate", "San Francisco", point = GeoPoint(37.8199, -122.4783))),
+                    source = MapsDataSource.OPENSTREETMAP,
+                    attribution = "OSM",
+                )
+            }
+
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan? = null
+        }
+        val store = MapsStore(remoteService = remote)
+        val assistant = Any()
+        val frames = MapsScreenFrames()
+        val actions = ScreenActions<Any, MapsScreenFrame>(store::mapsScreenSurface)
+
+        val offer = requireNotNull(actions.offer(assistant, frames.capture(store.uiState.value)))
+        val searchFieldId = offer.targets.single { it.label == MAPS_SEARCH_LABEL }.id
+        assertEquals(true, actions.perform(assistant, frames.capture(store.uiState.value), searchFieldId, ScreenInput.Fill("Golden Gate")))
+        assertEquals("Golden Gate", store.uiState.value.searchQuery)
+
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        val deepLink = VerifiedAgentOpen(
+            uri = "alpha://maps/place?lat=37.8199&lng=-122.4783&name=Golden+Gate",
+            claimId = "m-1",
+            ticket = 1,
+            nonce = "n-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, deepLink))
+        assertEquals("Golden Gate", store.uiState.value.selectedPlace?.name)
+        assertEquals(true to null, replies.last())
+
+        val snapshot = MapsContextBuilder.fromState(store.uiState.value)
+        assertEquals("maps", snapshot.view)
+        assertEquals("place-detail", snapshot.screen)
+        assertTrue(MapsDbSchema.CREATE_SAVED_PLACES_SQL.contains("CREATE TABLE IF NOT EXISTS saved_places"))
+    }
+
+    @Test
+    fun panZoomClampingCoordinatePinAndOfflineGeodesicFallbackWork() = runTest {
+        val offlineProbe = object : MapsCloudBrokerProbe {
+            override val isConnected: Boolean = false
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun request(request: CloudProxyRequest, timeoutMs: Long): CloudProxyResponse? = null
+        }
+        val offlineHttp = object : MapsHttpGateway {
+            override suspend fun getText(url: String): String? = null
+        }
+        val service = HybridMapsRemoteService(cloudProbe = offlineProbe, httpGateway = offlineHttp)
+        val store = MapsStore(remoteService = service)
+
+        store.zoomBy(25.0)
+        assertEquals(MapsProjection.MAX_ZOOM, store.uiState.value.zoom, 0.001)
+        store.zoomBy(-30.0)
+        assertEquals(MapsProjection.MIN_ZOOM, store.uiState.value.zoom, 0.001)
+
+        val beforeCenter = store.uiState.value.cameraCenter
+        store.panAndZoom(deltaX = 120f, deltaY = -80f, zoomFactor = 2f)
+        assertTrue(store.uiState.value.zoom > MapsProjection.MIN_ZOOM)
+        assertTrue(store.uiState.value.cameraCenter != beforeCenter)
+
+        val pinned = store.submitSearch("37.8044, -122.2712")
+        assertEquals(1, pinned.size)
+        assertEquals(37.8044, store.uiState.value.selectedPlace!!.point.latitude, 0.0001)
+
+        store.onUserLocationUpdated(GeoPoint(37.7749, -122.4194), 10f)
+        val fallbackRoute = requireNotNull(store.requestDirectionsToSelected(TravelMode.BICYCLE))
+        assertEquals(MapsDataSource.DIRECT_GEODESIC, fallbackRoute.source)
+        assertTrue(fallbackRoute.distanceMeters > 0.0)
+        assertEquals(2, fallbackRoute.steps.size)
+    }
+
+    @Test
+    fun distanceAndDurationFormattersProduceCleanLabels() {
+        assertEquals("450 m", MapsProjection.formatDistance(450.0))
+        assertEquals("2.4 km", MapsProjection.formatDistance(2400.0))
+        assertEquals("18 km", MapsProjection.formatDistance(18200.0))
+        assertEquals("12 min", MapsProjection.formatDuration(720.0))
+        assertEquals("1 hr 15 min", MapsProjection.formatDuration(4500.0))
+    }
+
+    @Test
+    fun coldStartHybridRemoteServiceAwaitsBrokerBindBeforeFallingBackToOsm() = runTest {
+        var connected = false
+        var awaitCalls = 0
+        val cloudHits = mutableListOf<String>()
+        val probe = object : MapsCloudBrokerProbe {
+            override val isConnected: Boolean
+                get() = connected
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun awaitConnected(timeoutMs: Long): Boolean {
+                awaitCalls += 1
+                connected = true
+                return true
+            }
+            override suspend fun request(request: CloudProxyRequest, timeoutMs: Long): CloudProxyResponse {
+                cloudHits += request.path
+                return CloudProxyResponse(
+                    callId = request.callId,
+                    status = 200,
+                    bodyText = """{"providerId":"alpha-cloud","attribution":"Alpha Cloud Maps","places":[{"id":"c-1","name":"Sightglass Coffee","address":"270 7th St","coordinate":{"latitude":37.7769,"longitude":-122.4085}}]}""",
+                )
+            }
+        }
+        var nominatimCalls = 0
+        val httpGateway = object : MapsHttpGateway {
+            override suspend fun getText(url: String): String? {
+                nominatimCalls += 1
+                return null
+            }
+        }
+
+        val service = HybridMapsRemoteService(cloudProbe = probe, httpGateway = httpGateway, connectAwaitTimeoutMs = 500L)
+        val outcome = service.searchPlaces("Sightglass", GeoPoint(37.7749, -122.4194))
+        assertEquals(1, awaitCalls)
+        assertEquals(MapsDataSource.ALPHA_CLOUD, outcome.source)
+        assertEquals("Sightglass Coffee", outcome.places.single().name)
+        assertEquals(listOf(MapsCloudContract.PATH_PLACES_SEARCH), cloudHits)
+        assertEquals(0, nominatimCalls)
+    }
+
+    @Test
+    fun coldStartNavigationUsesRealGpsOriginAndRefusesZeroMeterSelfRoute() = runTest {
+        val routeRequests = mutableListOf<Pair<GeoPoint, GeoPoint>>()
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
+                return MapsSearchOutcome(
+                    places = listOf(MapPlace("p-dest", "Ferry Building", "1 Ferry Bldg", point = GeoPoint(37.7955, -122.3937))),
+                    source = MapsDataSource.ALPHA_CLOUD,
+                    attribution = "Alpha Cloud Maps",
+                )
+            }
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan {
+                routeRequests += from to to
+                return RoutePlan(
+                    mode = mode,
+                    distanceMeters = MapsProjection.haversineMeters(from, to),
+                    durationSeconds = 600.0,
+                    geometry = listOf(from, to),
+                    steps = listOf(
+                        RouteStep("Head east", "depart", 1000.0, from),
+                        RouteStep("Arrive", "arrive", 0.0, to),
+                    ),
+                    attribution = "Alpha Cloud Maps",
+                    source = MapsDataSource.ALPHA_CLOUD,
+                )
+            }
+        }
+
+        val storeNoGps = MapsStore(remoteService = remote)
+        val coordNav = requireNotNull(MapsIntentParser.parseUri("google.navigation:q=37.7955,-122.3937&mode=w"))
+        storeNoGps.handleParsedIntent(coordNav) { null }
+        assertEquals(0, routeRequests.size)
+        assertFalse(storeNoGps.uiState.value.isNavigating)
+        assertNull(storeNoGps.uiState.value.activeRoute)
+        assertEquals(MapsSheet.PLACE_DETAIL, storeNoGps.uiState.value.activeSheet)
+        assertNotNull(storeNoGps.uiState.value.statusMessage)
+
+        val noSelfRoute = storeNoGps.requestDirectionsToSelected(TravelMode.WALK)
+        assertNull(noSelfRoute)
+        assertEquals(0, routeRequests.size)
+
+        val storeWithGps = MapsStore(remoteService = remote)
+        val gpsOrigin = GeoPoint(37.7749, -122.4194)
+        storeWithGps.handleParsedIntent(coordNav) { gpsOrigin }
+        assertEquals(1, routeRequests.size)
+        assertEquals(gpsOrigin.latitude, routeRequests.single().first.latitude, 0.0001)
+        assertEquals(37.7955, routeRequests.single().second.latitude, 0.0001)
+        assertTrue(storeWithGps.uiState.value.isNavigating)
+        assertTrue(storeWithGps.uiState.value.activeRoute!!.distanceMeters > 2000.0)
+    }
+
+    @Test
+    fun agentOpenNavigateAndPlaceSelectUpdateDestinationEvenWhileNavigating() = runTest {
+        val routeModes = mutableListOf<TravelMode>()
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
+                return MapsSearchOutcome(
+                    places = listOf(
+                        MapPlace(
+                            id = "place-tartine",
+                            name = "Tartine Bakery",
+                            address = "600 Guerrero St, San Francisco, CA",
+                            point = GeoPoint(37.7614, -122.4241),
+                        ),
+                    ),
+                    source = MapsDataSource.ALPHA_CLOUD,
+                    attribution = "Alpha Cloud Maps",
+                )
+            }
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan {
+                routeModes += mode
+                return RoutePlan(
+                    mode = mode,
+                    distanceMeters = MapsProjection.haversineMeters(from, to),
+                    durationSeconds = 420.0,
+                    geometry = listOf(from, to),
+                    steps = listOf(
+                        RouteStep("Head south", "depart", 500.0, from),
+                        RouteStep("Arrive", "arrive", 0.0, to),
+                    ),
+                    attribution = "Alpha Cloud Maps",
+                    source = MapsDataSource.ALPHA_CLOUD,
+                )
+            }
+        }
+
+        val store = MapsStore(remoteService = remote)
+        val origin = GeoPoint(37.7749, -122.4194)
+        var firstSwitched = false
+        val navFirst = VerifiedAgentOpen(
+            uri = "alpha://maps/navigate?lat=37.7614&lng=-122.4241&name=Tartine%20Bakery&address=600%20Guerrero%20St&mode=walk",
+            claimId = "nav-1",
+            ticket = 1,
+            nonce = "n-nav-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, _ -> firstSwitched = switched },
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, navFirst) { origin })
+        assertTrue(firstSwitched)
+        assertTrue(store.uiState.value.isNavigating)
+        assertEquals("Tartine Bakery", store.uiState.value.selectedPlace?.name)
+        assertEquals("600 Guerrero St", store.uiState.value.selectedPlace?.address)
+        assertEquals(TravelMode.WALK, routeModes.last())
+
+        val navSecond = VerifiedAgentOpen(
+            uri = "alpha://maps/navigate?lat=37.7955&lng=-122.3937&name=Ferry%20Building&mode=bike",
+            claimId = "nav-2",
+            ticket = 2,
+            nonce = "n-nav-2",
+            payload = null,
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, navSecond) { origin })
+        assertTrue(store.uiState.value.isNavigating)
+        assertEquals("Ferry Building", store.uiState.value.selectedPlace?.name)
+        assertEquals(TravelMode.BICYCLE, routeModes.last())
+
+        val placeSelect = VerifiedAgentOpen(
+            uri = "alpha://maps/place?q=Tartine%20Bakery",
+            claimId = "place-1",
+            ticket = 3,
+            nonce = "n-place-1",
+            payload = null,
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, placeSelect) { origin })
+        assertFalse(store.uiState.value.isNavigating)
+        assertEquals("Tartine Bakery", store.uiState.value.selectedPlace?.name)
+        assertEquals(MapsSheet.PLACE_DETAIL, store.uiState.value.activeSheet)
+    }
+
+    @Test
+    fun agentOpenRerouteAndStopControlActiveNavigationAndFailClosedWhenIdle() = runTest {
+        val requestedOrigins = mutableListOf<GeoPoint>()
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
+                return MapsSearchOutcome(emptyList(), MapsDataSource.ALPHA_CLOUD, "Alpha Cloud Maps")
+            }
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan {
+                requestedOrigins += from
+                return RoutePlan(
+                    mode = mode,
+                    distanceMeters = MapsProjection.haversineMeters(from, to),
+                    durationSeconds = 300.0,
+                    geometry = listOf(from, to),
+                    steps = listOf(
+                        RouteStep("Head north", "depart", 300.0, from),
+                        RouteStep("Turn right", "turn", 200.0, to),
+                        RouteStep("Arrive", "arrive", 0.0, to),
+                    ),
+                    attribution = "Alpha Cloud Maps",
+                    source = MapsDataSource.ALPHA_CLOUD,
+                )
+            }
+        }
+
+        val store = MapsStore(remoteService = remote)
+        var idleRerouteErr: String? = null
+        val idleReroute = VerifiedAgentOpen(
+            uri = "alpha://maps/reroute",
+            claimId = "rr-idle",
+            ticket = 1,
+            nonce = "n-rr-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, _, err -> idleRerouteErr = err },
+        )
+        assertFalse(MapsAgentOpenHandler.apply(store, idleReroute) { GeoPoint(37.7749, -122.4194) })
+        assertEquals("NotNavigating", idleRerouteErr)
+
+        var idleStopErr: String? = null
+        val idleStop = VerifiedAgentOpen(
+            uri = "alpha://maps/stop",
+            claimId = "st-idle",
+            ticket = 2,
+            nonce = "n-st-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, _, err -> idleStopErr = err },
+        )
+        assertFalse(MapsAgentOpenHandler.apply(store, idleStop) { GeoPoint(37.7749, -122.4194) })
+        assertEquals("NotNavigating", idleStopErr)
+
+        val originA = GeoPoint(37.7749, -122.4194)
+        val navOpen = VerifiedAgentOpen(
+            uri = "alpha://maps/navigate?lat=37.7955&lng=-122.3937&name=Ferry%20Building&mode=drive",
+            claimId = "nav-start",
+            ticket = 3,
+            nonce = "n-nav-3",
+            payload = null,
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, navOpen) { originA })
+        assertTrue(store.uiState.value.isNavigating)
+        store.advanceNavigationStep()
+        assertEquals(1, store.uiState.value.activeStepIndex)
+
+        val originB = GeoPoint(37.7810, -122.4100)
+        var rerouteResult: String? = null
+        val activeReroute = VerifiedAgentOpen(
+            uri = "alpha://maps/reroute",
+            claimId = "rr-active",
+            ticket = 4,
+            nonce = "n-rr-2",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, res, _ -> rerouteResult = res },
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, activeReroute) { originB })
+        assertTrue(store.uiState.value.isNavigating)
+        assertEquals(0, store.uiState.value.activeStepIndex)
+        assertEquals(originB.latitude, requestedOrigins.last().latitude, 0.0001)
+        assertTrue(rerouteResult.orEmpty().contains(""""state":"navigating""""))
+
+        var stopResult: String? = null
+        val activeStop = VerifiedAgentOpen(
+            uri = "alpha://maps/stop",
+            claimId = "st-active",
+            ticket = 5,
+            nonce = "n-st-2",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, res, _ -> stopResult = res },
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, activeStop) { originB })
+        assertFalse(store.uiState.value.isNavigating)
+        assertTrue(stopResult.orEmpty().contains(""""state":"stopped""""))
+
+        var noLocErr: String? = null
+        val noLocStore = MapsStore(remoteService = remote)
+        assertTrue(MapsAgentOpenHandler.apply(noLocStore, navOpen) { originA })
+        val missingLocReroute = VerifiedAgentOpen(
+            uri = "alpha://maps/reroute",
+            claimId = "rr-noloc",
+            ticket = 6,
+            nonce = "n-rr-3",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, _, err -> noLocErr = err },
+        )
+        assertFalse(MapsAgentOpenHandler.apply(noLocStore, missingLocReroute) { null })
+        assertEquals("LocationUnavailable", noLocErr)
+    }
+
+    @Test
+    fun rerouteDropsRouteWhenNavigationStopsMidFetchAndReportsTransientFailureAsUnavailable() = runTest {
+        var pending: CompletableDeferred<RoutePlan?>? = null
+        var failNext = false
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
+                return MapsSearchOutcome(emptyList(), MapsDataSource.ALPHA_CLOUD, "Alpha Cloud Maps")
+            }
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan? {
+                if (failNext) error("network down")
+                pending?.let { return it.await() }
+                return RoutePlan(
+                    mode = mode,
+                    distanceMeters = MapsProjection.haversineMeters(from, to),
+                    durationSeconds = 300.0,
+                    geometry = listOf(from, to),
+                    steps = listOf(RouteStep("Arrive", "arrive", 0.0, to)),
+                    attribution = "Alpha Cloud Maps",
+                    source = MapsDataSource.ALPHA_CLOUD,
+                )
+            }
+        }
+        val store = MapsStore(remoteService = remote)
+        val navOpen = VerifiedAgentOpen(
+            uri = "alpha://maps/navigate?lat=37.7955&lng=-122.3937&name=Ferry%20Building&mode=drive",
+            claimId = "nav-start",
+            ticket = 1,
+            nonce = "n-nav-1",
+            payload = null,
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, navOpen) { GeoPoint(37.7749, -122.4194) })
+        assertTrue(store.uiState.value.isNavigating)
+
+        val gate = CompletableDeferred<RoutePlan?>()
+        pending = gate
+        var outcome: RerouteOutcome? = RerouteOutcome.NoRoute
+        val reroute = launch { outcome = store.rerouteActiveNavigation(GeoPoint(37.7810, -122.4100)) }
+        runCurrent()
+        store.stopNavigation()
+        gate.complete(
+            RoutePlan(
+                mode = TravelMode.DRIVE,
+                distanceMeters = 1.0,
+                durationSeconds = 1.0,
+                geometry = emptyList(),
+                steps = emptyList(),
+                attribution = "Alpha Cloud Maps",
+                source = MapsDataSource.ALPHA_CLOUD,
+            )
+        )
+        reroute.join()
+        assertNull(outcome)
+        assertFalse(store.uiState.value.isNavigating)
+        assertFalse(store.uiState.value.isLoadingRoute)
+
+        pending = null
+        assertTrue(MapsAgentOpenHandler.apply(store, navOpen) { GeoPoint(37.7749, -122.4194) })
+        failNext = true
+        var err: String? = null
+        val failingReroute = VerifiedAgentOpen(
+            uri = "alpha://maps/reroute",
+            claimId = "rr-fail",
+            ticket = 2,
+            nonce = "n-rr-fail",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, _, e -> err = e },
+        )
+        assertFalse(MapsAgentOpenHandler.apply(store, failingReroute) { GeoPoint(37.7810, -122.4100) })
+        assertEquals("Unavailable", err)
+    }
+}

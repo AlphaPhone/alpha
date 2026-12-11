@@ -1,0 +1,273 @@
+package ai.alphacompute.os.overlay.ipc
+
+import android.content.ServiceConnection
+import android.os.DeadObjectException
+import android.os.IBinder
+import android.os.IInterface
+import android.os.Parcel
+import java.io.ByteArrayInputStream
+import java.io.FileDescriptor
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AlphaOverlayAgentClientTest {
+    private class FakeBinder(alive: Boolean = true) : IBinder {
+        val aliveFlag = AtomicBoolean(alive)
+
+        override fun getInterfaceDescriptor(): String = AlphaOverlayBrokerProtocol.BROKER_DESCRIPTOR
+        override fun pingBinder(): Boolean = aliveFlag.get()
+        override fun isBinderAlive(): Boolean = aliveFlag.get()
+        override fun queryLocalInterface(descriptor: String): IInterface? = null
+        override fun dump(fd: FileDescriptor, args: Array<out String>?) {}
+        override fun dumpAsync(fd: FileDescriptor, args: Array<out String>?) {}
+        override fun transact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean = false
+        override fun linkToDeath(recipient: IBinder.DeathRecipient, flags: Int) {}
+        override fun unlinkToDeath(recipient: IBinder.DeathRecipient, flags: Int): Boolean = true
+    }
+
+    private class FakeTransport(
+        private val onBind: (ServiceConnection, Int) -> Boolean,
+        private val onRequest: (
+            IBinder,
+            AlphaOverlayBrokerProtocol.BrokerRequestFrame,
+            (AlphaOverlayAgentClient.BinderHttpResponse) -> Unit,
+        ) -> Boolean,
+    ) : AlphaOverlayAgentClient.BinderTransport {
+        val bindCalls = AtomicInteger(0)
+        val unbindCalls = AtomicInteger(0)
+        val abortedCallIds = CopyOnWriteArrayList<String>()
+
+        override fun bindService(connection: ServiceConnection): Boolean =
+            onBind(connection, bindCalls.incrementAndGet())
+
+        override fun unbindService(connection: ServiceConnection) {
+            unbindCalls.incrementAndGet()
+        }
+
+        override fun sendRequest(
+            broker: IBinder,
+            frame: AlphaOverlayBrokerProtocol.BrokerRequestFrame,
+            onResponse: (AlphaOverlayAgentClient.BinderHttpResponse) -> Unit,
+        ): Boolean = onRequest(broker, frame, onResponse)
+
+        override fun sendAbort(broker: IBinder, callId: String) {
+            abortedCallIds.add(callId)
+        }
+    }
+
+    @Test
+    fun deadObjectExceptionUnbindsStaleConnectionAndRebindsCleanly() = runBlocking {
+        val firstBroker = FakeBinder(alive = true)
+        val secondBroker = FakeBinder(alive = true)
+        val transport = FakeTransport(
+            onBind = { conn, attempt ->
+                conn.onServiceConnected(null, if (attempt == 1) firstBroker else secondBroker)
+                true
+            },
+            onRequest = { broker, frame, onResponse ->
+                if (broker === firstBroker) {
+                    throw DeadObjectException("core restarted")
+                }
+                if (frame.path == AlphaOverlayBrokerProtocol.PATH_CONVERSATIONS) {
+                    onResponse(
+                        AlphaOverlayAgentClient.BinderHttpResponse(
+                            status = 200,
+                            bodyUtf8 = """{"conversations":[{"id":"conv-1"}]}""",
+                        ),
+                    )
+                } else {
+                    onResponse(
+                        AlphaOverlayAgentClient.BinderHttpResponse(
+                            status = 200,
+                            bodyUtf8 = """{"fullText":"Recovered reply"}""",
+                        ),
+                    )
+                }
+                true
+            },
+        )
+
+        val client = AlphaOverlayAgentClient(appContext = null, binderTransport = transport)
+        assertTrue(client.bind())
+        assertTrue(client.connected.value)
+
+        val firstOutcome = client.sendControlStop(timeoutMs = 500L)
+        assertTrue(firstOutcome is AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable)
+        assertEquals(1, transport.unbindCalls.get())
+        assertEquals(2, transport.bindCalls.get())
+        assertTrue(client.connected.value)
+
+        val recoveredChat = client.sendChat(prompt = "Hello", timeoutMs = 500L)
+        assertTrue(recoveredChat is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success)
+        assertEquals(
+            "Recovered reply",
+            (recoveredChat as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success).reply.text,
+        )
+
+        client.unbind()
+        assertFalse(client.connected.value)
+        assertEquals(2, transport.unbindCalls.get())
+    }
+
+    @Test
+    fun deadBinderBeforeTransactTriggersCleanRebindWithoutSendingRequest() = runBlocking {
+        val deadBroker = FakeBinder(alive = false)
+        val liveBroker = FakeBinder(alive = true)
+        val requestCalls = AtomicInteger(0)
+        val transport = FakeTransport(
+            onBind = { conn, attempt ->
+                conn.onServiceConnected(null, if (attempt == 1) deadBroker else liveBroker)
+                true
+            },
+            onRequest = { _, _, _ ->
+                requestCalls.incrementAndGet()
+                true
+            },
+        )
+
+        val client = AlphaOverlayAgentClient(appContext = null, binderTransport = transport)
+        assertTrue(client.bind())
+
+        val outcome = client.sendControlStop(timeoutMs = 200L)
+        assertTrue(outcome is AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable)
+        assertEquals(0, requestCalls.get())
+        assertEquals(1, transport.unbindCalls.get())
+        assertEquals(2, transport.bindCalls.get())
+        assertTrue(client.connected.value)
+    }
+
+    @Test
+    fun timeoutAndCancellationSendAbortToBroker() = runBlocking {
+        val broker = FakeBinder(alive = true)
+        val requestStarted = CountDownLatch(1)
+        val requestedIds = CopyOnWriteArrayList<String>()
+        val transport = FakeTransport(
+            onBind = { conn, _ ->
+                conn.onServiceConnected(null, broker)
+                true
+            },
+            onRequest = { _, frame, _ ->
+                requestedIds.add(frame.callId)
+                requestStarted.countDown()
+                true
+            },
+        )
+
+        val client = AlphaOverlayAgentClient(appContext = null, binderTransport = transport)
+        assertTrue(client.bind())
+
+        val timedOut = client.sendControlStop(timeoutMs = 40L)
+        assertTrue(timedOut is AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable)
+        assertEquals(1, transport.abortedCallIds.size)
+        assertEquals(requestedIds[0], transport.abortedCallIds[0])
+
+        val cancelLatch = CountDownLatch(1)
+        val cancelTransport = FakeTransport(
+            onBind = { conn, _ ->
+                conn.onServiceConnected(null, broker)
+                true
+            },
+            onRequest = { _, frame, _ ->
+                requestedIds.add(frame.callId)
+                cancelLatch.countDown()
+                true
+            },
+        )
+        val cancelClient = AlphaOverlayAgentClient(appContext = null, binderTransport = cancelTransport)
+        assertTrue(cancelClient.bind())
+        val job = async(Dispatchers.Default) {
+            cancelClient.sendControlResume(timeoutMs = 5_000L)
+        }
+        assertTrue(cancelLatch.await(2, TimeUnit.SECONDS))
+        job.cancelAndJoin()
+        assertEquals(1, cancelTransport.abortedCallIds.size)
+        assertEquals(requestedIds.last(), cancelTransport.abortedCallIds[0])
+    }
+
+    @Test
+    fun brokerProtocolHeadersOnlyCarryChannelPermittedClientId() {
+        val listFrame = AlphaOverlayBrokerProtocol.buildConversationListRequest("call-list")
+        val stopFrame = AlphaOverlayBrokerProtocol.buildControlStopRequest("call-stop")
+        val msgFrame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
+            callId = "call-msg",
+            conversationId = "conv-1",
+            prompt = "Hello",
+        )
+        for (frame in listOf(listFrame, stopFrame, msgFrame)) {
+            assertTrue(frame.headersJson.contains("\"x-elizaos-client-id\":\"alpha-overlay\""))
+            assertFalse(frame.headersJson.contains("content-type", ignoreCase = true))
+            assertFalse(frame.headersJson.contains("x-alpha-client", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun boundedResponseStreamReportsTooLargeExplicitly() {
+        val smallPayload = AlphaOverlayAgentClient.readBoundedStream(
+            ByteArrayInputStream("{\"ok\":true}".toByteArray(StandardCharsets.UTF_8)),
+            maxBytes = 64,
+        )
+        assertTrue(smallPayload is AlphaOverlayAgentClient.ResponsePayload.Data)
+        val okResp = AlphaOverlayAgentClient.buildCallbackResponse(200, smallPayload)
+        assertEquals(200, okResp.status)
+        assertEquals("{\"ok\":true}", okResp.bodyUtf8)
+        assertEquals(null, okResp.errorCode)
+
+        val oversizedPayload = AlphaOverlayAgentClient.readBoundedStream(
+            ByteArrayInputStream(ByteArray(128) { 65 }),
+            maxBytes = 64,
+        )
+        assertTrue(oversizedPayload is AlphaOverlayAgentClient.ResponsePayload.TooLarge)
+        val errResp = AlphaOverlayAgentClient.buildCallbackResponse(200, oversizedPayload)
+        assertEquals(413, errResp.status)
+        assertEquals("TOO_LARGE", errResp.errorCode)
+        assertEquals("", errResp.bodyUtf8)
+    }
+
+    @Test
+    fun emptyProviderFailureSurfacesActionableNoAiEngineMessage() = runBlocking {
+        val broker = FakeBinder(alive = true)
+        val transport = FakeTransport(
+            onBind = { conn, _ ->
+                conn.onServiceConnected(null, broker)
+                true
+            },
+            onRequest = { _, frame, onResponse ->
+                if (frame.path == AlphaOverlayBrokerProtocol.PATH_CONVERSATIONS) {
+                    onResponse(
+                        AlphaOverlayAgentClient.BinderHttpResponse(
+                            status = 200,
+                            bodyUtf8 = """{"conversations":[{"id":"conv-empty"}]}""",
+                        ),
+                    )
+                } else {
+                    onResponse(
+                        AlphaOverlayAgentClient.BinderHttpResponse(
+                            status = 200,
+                            bodyUtf8 = """{"text":"","failureKind":"provider_issue","planAction":"retry"}""",
+                        ),
+                    )
+                }
+                true
+            },
+        )
+
+        val client = AlphaOverlayAgentClient(appContext = null, binderTransport = transport)
+        assertTrue(client.bind())
+        val outcome = client.sendChat(prompt = "Manage my alarms", timeoutMs = 1_000L)
+        assertTrue(outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed)
+        val failed = outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed
+        assertEquals(AlphaOverlayBrokerProtocol.NO_AI_ENGINE_MESSAGE, failed.message)
+    }
+}

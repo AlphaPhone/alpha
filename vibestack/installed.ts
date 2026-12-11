@@ -95,16 +95,55 @@ const keepSaid = () => {
   }
 };
 const hookExit = () => { if (!exitHooked) { exitHooked = true; process.once("exit", keepSaid); } };
+
+export function isRestoredCiCache(): boolean {
+  return process.env.CI === "true" || process.env.GITHUB_ACTIONS === "true";
+}
+
+export function stampsMatchRestored(recorded: string, current: string): boolean {
+  if (recorded === current) return true;
+  if (!isRestoredCiCache()) return false;
+  const recLines = recorded.split(/[\n ]/);
+  const curLines = current.split(/[\n ]/);
+  if (recLines.length !== curLines.length) return false;
+  for (let i = 0; i < recLines.length; i++) {
+    if (recLines[i] === curLines[i]) continue;
+    const r = recLines[i].split(":");
+    const c = curLines[i].split(":");
+    if (r.length !== 6 || c.length !== 6) return false;
+    if (r[0] === c[0] && r[1] === c[1]) return false;
+    if (r[2] !== c[2] || r[5] !== c[5]) return false;
+    if (r[3] !== c[3]) {
+      try {
+        const rm = BigInt(r[3]);
+        const cm = BigInt(c[3]);
+        const secMatch = (cm % 1_000_000_000n === 0n && cm === (rm / 1_000_000_000n) * 1_000_000_000n)
+          || (rm % 1_000_000_000n === 0n && rm === (cm / 1_000_000_000n) * 1_000_000_000n);
+        if (!secMatch) return false;
+      } catch {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export function lasting(key: string, files: string[], now = stamp(files)) {
   if (!said) {
     said = readSaid(true);
     if (needsCompact) hookExit();
   }
   const known = said[key];
-  const hit = known?.stamp === now;
+  const exact = known?.stamp === now;
+  const restored = !exact && known !== undefined && stampsMatchRestored(known.stamp, now);
+  const hit = exact || restored;
   if (hit) {
     const ts = Date.now();
-    if ((known.at ?? 0) < ts - TOUCH_FLUSH_AGE_MS) {
+    if (restored) {
+      known.stamp = now;
+      learned[key] = known;
+      hookExit();
+    } else if ((known.at ?? 0) < ts - TOUCH_FLUSH_AGE_MS) {
       needsCompact = true;
       hookExit();
     }
@@ -180,7 +219,18 @@ export function pinnedEvaluators(root: string): { exe: string; home: string; pin
   return { exe, home, pinned };
 }
 
-function readEvaluator(root: string, observed?: string[]): string | undefined {
+interface ObservedManager {
+  file: string;
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  mode: bigint;
+  digest: string;
+}
+
+function readEvaluator(root: string, observed?: string[], managers?: ObservedManager[]): string | undefined {
   const found = pinnedEvaluators(root);
   if (!found) return undefined;
   const { exe, home } = found;
@@ -194,9 +244,23 @@ function readEvaluator(root: string, observed?: string[]): string | undefined {
       if (observed) {
         const directory = path.dirname(file);
         const homeStat = fs.lstatSync(home, { bigint: true });
-        observed.push(exe, manager, stamp([manager]), file, fs.realpathSync(file), at,
+        observed.push(exe, manager, file, fs.realpathSync(file), at,
           `${homeStat.dev}:${homeStat.ino}:${homeStat.isSymbolicLink() ? "l" : "d"}`, fs.realpathSync(home),
           formatStamp(fs.lstatSync(directory, { bigint: true })), stamp([directory]));
+      }
+      if (managers) {
+        const mStat = fs.statSync(manager, { bigint: true });
+        if (!mStat.isFile()) return undefined;
+        managers.push({
+          file: manager,
+          dev: mStat.dev,
+          ino: mStat.ino,
+          size: mStat.size,
+          mtimeNs: mStat.mtimeNs,
+          ctimeNs: mStat.ctimeNs,
+          mode: mStat.mode & 0o700n,
+          digest: executableDigest(manager, formatStamp(mStat)),
+        });
       }
       digests.add(executableDigest(file, at));
     } catch { return undefined; }
@@ -273,9 +337,24 @@ export interface Evaluator { id: string; unchanged: () => boolean }
 
 export function installedEvaluator(root: string): Evaluator | undefined {
   const observed: string[] = [];
-  const id = readEvaluator(root, observed);
+  const managers: ObservedManager[] = [];
+  const id = readEvaluator(root, observed, managers);
   return id ? { id, unchanged: () => {
     const current: string[] = [];
-    return readEvaluator(root, current) === id && current.length === observed.length && current.every((value, i) => value === observed[i]);
+    if (readEvaluator(root, current) !== id || current.length !== observed.length || !current.every((value, i) => value === observed[i])) return false;
+    for (const m of managers) {
+      let stat: fs.BigIntStats;
+      try { stat = fs.statSync(m.file, { bigint: true }); } catch { return false; }
+      if (!stat.isFile() || stat.dev !== m.dev || stat.ino !== m.ino || stat.size !== m.size || stat.mtimeNs !== m.mtimeNs || (stat.mode & 0o700n) !== m.mode) return false;
+      if (stat.ctimeNs === m.ctimeNs) continue;
+      if (stat.nlink < 2n) return false;
+      try {
+        if (createHash("sha256").update(fs.readFileSync(m.file)).digest("hex") !== m.digest) return false;
+        const after = fs.statSync(m.file, { bigint: true });
+        if (!after.isFile() || after.dev !== m.dev || after.ino !== m.ino || after.size !== m.size || after.mtimeNs !== m.mtimeNs || (after.mode & 0o700n) !== m.mode) return false;
+        m.ctimeNs = after.ctimeNs;
+      } catch { return false; }
+    }
+    return true;
   } } : undefined;
 }

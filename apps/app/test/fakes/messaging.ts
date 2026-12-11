@@ -25,6 +25,7 @@ import { type Route, readJsonBody } from "./routes.ts";
 /** The owner's Slack as the agent's routes hold it: its accounts, conversations, messages, drafts and the changes it numbered. */
 export interface SlackScene {
   readonly callbackPath: "/oauth/callback" | "/oauth/standalone";
+  unreachable?: boolean;
   signIn: "available" | "unconfigured";
   /** Whether the owner approves Slack's consent, denies it, closes the browser, or leaves it open without answering. */
   consent: "approves" | "leaves" | "denies" | "closes";
@@ -33,6 +34,7 @@ export interface SlackScene {
   resumeConsent: (() => void) | undefined;
   accountReads: number;
   holdActivity?: Promise<void>;
+  holdFrontReset?: () => Promise<void>;
   holdConversations?: Map<string, Promise<void>>;
   holdHistory?: Promise<void>;
   holdUsers?: Map<string, Promise<void>>;
@@ -188,6 +190,7 @@ export function slackRoutes(scene: SlackScene): Route[] {
   return [
     (request, url) => {
       if (!url.pathname.startsWith("/api/slack/")) return undefined;
+      if (scene.unreachable) return Promise.reject(new TypeError("agent unreachable"));
       const path = url.pathname.slice("/api/slack/".length).split("/").map(decodeURIComponent);
       const get = request.method === "GET";
       return (async () => {
@@ -229,7 +232,10 @@ export function slackRoutes(scene: SlackScene): Route[] {
           scene.drafts = scene.drafts.map((one) => one.id === draft.id ? next : one);
           return path[2] === "approve" && next === draft ? refused(409, "SlackDraftRefused") : Response.json(next);
         }
-        if (path[0] === "front") return Response.json(done);
+        if (path[0] === "front") {
+          if (body.accountId === undefined && body.channel === undefined) await scene.holdFrontReset?.();
+          return Response.json(done);
+        }
         if (path[0] === "activity") {
           const after = Number(url.searchParams.get("after") ?? "0");
           const held = scene.holdActivity;
@@ -442,6 +448,7 @@ export function slackRoutes(scene: SlackScene): Route[] {
 export interface TelegramScene {
   /** Whether the agent carries eliza's Telegram module and so answers its routes. */
   served: boolean;
+  unreachable?: boolean;
   configured: boolean;
   status: Status;
   qrReply?: Promise<Status>;
@@ -477,6 +484,7 @@ export interface TelegramScene {
   readonly read: string[];
   /** What the chats and the messages were searched for, in order. */
   readonly searched: string[];
+  chatSearch?: (chat: string, query: string) => Promise<void>;
 }
 
 const auth = (stage: Status["auth"]["stage"], credentialRev = 0): Status["auth"] => ({
@@ -511,6 +519,7 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
   return [
     (request, url) => {
       if (!url.pathname.startsWith("/api/telegram/account/")) return undefined;
+      if (scene.unreachable) return Promise.reject(new TypeError("agent unreachable"));
       if (!scene.served) return Promise.resolve(Response.json({ error: { code: "NOT_FOUND", message: "No such route" } }, { status: 404 }));
       const path = url.pathname.slice("/api/telegram/account/".length);
       return (async () => {
@@ -569,6 +578,7 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
           case "search": {
             const query = (url.searchParams.get("query") ?? "").toLowerCase();
             scene.searched.push(query);
+            if (chat !== "") await scene.chatSearch?.(chat, query);
             const pool = chat === "" ? [...scene.messages.values()].flat() : shown;
             return Response.json({ messages: pool.filter((one) => one.text.toLowerCase().includes(query)), chats: scene.chats, cursor: "" });
           }

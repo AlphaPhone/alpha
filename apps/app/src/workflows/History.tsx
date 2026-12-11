@@ -1,18 +1,25 @@
 // spec/app/workflows/sheet.md, "Story: See a workflow's history"; spec/app/workflows/sheet.md, "Story: Read a run's sheet"
 import type { WorkflowRun } from "@elizaos/plugin-workflow-client";
-import { useSyncExternalStore } from "react";
+import { Effect, Exit } from "effect";
+import { use, useMemo, useRef, useSyncExternalStore } from "react";
 import { Alert, Button, Spinner, cn, focusRing } from "@repo/ui";
 import { Check, ChevronRight, CircleAlert, Clock, Minus, Play, Sparkles, Square, Volume2, VolumeX, X } from "lucide-react";
-import { type Event, newerVersion } from "../../gen/app__workflows__sheet.ts";
+import { type Event, type Sheet, canRefreshRun, maxPage, newerVersion, openRun, readMore, refreshRun } from "../../gen/app__workflows__sheet.ts";
 import { useMachine } from "../../gen/app__workflows__sheet.react.ts";
-import type { Machine } from "../../gen/app__workflows__sheet.effect.vibe";
-import type { Machine as WorkflowMachine } from "../../gen/app__workflows.effect.vibe";
-import type { Machine as RunsMachine } from "../../gen/app__workflows__runs.effect.vibe";
-import type { Machine as ApprovalsMachine } from "../../gen/app__workflows__approvals.effect.vibe";
+import { Machine } from "../../gen/app__workflows__sheet.effect.vibe";
+import { Machine as WorkflowMachine } from "../../gen/app__workflows.effect.vibe";
+import { useMachine as useWorkflow } from "../../gen/app__workflows.react.ts";
+import { Machine as RunsMachine } from "../../gen/app__workflows__runs.effect.vibe";
+import { useMachine as useRuns } from "../../gen/app__workflows__runs.react.ts";
+import { Machine as ApprovalsMachine } from "../../gen/app__workflows__approvals.effect.vibe";
+import { useMachine as useApprovals } from "../../gen/app__workflows__approvals.react.ts";
 import type { ApprovalWords } from "./approvals.vibe";
 import type { Status } from "../../gen/app__workflows__runs.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
-import { HistoryWordsPort, canSpeak } from "./history.vibe";
+import { StandaloneView } from "../surface.ts";
+import { bindScreenControlVisit, claimScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
+import { HistoryWordsPort, canSpeak, finishedRunLoaded, statusOf } from "./history.vibe";
 import type { WorkflowRow } from "./list.vibe";
 import type { DefinitionWords } from "./lifecycle.vibe";
 import { Lifecycle, LifecyclePower, LifecycleReview } from "./Lifecycle.tsx";
@@ -89,7 +96,7 @@ function RunActivity({ run, status }: { readonly run: WorkflowRun; readonly stat
     })),
   ];
   return (
-    <details aria-label="Workflow execution details" className="my-6 text-sm leading-chat wrap-anywhere">
+    <details aria-label="Workflow execution details" data-screen-withheld="" className="my-6 text-sm leading-chat wrap-anywhere">
       <summary className={cn(focusRing, "min-h-11 cursor-pointer py-3 font-semibold")}>Details</summary>
       <dl className="mt-2">
         {items.map(({ key, label, value }) => (
@@ -108,10 +115,73 @@ interface HistoryProps extends Pick<Shown<Resident | HistoryWordsPort | Machine 
   readonly owner: number;
 }
 
+type OpenRun = Extract<Event, { type: "openRun" }>;
+
+function finishedRunDrawn(pane: Element, revision: string, selected: WorkflowRun, received: WorkflowRun): boolean {
+  return received.id === selected.id && received.workflowId === selected.workflowId && received.versionId === selected.versionId
+    && statusOf(received) === "Done" && received.status !== "waiting-approval" && received.reconciliation === undefined
+    && pane.getAttribute("data-alpha-draft-revision") === revision
+    && pane.querySelector("[data-alpha-workflows-run-result]")?.getAttribute("data-alpha-workflows-run-result") === revision;
+}
+
 function useHistorySnapshot(runtime: HistoryProps["runtime"], owner: number, row: number) {
   const wordsPort = runtime.runSync(HistoryWordsPort);
   const snapshot = useSyncExternalStore(wordsPort.subscribe, wordsPort.snapshot, wordsPort.snapshot);
   return snapshot.owner === owner && snapshot.row === row ? snapshot : { owner: 0, row: 0, all: [] };
+}
+
+type RunOpenSource = Pick<HistoryProps, "runtime"> & {
+  readonly history: ReturnType<typeof useHistorySnapshot>;
+  readonly state: Sheet;
+  readonly sameWorkflow: () => boolean;
+  readonly reviewsRun: (id: number) => boolean;
+};
+
+function captureRunOpen(source: RunOpenSource, button: HTMLButtonElement, open: OpenRun, raw: WorkflowRun, position: number) {
+  const { runtime, history, state, sameWorkflow, reviewsRun } = source;
+  const pane = button.closest("[data-alpha-workflows-run-pane]");
+  const list = button.closest("ul");
+  const drawnRow = button.closest("[data-alpha-thin-row]");
+  if (!pane || !list || !drawnRow || !pane.contains(list)) return undefined;
+  const words = runtime.runSync(HistoryWordsPort);
+  const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+  const sameHistory = (live: Sheet, current: typeof history) => live.owner === state.owner && live.history.status === "Loaded"
+    && live.history.ticket === state.history.ticket && live.shown === state.shown && live.speech.outcome !== "Sent"
+    && current.owner === history.owner && current.row === history.row && current.all === history.all
+    && sameWorkflow() && !reviewsRun(open.runId);
+  const guard = (live: Sheet) => live.runId === 0 && live.output.ticket === state.output.ticket
+    && sameHistory(live, words.snapshot()) && history.all[position]?.raw === raw && pane.contains(list)
+    && drawnRow.contains(button) && thinScreenRowAt(list, drawnRow, position);
+  const before = read();
+  if (!guard(before)) return undefined;
+  const ticket = openRun(before, open.runId, open.status, open.version, open.newest).state.output.ticket;
+  return { pane, guard, ticket, confirmed: (arrived: Element) => {
+    const live = read();
+    const current = words.snapshot();
+    const loaded = current.opened;
+    return arrived === pane && !list.isConnected && sameHistory(live, current)
+      && live.runId === open.runId && live.version === open.version && live.newest === open.newest
+      && live.output.status === "Loaded" && live.output.ticket === ticket && loaded?.number === open.runId
+      && !loaded.approvals.some((approval) => approval.status === "pending")
+      && finishedRunDrawn(arrived, `${open.runId}/${ticket}`, raw, loaded.raw);
+  } };
+}
+
+function RunHistoryWords({ run, detail, canOpen }: {
+  readonly run: ReturnType<typeof useHistorySnapshot>["all"][number];
+  readonly detail: string;
+  readonly canOpen: boolean;
+}) {
+  const scheduledAt = run.raw?.occurrence?.scheduledAt;
+  const title = scheduledAt ? `Scheduled ${shownDate(Date.parse(scheduledAt))}` : shownDate(run.startedAt) || "Run";
+  return <>
+    <StatusBadge status={run.status} waits={run.raw?.status === "waiting-approval"} className="size-7 [&_svg]:size-3.75" />
+    <span className="min-w-0 grow">
+      <span data-screen-withheld="" className="block text-base">{title}</span>
+      <span className="mt-0.5 block truncate text-caption text-muted-foreground">{detail}</span>
+    </span>
+    {canOpen && <ChevronRight aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />}
+  </>;
 }
 
 /** The header switch of the workflow shown, reviewed against the runs the agent last listed. */
@@ -129,20 +199,136 @@ export function WorkflowPower({ runtime, row, owner }: HistoryProps) {
 export function History({ runtime, row, owner }: HistoryProps) {
   const sheet = useMachine(runtime);
   const history = useHistorySnapshot(runtime, owner, row.number);
+  const standalone = use(StandaloneView) === "Workflows";
+  const definition = useWorkflow(runtime).state;
+  const runs = useRuns(runtime).state;
+  const approvals = useApprovals(runtime).state;
+  const retryGuardRef = useRef<((latest: Sheet) => boolean) | undefined>(undefined);
+  const openGuardsRef = useRef(new WeakMap<HTMLButtonElement, (latest: Sheet) => boolean>());
   const state = sheet.state;
+  const openVisit = useMemo(() => ({ owner, row: row.number, all: history.all, runId: state?.runId, shown: state?.shown,
+    historyTicket: state?.history.ticket, outputTicket: state?.output.ticket }),
+  [owner, row.number, history.all, state?.runId, state?.shown, state?.history.ticket, state?.output.ticket]);
   if (state === undefined || state.owner !== owner) return <Spinner aria-label="Reading runs" />;
   const opened = history.opened?.number === state.runId ? history.opened : undefined;
   const send = (event: Event) => { if (sheet.can(event)) void sheet.send(event); };
+  const sameWorkflow = (selected: typeof definition, active: typeof runs) =>
+    selected?.owner === owner && selected.target === row.number && selected.renaming === 0 && !selected.review.showing
+    && active?.owner === owner && active.workflow === row.number && !active.review.showing;
+  const ordinaryHistory = row.kind === "Routine" && owner > 0 && history.owner === owner
+    && state.history.status === "Loaded" && state.shown > 0 && !history.all.some((run) => run.status === "Running")
+    && sameWorkflow(definition, runs);
+  const reviewsRun = (review: typeof approvals, runId: number) => review?.owner === owner && (
+    (review.runId === runId && ["Waiting", "Deciding", "Unsettled"].includes(review.approval))
+    || (review.device.runNumber === runId && !["DeviceIdle", "DeviceAnswered"].includes(review.device.phase))
+  );
+  const sameWorkflowNow = () => sameWorkflow(runtime.runSync(Effect.flatMap(WorkflowMachine, (machine) => machine.get())),
+    runtime.runSync(Effect.flatMap(RunsMachine, (machine) => machine.get())));
+  const reviewsRunNow = (runId: number) => reviewsRun(runtime.runSync(Effect.flatMap(ApprovalsMachine, (machine) => machine.get())), runId);
+  const readSheet = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+  const reviewInRun = reviewsRun(approvals, state.runId);
+  const offersDone = ordinaryHistory && state.runId > 0 && state.status === "Done" && state.output.status === "Loaded"
+    && state.speech.outcome !== "Sent" && opened?.raw.finished === true && !reviewInRun
+    && !opened.approvals.some((approval) => approval.status === "pending");
+  const listedRun = state.runId > 0 ? history.all.find((run) => run.number === state.runId && run.status === "Done")?.raw : undefined;
+  const retry = { type: "refreshRun" } as const;
+  const offersRetry = standalone && ordinaryHistory && state.status === "Done" && state.output.status === "Failed" && state.text === "NoOutput"
+    && !opened && listedRun?.finished === true && state.speech.outcome !== "Sent" && !reviewInRun && sheet.can(retry);
+  const runRevision = offersDone || offersRetry ? `${state.runId}/${state.output.ticket}` : undefined;
+  const pressRetry = () => {
+    const current = retryGuardRef.current;
+    retryGuardRef.current = undefined;
+    if (sheet.can(retry)) void runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(retry, current)));
+  };
+  const bindRetry = (button: HTMLButtonElement | null) => {
+    if (!button || !offersRetry || listedRun === undefined || runRevision === undefined) return undefined;
+    return thinScreenDestination(button, () => {
+      const pane = button.closest("[data-alpha-thin-layer='workflows-run-details']");
+      const failure = button.closest("[role='status']");
+      if (!pane || !failure || pane.getAttribute("data-alpha-draft-revision") !== runRevision) return undefined;
+      const words = runtime.runSync(HistoryWordsPort);
+      const sameRun = (latest: Sheet, current: typeof history) =>
+        latest.owner === owner && latest.history.status === "Loaded" && latest.history.ticket === state.history.ticket
+        && latest.shown === state.shown && latest.runId === state.runId && latest.status === "Done"
+        && latest.version === state.version && latest.newest === state.newest && latest.speech.outcome !== "Sent"
+        && current.owner === owner && current.row === row.number && current.all === history.all
+        && sameWorkflowNow() && !reviewsRunNow(latest.runId);
+      const current = (latest: Sheet) => {
+        const shown = words.snapshot();
+        return latest.output.status === "Failed" && latest.output.ticket === state.output.ticket && latest.text === "NoOutput"
+          && shown.opened?.number !== latest.runId && pane.contains(button) && sameRun(latest, shown);
+      };
+      const before = readSheet();
+      if (!current(before) || !canRefreshRun(before)) return undefined;
+      const next = refreshRun(before).state.output.ticket;
+      const expected = `${before.runId}/${next}`;
+      retryGuardRef.current = current;
+      return (arrived) => {
+        const after = readSheet();
+        const shown = words.snapshot();
+        const loaded = shown.opened;
+        return arrived === pane && !failure.isConnected && after.output.status === "Loaded" && after.output.ticket === next
+          && loaded?.number === before.runId && loaded.raw.finished
+          && loaded.raw.id === listedRun.id && loaded.raw.workflowId === listedRun.workflowId && loaded.raw.versionId === listedRun.versionId
+          && sameRun(after, shown) && arrived.getAttribute("data-alpha-draft-revision") === expected
+          && arrived.querySelector("[data-alpha-workflows-run-result]")?.getAttribute("data-alpha-workflows-run-result") === expected;
+      };
+    }, `${state.history.ticket}/${runRevision}`, "read");
+  };
+  const describesHistory = ordinaryHistory && state.runId === 0;
+  const visibleRuns = history.all.slice(0, state.shown);
+  const historyMark = (ticket: number, count: number) => JSON.stringify([owner, row.number, ticket, count]);
+  const visit = standalone && (offersDone || offersRetry || describesHistory) ? historyMark(state.history.ticket, visibleRuns.length) : undefined;
+  const openSource = { runtime, history, state, sameWorkflow: sameWorkflowNow, reviewsRun: reviewsRunNow };
+  const bindOpen = (button: HTMLButtonElement, open: OpenRun, raw: WorkflowRun, position: number) => {
+    if (!standalone) return bindScreenControlVisit(button, openVisit);
+    return thinScreenDestination(button, () => {
+      const captured = captureRunOpen(openSource, button, open, raw, position);
+      if (captured === undefined) return undefined;
+      openGuardsRef.current.set(button, captured.guard);
+      return captured.confirmed;
+    }, openVisit, "read");
+  };
+  const pressOpen = (button: HTMLButtonElement, open: OpenRun, raw: WorkflowRun | undefined, position: number) => {
+    const guard = openGuardsRef.current.get(button);
+    openGuardsRef.current.delete(button);
+    const dispatch = (current: (live: Sheet) => boolean) => runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(open, current)));
+    if (guard) { void dispatch(guard); return; }
+    if (!standalone && raw && claimScreenPress(button, async () => {
+      const front = seeScreen(button.ownerDocument)?.root;
+      const captured = captureRunOpen(openSource, button, open, raw, position);
+      if (front === undefined || captured === undefined || !front.contains(captured.pane)) return false;
+      const moved = await dispatch(captured.guard);
+      if (Exit.isFailure(moved)) return false;
+      const request = moved.value.out.find((fx) => fx.tag === "ReadOutput");
+      const loaded = request !== undefined && request.runId === open.runId && request.ticket === captured.ticket
+        && await runtime.runPromise(finishedRunLoaded(request, owner));
+      return () => loaded && seeScreen(button.ownerDocument)?.root === front && front.contains(captured.pane)
+        && captured.confirmed(captured.pane);
+    })) return;
+    send(open);
+  };
+  const more = { type: "readMore" } as const;
+  const nextShown = Math.min(history.all.length, state.shown + maxPage);
+  const moreReady = describesHistory && nextShown > visibleRuns.length && sheet.can(more)
+    ? historyMark(readMore(state).state.history.ticket, nextShown) : undefined;
+  const thin = {
+    "data-alpha-thin-layer": visit === undefined ? undefined : describesHistory ? "workflows-run-history" : "workflows-run-details",
+    "data-alpha-thin-ready": visit,
+    "data-alpha-thin-describe": visit === undefined ? undefined : "",
+    "data-alpha-draft-revision": runRevision,
+    "data-alpha-workflows-run-pane": "",
+  };
   if (state.runId > 0) {
     const waits = opened?.raw.status === "waiting-approval";
     const status = waits ? waiting : labels[state.status];
     return (
-      <section aria-label="Run details" className="-mx-4 px-6">
+      <section {...thin} aria-label="Run details" className="-mx-4 px-6">
         <h2 className="font-display text-headline font-light wrap-anywhere">{row.title}</h2>
         <div className="mt-3 flex flex-wrap items-center gap-2.5 text-base">
           <StatusBadge status={state.status} waits={waits} className="size-6 [&_svg]:size-3.25" />
           <strong className="font-semibold">{status}</strong>
-          {opened && <span className="text-muted-foreground">
+          {opened && <span data-screen-withheld="" className="text-muted-foreground">
             {opened.raw.occurrence && "Scheduled "}
             <RunTime at={opened.raw.occurrence?.scheduledAt ?? opened.raw.startedAt} />
           </span>}
@@ -151,16 +337,18 @@ export function History({ runtime, row, owner }: HistoryProps) {
         {state.output.status === "Loading" && !opened && <Spinner aria-label="Reading the run" />}
         {state.output.status === "Failed" && <Alert variant="warn" role="status" className="mt-4">
           {opened ? "Couldn’t refresh run" : "Couldn’t load run"}
-          {sheet.can({ type: "refreshRun" }) && <Button variant="secondary" onClick={() => send({ type: "refreshRun" })}>Retry</Button>}
+          {sheet.can(retry) && <Button variant="secondary" ref={offersRetry ? bindRetry : undefined}
+            data-alpha-thin-control={offersRetry ? "workflows-run-details" : undefined} onClick={pressRetry}>Retry</Button>}
         </Alert>}
         {opened?.raw.reconciliation?.state === "outcome-unknown"
           ? <p role="status" className="mt-4 text-sm leading-chat">Outcome unknown</p>
           : opened?.raw.error && <p role="status" className="mt-4 text-sm leading-chat">{errorText(opened.raw)}</p>}
         <Approval runtime={runtime} run={state.runId} owner={owner} {...(opened ? { approvals: opened.approvals } : {})} />
         <WorkflowDeviceApproval runtime={runtime} run={state.runId} owner={owner} />
-        {state.text === "Empty" && <p className="mt-4 text-sm text-muted-foreground">No output</p>}
+        {state.text === "Empty" && <p data-alpha-workflows-run-result={offersDone ? runRevision : undefined} className="mt-4 text-sm text-muted-foreground">No output</p>}
         {opened?.raw.output && (state.text === "Text" || state.text === "Truncated") &&
-          <div className="mt-5.5 rounded-panel bg-secondary px-5 py-4.5 font-display text-xl leading-detail font-light whitespace-pre-wrap break-words">{opened.raw.output}</div>}
+          <div data-alpha-workflows-run-result={offersDone ? runRevision : undefined} data-screen-withheld=""
+            className="mt-5.5 rounded-panel bg-secondary px-5 py-4.5 font-display text-xl leading-detail font-light whitespace-pre-wrap break-words">{opened.raw.output}</div>}
         {state.text === "Truncated" && <p className="mt-4 text-sm text-muted-foreground">Output truncated</p>}
         {opened && <RunActivity key={opened.raw.id} run={opened.raw} status={status} />}
         <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -172,6 +360,7 @@ export function History({ runtime, row, owner }: HistoryProps) {
             className={cn(focusRing, "flex min-h-12 items-center gap-2 rounded-chip bg-secondary pr-4.5 pl-3.5 text-sm font-semibold")}><VolumeX aria-hidden className="size-4.5" />Stop reading</button>}
           <span className="grow" />
           {sheet.can({ type: "closeRun" }) && <button type="button" onClick={() => send({ type: "closeRun" })}
+            data-alpha-thin-control={offersDone ? "workflows-run-history" : undefined} data-alpha-thin-ready={offersDone ? visit : undefined}
             className={cn(focusRing, "flex min-h-11 items-center gap-2 rounded-full bg-primary px-4.5 text-sm font-semibold text-primary-foreground")}>Done</button>}
         </div>
       </section>
@@ -196,38 +385,40 @@ export function History({ runtime, row, owner }: HistoryProps) {
       {sheet.can({ type: "readHistory", removed: row.removed }) && <Button variant="secondary" onClick={() => send({ type: "readHistory", removed: row.removed })}>Retry</Button>}
     </div>}
     <ul>
-      {history.all.slice(0, state.shown).map((run) => {
+      {visibleRuns.map((run, position) => {
         const version = run.raw?.versionId === history.workflow?.versionId ? 1 : 2;
-        const open: Event = {
+        const open: OpenRun = {
           type: "openRun", runId: run.number, status: run.status, version: 1, newest: version,
         };
         const details = run.raw !== undefined && sheet.can(open);
-        const scheduledAt = run.raw?.occurrence?.scheduledAt;
-        const title = scheduledAt ? `Scheduled ${shownDate(Date.parse(scheduledAt))}` : shownDate(run.startedAt) || "Run";
         const waits = run.raw?.status === "waiting-approval";
+        const finished = ordinaryHistory && details && run.status === "Done" && run.raw?.finished === true && !waits
+          && run.raw.reconciliation === undefined && state.speech.outcome !== "Sent" && !reviewsRun(approvals, run.number) && position < 999_999_999
+          ? run.raw : undefined;
         const detail = waits ? waiting : run.raw ? labels[run.status] : run.error ?? labels[run.status];
-        const content = <>
-          <StatusBadge status={run.status} waits={waits} className="size-7 [&_svg]:size-3.75" />
-          <span className="min-w-0 grow">
-            <span className="block text-base">{title}</span>
-            <span className="mt-0.5 block truncate text-caption text-muted-foreground">{detail}</span>
-          </span>
-          {details && <ChevronRight aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />}
-        </>;
-        return <li key={run.number}>
+        const content = <RunHistoryWords run={run} detail={detail} canOpen={details} />;
+        return <li key={run.number} data-alpha-thin-row="">
           {details
-            ? <button type="button" aria-label={`${detail} execution`} onClick={() => send(open)} className={cn(focusRing, "flex min-h-15 w-full items-center gap-3.5 text-left")}>{content}</button>
+            ? <button type="button" aria-label={`${detail} execution`}
+              data-screen-label={finished ? `Open finished run in position ${position + 1}` : undefined}
+              data-screen-fully-visible={finished ? "" : undefined} data-screen-observe-only={!standalone && !finished ? "" : undefined}
+              data-screen-press-receipt={!standalone && finished ? "" : undefined}
+              data-alpha-thin-control={standalone && finished ? "workflows-run-details" : undefined} data-alpha-thin-ready={finished ? visit : undefined}
+              ref={(button) => finished && button ? bindOpen(button, open, finished, position) : undefined}
+              onClick={({ currentTarget }) => pressOpen(currentTarget, open, finished, position)}
+              className={cn(focusRing, "flex min-h-15 w-full items-center gap-3.5 text-left")}>{content}</button>
             : <div className="flex min-h-15 items-center gap-3.5">{content}</div>}
         </li>;
       })}
     </ul>
-    {sheet.can({ type: "readMore" }) && (
-      <Button variant="ghost" onClick={() => send({ type: "readMore" })}>More history</Button>
+    {sheet.can(more) && (
+      <Button variant="ghost" data-alpha-thin-control={moreReady === undefined ? undefined : "workflows-run-history"}
+        data-alpha-thin-ready={moreReady} onClick={() => send(more)}>More history</Button>
     )}
   </section>;
   if (!routine) return runList || null;
   return (
-    <div className="-mx-4 px-6">
+    <section {...thin} className="-mx-4 px-6">
       <h2 className="font-display text-display font-light wrap-anywhere">{row.title}</h2>
       {description !== "" && <p className="mt-3.5 text-lg leading-message text-pretty whitespace-pre-wrap break-words">{description}</p>}
       <LifecycleReview runtime={runtime} row={row.number} owner={owner} unfinished={unfinished} />
@@ -249,6 +440,6 @@ export function History({ runtime, row, owner }: HistoryProps) {
         status={status} run={!row.removed && <RunButton runtime={runtime} row={row.number} owner={owner} />} />
       <RunControls runtime={runtime} row={row.number} owner={owner} title={row.title} />
       {runList}
-    </div>
+    </section>
   );
 }

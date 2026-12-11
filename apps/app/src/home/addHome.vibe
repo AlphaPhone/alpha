@@ -1,4 +1,4 @@
-// spec/app/home/index.md, "While editing, Add to Home lists Alpha's own apps that this phone admits and Home does not hold, and opens only if there is one"; spec/app/shell/layers.md, "Back closes the layer on top, and nothing under it"
+// spec/app/home/index.md, "While editing, Add to Home lists Alpha's own apps that this phone admits and Home does not hold, and opens only if there is one"; spec/app/home/index.md, "Add to Home adds one of Alpha's own apps it lists"; spec/app/shell/layers.md, "Back closes the layer on top, and nothing under it"
 import * as Home from "../../gen/app__home.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
@@ -7,11 +7,12 @@ import type { Tile } from "../../gen/app__home__tiles.effect.vibe"
 import { Device } from "../platform/index.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { contained, started, together } from "../runtime/index.vibe"
-import { homeEditFrame, landscapeHomeInput } from "../shell/index.vibe"
+import { homeAddFrame, homeEditButtonsFrame, landscapeHomeInput } from "../shell/index.vibe"
 import { From } from "../runtime/index.vibe"
 
 type AddVisit = { readonly id: string; readonly route: number; readonly beside: boolean; readonly mounted: () => boolean }
-const addPrefix = (route: number, beside: boolean) => `home-add:${route}:${beside}:`
+type AddedTile = { readonly ticket: number; readonly sheetStays: boolean; readonly current: () => boolean }
+const addPrefix = (route: number, beside: boolean) => beside ? `home-add-side:${route}:` : "home-add-modal:"
 
 export service HomeAdd {
   readonly turn: Semaphore.Semaphore
@@ -25,18 +26,20 @@ const visits = Layer.effect(HomeAdd, effect {
 export function addLayerAt(layers: Layers.Layers, route: number, beside: boolean): string | undefined {
   const layer = Layers.top(layers)
   return layers.holds.length === 0 && layers.open.length === 1 && layer.kind === "SheetLayer"
-    && layer.covers === !beside && layer.id.startsWith(addPrefix(route, beside)) ? layer.id : undefined
+    && !layer.covers && layer.id.startsWith(addPrefix(route, beside)) ? layer.id : undefined
 }
 
-effect function surface(route: number, beside: boolean, mounted: () => boolean) {
+effect function surface(visit: Omit<AddVisit, "id">, phase: "opening" | "shown") {
   const shell = try Shell
   const canvas = try Canvas
   const device = try Device
   return () => {
     const where = Effect.runSync(shell.get())
     const frame = Effect.runSync(canvas.get())
-    return mounted() && where.route === route && Home.editSite(where, beside) && homeEditFrame(frame)
-      && (!beside || landscapeHomeInput(frame)) && Effect.runSync(device.showing())
+    if (!visit.mounted() || !Effect.runSync(device.showing())) return false
+    if (phase === "shown" && !visit.beside) return Home.addSite(where, false) && homeAddFrame(frame)
+    return where.route === visit.route && Home.addSite(where, visit.beside) && homeEditButtonsFrame(frame)
+      && (!visit.beside || landscapeHomeInput(frame))
   }
 }
 
@@ -45,8 +48,9 @@ export effect function openAddHome(route: number, beside: boolean, mounted: () =
   const home = try Home.Machine
   const shell = try Shell
   const layers = try Layers.Machine
-  const current = try surface(route, beside, mounted)
-  try Semaphore.withPermit(owner.turn, effect {
+  const site = { route, beside, mounted }
+  const current = try surface(site, "opening")
+  return try Semaphore.withPermit(owner.turn, effect {
     if ((try Ref.get(owner.visit)) !== undefined || !current()) return
     const where = try shell.get()
     const clear = (over: Layers.Layers) => !Layers.pageInert(over) && current()
@@ -57,9 +61,10 @@ export effect function openAddHome(route: number, beside: boolean, mounted: () =
     }
     if (!(try contained(home.send({ type: "showHidden", shell: where, beside }, From.owner, admitted), "opening Add to Home"))) return
     const id = addPrefix(route, beside) + fresh()
-    if (try contained(layers.send({ type: "openLayer", id, kind: "SheetLayer", covers: !beside },
+    if (try contained(layers.send({ type: "openLayer", id, kind: "SheetLayer", covers: false },
       (over) => clear(over) && Effect.runSync(home.get()).adding), "layering Add to Home")) {
-      try Ref.set(owner.visit, { id, route, beside, mounted })
+      try Ref.set(owner.visit, { id, ...site })
+      return id
     } else {
       try ignore(home.send({ type: "backOut" }, From.owner, (state) => state.adding))
     }
@@ -84,7 +89,7 @@ export effect function reconcileAddHome() {
     if (visit === undefined) return
     const over = try (try Layers.Machine).get()
     const state = try (try Home.Machine).get()
-    const current = try surface(visit.route, visit.beside, visit.mounted)
+    const current = try surface(visit, "shown")
     if (!state.adding || !Layers.listed(over, visit.id) || over.holds.length > 0 || !current()) try retireAdd(visit)
   })
 }
@@ -94,26 +99,41 @@ export effect function actOnAddHome(id: string, tile?: Tile) {
   const home = try Home.Machine
   const shell = try Shell
   const layers = try Layers.Machine
-  try Semaphore.withPermit(owner.turn, effect {
+  return try Semaphore.withPermit(owner.turn, effect {
     const visit = try Ref.get(owner.visit)
     if (visit === undefined || visit.id !== id) return
-    const current = try surface(visit.route, visit.beside, visit.mounted)
+    const current = try surface(visit, "shown")
     const where = try shell.get()
     const admitted = (state: Home.Home) => {
       const live = Effect.runSync(shell.get())
       return state.adding && current() && live.image === where.image && live.contacts === where.contacts
         && addLayerAt(Effect.runSync(layers.get()), visit.route, visit.beside) === id
     }
-    if (!admitted(try home.get())) return
+    const before = try home.get()
+    if (!admitted(before)) return
     if (tile === undefined) {
       try retireAdd(visit)
+      if ((try Ref.get(owner.visit)) === undefined && !(try home.get()).adding) return { tag: "Closed" } as const
       return
     }
     const event = { type: "addToHome", tile, shell: where, beside: visit.beside } as const
-    if (try contained(home.send(event, From.owner, admitted), "restoring a Home tile")) {
-      if (!(try home.get()).adding) try retireAdd(visit)
-    }
+    if (!(try contained(home.send(event, From.owner, admitted), "restoring a Home tile"))) return
+    const sheetStays = (try home.get()).adding
+    if (!sheetStays) try retireAdd(visit)
+    return { tag: "Added" as const, ticket: before.tiles.save.id + 1, sheetStays, current }
   })
+}
+
+export effect function addedTileKept(added: AddedTile) {
+  const home = try Home.Machine
+  const settled = (state: Home.Home) => state.tiles.save.id >= added.ticket
+    && (state.tiles.save.id !== added.ticket || state.tiles.save.outcome !== "Sent")
+  const current = try home.get()
+  const after = settled(current) ? current : Option.flatten(try Effect.timeoutOption(
+    Stream.runHead(Stream.filter(home.changes, settled)), "5 seconds")).pipe(Option.getOrUndefined)
+  if (after?.tiles.save.id !== added.ticket || !added.current()) return undefined
+  if (after.tiles.save.outcome === "Confirmed") return true
+  return after.tiles.save.outcome === "Refused" ? false : undefined
 }
 
 const followingAdd = started(effect {

@@ -12,7 +12,7 @@ android {
         applicationId = "ai.alphacompute.os.overlay"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
+        versionCode = rootProject.extra["alphaVersionCode"] as Int
         versionName = "0.1.0"
 
         vectorDrawables {
@@ -57,6 +57,11 @@ kotlin {
 }
 
 dependencies {
+    implementation(project(":alpha-apps:common"))
+    implementation(project(":native-ui"))
+    implementation(project(":alpha-ipc"))
+    implementation(project(":alpha-notifications"))
+
     val composeBom = platform("androidx.compose:compose-bom:2025.05.00")
     implementation(composeBom)
 

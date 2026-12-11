@@ -1,5 +1,9 @@
 package ai.alphacompute.nativeapp.common.ui
 
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
+import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -24,11 +28,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,7 +91,7 @@ fun ContactMonogramAvatar(
     name: String,
     modifier: Modifier = Modifier,
     size: Dp = 44.dp,
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme(),
 ) {
     val initials = computeMonogramInitials(name)
     val tone = StockAvatarTones[abs(name.hashCode()) % StockAvatarTones.size]
@@ -116,10 +128,18 @@ fun MaterialPillSearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
     placeholder: String,
+    onPlaced: (MountedSearchPill, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     leadingContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable RowScope.() -> Unit)? = null,
 ) {
+    val currentQuery by rememberUpdatedState(query)
+    val clearQuery by rememberUpdatedState(newValue = { onQueryChange("") })
+    val placement = remember { SearchPillPlacement() }
+    val mount = remember { MountedSearchPill { placement.drawn(currentQuery) } }
+    val reportPlacement by rememberUpdatedState(onPlaced)
+    DisposableEffect(mount) { onDispose { reportPlacement(mount, false) } }
+    SideEffect { reportPlacement(mount, true) }
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -154,6 +174,10 @@ fun MaterialPillSearchBar(
                 if (query.isEmpty()) {
                     Text(
                         text = placeholder,
+                        modifier = Modifier.onGloballyPositioned {
+                            placement.placeholder = it
+                            reportPlacement(mount, true)
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -163,6 +187,10 @@ fun MaterialPillSearchBar(
                 BasicTextField(
                     value = query,
                     onValueChange = onQueryChange,
+                    onTextLayout = {
+                        placement.laidOutText = it.layoutInput.text.text
+                        reportPlacement(mount, true)
+                    },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onSurface,
@@ -170,15 +198,21 @@ fun MaterialPillSearchBar(
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = {}),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onGloballyPositioned {
+                        placement.field = it
+                        reportPlacement(mount, true)
+                    },
                 )
             }
 
             if (query.isNotEmpty()) {
-                IconButton(onClick = { onQueryChange("") }) {
+                IconButton(onClick = clearQuery, modifier = Modifier.onGloballyPositioned {
+                    placement.clear = it
+                    reportPlacement(mount, true)
+                }) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Clear search",
+                        contentDescription = CLEAR_SEARCH_LABEL,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
@@ -189,6 +223,28 @@ fun MaterialPillSearchBar(
                 trailingContent()
             }
         }
+    }
+}
+
+private class SearchPillPlacement {
+    var field: LayoutCoordinates? = null
+    var clear: LayoutCoordinates? = null
+    var placeholder: LayoutCoordinates? = null
+    var laidOutText: String? = null
+
+    fun drawn(query: String): SearchPillDrawing? {
+        if (field?.fullyDrawn() != true || laidOutText != query) return null
+        return SearchPillDrawing(
+            text = query,
+            clearVisible = query.isNotEmpty() && clear?.fullyDrawn() == true,
+            emptyHintVisible = query.isEmpty() && clear?.isAttached != true && placeholder?.fullyDrawn() == true,
+        )
+    }
+
+    private fun LayoutCoordinates.fullyDrawn(): Boolean {
+        if (!isAttached) return false
+        val bounds = boundsInWindow()
+        return !bounds.isEmpty && bounds.width + 1 >= size.width && bounds.height + 1 >= size.height
     }
 }
 

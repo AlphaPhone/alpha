@@ -166,9 +166,14 @@ public final class AppFunctionsBridgeTest {
         check("browser.openTab".equals(backend.lastExecutedFunction), "routed to function id");
         check(Long.valueOf(2L).equals(backend.lastExecutedParams.get("count")), "int parameter widened to Long for AppSearch");
 
-        check("APP_FUNCTION_DENIED".equals(AppFunctionsBridge.mapAppFunctionErrorCode(2000)), "error code 2000 maps to DENIED");
-        check("APP_FUNCTION_NOT_FOUND".equals(AppFunctionsBridge.mapAppFunctionErrorCode(1003)), "error code 1003 maps to NOT_FOUND");
+        check("APP_FUNCTION_DENIED".equals(AppFunctionsBridge.mapAppFunctionErrorCode(1000)), "error code 1000 maps to DENIED");
+        check("INVALID_PARAMETERS".equals(AppFunctionsBridge.mapAppFunctionErrorCode(1001)), "error code 1001 maps to INVALID_PARAMETERS");
         check("APP_FUNCTION_DISABLED".equals(AppFunctionsBridge.mapAppFunctionErrorCode(1002)), "error code 1002 maps to DISABLED");
+        check("APP_FUNCTION_NOT_FOUND".equals(AppFunctionsBridge.mapAppFunctionErrorCode(1003)), "error code 1003 maps to NOT_FOUND");
+        check("APP_FUNCTION_SYSTEM_ERROR".equals(AppFunctionsBridge.mapAppFunctionErrorCode(2000)), "error code 2000 maps to SYSTEM_ERROR");
+        check("APP_FUNCTION_CANCELLED".equals(AppFunctionsBridge.mapAppFunctionErrorCode(2001)), "error code 2001 maps to CANCELLED");
+        check("APP_FUNCTION_POLICY_DISALLOWED".equals(AppFunctionsBridge.mapAppFunctionErrorCode(2002)), "error code 2002 maps to POLICY_DISALLOWED");
+        check("APP_FUNCTION_EXECUTION_FAILED".equals(AppFunctionsBridge.mapAppFunctionErrorCode(3000)), "error code 3000 maps to EXECUTION_FAILED");
 
         backend.docs.add(Map.of(
             "packageName", "org.mozilla.firefox",
@@ -197,6 +202,16 @@ public final class AppFunctionsBridgeTest {
         check("done".equals(discovered.outcome), "executor app_functions_discover routes through AppFunctionsBridge");
         JSONArray fns = discovered.result.getJSONArray("functions");
         check(fns.length() == 1 && "browser.openTab".equals(fns.getJSONObject(0).getString("functionId")), "executor returns real discovered functions");
+
+        AlphaUiControlExecutor.StepOutcome discoverMismatch = executor.executeOperation(
+            new JSONObject().put("type", "app_functions_discover").put("packageName", "com.spotify.music"),
+            0,
+            "org.mozilla.firefox"
+        );
+        check(
+            "refused".equals(discoverMismatch.outcome) && "PACKAGE_MISMATCH".equals(discoverMismatch.refusalCode),
+            "executor app_functions_discover refuses mismatched package against active lease"
+        );
     }
 
     @Test
@@ -275,5 +290,94 @@ public final class AppFunctionsBridgeTest {
         check("done".equals(receipt.getString("outcome")), "receipt outcome is done");
         check(receipt.getInt("postSnapshotId") == 4, "receipt carries post-actuation postSnapshotId > boundSnapId");
         check("t-99".equals(receipt.getJSONObject("result").getString("tabId")), "receipt preserves AppFunction structured result");
+    }
+
+    private static final class MapDocumentView implements AppFunctionsBridge.DocumentView {
+        private final String docId;
+        private final Map<String, Object> props;
+
+        MapDocumentView(String docId, Map<String, Object> props) {
+            this.docId = docId;
+            this.props = props;
+        }
+
+        @Override
+        public String id() {
+            return docId;
+        }
+
+        @Override
+        public java.util.Set<String> propertyNames() {
+            return props.keySet();
+        }
+
+        @Override
+        public String[] stringArray(String prop) {
+            Object val = props.get(prop);
+            return val instanceof String[] arr ? arr : null;
+        }
+
+        @Override
+        public long[] longArray(String prop) {
+            Object val = props.get(prop);
+            return val instanceof long[] arr ? arr : null;
+        }
+
+        @Override
+        public double[] doubleArray(String prop) {
+            Object val = props.get(prop);
+            return val instanceof double[] arr ? arr : null;
+        }
+
+        @Override
+        public boolean[] booleanArray(String prop) {
+            Object val = props.get(prop);
+            return val instanceof boolean[] arr ? arr : null;
+        }
+
+        @Override
+        public AppFunctionsBridge.DocumentView[] documentArray(String prop) {
+            Object val = props.get(prop);
+            return val instanceof AppFunctionsBridge.DocumentView[] arr ? arr : null;
+        }
+    }
+
+    @Test
+    public void testDocumentViewPreservesStringAndNestedDocumentArrays() throws Exception {
+        Map<String, Object> metaProps = new LinkedHashMap<>();
+        metaProps.put("packageName", new String[] { "org.mozilla.firefox" });
+        metaProps.put("functionId", new String[] { "browser.searchTabs" });
+        metaProps.put("parameters", new String[] { "query", "limit" });
+        metaProps.put("enabledByDefault", new boolean[] { true });
+        Map<String, Object> extracted = AppFunctionsBridge.extractDocumentViewMap(new MapDocumentView("meta-1", metaProps));
+        AppFunctionsBridge.FunctionSchema parsed = AppFunctionsBridge.parseMetadataRecord(extracted, "org.mozilla.firefox");
+        check(parsed != null, "metadata record with string array parameters parses cleanly");
+        check(List.of("query", "limit").equals(parsed.parameterNames), "all string array parameters are preserved");
+
+        Map<String, Object> singleParamProps = new LinkedHashMap<>();
+        singleParamProps.put("packageName", new String[] { "org.mozilla.firefox" });
+        singleParamProps.put("functionId", new String[] { "browser.openTab" });
+        singleParamProps.put("parameters", new String[] { "url" });
+        AppFunctionsBridge.FunctionSchema singleParsed = AppFunctionsBridge.parseMetadataRecord(
+            AppFunctionsBridge.extractDocumentViewMap(new MapDocumentView("meta-2", singleParamProps)),
+            "org.mozilla.firefox"
+        );
+        check(singleParsed != null && List.of("url").equals(singleParsed.parameterNames), "single string array parameter is preserved");
+
+        MapDocumentView item1 = new MapDocumentView("item-1", Map.of("title", new String[] { "First" }, "rank", new long[] { 1L }));
+        MapDocumentView item2 = new MapDocumentView("item-2", Map.of("title", new String[] { "Second" }, "rank", new long[] { 2L }));
+        Map<String, Object> resultProps = new LinkedHashMap<>();
+        resultProps.put("summary", new String[] { "Found 2 tabs" });
+        resultProps.put("tags", new String[] { "alpha", "beta", "gamma" });
+        resultProps.put("items", new AppFunctionsBridge.DocumentView[] { item1, item2 });
+
+        JSONObject serialized = AppFunctionsBridge.documentViewToJson(new MapDocumentView("res-1", resultProps), 0);
+        check("Found 2 tabs".equals(serialized.getString("summary")), "single-element string remains scalar");
+        JSONArray tags = serialized.getJSONArray("tags");
+        check(tags.length() == 3 && "alpha".equals(tags.getString(0)) && "gamma".equals(tags.getString(2)), "multi-element string array preserved");
+        JSONArray items = serialized.getJSONArray("items");
+        check(items.length() == 2, "multi-element nested document array preserved");
+        check("First".equals(items.getJSONObject(0).getString("title")), "first nested document preserved");
+        check("Second".equals(items.getJSONObject(1).getString("title")) && items.getJSONObject(1).getLong("rank") == 2L, "second nested document preserved");
     }
 }

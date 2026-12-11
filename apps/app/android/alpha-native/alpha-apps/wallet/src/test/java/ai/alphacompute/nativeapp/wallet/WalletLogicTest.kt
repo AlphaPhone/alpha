@@ -1,0 +1,404 @@
+package ai.alphacompute.nativeapp.wallet
+
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class WalletLogicTest {
+
+    private class FakeWalletAgentBroker(
+        var connected: Boolean = true,
+        var custody: String = "ready",
+        var canHold: Boolean = true,
+        var expiresAtMs: Long = 2_000_000_000_000L,
+    ) : BinderBrokerProbe {
+        val recordedCalls = mutableListOf<Pair<String, String>>()
+        val recordedBodies = mutableListOf<String?>()
+        var pendingRequestsJson: String = "[]"
+        var approvalsRootKey: String = "approvals"
+        var approvalsJson: String = "[]"
+        var operationsJson: String = "[]"
+
+        override val isConnected: Boolean
+            get() = connected
+
+        override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+            if (!connected) return false
+            onConnected("""{"model":"Gemma 4 E2B"}""")
+            return true
+        }
+
+        override fun unbind() = Unit
+
+        override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+            recordedCalls += frame.method to frame.path
+            recordedBodies += frame.bodyJson
+            return when {
+                frame.method == "GET" && frame.path == WalletApiPaths.WALLET -> {
+                    BrokerResponseFrame(frame.callId, 200, statusJson())
+                }
+                frame.method == "POST" && frame.path == WalletApiPaths.WALLET -> {
+                    custody = "ready"
+                    BrokerResponseFrame(frame.callId, 200, statusJson())
+                }
+                frame.method == "POST" && frame.path == WalletApiPaths.SWITCH -> {
+                    custody = if (frame.bodyJson?.contains("true") == true) "ready" else "off"
+                    BrokerResponseFrame(frame.callId, 200, statusJson())
+                }
+                frame.method == "GET" && frame.path == WalletApiPaths.HOLDINGS -> {
+                    BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"holdings":[{"family":"evm","chainId":"1","asset":"native","symbol":"ETH","decimals":18,"atomicUnits":"2500000000000000000"},{"family":"solana","chainId":"mainnet","asset":"native","symbol":"SOL","decimals":9,"atomicUnits":"4000000000"}],"unread":[]}""",
+                    )
+                }
+                frame.method == "GET" && frame.path == WalletApiPaths.REQUESTS -> {
+                    BrokerResponseFrame(frame.callId, 200, """{"requests":$pendingRequestsJson}""")
+                }
+                frame.method == "POST" && frame.path == WalletApiPaths.REQUESTS -> {
+                    BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"id":42,"family":"evm","asset":"native","symbol":"ETH","recipient":"0x52908400098527886E0F7030069857D2E4169EE7","amount":"0.5","asker":"owner"}""",
+                    )
+                }
+                frame.method == "POST" && frame.path == WalletApiPaths.reviewRequest(42L) -> {
+                    BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"requestId":42,"family":"evm","network":"Ethereum","account":"0x1111111111111111111111111111111111111111","recipient":"0x52908400098527886E0F7030069857D2E4169EE7","symbol":"ETH","decimals":18,"atomicUnits":"500000000000000000","maximumFee":"21000000000000","feeSymbol":"ETH","feeDecimals":18,"intentId":"intent-42","commitment":"commit-42","expiresAt":$expiresAtMs}""",
+                    )
+                }
+                frame.method == "POST" && frame.path == WalletApiPaths.decideRequest(42L) -> {
+                    if (frame.bodyJson?.contains("approve") == true) {
+                        operationsJson = """[{"intentId":"intent-42","family":"evm","symbol":"ETH","decimals":18,"atomicUnits":"500000000000000000","recipient":"0x52908400098527886E0F7030069857D2E4169EE7","reservedAt":1764700000000,"status":"pending","operationRef":"0xabc"}]"""
+                        BrokerResponseFrame(frame.callId, 200, """{"status":"submitted","operationRef":"0xabc"}""")
+                    } else {
+                        BrokerResponseFrame(frame.callId, 200, """{"status":"declined"}""")
+                    }
+                }
+                frame.method == "GET" && frame.path == WalletApiPaths.ACTIVITY -> {
+                    BrokerResponseFrame(frame.callId, 200, """{"operations":$operationsJson}""")
+                }
+                frame.method == "GET" && frame.path == WalletApiPaths.APPROVALS_PENDING -> {
+                    BrokerResponseFrame(frame.callId, 200, """{"$approvalsRootKey":$approvalsJson}""")
+                }
+                frame.method == "POST" && frame.path.startsWith("/api/approvals/") -> {
+                    approvalsJson = "[]"
+                    val rejected = frame.bodyJson?.contains(""""decision":"reject"""") == true
+                    val responseJson = if (rejected) {
+                        """{"decision":"reject","kind":"rejected","text":"Declined."}"""
+                    } else {
+                        """{"decision":"approve","kind":"succeeded","text":""}"""
+                    }
+                    BrokerResponseFrame(frame.callId, 200, responseJson)
+                }
+                else -> BrokerResponseFrame(frame.callId, 404, """{"error":"not_found"}""")
+            }
+        }
+
+        private fun statusJson(): String {
+            val accounts = if (custody == "none") {
+                "[]"
+            } else {
+                """[{"family":"evm","address":"0x1111111111111111111111111111111111111111","network":"Ethereum","nativeSymbol":"ETH","nativeDecimals":18,"connected":true,"canSend":${custody == "ready"}},{"family":"solana","address":"7EcDhSYGxXyscszYEp35KHN8vvw3svAuLKTzXwCFLtV","network":"Solana","nativeSymbol":"SOL","nativeDecimals":9,"connected":true,"canSend":${custody == "ready"}}]"""
+            }
+            return """{"custody":"$custody","canHold":$canHold,"accounts":$accounts}"""
+        }
+    }
+
+    private class FakeBiometric(
+        var available: Boolean = true,
+        var outcome: BiometricGateOutcome = BiometricGateOutcome.AUTHENTICATED,
+    ) : WalletBiometricAuthenticator {
+        var promptsShown: Int = 0
+        override fun isDeviceBiometricAvailable(): Boolean = available
+        override suspend fun authenticate(title: String, subtitle: String): BiometricGateOutcome {
+            promptsShown += 1
+            return outcome
+        }
+    }
+
+    @Test
+    fun atomicUnitFormattingValidationAndQrCodeGenerationWorkExactly() {
+        assertEquals("2.5", WalletUnits.formatAtomicUnits("2500000000000000000", 18))
+        assertEquals("4", WalletUnits.formatAtomicUnits("4000000000", 9))
+        assertEquals("0", WalletUnits.formatAtomicUnits("0", 18))
+        assertEquals("500000000000000000", WalletUnits.parseHumanAmountToAtomic("0.5", 18))
+        assertNull(WalletUnits.parseHumanAmountToAtomic("0", 18))
+        assertNull(WalletUnits.parseHumanAmountToAtomic("-1.2", 18))
+        assertNull(WalletUnits.parseHumanAmountToAtomic("0.1234567890", 9))
+
+        assertTrue(WalletUnits.isValidRecipient(WalletFamily.EVM, "0x52908400098527886E0F7030069857D2E4169EE7"))
+        assertFalse(WalletUnits.isValidRecipient(WalletFamily.EVM, "not-an-address"))
+        assertTrue(WalletUnits.isValidRecipient(WalletFamily.SOLANA, "7EcDhSYGxXyscszYEp35KHN8vvw3svAuLKTzXwCFLtV"))
+
+        val evmQr = WalletQrGenerator.encode("0x52908400098527886E0F7030069857D2E4169EE7")
+        assertEquals(17 + 4 * evmQr.version, evmQr.size)
+        assertTrue(evmQr.isDark(0, 0))
+        assertTrue(evmQr.isDark(3, 3))
+        assertFalse(evmQr.isDark(1, 1))
+        assertTrue(evmQr.isDark(evmQr.size - 8, 8))
+
+        val solQr = WalletQrGenerator.encode("7EcDhSYGxXyscszYEp35KHN8vvw3svAuLKTzXwCFLtV")
+        assertEquals(17 + 4 * solQr.version, solQr.size)
+        assertTrue(solQr.version in 3..5)
+    }
+
+    @Test
+    fun unlinkedAndSetupStatesDegradeGracefullyWithoutDummyBalances() = runTest {
+        val disconnectedProbe = FakeWalletAgentBroker(connected = false)
+        val transport = ResilientAlphaAgentTransport(probe = disconnectedProbe)
+        transport.connect()
+        val api = BinderWalletApiClient(probe = disconnectedProbe, transport = transport)
+        val store = WalletStore(apiClient = api, biometricAuthenticator = FakeBiometric())
+
+        store.refresh()
+        assertEquals(WalletCustody.UNLINKED, store.uiState.value.custody)
+        assertTrue(store.uiState.value.holdings.isEmpty())
+        assertTrue(store.uiState.value.operations.isEmpty())
+
+        val setupProbe = FakeWalletAgentBroker(connected = true, custody = "none")
+        val setupTransport = ResilientAlphaAgentTransport(probe = setupProbe)
+        setupTransport.connect()
+        val setupStore = WalletStore(
+            apiClient = BinderWalletApiClient(probe = setupProbe, transport = setupTransport),
+            biometricAuthenticator = FakeBiometric(),
+        )
+        setupStore.refresh()
+        assertEquals(WalletCustody.NONE, setupStore.uiState.value.custody)
+        assertTrue(setupStore.uiState.value.canHold)
+
+        setupStore.createWallet()
+        assertEquals(WalletCustody.READY, setupStore.uiState.value.custody)
+        assertEquals(2, setupStore.uiState.value.holdings.size)
+        assertEquals("2.5 ETH", setupStore.uiState.value.primaryHeroBalanceText)
+    }
+
+    @Test
+    fun sendFlowRequiresReviewAndBiometricGateAndRespectsExpiry() = runTest {
+        var now = 1_764_700_000_000L
+        val probe = FakeWalletAgentBroker(connected = true, custody = "ready", expiresAtMs = now + 60_000L)
+        val transport = ResilientAlphaAgentTransport(probe = probe)
+        transport.connect()
+        val bio = FakeBiometric(available = true, outcome = BiometricGateOutcome.CANCELLED)
+        val store = WalletStore(
+            apiClient = BinderWalletApiClient(probe = probe, transport = transport),
+            biometricAuthenticator = bio,
+            nowMs = { now },
+        )
+
+        store.refresh()
+        store.openSendSheet()
+        store.updateSendRecipient("0x52908400098527886E0F7030069857D2E4169EE7")
+        store.updateSendAmount("0.5")
+        assertTrue(store.submitSendForReview())
+
+        assertEquals(WalletSheet.REVIEW_TRANSFER, store.uiState.value.activeSheet)
+        assertNotNull(store.uiState.value.activeReview)
+        assertEquals("0.5", store.uiState.value.activeReview!!.formattedAmount)
+
+        assertFalse(store.approveActiveReview())
+        assertEquals(1, bio.promptsShown)
+        assertFalse(probe.recordedCalls.any { it.second == WalletApiPaths.decideRequest(42L) })
+
+        bio.outcome = BiometricGateOutcome.AUTHENTICATED
+        now += 120_000L
+        assertFalse(store.approveActiveReview())
+        assertTrue(store.uiState.value.errorMessage!!.contains("expired", ignoreCase = true))
+
+        now -= 100_000L
+        assertTrue(store.approveActiveReview())
+        assertEquals(2, bio.promptsShown)
+        assertTrue(probe.recordedCalls.any { it.first == "POST" && it.second == WalletApiPaths.decideRequest(42L) })
+        assertEquals(WalletSheet.NONE, store.uiState.value.activeSheet)
+        assertEquals(1, store.uiState.value.operations.size)
+    }
+
+    @Test
+    fun agentApprovalsEndpointAndScreenActionsProtectReviewFromBypass() = runTest {
+        val probe = FakeWalletAgentBroker(connected = true, custody = "ready").apply {
+            approvalsJson = """[{"id":"appr-1","state":"pending","action":"wallet_transfer","revision":"r1","summary":"Send 10 USDC","expiresAt":"2099-01-01T00:00:00Z"},{"id":"appr-cal","state":"pending","action":"schedule_event","revision":"r1","summary":"Lunch"}]"""
+        }
+        val transport = ResilientAlphaAgentTransport(probe = probe)
+        transport.connect()
+        val bio = FakeBiometric(available = true, outcome = BiometricGateOutcome.AUTHENTICATED)
+        val store = WalletStore(
+            apiClient = BinderWalletApiClient(probe = probe, transport = transport),
+            biometricAuthenticator = bio,
+        )
+
+        store.refresh()
+        assertEquals(1, store.uiState.value.pendingAgentApprovals.size)
+        assertEquals("appr-1", store.uiState.value.pendingAgentApprovals.single().id)
+
+        assertTrue(store.resolveAgentApproval(store.uiState.value.pendingAgentApprovals.single(), approve = true))
+        assertEquals(1, bio.promptsShown)
+        val resolveIdx = probe.recordedCalls.indexOfLast { it.second == WalletApiPaths.resolveApproval("appr-1") }
+        assertTrue(resolveIdx >= 0)
+        val resolveBody = requireNotNull(probe.recordedBodies[resolveIdx])
+        assertEquals(
+            """{"decision":"approve","revision":"r1"}""",
+            resolveBody,
+        )
+
+        val assistant = Any()
+        val frames = WalletScreenFrames()
+        val actions = ScreenActions<Any, WalletScreenFrame>(store::walletScreenSurface)
+        val overview = requireNotNull(actions.offer(assistant, frames.capture(store.uiState.value)))
+        val receiveId = overview.targets.single { it.label == "Receive" }.id
+        assertEquals(true, actions.perform(assistant, frames.capture(store.uiState.value), receiveId, ScreenInput.Press))
+        assertEquals(WalletSheet.RECEIVE, store.uiState.value.activeSheet)
+
+        val receiveContext = WalletContextBuilder.fromState(store.uiState.value)
+        assertTrue(receiveContext.sensitive)
+
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        val openSend = VerifiedAgentOpen(
+            uri = "alpha://wallet/send?amount=0.25",
+            claimId = "w-1",
+            ticket = 1,
+            nonce = "n-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(WalletAgentOpenHandler.apply(store, openSend))
+        assertEquals(WalletSheet.SEND, store.uiState.value.activeSheet)
+        assertEquals("0.25", store.uiState.value.sendDraft.amount)
+        assertEquals(true to null, replies.last())
+
+        assertTrue(store.openTransferReview(42L))
+        assertNull(actions.offer(assistant, frames.capture(store.uiState.value)))
+    }
+
+    @Test
+    fun switchWalletOffOnDeclineAndSendValidationWorkWithoutLeakingRequests() = runTest {
+        val probe = FakeWalletAgentBroker(connected = true, custody = "ready")
+        val transport = ResilientAlphaAgentTransport(probe = probe)
+        transport.connect()
+        val store = WalletStore(
+            apiClient = BinderWalletApiClient(probe = probe, transport = transport),
+            biometricAuthenticator = FakeBiometric(),
+        )
+
+        store.refresh()
+        store.openSendSheet()
+        store.updateSendRecipient("bad-address")
+        store.updateSendAmount("0.5")
+        assertFalse(store.submitSendForReview())
+        assertNotNull(store.uiState.value.sendDraft.error)
+        assertFalse(probe.recordedCalls.any { it.first == "POST" && it.second == WalletApiPaths.REQUESTS })
+
+        store.updateSendRecipient("0x52908400098527886E0F7030069857D2E4169EE7")
+        store.updateSendAmount("0")
+        assertFalse(store.submitSendForReview())
+        assertNotNull(store.uiState.value.sendDraft.error)
+
+        store.closeSheet()
+        assertTrue(store.declineTransferRequest(42L))
+        assertTrue(probe.recordedCalls.any { it.first == "POST" && it.second == WalletApiPaths.decideRequest(42L) })
+
+        store.switchWallet(on = false)
+        assertEquals(WalletCustody.OFF, store.uiState.value.custody)
+        assertFalse(store.uiState.value.canSend)
+
+        store.switchWallet(on = true)
+        assertEquals(WalletCustody.READY, store.uiState.value.custody)
+        assertTrue(store.uiState.value.canSend)
+    }
+
+    @Test
+    fun holdingsParserPreservesUnreadFamiliesSeparatelyFromZeroBalances() {
+        val payload = requireNotNull(
+            WalletJsonCodec.parseHoldings(
+                """{"holdings":[{"family":"evm","chainId":"1","asset":"native","symbol":"ETH","decimals":18,"atomicUnits":"1000000000000000000"}],"unread":["solana"]}""",
+            ),
+        )
+        assertEquals(1, payload.holdings.size)
+        assertEquals("1", payload.holdings.single().formattedAmount)
+        assertEquals(listOf(WalletFamily.SOLANA), payload.unreadFamilies)
+    }
+
+    @Test
+    fun approvalsParserHandlesApprovalsAndProposalsAndResolvePayloadMatchesLiveSchema() = runTest {
+        val fromApprovals = WalletJsonCodec.parseApprovals(
+            """{"ownerEntityId":"owner-1","approvals":[{"id":"appr-live","state":"pending","action":"wallet_swap","revision":"rev-7","summary":"Swap 0.1 ETH"}]}""",
+        )
+        assertEquals(1, fromApprovals.size)
+        assertEquals("appr-live", fromApprovals.single().id)
+        assertEquals("rev-7", fromApprovals.single().revision)
+
+        val fromProposals = WalletJsonCodec.parseApprovals(
+            """{"proposals":[{"proposalId":"prop-9","state":"pending","operation":"send_usdc","target":"wallet","description":"Send 25 USDC"}]}""",
+        )
+        assertEquals(1, fromProposals.size)
+        assertEquals("prop-9", fromProposals.single().id)
+        assertEquals("Send 25 USDC", fromProposals.single().summary)
+
+        assertEquals(
+            """{"decision":"approve","revision":"r1"}""",
+            WalletJsonCodec.buildAgentApprovalResolveBody("r1", approve = true),
+        )
+        assertEquals(
+            """{"decision":"reject","revision":"r\"2"}""",
+            WalletJsonCodec.buildAgentApprovalResolveBody("""r"2""", approve = false),
+        )
+        assertEquals(
+            """{"decision":"reject","revision":"1"}""",
+            WalletJsonCodec.buildAgentApprovalResolveBody("   ", approve = false),
+        )
+
+        val probe = FakeWalletAgentBroker(connected = true, custody = "ready").apply {
+            approvalsRootKey = "proposals"
+            approvalsJson = """[{"id":"appr-2","state":"pending","action":"wallet_transfer","revision":"r2","summary":"Send 5 SOL"}]"""
+        }
+        val transport = ResilientAlphaAgentTransport(probe = probe)
+        transport.connect()
+        val store = WalletStore(
+            apiClient = BinderWalletApiClient(probe = probe, transport = transport),
+            biometricAuthenticator = FakeBiometric(),
+        )
+        store.refresh()
+        assertEquals(1, store.uiState.value.pendingAgentApprovals.size)
+        assertTrue(store.resolveAgentApproval(store.uiState.value.pendingAgentApprovals.single(), approve = false))
+        val declineIdx = probe.recordedCalls.indexOfLast { it.second == WalletApiPaths.resolveApproval("appr-2") }
+        assertTrue(declineIdx >= 0)
+        assertEquals(
+            """{"decision":"reject","revision":"r2"}""",
+            probe.recordedBodies[declineIdx],
+        )
+    }
+
+    @Test
+    fun qrEncoderSupportsVersionsOneThroughSixWithValidFinderPatterns() {
+        val samples = listOf(
+            "alpha123",
+            "0x11112222333344445555",
+            "0x52908400098527886E0F7030069857D2E4169EE7",
+            "ethereum:0x52908400098527886E0F7030069857D2E4169EE7?value=1",
+            "solana:7EcDhSYGxXyscszYEp35KHN8vvw3svAuLKTzXwCFLtV?amount=2.5&label=Alpha",
+            "A".repeat(98),
+        )
+        samples.forEachIndexed { idx, sample ->
+            val matrix = WalletQrGenerator.encode(sample)
+            assertEquals(idx + 1, matrix.version)
+            assertEquals(17 + 4 * matrix.version, matrix.size)
+            assertTrue(matrix.isDark(0, 0))
+            assertTrue(matrix.isDark(0, matrix.size - 1))
+            assertTrue(matrix.isDark(matrix.size - 1, 0))
+            assertTrue(matrix.isDark(matrix.size - 8, 8))
+        }
+    }
+}

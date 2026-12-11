@@ -15,9 +15,24 @@ import java.util.regex.Pattern;
  * {@code apps/app/aosp/sandboxed-play/gmscompat-pin.json} and {@code PlayPackageVerifier}.
  */
 public final class SandboxedPlayPolicy {
-    /** Official Google LLC APK signing certificate SHA-256 for GSF, GMS, and Play Store. */
+    /** Legacy official Google LLC APK signing certificate SHA-256 for GSF, GMS, and Play Store. */
     public static final String OFFICIAL_GOOGLE_SIGNER_SHA256 =
         "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83";
+
+    /** Rotated official Google Inc. v3 APK signing certificate SHA-256 for GSF, GMS, and Play Store. */
+    public static final String OFFICIAL_GOOGLE_SIGNER_V3_SHA256 =
+        "7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053";
+
+    /** Rotated official Google Inc. v3 APK signing certificate SHA-256 for GMS Android 15+ builds. */
+    public static final String OFFICIAL_GOOGLE_SIGNER_GMS_V3_SHA256 =
+        "5f2391277b1dbd489000467e4c2fa6af802430080457dce2f618992e9dfb5402";
+
+    /** Closed pinned set of official Google signing certificate SHA-256 digests. */
+    public static final List<String> OFFICIAL_GOOGLE_SIGNER_SHA256S = List.of(
+        OFFICIAL_GOOGLE_SIGNER_SHA256,
+        OFFICIAL_GOOGLE_SIGNER_V3_SHA256,
+        OFFICIAL_GOOGLE_SIGNER_GMS_V3_SHA256
+    );
 
     /** Package ID for GrapheneOS GmsCompat runtime. */
     public static final String GMS_COMPAT_PACKAGE = "app.grapheneos.gmscompat";
@@ -55,11 +70,31 @@ public final class SandboxedPlayPolicy {
     /** Supported release manifest schema version. */
     public static final int SUPPORTED_SCHEMA_VERSION = 1;
 
+    /** Maximum number of APK splits accepted in one multi-split package entry. */
+    public static final int MAX_SPLITS_PER_PACKAGE = 32;
+
+    /** Maximum cumulative size across all splits of one package entry. */
+    public static final long MAX_PACKAGE_TOTAL_BYTES = 512L * 1024L * 1024L;
+
     private static final Pattern HEX_SHA256 = Pattern.compile("^[0-9a-f]{64}$");
     private static final Pattern SAFE_APK_FILENAME = Pattern.compile("^[A-Za-z0-9._-]+\\.apk$");
     private static final long MAX_SINGLE_APK_BYTES = 512L * 1024L * 1024L;
 
     private SandboxedPlayPolicy() {}
+
+    /** Returns true only when {@code sha256Hex} matches one of the pinned official Google certificates. */
+    public static boolean isOfficialGoogleSigner(String sha256Hex) {
+        String normalized = normalizeHex(sha256Hex);
+        if (!HEX_SHA256.matcher(normalized).matches()) {
+            return false;
+        }
+        for (String pinned : OFFICIAL_GOOGLE_SIGNER_SHA256S) {
+            if (constantTimeHexEquals(pinned, normalized)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /** Observed package facts for one Google Play component on the device. */
     public record PackageInspection(
@@ -73,6 +108,12 @@ public final class SandboxedPlayPolicy {
         boolean hasMultipleSigners,
         List<String> signerSha256s
     ) {
+        public PackageInspection {
+            signerSha256s = signerSha256s == null
+                ? Collections.emptyList()
+                : Collections.unmodifiableList(new ArrayList<>(signerSha256s));
+        }
+
         /** Returns a clean absent package snapshot. */
         public static PackageInspection absent(String packageName) {
             return new PackageInspection(
@@ -94,13 +135,13 @@ public final class SandboxedPlayPolicy {
             return isSandboxedLocation(sourceDir) && !systemApp && !updatedSystemApp && !privilegedApp;
         }
 
-        /** Returns true when this package carries a single signer matching Google's pinned release certificate. */
+        /** Returns true when this package carries a single signer matching Google's pinned release certificates. */
         public boolean hasOfficialGoogleSigner() {
             if (!installed) return true;
             if (hasMultipleSigners || signerSha256s == null || signerSha256s.size() != 1) {
                 return false;
             }
-            return constantTimeHexEquals(OFFICIAL_GOOGLE_SIGNER_SHA256, signerSha256s.get(0));
+            return isOfficialGoogleSigner(signerSha256s.get(0));
         }
 
         /** Returns 1 when installed with privileged or system grants, else 0. */
@@ -126,15 +167,62 @@ public final class SandboxedPlayPolicy {
         String failureMessage
     ) {}
 
-    /** Single package descriptor inside a Sandboxed Google Play release manifest. */
+    /** Single split APK descriptor belonging to a multi-split package manifest entry. */
+    public record SplitApkSpec(
+        String apkFileName,
+        String apkSha256,
+        long sizeBytes
+    ) {}
+
+    /** Single package descriptor inside a Sandboxed Google Play release manifest (single or multi-split). */
     public record ManifestPackageSpec(
         String packageName,
         long versionCode,
         String apkFileName,
         String apkSha256,
         String signerSha256,
-        long sizeBytes
-    ) {}
+        long sizeBytes,
+        List<SplitApkSpec> splits
+    ) {
+        public ManifestPackageSpec {
+            splits = splits == null
+                ? Collections.emptyList()
+                : Collections.unmodifiableList(new ArrayList<>(splits));
+        }
+
+        /** Backward-compatible single-APK constructor. */
+        public ManifestPackageSpec(
+            String packageName,
+            long versionCode,
+            String apkFileName,
+            String apkSha256,
+            String signerSha256,
+            long sizeBytes
+        ) {
+            this(
+                packageName,
+                versionCode,
+                apkFileName,
+                apkSha256,
+                signerSha256,
+                sizeBytes,
+                Collections.emptyList()
+            );
+        }
+
+        /** Returns the effective split list, defaulting to the single primary APK when {@code splits} is empty. */
+        public List<SplitApkSpec> effectiveSplits() {
+            if (!splits.isEmpty()) {
+                return splits;
+            }
+            return List.of(new SplitApkSpec(apkFileName, apkSha256, sizeBytes));
+        }
+
+        /** Returns true when this package entry carries multiple split APKs. */
+        public boolean isMultiSplit() {
+            return effectiveSplits().size() > 1;
+        }
+    }
 
     /** Release manifest describing the verified GSF, GMS, and Play Store APKs. */
     public record InstallManifestSpec(
@@ -157,11 +245,29 @@ public final class SandboxedPlayPolicy {
         }
     }
 
+    /** Returns true only when {@code apkFileName} is a safe bare APK filename without traversal. */
+    public static boolean isSafeApkFileName(String apkFileName) {
+        return apkFileName != null
+            && !apkFileName.contains("..")
+            && SAFE_APK_FILENAME.matcher(apkFileName).matches();
+    }
+
     /** Returns true only when {@code sourceDir} points into the unprivileged {@code /data/app/} partition. */
     public static boolean isSandboxedLocation(String sourceDir) {
-        return sourceDir != null
-            && sourceDir.startsWith("/data/app/")
-            && !sourceDir.contains("..");
+        if (sourceDir == null
+            || !sourceDir.startsWith("/data/app/")
+            || sourceDir.length() <= "/data/app/".length()
+            || sourceDir.contains("..")
+            || sourceDir.contains("\\")) {
+            return false;
+        }
+        for (int i = 0; i < sourceDir.length(); i++) {
+            char ch = sourceDir.charAt(i);
+            if (ch < 0x20 || ch == 0x7f) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Computes a fail-closed sandbox audit across GmsCompat, installer, and all three Google packages. */
@@ -354,18 +460,25 @@ public final class SandboxedPlayPolicy {
 
     /** Computes lowercase hexadecimal SHA-256 digest of raw bytes. */
     public static String sha256Hex(byte[] bytes) {
+        if (bytes == null) {
+            throw new IllegalArgumentException("bytes must not be null");
+        }
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] hashed = digest.digest(bytes);
-            StringBuilder out = new StringBuilder(hashed.length * 2);
-            for (byte value : hashed) {
-                out.append(Character.forDigit((value >> 4) & 0xf, 16));
-                out.append(Character.forDigit(value & 0xf, 16));
-            }
-            return out.toString();
+            return bytesToHex(hashed);
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException("SHA-256 unavailable", impossible);
         }
+    }
+
+    static String bytesToHex(byte[] hashed) {
+        StringBuilder out = new StringBuilder(hashed.length * 2);
+        for (byte value : hashed) {
+            out.append(Character.forDigit((value >> 4) & 0xf, 16));
+            out.append(Character.forDigit(value & 0xf, 16));
+        }
+        return out.toString();
     }
 
     /** Constant-time equality comparison for lowercase/uppercase hex SHA-256 strings. */
@@ -385,9 +498,7 @@ public final class SandboxedPlayPolicy {
         if (entry.versionCode() <= 0L) {
             return ValidationOutcome.fail("INVALID_VERSION", "versionCode must be positive");
         }
-        if (entry.apkFileName() == null
-            || entry.apkFileName().contains("..")
-            || !SAFE_APK_FILENAME.matcher(entry.apkFileName()).matches()) {
+        if (!isSafeApkFileName(entry.apkFileName())) {
             return ValidationOutcome.fail("UNSAFE_FILENAME", "Unsafe APK filename: " + entry.apkFileName());
         }
         if (entry.sizeBytes() <= 0L || entry.sizeBytes() > MAX_SINGLE_APK_BYTES) {
@@ -396,9 +507,38 @@ public final class SandboxedPlayPolicy {
         if (!HEX_SHA256.matcher(normalizeHex(entry.apkSha256())).matches()) {
             return ValidationOutcome.fail("INVALID_APK_SHA256", "Malformed APK SHA-256");
         }
-        String signer = normalizeHex(entry.signerSha256());
-        if (!HEX_SHA256.matcher(signer).matches() || !constantTimeHexEquals(OFFICIAL_GOOGLE_SIGNER_SHA256, signer)) {
+        if (!isOfficialGoogleSigner(entry.signerSha256())) {
             return ValidationOutcome.fail("UNTRUSTED_MANIFEST_SIGNER", "Manifest signer must match pinned Google certificate");
+        }
+        List<SplitApkSpec> splits = entry.effectiveSplits();
+        if (splits.isEmpty() || splits.size() > MAX_SPLITS_PER_PACKAGE) {
+            return ValidationOutcome.fail(
+                "INVALID_SPLIT_COUNT",
+                "Split count must be between 1 and " + MAX_SPLITS_PER_PACKAGE
+            );
+        }
+        Set<String> seenNames = new HashSet<>();
+        long cumulativeBytes = 0L;
+        for (SplitApkSpec split : splits) {
+            if (split == null) {
+                return ValidationOutcome.fail("NULL_SPLIT", "Split entry is null");
+            }
+            if (!isSafeApkFileName(split.apkFileName())) {
+                return ValidationOutcome.fail("UNSAFE_FILENAME", "Unsafe split APK filename: " + split.apkFileName());
+            }
+            if (!seenNames.add(split.apkFileName())) {
+                return ValidationOutcome.fail("DUPLICATE_SPLIT_FILENAME", "Duplicate split filename: " + split.apkFileName());
+            }
+            if (split.sizeBytes() <= 0L || split.sizeBytes() > MAX_SINGLE_APK_BYTES) {
+                return ValidationOutcome.fail("INVALID_SIZE", "Split APK size outside bounds");
+            }
+            if (cumulativeBytes > MAX_PACKAGE_TOTAL_BYTES - split.sizeBytes()) {
+                return ValidationOutcome.fail("PACKAGE_SIZE_EXCEEDED", "Cumulative split size exceeds bounds");
+            }
+            cumulativeBytes += split.sizeBytes();
+            if (!HEX_SHA256.matcher(normalizeHex(split.apkSha256())).matches()) {
+                return ValidationOutcome.fail("INVALID_APK_SHA256", "Malformed split APK SHA-256");
+            }
         }
         return ValidationOutcome.pass();
     }

@@ -1,11 +1,13 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 import { NOT_DISPATCHED, chooseScreenControl, screenControlRun, type DeviceOperation, type ScreenControl, type ScreenDescription } from "@elizaos/agent"
+import { fillNamedChoice } from "@repo/ui"
 import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
 import { describesAnswer, describesScreen, screenStepAllowed, statesSensitive, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
-import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, pressElement, screenCovered, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts"
+import { parseView } from "../surface.ts"
+import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, scanPageMoveOf, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenSubviews, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -32,6 +34,11 @@ export type ScreenRun = ReturnType<typeof screenControlRun>
 
 export type ConfirmedPress = (setting: string, press: () => boolean) => Promise<boolean>
 
+interface ExposedControl {
+  readonly control: ScreenControl
+  readonly controlVisit: object | false | undefined
+}
+
 interface DomScreenPlace {
   readonly kind: "dom"
   readonly root: Element
@@ -39,7 +46,8 @@ interface DomScreenPlace {
   readonly tab: SeenScreen["tab"]
   readonly heading: SeenScreen["heading"]
   readonly layerVisit: number | undefined
-  readonly exposed: ReadonlyMap<HTMLElement, ScreenControl>
+  readonly homeAddVisit: string | undefined
+  readonly exposed: ReadonlyMap<HTMLElement, ExposedControl>
 }
 
 interface NativeScreenPlace {
@@ -61,17 +69,96 @@ export interface ScreenVisit {
   readonly homeLabel?: string
 }
 
+const explicitScreenRead = /^(?:(?:Please |Can you )?Describe (?:(?:the current|the|this|my) )?screen|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on) (?:(?:the current|the|this|my) )?screen|Look at my screen|What (?:do|can) you see|What controls are (?:visible|available))(?: right now)?[?.!]?$/iu
+const explicitPress = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?(?:press|tap|click) (.+?)[.!?]*$/iu
+const explicitFill = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?fill (.+)$/isu
+
+function normalLabel(words: string): string {
+  return words.trim().replace(/\s+/gu, " ").toLowerCase()
+}
+
+function requestedControl(seen: SeenScreen, words: string): SeenControl | undefined {
+  if (seen.partial) return undefined
+  const press = explicitPress.exec(words.trim())?.[1]
+  const fill = press === undefined ? explicitFill.exec(words.trim())?.[1] : undefined
+  if (press === undefined && fill === undefined) return undefined
+  const requested = normalLabel(press ?? fill ?? "")
+  const names = (label: string) => press !== undefined ? requested === normalLabel(label) : requested.startsWith(`${normalLabel(label)} with `)
+  const [match, ambiguous] = seen.controls.filter(({ control, sharedLabel }) => (control.role === "field") === (fill !== undefined)
+    && (names(control.label) || sharedLabel !== undefined && names(sharedLabel)))
+  return match !== undefined && ambiguous === undefined && match.near && !match.control.disabled && !screenObserveOnly(match.element)
+    ? match : undefined
+}
+
+export type ScreenRead = { readonly kind: "unavailable" } | {
+  readonly kind: "describe"
+  readonly view: string
+  readonly revision: number
+  readonly place: DomScreenPlace
+  readonly subviews: ReturnType<typeof screenSubviews>
+}
+
+function hasScreenWords(description: ScreenDescription): boolean {
+  return description.controls.length > 0 || description.text.trim() !== ""
+}
+
+/** A whole request to read the active view from the same observation the turn could send. */
+export function screenReadCommand(words: string, captured: CapturedScreen | undefined): ScreenRead | undefined {
+  if (!explicitScreenRead.test(words.trim())) return undefined
+  if (captured === undefined || !hasScreenWords(captured.description)) return { kind: "unavailable" }
+  if (captured.place?.kind !== "dom") return undefined
+  return { kind: "describe", view: captured.description.view, revision: captured.description.revision, place: captured.place,
+    subviews: screenSubviews(captured.place.root) }
+}
+
+function sameScreenPlace(seen: SeenScreen | undefined, place: DomScreenPlace): seen is SeenScreen {
+  return seen !== undefined && seen.root === place.root && seen.layer === place.layer && seen.tab === place.tab && seen.heading === place.heading
+    && (place.layerVisit === undefined || place.layerVisit === layerVisit(place.root))
+}
+
+function currentScreenRead(read: Extract<ScreenRead, { kind: "describe" }>): SeenScreen | undefined {
+  const page = frontDocument()
+  const seen = page === undefined ? undefined : seeScreen(page)
+  if (!sameScreenPlace(seen, read.place)) return undefined
+  const subviews = screenSubviews(read.place.root)
+  return subviews.size === read.subviews.size && [...read.subviews].every(([element, visit]) => subviews.has(element) && subviews.get(element) === visit)
+    ? seen : undefined
+}
+
+/** Whether audio queued from a screen read still belongs to the foreground view. */
+export function screenReadCurrent(read: ScreenRead): boolean {
+  return read.kind === "unavailable" || currentScreenRead(read) !== undefined
+}
+
+/** Plain words drawn by the same mounted visit, with public control states and no field values. */
+export function screenReadReply(read: ScreenRead, allowed: boolean): string {
+  const unavailable = "I couldn’t see the active app screen. Reopen Ask Alpha and try again."
+  if (read.kind === "unavailable" || !allowed) return unavailable
+  const seen = currentScreenRead(read)
+  if (seen === undefined) return unavailable
+  const description = describeScreen(seen, read.view, read.revision)
+  if (!hasScreenWords(description)) return unavailable
+  const controls = description.controls.map(({ label, role, value, disabled }) => {
+    const state = role === "toggle" && (value === "on" || value === "off") ? value
+      : (role === "tab" || role === "option") && value === "selected" ? value : undefined
+    const details = [role === "field" ? "field" : undefined, state, disabled ? "unavailable" : undefined].filter(Boolean)
+    return details.length === 0 ? label : `${label} (${details.join(", ")})`
+  })
+  return [description.layer === undefined || description.text.split("\n").includes(description.layer) ? "" : description.layer,
+    description.text, controls.length === 0 ? "" : `Controls: ${controls.join(", ")}.`,
+    description.truncated ? "Some screen content was omitted." : ""].filter(Boolean).join("\n\n")
+}
+
 /** The described view on this turn and the Home control the owner's whole request explicitly named. */
 export function screenVisit(captured: CapturedScreen | undefined, words: string): ScreenVisit | undefined {
   if (captured?.place === undefined) return undefined
   const { description: screen, place } = captured
   const visit = { view: screen.view, revision: screen.revision, place }
-  if (screen.view !== "home" || screen.layer !== undefined) return visit
-  const label = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?(?:press|tap|click) (.+?)[.!?]*$/iu.exec(words.trim())?.[1]
+  if (screen.view !== "home" || (screen.layer !== undefined && (place.kind !== "dom" || place.homeAddVisit === undefined))) return visit
+  const label = explicitPress.exec(words.trim())?.[1]
   if (label === undefined) return visit
-  const normal = (value: string) => value.trim().replace(/\s+/gu, " ").toLowerCase()
   const choice = chooseScreenControl(screen.controls, label, false)
-  return choice.kind === "one" && !choice.control.disabled && normal(choice.control.label) === normal(label)
+  return choice.kind === "one" && !choice.control.disabled && normalLabel(choice.control.label) === normalLabel(label)
     ? { ...visit, homeLabel: choice.control.label } : visit
 }
 
@@ -87,14 +174,31 @@ function viewNamed(showing: Showing): string {
   return showing.tag === "App" ? showing.view.toLowerCase() : "home"
 }
 
-function shownAs(view: string): ScreenView {
+function shownAs(view: string, layer?: string): ScreenView {
   if (view === "home") return "HomeView"
+  if (view === "wallet" && layer === walletSectionsLayer) return "WalletSections"
+  if (view === "wallet" && layer === walletPassDraftLayer) return "WalletPassDraft"
+  if (view === "wallet" && layer === walletPassDetailLayer) return "WalletPassDetail"
+  if (view === "wallet" && layer === walletReceiveLayer) return "WalletReceive"
+  if (view === "wallet" && layer === walletTransferDraftLayer) return "WalletTransferDraft"
   return screenWithheld(view) ? "WithheldView" : "OrdinaryView"
 }
 
+function screenLayer(view: string, nativeScreen?: NativeScreenOffer): string | undefined {
+  if (view !== "wallet") return undefined
+  if (nativeScreen !== undefined) return nativeScreen.view === view ? nativeScreen.layer : undefined
+  const page = frontDocument()
+  return page === undefined ? undefined : seeScreen(page)?.layer
+}
+
 /** Whether a turn from `view` states its screen sensitive: a `sensitive` screen, and every view Alpha withholds, so the agent is told the view is private. */
-export function screenSensitive(view: string, sensitive: boolean): boolean {
-  return statesSensitive(sensitive, shownAs(view))
+export function screenSensitive(view: string, sensitive: boolean, nativeScreen?: NativeScreenOffer): boolean {
+  return statesSensitive(sensitive, shownAs(view, sensitive ? undefined : screenLayer(view, nativeScreen)))
+}
+
+function homeAddVisitOf(root: Element): string | undefined {
+  return root.matches('[role="dialog"][data-state="open"][data-home-add-visit]')
+    ? root.getAttribute("data-home-add-visit") ?? undefined : undefined
 }
 
 function answering(control: ScreenControl, answers: boolean): ScreenControl {
@@ -103,29 +207,39 @@ function answering(control: ScreenControl, answers: boolean): ScreenControl {
 }
 
 /** What a told turn sent now tells the agent the view in front draws, bound to the observation's `view` and `revision`; nothing from a sensitive or withheld view, and no answer of the question in front while a review card waits for the owner's yes. */
-export function screenShown(view: string, revision: number, sensitive: boolean, told: boolean, reviewWaits: boolean): CapturedScreen | undefined {
+export function screenShown(view: string, revision: number, sensitive: boolean, told: boolean, reviewWaits: boolean, ownerWords?: string): CapturedScreen | undefined {
   const page = frontDocument()
-  if (page === undefined || !describesScreen(told, sensitive, shownAs(view), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
+  if (page === undefined || !told || sensitive || (view !== "wallet" && screenWithheld(view))) return undefined
   const looked = seeScreen(page)
-  if (looked === undefined) return undefined
+  if (looked === undefined || !describesScreen(told, sensitive, shownAs(view, looked.layer), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
   const seen = { ...looked, controls: looked.controls.map((one) => ({ ...one, control: answering(one.control, describesAnswer(one.control.answers === true, reviewWaits)) })) }
-  const description = describeScreen(seen, view, revision)
+  const requested = ownerWords === undefined ? undefined : requestedControl(seen, ownerWords)
+  const description = describeScreen(seen, view, revision, view === "home" && requested?.control.role === "field" ? undefined : requested)
   const { root, layer, tab, heading } = seen
   if (root === undefined) return { description, place: undefined }
   const open = layer === undefined ? undefined : layerVisit(root)
   if (layer !== undefined && open === undefined) return { description, place: undefined }
   const described = new Set(description.controls)
-  const exposed = new Map<HTMLElement, ScreenControl>()
-  for (const { element, control } of seen.controls) if (described.has(control)) exposed.set(element, control)
-  return { description, place: { kind: "dom", root, layer, tab, heading, exposed, layerVisit: open } }
+  const exposed = new Map<HTMLElement, ExposedControl>()
+  for (const { element, control } of seen.controls) if (described.has(control)) exposed.set(element, { control, controlVisit: screenControlVisit(element) })
+  return { description, place: { kind: "dom", root, layer, tab, heading, exposed, layerVisit: open,
+    homeAddVisit: view === "home" && layer !== undefined ? homeAddVisitOf(root) : undefined } }
 }
 
-/** Describes the app's admitted native controls without sending Android action handles, leases or field values. */
+/** Describes the app's admitted native controls and public selections without sending Android action handles, leases or field values. */
 export function nativeScreenShown(offer: NativeScreenOffer, view: string, revision: number, sensitive: boolean, told: boolean): CapturedScreen | undefined {
-  if (offer.view !== view || !describesScreen(told, sensitive, shownAs(view), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
-  const { controls } = offer
+  if (offer.view !== view || !describesScreen(told, sensitive, shownAs(view, offer.layer), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
+  const controls = offer.controls.map((seen) => {
+    const { value, ...control } = seen
+    const switches = offer.layer === "settings-os-notifications" || offer.layer === "settings-os-phone-use"
+    const selected = (offer.layer === "settings-os-themes" || switches) && control.role === "option" && value === "selected"
+    const checked = switches && control.role === "toggle" && (value === "on" || value === "off")
+    const walletTab = offer.layer === walletSectionsLayer && control.role === "tab" && value === "selected"
+    const repeat = workflowRepeatValue(view, offer.layer, seen)
+    return selected || checked || walletTab || repeat !== undefined ? { ...control, value } : control
+  })
   return {
-    description: { view, revision, controls, text: "", truncated: false },
+    description: { view, revision, layer: offer.layer, controls, text: offer.text ?? "", truncated: false },
     place: { kind: "native", offer },
   }
 }
@@ -138,30 +252,38 @@ interface Named {
 function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Named | undefined {
   const page = frontDocument()
   if (page === undefined || visit?.place.kind !== "dom") return undefined
-  const home = page.querySelector("[data-alpha-shell-page] [data-alpha-home-layer]:not([inert])")
-  if ((home !== null) !== (visit.view === "home") || (home !== null && (operation.type !== "screen_press" || visit.homeLabel === undefined))) return undefined
   const seen = seeScreen(page)
   const { place } = visit
-  if (seen === undefined || seen.root !== place.root || seen.layer !== place.layer || seen.tab !== place.tab || seen.heading !== place.heading
-    || (place.layerVisit !== undefined && place.layerVisit !== layerVisit(place.root)) || (home !== null && seen.layer !== undefined)) return undefined
+  const home = page.querySelector("[data-alpha-shell-page] [data-alpha-home-layer]:not([inert])")
+  const homeAdd = place.homeAddVisit !== undefined && homeAddVisitOf(place.root) === place.homeAddVisit
+  const atHome = home !== null || homeAdd
+  if (atHome !== (visit.view === "home") || (atHome && (operation.type !== "screen_press" || visit.homeLabel === undefined))) return undefined
+  if (!sameScreenPlace(seen, place) || (atHome && seen.layer !== undefined && !homeAdd)) return undefined
   const choice = chooseScreenControl(seen.controls.map((one) => ({ label: one.control.label, role: one.control.role, one })), operation.label, operation.type === "screen_fill")
   if (choice.kind !== "one" || choice.control.label !== operation.label) return undefined
   const { one: target, label, role } = choice.control
   const exposed = place.exposed.get(target.element)
-  return exposed?.label === label && exposed.role === role && (home === null || (label === visit.homeLabel && home.contains(target.element)))
-    ? { seen, target: { ...target, control: answering(target.control, exposed.answers === true) } } : undefined
+  const controlVisit = screenControlVisit(target.element)
+  if (visit.view === "wallet" && role === "tab" && target.control.value === "selected") return undefined
+  const closesHomeAdd = role === "button" && label === "Close Add to Home" && target.element.hasAttribute("data-screen-press-receipt")
+  const insideHome = homeAdd ? (target.element.hasAttribute("data-home-add-row") || closesHomeAdd) && place.root.contains(target.element)
+    : home?.contains(target.element) === true
+  return exposed?.control.label === label && exposed.control.role === role
+    && controlVisit !== false && exposed.controlVisit === controlVisit
+    && !screenObserveOnly(target.element) && (!atHome || (label === visit.homeLabel && insideHome))
+    ? { seen, target: { ...target, control: answering(target.control, exposed.control.answers === true) } } : undefined
 }
 
 function nativeNamed(operation: ScreenOperation, place: NativeScreenPlace): ScreenControl | undefined {
   const fills = operation.type === "screen_fill"
   const choice = chooseScreenControl(place.offer.controls, operation.label, fills)
-  return choice.kind === "one" && choice.control.label === operation.label && choice.control.role === (fills ? "field" : "button")
-    ? choice.control : undefined
+  if (choice.kind !== "one" || choice.control.label !== operation.label || (choice.control.role === "field") !== fills) return undefined
+  return place.offer.actionable?.includes(place.offer.controls.indexOf(choice.control)) === false ? undefined : choice.control
 }
 
-/** Whether a press or fill that ran `run` goes ahead now: a control that runs at once, or, only as the owner's own direct request and never after a card, the answer of the question in front their words chose. */
-export function screenGoesAhead(run: ScreenRun, reviewed: boolean): boolean {
-  return run === "ControlRunsNow" || (!reviewed && run === "ControlAnswers")
+/** Whether a press or fill whose unreviewed run is `run` goes ahead with no card: a control that runs at once, or the answer of the question in front, which runs only as the owner's own direct request. */
+export function screenGoesAhead(run: ScreenRun): boolean {
+  return run === "ControlRunsNow" || run === "ControlAnswers"
 }
 
 /** Whether `run` is one a review card may stand for: never an answer of the question in front, whose question is its own review. */
@@ -171,7 +293,8 @@ export function screenCarded(run: ScreenRun): boolean {
 
 function runs(found: Named, reviewed: string | boolean | undefined): boolean {
   const isReviewed = typeof reviewed === "string" || reviewed === true
-  return screenGoesAhead(screenControlRun(found.target.control, isReviewed), isReviewed)
+  const unreviewed = screenControlRun(found.target.control, false)
+  return (unreviewed === "ControlAnswers" ? !isReviewed : screenControlRun(found.target.control, isReviewed) === "ControlRunsNow")
     && (typeof reviewed !== "string" || screenSpot(found.seen, found.target) === reviewed)
 }
 
@@ -183,7 +306,7 @@ effect function uncovered(operation: ScreenOperation, visit: ScreenVisit) {
   return named(operation, visit)
 }
 
-/** How `operation` may run on the screen as it is now: only the one control its exact label names runs, a consequential one only once `reviewed`. */
+/** How `operation` may run on the screen as it is now: only the one control its exact label names runs; an answering button runs directly as `ControlAnswers` and any other consequential one runs only once `reviewed`. */
 export function screenRunNow(operation: ScreenOperation, reviewed: boolean, visit: ScreenVisit | undefined): ScreenRun {
   const control = visit?.place.kind === "native" ? nativeNamed(operation, visit.place) : named(operation, visit)?.target.control
   return control === undefined ? "ControlNotRun" : screenControlRun(control, reviewed)
@@ -191,13 +314,29 @@ export function screenRunNow(operation: ScreenOperation, reviewed: boolean, visi
 
 /** Where the control `operation` names stands on the screen now, as its card shows it and its approval is bound to, or nothing while no one control has that exact label. */
 export function screenSpotNow(operation: ScreenOperation, visit: ScreenVisit | undefined): string | undefined {
-  if (visit?.place.kind === "native") return nativeNamed(operation, visit.place) === undefined ? undefined : "Notes"
+  if (visit?.place.kind === "native") return nativeNamed(operation, visit.place) === undefined ? undefined
+    : parseView(visit.place.offer.view)
   const found = named(operation, visit)
   return found === undefined ? undefined : screenSpot(found.seen, found.target)
 }
 
 /** The words of the card that reviews a press or fill: the control as the screen labels it, what a fill types, and where the control stands. */
 export function screenWords(operation: ScreenOperation, visit?: ScreenVisit): { readonly title: string; readonly detail: string } {
+  if (operation.type === "screen_press" && operation.label === "Save" && visit?.view === "clock" && visit.place.kind === "dom"
+    && named(operation, visit)?.target.element.hasAttribute("data-alpha-alarm-save") === true) {
+    return { title: "Save alarm changes?", detail: "Save this alarm's edited time. It will stay off." }
+  }
+  if (operation.type === "screen_press" && operation.label === "Cancel" && visit?.view === "clock" && visit.place.kind === "dom"
+    && named(operation, visit)?.target.element.hasAttribute("data-alpha-alarm-discard") === true) {
+    return { title: "Discard alarm changes?", detail: "Close this editor and discard its unsaved changes. The saved alarm stays unchanged." }
+  }
+  if (operation.type === "screen_press" && visit?.view === "files" && visit.place.kind === "dom") {
+    const move = scanPageMoveOf(operation.label)
+    const found = move === undefined ? undefined : named(operation, visit)
+    if (move !== undefined && found?.target.element.getAttribute("data-alpha-thin-control") === "files-scan-document") {
+      return { title: `Press “${operation.label}”`, detail: `Move page ${move.from} to position ${move.to} and save this draft.` }
+    }
+  }
   const spot = screenSpotNow(operation, visit) ?? ""
   return operation.type === "screen_fill"
     ? { title: `Fill “${operation.label}”`, detail: [operation.value, spot].filter((line) => line !== "").join("\n\n") }
@@ -210,8 +349,9 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
   const conversation = try Conversation
   const { context, turn } = try conversation.get()
   const view = viewNamed(context.showing)
-  if (visit === undefined || visit.view !== view || visit.revision !== context.revision
-    || !screenStepAllowed(context.sensitive, shownAs(visit.view), still, operation.type === "screen_press" && visit.homeLabel !== undefined)) return refused
+  if (visit === undefined || visit.view !== view || visit.revision !== context.revision) return refused
+  const layer = visit.place.kind === "dom" ? visit.place.layer : visit.place.offer.layer
+  if (!screenStepAllowed(context.sensitive, shownAs(view, layer), still, operation.type === "screen_press" && visit.homeLabel !== undefined)) return refused
   const isReviewed = typeof reviewed === "string" || reviewed === true
   if (visit.place.kind === "native") {
     const control = nativeNamed(operation, visit.place)
@@ -230,6 +370,43 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
   const { target } = found
   const setting = operation.type === "screen_press" && view === "camera" ? cameraSettingOf(target.element) : null
   if (operation.type === "screen_fill") {
+    const owned = prepareOwnedScreenFill(target.element, operation.value)
+    if (owned === null) return refused
+    if (owned !== undefined) {
+      const noteEditor = Effect.try(() => view === "notes" && owned.retainedField
+        ? target.element.closest('[data-alpha-subview="notes-editor"][data-alpha-thin-layer="notes-checklist-draft"]') : null) catch () => null
+      const noteVisit = noteEditor === null ? undefined : layerVisit(noteEditor)
+      const noteRoute = noteVisit === undefined ? undefined : (try (try Shell).get()).route
+      const dispatched = Effect.try(() => { owned.apply(); return true }) catch () => false
+      if (!dispatched) return undefined
+      const place = visit.place
+      const checks = owned.waitForReadback ? 8 : 1
+      for (let check = 0; check < checks; check++) {
+        try sleep(Duration.millis(settleMillis))
+        const after = try conversation.get()
+        const insideNoteEditor = Effect.try(() => noteEditor?.contains(target.element) === true) catch () => false
+        const sameNoteEditor = noteEditor !== null && noteRoute !== undefined && (try (try Shell).get()).route === noteRoute
+          && viewNamed(after.context.showing) === view && layerVisit(noteEditor) === noteVisit && insideNoteEditor
+        const sameVisit = noteRoute === undefined ? after.context.revision === visit.revision : sameNoteEditor
+        if (!sameVisit || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) return undefined
+        const searchableReview = Effect.try(() => target.element.closest("[data-alpha-thin-layer='files-scan-searchable-review'],[data-alpha-thin-layer='photos-scan-searchable-review']") === place.root) catch () => false
+        if (owned.retainedField && (place.layer === walletPassDraftLayer || searchableReview || sameNoteEditor)) {
+          const latest = seeScreen(target.element.ownerDocument)
+          const inside = Effect.try(() => place.root.contains(target.element)) catch () => false
+          if (!sameScreenPlace(latest, place) || !inside || isScreenTargetProtected(target.element)) return undefined
+        } else if (named(operation, visit)?.target.element !== target.element) return undefined
+        const confirmed = Effect.try(() => owned.confirmed()) catch () => false
+        if (confirmed) return { kind: "applied" } as const
+      }
+      return undefined
+    }
+    const choice = fillNamedChoice(target.element, operation.value)
+    if (choice !== undefined) {
+      if (choice.kind === "refused") return refused
+      try sleep(Duration.millis(settleMillis))
+      const selected = Effect.try(choice.selected) catch () => false
+      return selected && named(operation, visit)?.target.element === target.element ? { kind: "applied" } as const : undefined
+    }
     if (!fillElement(target.element, operation.value)) return refused
   } else if (setting !== null) {
     if (confirmPress === undefined) return refused
@@ -246,6 +423,32 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
       !after.context.sensitive && after.turn.send.id === turn.send.id && !after.turn.stopping
     return confirmed && stillFront ? { kind: "applied" } as const : refused
   } else {
+    const { receipt } = try Effect.sync(() => ({ receipt: pressWithScreenReceipt(target.element) }))
+    if (receipt !== undefined) {
+      const confirmed = tryPromise(() => receipt) catch () => undefined
+      if (confirmed === false) return refused
+      if (confirmed === undefined) return undefined
+      if (typeof confirmed !== "function") {
+        const sameView = confirmed.destination === "same-view"
+        if (!sameView && view !== "camera") return undefined
+        const destination = sameView ? view : confirmed.destination
+        const checks = sameView ? Math.ceil(4_000 / settleMillis) : 50
+        for (let check = 0; check < checks; check += 1) {
+          const after = try conversation.get()
+          const shown = viewNamed(after.context.showing)
+          if (after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping
+            || (shown !== view && shown !== destination)) return undefined
+          if (shown === destination && (Effect.try(confirmed.confirmed) catch () => false)) return { kind: "applied" } as const
+          try sleep(Duration.millis(settleMillis))
+        }
+        return undefined
+      }
+      try sleep(Duration.millis(settleMillis))
+      const after = try conversation.get()
+      if (viewNamed(after.context.showing) !== view || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) return undefined
+      const appeared = Effect.try(confirmed) catch () => false
+      return appeared ? { kind: "applied" } as const : undefined
+    }
     pressElement(target.element)
   }
   try sleep(Duration.millis(settleMillis))

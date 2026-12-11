@@ -5,6 +5,7 @@ import ai.eliza.plugins.securestore.nativeonly.JsonCredentialSlots;
 import android.content.Context;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.regex.Pattern;
 import org.json.JSONObject;
 
@@ -23,13 +24,18 @@ final class AlphaLegacySms {
   throw new IllegalArgumentException("Invalid Messages draft thread");
  }
 
+ private static File directory(Context context) {
+  return new File(context.getNoBackupFilesDir(), "connection-credentials");
+ }
+
  private static JsonCredentialSlots installed(Context context) {
-  return new JsonCredentialSlots(new File(context.getNoBackupFilesDir(), "connection-credentials"),
+  return new JsonCredentialSlots(directory(context),
     "alpha.connection.aes.v1", slot -> LEDGER.equals(slot) ? LEDGER_BYTES : DRAFT_BYTES);
  }
 
  static String readDraft(Context context, Object thread) throws Exception {
-  return installed(context).read(draftSlot(thread));
+  String slot = draftSlot(thread);
+  return Files.notExists(directory(context).toPath()) ? null : installed(context).read(slot);
  }
 
  static boolean retireDraft(Context context, Object thread, String expected) throws Exception {

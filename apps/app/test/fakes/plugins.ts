@@ -33,7 +33,8 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
     }, () => world.voice.billingVerified === world.voice.credentialId),
     AlphaAssistantDraft: alphaAssistantDraft(world.ask, () => ({ owner: world.notes.ownerIdentity, agent: world.notes.owner, epoch: 1 })),
     ElizaSecureStore: elizaSecureStore(world.secrets, (key) => world.slots.has(key) || /^notes-(?:draft|folders):[1-9][0-9]*$/.test(key)
-      || /^sms-draft:v2:(?:new|thread:[1-9][0-9]{0,18}|recipients:[0-9a-f]{64})$/.test(key) || /^messaging-sessions:(slack|telegram):v2$/.test(key) || key === "sms-outgoing:v2:device"),
+      || /^sms-draft:v2:(?:new|thread:[1-9][0-9]{0,18}|recipients:[0-9a-f]{64})$/.test(key) || /^messaging-sessions:(slack|telegram):v2$/.test(key) || key === "sms-outgoing:v2:device",
+    (slot) => world.platform.secureExchange?.(slot)),
     ElizaCalendar: elizaCalendar(world.calendar),
     ElizaReminders: elizaReminders(world.reminders, () => world.now),
     ElizaCamera: elizaCamera(world.camera, world.photos),
@@ -53,6 +54,7 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
     ...(world.image ? telephonyPlugins(world.telephony, () => world.now) : {}),
     AlphaDevice: (emit, onUnplug) => ({ ...alphaDevice(world.update, () => world.now)(emit, onUnplug), ...settingsHost(world.settings), ...alphaAgentConsent(world.settings), ...cameraKeys(world.camera),
       ...windows(world.launcher, emit),
+      imageProvisioning: () => Promise.resolve({ admitted: world.image }),
       takeBillingReturn: () => {
       const session = world.checkout?.returned ?? null;
       if (world.checkout) world.checkout.returned = null;
@@ -99,6 +101,7 @@ function windows(scene: Scene["launcher"], emit: (event: string, data: unknown) 
     showFront: ({ view }: { view?: string }) => { scene.fronts.push(view); take(view); return Promise.resolve(); },
     frontDrawn: ({ ticket: drawn }: { ticket: number }) => { scene.drawn.push(drawn); return Promise.resolve(); },
     currentFront: () => Promise.resolve(front === undefined ? { ticket } : { view: front, ticket }),
+    finishTask: () => { scene.finishedTasks += 1; return Promise.resolve({ finished: true }); },
     launchSiblingApp: ({ targetPackage }: { targetPackage: string }) => {
       if (scene.standalone) scene.siblings.push(targetPackage);
       return Promise.resolve({ launched: scene.standalone });

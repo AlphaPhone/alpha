@@ -1,0 +1,764 @@
+package ai.alphacompute.nativeapp.maps
+
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
+import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+enum class MapsSheet {
+    NONE,
+    SEARCH_RESULTS,
+    SAVED_PLACES,
+    PLACE_DETAIL,
+    DIRECTIONS,
+}
+
+sealed interface RerouteOutcome {
+    data class Rerouted(val route: RoutePlan) : RerouteOutcome
+    data object NoRoute : RerouteOutcome
+    data object Unavailable : RerouteOutcome
+}
+
+data class MapsUiState(
+    val cameraCenter: GeoPoint = GeoPoint(37.7749, -122.4194),
+    val zoom: Double = 13.0,
+    val userLocation: GeoPoint? = null,
+    val userAccuracyMeters: Float? = null,
+    val isFollowingUser: Boolean = false,
+    val locationPermissionGranted: Boolean = false,
+    val searchQuery: String = "",
+    val isSearching: Boolean = false,
+    val searchResults: List<MapPlace> = emptyList(),
+    val searchSource: MapsDataSource? = null,
+    val searchAttribution: String = "",
+    val selectedPlace: MapPlace? = null,
+    val savedPlaces: List<SavedPlaceEntry> = emptyList(),
+    val activeSheet: MapsSheet = MapsSheet.NONE,
+    val travelMode: TravelMode = TravelMode.DRIVE,
+    val isLoadingRoute: Boolean = false,
+    val activeRoute: RoutePlan? = null,
+    val isNavigating: Boolean = false,
+    val activeStepIndex: Int = 0,
+    val statusMessage: String? = null,
+) {
+    val homePlace: SavedPlaceEntry?
+        get() = savedPlaces.firstOrNull { it.slot == SavedPlaceSlot.HOME }
+
+    val workPlace: SavedPlaceEntry?
+        get() = savedPlaces.firstOrNull { it.slot == SavedPlaceSlot.WORK }
+
+    val favoritePlaces: List<SavedPlaceEntry>
+        get() = savedPlaces.filter { it.slot == SavedPlaceSlot.FAVORITE }
+
+    val currentNavigationStep: RouteStep?
+        get() = activeRoute?.steps?.getOrNull(activeStepIndex)
+}
+
+class MapsStore(
+    private val remoteService: MapsRemoteService,
+    private val persistence: SavedPlacesPersistence = InMemorySavedPlacesPersistence(),
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+) {
+    private val _uiState = MutableStateFlow(
+        MapsUiState(savedPlaces = persistence.loadAll()),
+    )
+    val uiState: StateFlow<MapsUiState> = _uiState.asStateFlow()
+
+    private var idCounter = 1L
+
+    fun updateSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query, statusMessage = null) }
+    }
+
+    fun clearSearch() {
+        _uiState.update {
+            it.copy(
+                searchQuery = "",
+                searchResults = emptyList(),
+                activeSheet = if (it.activeSheet == MapsSheet.SEARCH_RESULTS) MapsSheet.NONE else it.activeSheet,
+                statusMessage = null,
+            )
+        }
+    }
+
+    suspend fun submitSearch(explicitQuery: String = _uiState.value.searchQuery): List<MapPlace> {
+        val trimmed = explicitQuery.trim()
+        if (trimmed.isEmpty()) return emptyList()
+
+        val directCoord = MapsProjection.parseCoordinateQuery(trimmed)
+        if (directCoord != null) {
+            val pin = MapPlace(
+                id = "pin-${nowMs()}-${++idCounter}",
+                name = MapsProjection.formatCoordinates(directCoord),
+                address = "Pinned coordinates",
+                category = "Pin",
+                point = directCoord,
+            )
+            selectPlace(pin, centerCamera = true)
+            return listOf(pin)
+        }
+
+        _uiState.update {
+            it.copy(
+                searchQuery = trimmed,
+                isSearching = true,
+                statusMessage = null,
+            )
+        }
+        val near = _uiState.value.userLocation ?: _uiState.value.cameraCenter
+        val outcome = try {
+            remoteService.searchPlaces(trimmed, near)
+        } catch (e: CancellationException) {
+            _uiState.update { it.copy(isSearching = false) }
+            throw e
+        } catch (_: Throwable) {
+            _uiState.update {
+                it.copy(
+                    isSearching = false,
+                    statusMessage = "Search failed. Check your connection.",
+                )
+            }
+            return emptyList()
+        }
+
+        val firstPoint = outcome.places.firstOrNull()?.point
+        _uiState.update { state ->
+            state.copy(
+                isSearching = false,
+                searchResults = outcome.places,
+                searchSource = outcome.source,
+                searchAttribution = outcome.attribution,
+                activeSheet = if (outcome.places.isNotEmpty()) MapsSheet.SEARCH_RESULTS else state.activeSheet,
+                cameraCenter = firstPoint ?: state.cameraCenter,
+                zoom = if (firstPoint != null) state.zoom.coerceAtLeast(13.5) else state.zoom,
+                isFollowingUser = if (firstPoint != null) false else state.isFollowingUser,
+                statusMessage = if (outcome.places.isEmpty()) "No places found for \"$trimmed\"." else null,
+            )
+        }
+        return outcome.places
+    }
+
+    fun selectPlace(place: MapPlace, centerCamera: Boolean = true) {
+        _uiState.update { state ->
+            state.copy(
+                selectedPlace = place,
+                activeSheet = MapsSheet.PLACE_DETAIL,
+                activeRoute = null,
+                isNavigating = false,
+                activeStepIndex = 0,
+                cameraCenter = if (centerCamera) place.point else state.cameraCenter,
+                zoom = if (centerCamera) state.zoom.coerceAtLeast(15.0) else state.zoom,
+                isFollowingUser = if (centerCamera) false else state.isFollowingUser,
+                statusMessage = null,
+            )
+        }
+    }
+
+    fun dropPin(point: GeoPoint, label: String? = null) {
+        if (_uiState.value.isNavigating) return
+        val formatted = MapsProjection.formatCoordinates(point)
+        val pin = MapPlace(
+            id = "pin-${nowMs()}-${++idCounter}",
+            name = label?.trim()?.takeIf { it.isNotEmpty() } ?: "Dropped Pin",
+            address = formatted,
+            category = "Pin",
+            point = point,
+        )
+        selectPlace(pin, centerCamera = true)
+    }
+
+    fun selectSavedPlace(entry: SavedPlaceEntry) {
+        selectPlace(
+            MapPlace(
+                id = entry.id,
+                name = entry.name,
+                address = entry.address,
+                category = entry.slot.label,
+                point = entry.point,
+                providerId = entry.providerId,
+            ),
+            centerCamera = true,
+        )
+    }
+
+    fun saveSelectedPlace(slot: SavedPlaceSlot): SavedPlaceEntry? {
+        val place = _uiState.value.selectedPlace ?: return null
+        val entry = SavedPlaceEntry(
+            id = when (slot) {
+                SavedPlaceSlot.HOME -> "slot-home"
+                SavedPlaceSlot.WORK -> "slot-work"
+                SavedPlaceSlot.FAVORITE -> place.id.ifBlank { "fav-${nowMs()}-${++idCounter}" }
+            },
+            name = place.name,
+            address = place.address.ifBlank { MapsProjection.formatCoordinates(place.point) },
+            category = place.category,
+            slot = slot,
+            point = place.point,
+            providerId = place.providerId,
+            providerPlaceId = place.id,
+            updatedEpochMs = nowMs(),
+        )
+        persistence.upsert(entry)
+        val refreshed = persistence.loadAll()
+        _uiState.update {
+            it.copy(
+                savedPlaces = refreshed,
+                statusMessage = "Saved as ${slot.label}.",
+            )
+        }
+        return entry
+    }
+
+    fun deleteSavedPlace(id: String) {
+        persistence.delete(id)
+        _uiState.update { it.copy(savedPlaces = persistence.loadAll()) }
+    }
+
+    fun isSelectedPlaceFavorite(): Boolean {
+        val selected = _uiState.value.selectedPlace ?: return false
+        return _uiState.value.savedPlaces.any { saved ->
+            saved.id == selected.id ||
+                (saved.point.latitude == selected.point.latitude && saved.point.longitude == selected.point.longitude)
+        }
+    }
+
+    suspend fun requestDirectionsToSelected(
+        mode: TravelMode = _uiState.value.travelMode,
+        explicitOrigin: GeoPoint? = null,
+    ): RoutePlan? {
+        val stateBefore = _uiState.value
+        val destination = stateBefore.selectedPlace ?: return null
+        val origin = explicitOrigin ?: stateBefore.userLocation ?: stateBefore.cameraCenter
+        val sameAsDestination = MapsProjection.haversineMeters(origin, destination.point) < MIN_ROUTE_ORIGIN_DISTANCE_METERS
+        if (explicitOrigin == null && stateBefore.userLocation == null && sameAsDestination) {
+            _uiState.update {
+                it.copy(
+                    travelMode = mode,
+                    isLoadingRoute = false,
+                    activeRoute = null,
+                    isNavigating = false,
+                    activeSheet = MapsSheet.PLACE_DETAIL,
+                    statusMessage = if (it.locationPermissionGranted) {
+                        "Waiting for your current location to compute directions."
+                    } else {
+                        "Enable location access to get directions from your current position."
+                    },
+                )
+            }
+            return null
+        }
+        _uiState.update {
+            it.copy(
+                travelMode = mode,
+                isLoadingRoute = true,
+                activeSheet = MapsSheet.DIRECTIONS,
+                statusMessage = null,
+            )
+        }
+        val route = try {
+            remoteService.fetchRoute(origin, destination.point, mode)
+        } catch (e: CancellationException) {
+            _uiState.update { it.copy(isLoadingRoute = false) }
+            throw e
+        } catch (_: Throwable) {
+            _uiState.update {
+                it.copy(
+                    isLoadingRoute = false,
+                    statusMessage = "Unable to compute directions.",
+                )
+            }
+            return null
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                isLoadingRoute = false,
+                activeRoute = route,
+                activeStepIndex = 0,
+                statusMessage = if (route == null) "No route available." else null,
+            )
+        }
+        return route
+    }
+
+    suspend fun handleParsedIntent(
+        parsed: ParsedMapsIntent,
+        awaitLocation: suspend () -> GeoPoint? = { _uiState.value.userLocation },
+    ) {
+        val preIntentUserLocation = _uiState.value.userLocation
+        if (parsed.targetPoint != null && parsed.query.isNullOrBlank()) {
+            dropPin(parsed.targetPoint, label = parsed.label)
+            if (parsed.zoom != null) {
+                focusCamera(parsed.targetPoint, zoom = parsed.zoom)
+            }
+            if (parsed.startNavigation) {
+                startNavigationFromRealLocation(parsed.travelMode, preIntentUserLocation, awaitLocation)
+            }
+            return
+        }
+        if (!parsed.query.isNullOrBlank()) {
+            if (parsed.targetPoint != null) {
+                focusCamera(parsed.targetPoint, zoom = parsed.zoom)
+            }
+            val results = submitSearch(parsed.query)
+            if (parsed.startNavigation) {
+                val first = results.firstOrNull() ?: return
+                selectPlace(first)
+                startNavigationFromRealLocation(parsed.travelMode, preIntentUserLocation, awaitLocation)
+            }
+        }
+    }
+
+    private suspend fun startNavigationFromRealLocation(
+        mode: TravelMode,
+        preIntentUserLocation: GeoPoint?,
+        awaitLocation: suspend () -> GeoPoint?,
+    ) {
+        val origin = preIntentUserLocation ?: _uiState.value.userLocation ?: awaitLocation()
+        if (origin == null) {
+            _uiState.update {
+                it.copy(
+                    travelMode = mode,
+                    isLoadingRoute = false,
+                    activeRoute = null,
+                    isNavigating = false,
+                    activeSheet = MapsSheet.PLACE_DETAIL,
+                    statusMessage = if (it.locationPermissionGranted) {
+                        "Waiting for your current location to start navigation."
+                    } else {
+                        "Enable location access to start navigation from your current position."
+                    },
+                )
+            }
+            return
+        }
+        if (_uiState.value.userLocation == null) {
+            _uiState.update { it.copy(userLocation = origin) }
+        }
+        val route = requestDirectionsToSelected(mode, explicitOrigin = origin)
+        if (route != null) {
+            startNavigation()
+        }
+    }
+
+    fun startNavigation() {
+        val route = _uiState.value.activeRoute ?: return
+        val firstPoint = route.geometry.firstOrNull() ?: _uiState.value.cameraCenter
+        _uiState.update { state ->
+            state.copy(
+                isNavigating = true,
+                activeStepIndex = 0,
+                cameraCenter = state.userLocation ?: firstPoint,
+                zoom = state.zoom.coerceAtLeast(16.0),
+                isFollowingUser = true,
+                activeSheet = MapsSheet.DIRECTIONS,
+            )
+        }
+    }
+
+    fun advanceNavigationStep() {
+        _uiState.update { state ->
+            val maxIndex = (state.activeRoute?.steps?.size ?: 1) - 1
+            if (state.activeStepIndex < maxIndex) {
+                val nextIndex = state.activeStepIndex + 1
+                val stepPoint = state.activeRoute?.steps?.getOrNull(nextIndex)?.point
+                state.copy(
+                    activeStepIndex = nextIndex,
+                    cameraCenter = stepPoint ?: state.cameraCenter,
+                )
+            } else {
+                state.copy(
+                    isNavigating = false,
+                    statusMessage = "Arrived at ${state.selectedPlace?.name ?: "destination"}.",
+                )
+            }
+        }
+    }
+
+    fun stopNavigation() {
+        _uiState.update { it.copy(isNavigating = false, isFollowingUser = false) }
+    }
+
+    suspend fun rerouteActiveNavigation(explicitOrigin: GeoPoint? = null): RerouteOutcome? {
+        val stateBefore = _uiState.value
+        val destination = stateBefore.selectedPlace ?: return null
+        if (!stateBefore.isNavigating) return null
+        val origin = explicitOrigin ?: stateBefore.userLocation ?: return null
+        if (MapsProjection.haversineMeters(origin, destination.point) < MIN_ROUTE_ORIGIN_DISTANCE_METERS) {
+            _uiState.update {
+                it.copy(
+                    userLocation = origin,
+                    isLoadingRoute = false,
+                    statusMessage = "Already at ${destination.name}.",
+                )
+            }
+            return stateBefore.activeRoute?.let { RerouteOutcome.Rerouted(it) }
+        }
+        _uiState.update {
+            it.copy(
+                userLocation = origin,
+                isLoadingRoute = true,
+                statusMessage = null,
+            )
+        }
+        val route = try {
+            remoteService.fetchRoute(origin, destination.point, stateBefore.travelMode)
+        } catch (e: CancellationException) {
+            _uiState.update { it.copy(isLoadingRoute = false) }
+            throw e
+        } catch (_: Throwable) {
+            _uiState.update {
+                it.copy(
+                    isLoadingRoute = false,
+                    statusMessage = "Unable to reroute right now.",
+                )
+            }
+            return RerouteOutcome.Unavailable
+        }
+        if (route == null) {
+            _uiState.update {
+                it.copy(
+                    isLoadingRoute = false,
+                    statusMessage = "No alternate route available.",
+                )
+            }
+            return RerouteOutcome.NoRoute
+        }
+        var applied = false
+        _uiState.update { state ->
+            applied = state.isNavigating && state.selectedPlace == destination
+            if (!applied) {
+                return@update if (state.selectedPlace == destination) state.copy(isLoadingRoute = false) else state
+            }
+            state.copy(
+                userLocation = origin,
+                isLoadingRoute = false,
+                activeRoute = route,
+                activeStepIndex = 0,
+                isNavigating = true,
+                isFollowingUser = true,
+                cameraCenter = origin,
+                zoom = state.zoom.coerceAtLeast(16.0),
+                activeSheet = MapsSheet.DIRECTIONS,
+                statusMessage = "Route updated.",
+            )
+        }
+        return if (applied) RerouteOutcome.Rerouted(route) else null
+    }
+
+    fun clearDirections() {
+        _uiState.update { state ->
+            state.copy(
+                activeRoute = null,
+                isNavigating = false,
+                activeStepIndex = 0,
+                activeSheet = if (state.selectedPlace != null) MapsSheet.PLACE_DETAIL else MapsSheet.NONE,
+            )
+        }
+    }
+
+    fun setActiveSheet(sheet: MapsSheet) {
+        _uiState.update { state ->
+            state.copy(
+                activeSheet = sheet,
+                selectedPlace = if (sheet == MapsSheet.NONE) null else state.selectedPlace,
+                activeRoute = if (sheet == MapsSheet.NONE) null else state.activeRoute,
+                isNavigating = if (sheet == MapsSheet.NONE) false else state.isNavigating,
+            )
+        }
+    }
+
+    fun onUserLocationUpdated(point: GeoPoint, accuracyMeters: Float?) {
+        _uiState.update { state ->
+            val shouldSnap = state.isFollowingUser || (state.userLocation == null && state.selectedPlace == null && state.searchResults.isEmpty())
+            val nextStep = if (state.isNavigating && state.activeRoute != null) {
+                computeNearestUpcomingStep(point, state.activeRoute, state.activeStepIndex)
+            } else {
+                state.activeStepIndex
+            }
+            state.copy(
+                userLocation = point,
+                userAccuracyMeters = accuracyMeters,
+                cameraCenter = if (shouldSnap) point else state.cameraCenter,
+                zoom = if (shouldSnap && state.userLocation == null) 15.0 else state.zoom,
+                activeStepIndex = nextStep,
+            )
+        }
+    }
+
+    fun setLocationPermissionGranted(granted: Boolean) {
+        _uiState.update { it.copy(locationPermissionGranted = granted) }
+    }
+
+    fun recenterOnUserLocation(): Boolean {
+        val loc = _uiState.value.userLocation ?: return false
+        _uiState.update {
+            it.copy(
+                cameraCenter = loc,
+                zoom = it.zoom.coerceAtLeast(15.5),
+                isFollowingUser = true,
+            )
+        }
+        return true
+    }
+
+    fun panAndZoom(
+        deltaX: Float,
+        deltaY: Float,
+        zoomFactor: Float,
+        renderTileSize: Double = MapsProjection.BASE_TILE_SIZE,
+    ) {
+        _uiState.update { state ->
+            val nextZoom = if (zoomFactor != 1f && zoomFactor > 0f) {
+                MapsProjection.clampZoom(state.zoom + kotlin.math.ln(zoomFactor.toDouble()) / kotlin.math.ln(2.0))
+            } else {
+                state.zoom
+            }
+            val nextCenter = if (deltaX != 0f || deltaY != 0f) {
+                MapsProjection.panCenterByPixels(state.cameraCenter, nextZoom, deltaX, deltaY, renderTileSize)
+            } else {
+                state.cameraCenter
+            }
+            state.copy(
+                cameraCenter = nextCenter,
+                zoom = nextZoom,
+                isFollowingUser = false,
+            )
+        }
+    }
+
+    fun zoomBy(delta: Double) {
+        _uiState.update { state ->
+            state.copy(zoom = MapsProjection.clampZoom(state.zoom + delta))
+        }
+    }
+
+    fun focusCamera(point: GeoPoint, zoom: Double? = null) {
+        _uiState.update { state ->
+            state.copy(
+                cameraCenter = point,
+                zoom = zoom?.let { MapsProjection.clampZoom(it) } ?: state.zoom,
+                isFollowingUser = false,
+            )
+        }
+    }
+
+    fun dismissStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    private fun computeNearestUpcomingStep(
+        here: GeoPoint,
+        route: RoutePlan,
+        currentIndex: Int,
+    ): Int {
+        if (route.steps.isEmpty()) return 0
+        val currentStep = route.steps.getOrNull(currentIndex) ?: return currentIndex
+        val distToStep = MapsProjection.haversineMeters(here, currentStep.point)
+        return if (distToStep <= 40.0 && currentIndex + 1 < route.steps.size) {
+            currentIndex + 1
+        } else {
+            currentIndex
+        }
+    }
+
+    companion object {
+        const val MIN_ROUTE_ORIGIN_DISTANCE_METERS = 5.0
+    }
+}
+
+object MapsContextBuilder {
+    fun fromState(state: MapsUiState): ForegroundContextSnapshot {
+        val selected = state.selectedPlace
+        val route = state.activeRoute
+        val screen = when {
+            state.isNavigating -> "navigation"
+            route != null -> "directions"
+            selected != null -> "place-detail"
+            state.activeSheet == MapsSheet.SAVED_PLACES -> "saved-places"
+            state.activeSheet == MapsSheet.SEARCH_RESULTS -> "search-results"
+            else -> "map"
+        }
+        val summary = when {
+            state.isNavigating && selected != null -> "Navigating to ${selected.name}"
+            route != null && selected != null -> "Directions to ${selected.name} (${MapsProjection.formatDuration(route.durationSeconds)})"
+            selected != null -> selected.name
+            state.searchQuery.isNotBlank() -> "Map search: ${state.searchQuery}"
+            else -> "Map at ${MapsProjection.formatCoordinates(state.cameraCenter)}"
+        }
+        return ForegroundContextSnapshot(
+            view = "maps",
+            route = "/maps/$screen",
+            screen = screen,
+            focusedEntityId = selected?.id,
+            summary = summary,
+            sensitive = false,
+            metadata = buildMap {
+                put("zoom", String.format(Locale.US, "%.1f", state.zoom))
+                put("savedCount", state.savedPlaces.size.toString())
+                put("navigating", state.isNavigating.toString())
+                if (selected != null) {
+                    put("placeName", selected.name)
+                }
+                if (route != null) {
+                    put("travelMode", route.mode.wireName)
+                    put("distance", MapsProjection.formatDistance(route.distanceMeters))
+                }
+            },
+        )
+    }
+}
+
+object MapsAgentOpenHandler {
+    suspend fun apply(
+        store: MapsStore,
+        verified: VerifiedAgentOpen,
+        awaitLocation: suspend () -> GeoPoint? = { store.uiState.value.userLocation },
+    ): Boolean {
+        val target = verified.parseTarget()
+        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "maps")) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        val segment = target.firstSegment()?.lowercase(Locale.ROOT)
+        val lat = target.queryOrPayload("lat", "latitude")?.toDoubleOrNull()
+        val lng = target.queryOrPayload("lng", "lon", "longitude")?.toDoubleOrNull()
+        val query = target.queryOrPayload("q", "query", "search")
+        val name = target.queryOrPayload("name", "label")
+        val address = target.queryOrPayload("address", "formattedAddress")
+        val providerPlaceId = target.queryOrPayload("providerPlaceId", "placeId")
+        val mode = TravelMode.fromWire(target.queryOrPayload("mode", "travelMode"))
+
+        when (segment) {
+            "saved" -> {
+                store.setActiveSheet(MapsSheet.SAVED_PLACES)
+                verified.reply(true, """{"view":"maps","sheet":"saved"}""", null)
+                return true
+            }
+            "search" -> {
+                if (query.isNullOrBlank()) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                    return false
+                }
+                val found = store.submitSearch(query)
+                verified.reply(true, """{"view":"maps","query":"${BinderJsonCodec.escape(query)}","count":${found.size}}""", null)
+                return true
+            }
+            "directions", "navigate" -> {
+                val preOrigin = store.uiState.value.userLocation
+                if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
+                    val point = GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lng))
+                    val targetPlace = MapPlace(
+                        id = providerPlaceId?.trim()?.takeIf { it.isNotEmpty() } ?: "agent-${point.latitude}-${point.longitude}",
+                        name = name?.trim()?.takeIf { it.isNotEmpty() } ?: "Destination",
+                        address = address?.trim()?.takeIf { it.isNotEmpty() } ?: MapsProjection.formatCoordinates(point),
+                        category = "Destination",
+                        point = point,
+                    )
+                    store.selectPlace(targetPlace, centerCamera = true)
+                    val origin = preOrigin ?: store.uiState.value.userLocation ?: awaitLocation()
+                    val route = store.requestDirectionsToSelected(mode, explicitOrigin = origin)
+                    if (segment == "navigate" && route != null) store.startNavigation()
+                    val navState = when {
+                        segment == "navigate" && route != null -> "navigating"
+                        origin == null -> "awaiting-location"
+                        else -> "awaiting-confirmation"
+                    }
+                    verified.reply(true, """{"view":"maps","action":"$segment","state":"$navState"}""", null)
+                    return true
+                }
+                if (!query.isNullOrBlank()) {
+                    val found = store.submitSearch(query)
+                    val first = found.firstOrNull()
+                    if (first != null) {
+                        store.selectPlace(first)
+                        val origin = preOrigin ?: store.uiState.value.userLocation ?: awaitLocation()
+                        val route = store.requestDirectionsToSelected(mode, explicitOrigin = origin)
+                        if (segment == "navigate" && route != null) store.startNavigation()
+                        val navState = when {
+                            segment == "navigate" && route != null -> "navigating"
+                            origin == null -> "awaiting-location"
+                            else -> "awaiting-confirmation"
+                        }
+                        verified.reply(true, """{"view":"maps","action":"$segment","state":"$navState","place":"${BinderJsonCodec.escape(first.name)}"}""", null)
+                        return true
+                    }
+                }
+                verified.reply(false, null, "NotFound")
+                return false
+            }
+            "reroute", "recalculate" -> {
+                val current = store.uiState.value
+                if (!current.isNavigating || current.selectedPlace == null) {
+                    verified.reply(false, """{"view":"maps","action":"reroute","error":"NotNavigating"}""", "NotNavigating")
+                    return false
+                }
+                val origin = awaitLocation() ?: current.userLocation
+                if (origin == null) {
+                    verified.reply(
+                        false,
+                        """{"view":"maps","action":"reroute","state":"awaiting-location"}""",
+                        "LocationUnavailable",
+                    )
+                    return false
+                }
+                when (store.rerouteActiveNavigation(explicitOrigin = origin)) {
+                    is RerouteOutcome.Rerouted -> {
+                        verified.reply(true, """{"view":"maps","action":"reroute","state":"navigating"}""", null)
+                        return true
+                    }
+                    RerouteOutcome.NoRoute -> verified.reply(false, null, "NotFound")
+                    RerouteOutcome.Unavailable -> verified.reply(false, null, "Unavailable")
+                    null -> verified.reply(false, """{"view":"maps","action":"reroute","error":"NotNavigating"}""", "NotNavigating")
+                }
+                return false
+            }
+            "stop", "stop-navigation", "cancel-navigation" -> {
+                val current = store.uiState.value
+                if (!current.isNavigating) {
+                    verified.reply(false, """{"view":"maps","action":"stop","error":"NotNavigating"}""", "NotNavigating")
+                    return false
+                }
+                store.stopNavigation()
+                verified.reply(true, """{"view":"maps","action":"stop","state":"stopped"}""", null)
+                return true
+            }
+            "place", null -> {
+                if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
+                    val point = GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lng))
+                    val targetPlace = MapPlace(
+                        id = providerPlaceId?.trim()?.takeIf { it.isNotEmpty() } ?: "agent-${point.latitude}-${point.longitude}",
+                        name = name?.trim()?.takeIf { it.isNotEmpty() } ?: "Selected Place",
+                        address = address?.trim()?.takeIf { it.isNotEmpty() } ?: MapsProjection.formatCoordinates(point),
+                        category = "Place",
+                        point = point,
+                    )
+                    store.selectPlace(targetPlace, centerCamera = true)
+                    verified.reply(true, """{"view":"maps","action":"place"}""", null)
+                    return true
+                }
+                if (!query.isNullOrBlank()) {
+                    val found = store.submitSearch(query)
+                    if (segment == "place") {
+                        found.firstOrNull()?.let { store.selectPlace(it, centerCamera = true) }
+                    }
+                    verified.reply(true, """{"view":"maps","query":"${BinderJsonCodec.escape(query)}","count":${found.size}}""", null)
+                    return true
+                }
+                verified.reply(true, """{"view":"maps"}""", null)
+                return true
+            }
+            else -> {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return false
+            }
+        }
+    }
+}

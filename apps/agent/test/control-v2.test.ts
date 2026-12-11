@@ -1,13 +1,16 @@
 // spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease"
-import { describe, expect, it } from "vitest";
+import { attestDeliveryAudienceFromCanonicalRoom, beginTrustedDeliveryAudienceTurn, ChannelType, stringToUuid, type Memory } from "@elizaos/core";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
   AlphaControlCoordinator,
+  BLOCKED_PACKAGES,
   CONTROL_ACTION_NAME,
   type DiscoveredAppFunction,
   type ObservedUiNode,
   controlActions,
   controlProvider,
   controlRoutes,
+  isBlockedTarget,
 } from "../src/plugins/control.ts";
 import type { AgentAction, AgentRoute, AgentRuntimeLike } from "../src/plugins/types.ts";
 
@@ -93,12 +96,35 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
       { functionId: "browser.openTab", packageName: FIREFOX, description: "Open an HTTPS URL in a new tab.", parameters: ["url"] },
       { functionId: "browser.toggleAutoplay", packageName: FIREFOX, parameters: ["enabled"] },
     ]);
+    const now = Date.now();
     observeFirefox(coordinator, Array.from({ length: 150 }, (_, idx) => ({
       ...autoplaySwitch(`Interactive Control Element Number ${idx} ${"details ".repeat(30)}`),
       nodeId: `n_${idx}`,
-    })), 1_000);
-
-    const context = (await controlProvider(coordinator, () => 1_000).get(fakeRuntime, emptyMessage("context"), emptyState)).text ?? "";
+    })), now);
+    const agentId = stringToUuid("AppFunctions fixture resident");
+    const ownerId = stringToUuid("AppFunctions fixture owner");
+    const roomId = stringToUuid("AppFunctions fixture private chat");
+    const runtime = Object.assign({}, fakeRuntime, {
+      agentId,
+      getSetting: (key: string) => key === "ELIZA_ADMIN_ENTITY_ID" ? ownerId : null,
+      getRoom: (id: string) => Promise.resolve(id === roomId ? { id: roomId, source: "device", type: ChannelType.DM } : null),
+      getParticipantsForRoom: (id: string) => Promise.resolve(id === roomId ? [agentId, ownerId] : []),
+    } satisfies Pick<AgentRuntimeLike, "agentId" | "getSetting" | "getRoom" | "getParticipantsForRoom">);
+    const turn: Memory = {
+      agentId, entityId: ownerId, roomId,
+      content: { text: "Use the visible screen", metadata: { overlayContext: { packageName: FIREFOX } } },
+    };
+    const provider = controlProvider(coordinator, () => now);
+    await attestDeliveryAudienceFromCanonicalRoom(runtime, turn);
+    onTestFinished(beginTrustedDeliveryAudienceTurn(runtime, turn));
+    const beforeApproval = await provider.get(runtime, turn, emptyState);
+    expect(beforeApproval.text).not.toMatch(/browser\.openTab|browser\.toggleAutoplay|Interactive Control Element/u);
+    const routes = controlRoutes(coordinator, () => now);
+    const approval = await callControlRoute(routes, "POST", "/api/alpha/control/lease", {
+      packageName: FIREFOX, maxOps: 6, durationMs: 60_000,
+    });
+    expect(approval.status).toBe(200);
+    const context = (await provider.get(runtime, turn, emptyState)).text ?? "";
 
     expect(context.length).toBeLessThan(10_000);
     expect(context).toContain("browser.openTab");
@@ -126,10 +152,12 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
     }, clock.now)).toMatchObject({ ok: true, lease: { mode: "ModeVirtualDisplay", displayId: 7 } });
 
     const clicked = action.handler(fakeRuntime, emptyMessage("turn off autoplay"), emptyState, {
-      parameters: { op: { type: "ui_click", snapshotId: before, expectedPackage: FIREFOX, nodeId: "autoplay_toggle" } },
+      parameters: { op: { type: "ui_click", snapshotId: before, expectedPackage: FIREFOX, displayId: 7, x: 210, y: 230 } },
     });
     const pending = coordinator.nextPending(clock.now);
-    expect(pending?.op.type).toBe("ui_click");
+    expect(pending?.op).toMatchObject({ type: "ui_click", displayId: 7, x: 210, y: 230 });
+    expect(coordinator.recordReceipt({ opId: pending!.opId, outcome: "refused", refusalCode: "NAMED_PRESS_UNCONFIRMED" }, clock.now + 90))
+      .toMatchObject({ ok: false, code: "INVALID_RECEIPT" });
     expect(coordinator.recordReceipt({ opId: pending!.opId, outcome: "done" }, clock.now + 100))
       .toMatchObject({ ok: false, code: "READBACK_REQUIRED" });
     const after = observeFirefox(coordinator, [autoplaySwitch("Autoplay: Off")], clock.now + 120);
@@ -302,5 +330,31 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
       takeover: "TakeoverNone",
       needsReconcile: false,
     });
+  });
+
+  it("blocks expanded security packages and matches restricted activity substrings case-insensitively", () => {
+    const expandedBlocked = [
+      "com.android.credentialmanager",
+      "com.android.vpndialogs",
+      "com.android.certinstaller",
+      "com.android.keychain",
+      "com.android.managedprovisioning",
+      "org.keepassxc.android",
+      "com.kunzisoft.keepass.free",
+      "com.kunzisoft.keepass.libre",
+      "com.lastpass.lpandroid",
+      "com.dashlane",
+      "com.nordpass.android.app.password.manager",
+      "com.azure.authenticator",
+      "com.yubico.yubioath",
+      "com.beemdevelopment.aegis",
+    ];
+    for (const pkg of expandedBlocked) {
+      expect(BLOCKED_PACKAGES.has(pkg)).toBe(true);
+      expect(isBlockedTarget(pkg)).toBe(true);
+    }
+    expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.billing.purchaseactivity")).toBe(true);
+    expect(isBlockedTarget("com.google.android.gms", "com.google.android.gms.AUTH.loginactivity")).toBe(true);
+    expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.activities.MainActivity")).toBe(false);
   });
 });

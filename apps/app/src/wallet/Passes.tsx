@@ -1,11 +1,13 @@
 // spec/app/wallet/passes.md, "Story: Hold my passes, boarding passes, tickets, loyalty cards, and safe bank links"; spec/app/wallet/passes.md, "Story: Pin, archive, delete passes, and open safe banking quick-links"
 import { Alert, Button, Chip, EmptyState, ListGroup, ListRow } from "@repo/ui";
-import type { ManagedRuntime } from "effect";
+import { Effect, type ManagedRuntime } from "effect";
 import { Building2, ExternalLink, FileUp, IdCard, Nfc, Pin, Plane, Plus, QrCode, Ticket, TrainFront } from "lucide-react";
 import { useMemo, useState, useSyncExternalStore } from "react";
-import type { Machine as PassesMachine, Notice, PassKind, PassSummary } from "../../gen/app__wallet__passes.effect.vibe";
+import { Machine as PassesMachine, type Notice, type PassKind, type PassSummary } from "../../gen/app__wallet__passes.effect.vibe";
+import { walletPassDraftLayer, walletSections } from "../assistant/screen-dom.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { AddPassSheet } from "./AddPassSheet.tsx";
-import type { Passing } from "./machines.ts";
+import { type Passing, reportWalletScreenPress } from "./machines.ts";
 import { PassDetailSheet } from "./PassDetailSheet.tsx";
 import { type PassRecords, passRecordsShelf } from "./passes.vibe";
 import type { PassRecord } from "./pkpass.ts";
@@ -14,6 +16,7 @@ import type { PassRecord } from "./pkpass.ts";
 export interface PassesProps {
   readonly passing: Passing;
   readonly runtime: ManagedRuntime.ManagedRuntime<PassesMachine | PassRecords, unknown>;
+  readonly publicPasses: boolean;
 }
 
 const NOTICES: Record<Exclude<Notice, "Quiet">, { readonly variant: "ok" | "info" | "warn"; readonly text: string }> = {
@@ -42,7 +45,9 @@ function kindIcon(kind: PassKind) {
     case "EventTicket": return <Ticket aria-hidden className="size-4 shrink-0" />;
     case "TransitPass": return <TrainFront aria-hidden className="size-4 shrink-0" />;
     case "BankLink": return <Building2 aria-hidden className="size-4 shrink-0" />;
-    default: return <IdCard aria-hidden className="size-4 shrink-0" />;
+    case "LoyaltyCard":
+    case "MembershipCard":
+      return <IdCard aria-hidden className="size-4 shrink-0" />;
   }
 }
 
@@ -123,7 +128,7 @@ function PassDeckSection({
  * and safe HTTPS bank quick-links.
  * @model spec/app/wallet/passes.md
  */
-export function Passes({ passing, runtime }: PassesProps) {
+export function Passes({ passing, runtime, publicPasses }: PassesProps) {
   const { state, can, send } = passing;
   const shelf = useMemo(() => runtime.runSync(passRecordsShelf), [runtime]);
   const records = useSyncExternalStore(shelf.subscribe, shelf.snapshot, shelf.snapshot);
@@ -136,7 +141,23 @@ export function Passes({ passing, runtime }: PassesProps) {
 
   const launchAdd = (mode: "import" | "manual" | "bank") => {
     setAddMode(mode);
-    if (can(openAdd)) void send(openAdd);
+    return can(openAdd) ? send(openAdd) : undefined;
+  };
+  const offerAdd = publicPasses && can(openAdd);
+  const manualAddArrival = (button: HTMLButtonElement) => {
+    const sections = walletSections(button.ownerDocument);
+    if (sections === null || !sections.contains(button) || sections.getAttribute("data-state") !== "open"
+      || sections.querySelector('[data-alpha-wallet-tab="PassesTab"][aria-selected="true"]') === null) return undefined;
+    return (anchor: Element) => walletSections(button.ownerDocument) === sections
+      && sections.querySelector('[data-alpha-wallet-tab="PassesTab"][aria-selected="true"]') !== null
+      && anchor.matches(`[data-alpha-thin-layer="${walletPassDraftLayer}"][data-state="open"]`);
+  };
+  const bindManualAdd = (button: HTMLButtonElement | null) => {
+    if (button === null) return;
+    return thinScreenDestination(button, () => manualAddArrival(button), walletSections(button.ownerDocument) ?? undefined);
+  };
+  const openManual = (button: HTMLButtonElement) => {
+    reportWalletScreenPress(button, offerAdd ? manualAddArrival(button) : undefined, launchAdd("manual"));
   };
 
   const visible = state.items.filter((item) => filter === "all" || item.kind === filter);
@@ -146,11 +167,15 @@ export function Passes({ passing, runtime }: PassesProps) {
   const bankLinks = visible.filter((item) => !item.archived && item.kind === "BankLink");
   const archived = visible.filter((item) => item.archived);
   const selectedRecord = state.selected ? records[state.selected] : undefined;
+  const selectedForScreen = () => {
+    const current = runtime.runSync(Effect.flatMap(PassesMachine, (machine) => machine.get()));
+    return current.tab === "PassesTab" && !current.adding ? shelf.snapshot()[current.selected] : undefined;
+  };
 
   return (
     <div className="flex flex-col gap-4">
       {state.notice !== "Quiet" && (
-        <Alert variant={NOTICES[state.notice].variant}>
+        <Alert variant={NOTICES[state.notice].variant} data-screen-withheld="">
           <div className="flex items-center gap-2">
             <span className="min-w-0 flex-1">{NOTICES[state.notice].text}</span>
             {can(dismiss) && <Button size="sm" variant="ghost" onClick={() => void send(dismiss)}>OK</Button>}
@@ -159,20 +184,23 @@ export function Passes({ passing, runtime }: PassesProps) {
       )}
 
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={!can(openAdd)} onClick={() => launchAdd("import")}>
+        <Button size="sm" disabled={!can(openAdd)} data-screen-withheld="" onClick={() => void launchAdd("import")}>
           <FileUp className="size-4" />
           Import .pkpass
         </Button>
-        <Button size="sm" variant="secondary" disabled={!can(openAdd)} onClick={() => launchAdd("manual")}>
+        <Button size="sm" variant="secondary" disabled={!can(openAdd)} ref={offerAdd ? bindManualAdd : undefined}
+          data-alpha-wallet-add-pass={offerAdd ? "" : undefined} data-alpha-thin-control={offerAdd ? walletPassDraftLayer : undefined}
+          data-screen-press-receipt={offerAdd ? "" : undefined} onClick={(event) => openManual(event.currentTarget)}>
           <Plus className="size-4" />
           Add pass
         </Button>
-        <Button size="sm" variant="secondary" disabled={!can(openAdd)} onClick={() => launchAdd("bank")}>
+        <Button size="sm" variant="secondary" disabled={!can(openAdd)} data-screen-withheld="" onClick={() => void launchAdd("bank")}>
           <Building2 className="size-4" />
           Add bank
         </Button>
       </div>
 
+      <div className="contents" data-screen-withheld="">
       {state.items.length > 0 && (
         <div className="flex gap-1.5 overflow-x-auto pb-1" role="group" aria-label="Filter passes">
           {FILTERS.map((entry) => (
@@ -188,7 +216,7 @@ export function Passes({ passing, runtime }: PassesProps) {
           <p className="max-w-xs text-center text-sm text-muted-foreground">
             Keep boarding passes, tickets, loyalty cards, and safe bank web links on this device. No credit card numbers are ever stored.
           </p>
-          <Button disabled={!can(openAdd)} onClick={() => launchAdd("import")}>Import .pkpass</Button>
+          <Button disabled={!can(openAdd)} onClick={() => void launchAdd("import")}>Import .pkpass</Button>
         </EmptyState>
       )}
 
@@ -263,8 +291,10 @@ export function Passes({ passing, runtime }: PassesProps) {
         </div>
       )}
 
-      {state.adding && <AddPassSheet passing={passing} runtime={runtime} initialMode={addMode} />}
-      {selectedRecord && <PassDetailSheet passing={passing} record={selectedRecord} />}
+      </div>
+      {state.adding && <AddPassSheet passing={passing} runtime={runtime} initialMode={addMode} publicPasses={publicPasses} />}
+      {selectedRecord && <PassDetailSheet key={selectedRecord.id} passing={passing} record={selectedRecord}
+        selectedForScreen={publicPasses ? selectedForScreen : undefined} />}
     </div>
   );
 }

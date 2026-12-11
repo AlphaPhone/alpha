@@ -304,7 +304,8 @@ export async function runQaVoice(flags: FlagValues<typeof voiceFlags & Pick<type
     log(`[voice] stopped: ${stopped}`);
   } finally {
     if (page !== undefined && recorder !== undefined && talkWas === "Off" && phaseNow(recorder) !== "Off") {
-      talkAfter = await endTalk({ adb, look: () => (page as Page).look("", []) }).catch((error: unknown) => `could not end Talk: ${String(error)}`);
+      const openPage = page;
+      talkAfter = await endTalk({ adb, look: () => openPage.look("", []) }).catch((error: unknown) => `could not end Talk: ${String(error)}`);
     }
     await recorder?.close().catch(() => undefined);
     await page?.close().catch(() => undefined);

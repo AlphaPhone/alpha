@@ -11,7 +11,7 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Browser from "../../gen/app__files.effect.vibe"
 import * as Shown from "../../gen/app__files__preview.effect.vibe"
 import * as Recent from "../../gen/app__files__recent.effect.vibe"
-import type { Item } from "../../gen/app__files__shared.effect.vibe"
+import type { Item, Kind } from "../../gen/app__files__shared.effect.vibe"
 import { kindOf as storageKind, loadFilesClient, parentPath } from "./entries.vibe"
 import { type MediaHandoff, attachToAlpha } from "../assistant/handoff.vibe"
 import * as Inbox from "../../gen/app__inbox.effect.vibe"
@@ -259,12 +259,40 @@ effect function openStored(spot: Spot, current: boolean!!): void!!(Files | Toast
 // spec/app/files/index.md, "The owner opens a file that is listed or found, with the names beside it, and Recent remembers it"
 /** Open the read-only Android chooser for a format without a preview, or show and remember an exact grant. */
 export effect function view(item: Item, siblings: ReadonlyArray<string>, owner: boolean = false): void!!(Browser.Machine | Files | Handles | Documents | Opened | Recent.Machine | Shown.Machine | Toasts | Said) {
-  try ignore(effect {
+  try ignore(viewStored(item, siblings, owner ? "owner" : "known"))
+}
+
+type StoredView = "owner" | "known" | { readonly kind: "screen"; readonly current: boolean!!; readonly viewers: number }
+
+export type ListedPreviewKind = Extract<Kind, "Pdf" | "Image" | "Audio" | "Video">
+
+/** Whether this storage kind can open an exact on-device preview from a listed row. */
+export function isListedPreviewKind(kind: Kind): kind is ListedPreviewKind {
+  return kind === "Pdf" || kind === "Image" || kind === "Audio" || kind === "Video"
+}
+
+/** Opens a listed PDF, image, audio or video while the exact owner row and unopened preview still stand. */
+export effect function viewListedPreview(item: Item, current: boolean!!): (number | undefined)!!(Browser.Machine | Files | Handles | Documents | Opened | Recent.Machine | Shown.Machine | Toasts | Said) {
+  const before = try (try Browser.Machine).get()
+  const shown = try (try Shown.Machine).get()
+  if (!isListedPreviewKind(item.kind) || shown.viewer !== 0 || !Browser.canView(before, item, "Owner") || !(try current)) return undefined
+  const planned = Browser.view(before, item, "Owner").out[0]
+  if (planned?.tag !== "Show") return undefined
+  return try viewStored(item, planned.siblings, { kind: "screen", current, viewers: shown.viewers })
+}
+
+effect function viewStored(item: Item, siblings: ReadonlyArray<string>, origin: StoredView): (number | undefined)!!(Browser.Machine | Files | Handles | Documents | Opened | Recent.Machine | Shown.Machine | Toasts | Said) {
+  return effect {
+    const owner = origin !== "known"
+    const throughAndroid = origin === "owner"
+    const screen = typeof origin === "object" ? origin : undefined
     const browser = try Browser.Machine
+    const preview = try Shown.Machine
     const before = try browser.get()
-    if (!before.open || !Browser.allowed(before) || (owner && !Browser.canView(before, item, "Owner"))) return
+    if (!before.open || !Browser.allowed(before) || (owner && !Browser.canView(before, item, "Owner"))) return undefined
     const where = Browser.where(before)
     const current = effect {
+      if (screen !== undefined && (!(try screen.current) || (try preview.get()).viewers !== screen.viewers)) return false
       const now = try browser.get()
       if (!now.open || !Browser.allowed(now)) return false
       if (!owner) return true
@@ -275,22 +303,25 @@ export effect function view(item: Item, siblings: ReadonlyArray<string>, owner: 
     }
     const handles = try Handles
     const named = try handles.spot(item.id)
-    if (Option.isNone(named)) return
+    if (Option.isNone(named)) return undefined
     const spot = named.value
     const docs = (try Documents).client
     if (Option.isNone(docs)) {
-      if (owner) try openStored(spot, current)
-      return
+      if (throughAndroid) try openStored(spot, current)
+      return undefined
     }
+    if (screen !== undefined && !(try current)) return undefined
     let retained = false
     let released = true
+    let openedViewer: number | undefined
     const select = effect {
       return called("storageSelect", (plugin) => plugin.storageSelect(spot)) catch () => undefined
     }
     const outside = try Effect.acquireUseRelease(select, effect (selected) => {
-      if (selected?.status !== "selected" || !("selectionId" in selected)) return owner
+      if (selected?.status !== "selected" || !("selectionId" in selected)) return throughAndroid
       if (!(try current)) return false
-      if (owner && !previews(selected.mimeType)) return true
+      if (screen !== undefined && (selected.name !== item.name || storageKind({ directory: false, mimeType: selected.mimeType }) !== item.kind)) return false
+      if (throughAndroid && !previews(selected.mimeType)) return true
       const recent = try Recent.Machine
       uninterruptible {
         const moved = try recent.send({ type: "remember", key: item.id }, From.phone)
@@ -299,7 +330,8 @@ export effect function view(item: Item, siblings: ReadonlyArray<string>, owner: 
         try (try Opened).give(grant, { selection: selected.selectionId, key: item.id, name: selected.name, mimeType: selected.mimeType,
           revision: item.revision, bytes: item.bytes, storage: { volume: spot.volume, path: spot.path, label } })
         retained = true
-        try (try Shown.Machine).send({ type: "show", file: item.id, kind: kindOf(selected.mimeType), revision: item.revision, siblings: [...siblings] }, From.phone)
+        const opened = try preview.send({ type: "show", file: item.id, kind: kindOf(selected.mimeType), revision: item.revision, siblings: [...siblings] }, From.phone)
+        openedViewer = opened.state.viewer
       }
       return false
     }, effect (selected) => {
@@ -311,7 +343,8 @@ export effect function view(item: Item, siblings: ReadonlyArray<string>, owner: 
       if (released) try openStored(spot, current)
       else try say("Android could not open this file", true)
     }
-  })
+    return openedViewer
+  } catch () => undefined
 }
 
 // spec/app/files/preview.md, "What was read of a file is shown only in its own viewer, while it can be read"
@@ -342,7 +375,7 @@ effect function read(ticket: number, item: number, revision: number): Shown.Even
       if (!rendered.imageUri || !(try current)) return failed
       const isolated = !("isolated" in rendered) || rendered.isolated !== false
       const readOnly = !("readOnly" in rendered) || rendered.readOnly !== false
-      try holder.hold({ viewer: viewer.viewer, firstPage: { uri: previewUrl(rendered.imageUri), revision, isolated, readOnly } })
+      try holder.hold({ viewer: viewer.viewer, firstPage: { uri: rendered.imageUri, revision, isolated, readOnly } })
       return { type: "contentRead", ticket, ok: true, pages, why: "Fine", secret: false }
     }
     if (viewer.kind === "Text") {
@@ -374,9 +407,10 @@ effect function drew(ticket: number, item: number, revision: number, page: numbe
     if (viewer.item !== item || viewer.revision !== revision || !Shown.canDrawn(viewer, ticket, "Phone")) return failed
     const holder = try Opened
     const content = try holder.content()
+    const drawing = { viewer: viewer.viewer, ticket }
     if (page === 1 && content.viewer === viewer.viewer && content.firstPage?.revision === revision) {
       const { uri, isolated, readOnly } = content.firstPage
-      if (isolated && readOnly) try holder.hold({ viewer: viewer.viewer, page: uri })
+      if (isolated && readOnly) try holder.hold({ viewer: viewer.viewer, page: previewUrl(uri, drawing) })
       return { type: "drawn", ticket, ok: true, isolated, readOnly }
     }
     const selection = try selectionOf(try grantOf(item))
@@ -394,7 +428,7 @@ effect function drew(ticket: number, item: number, revision: number, page: numbe
     if (drawn.status !== "rendered" || !drawn.imageUri) return failed
     const isolated = !("isolated" in drawn) || drawn.isolated !== false
     const readOnly = !("readOnly" in drawn) || drawn.readOnly !== false
-    if (isolated && readOnly) try holder.hold({ ...(try holder.content()), viewer: viewer.viewer, page: previewUrl(drawn.imageUri) })
+    if (isolated && readOnly) try holder.hold({ ...(try holder.content()), viewer: viewer.viewer, page: previewUrl(drawn.imageUri, drawing) })
     return { type: "drawn", ticket, ok: true, isolated, readOnly }
   } catch () => failed
 }

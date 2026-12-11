@@ -1,13 +1,16 @@
 // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
 import { Button, Card, EmptyState, StatusDot, cn } from "@repo/ui";
-import type { ManagedRuntime } from "effect";
+import { Exit, type ManagedRuntime } from "effect";
 import { Pause, Play, Plus, Timer as TimerIcon, Trash2, Undo2 } from "lucide-react";
+import { use } from "react";
 import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { useMachine as useTimers } from "../../gen/app__clock__timers.react.ts";
 import type { Timer } from "../../gen/app__clock__timers.ts";
+import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
+import { StandaloneView } from "../surface.ts";
 import { TIMER_PRESETS, timerMetaOf } from "./records.ts";
 import type { ClockResident } from "./sync.vibe";
 import { formatTimerDuration } from "./time.ts";
@@ -20,7 +23,11 @@ import {
   removeTimer,
   resetTimer,
   resumeTimer,
+  shownTimer,
+  soleTimerIn,
   startTimer,
+  type TimerMotion,
+  type TimerTransitionSource,
 } from "./timers.vibe";
 import { useClockMeta, useClockReading } from "./useClockStore.ts";
 
@@ -46,6 +53,50 @@ const ringIcon: Record<Timer["status"], string> = {
 };
 const statusDot = { Ringing: "error", Running: "ok", Paused: "warn", Ready: "off" } as const satisfies Record<Timer["status"], string>;
 const timeTone = { ringing: "text-destructive", other: "text-foreground" } as const;
+const timerDraws = new WeakMap<HTMLElement, string>();
+const transitionByStatus = {
+  Running: { label: "Pause", result: "Paused", run: pauseTimer },
+  Paused: { label: "Resume", result: "Running", run: resumeTimer },
+} as const;
+
+function timerWitness(remoteId: string, timer: string): string {
+  return JSON.stringify([remoteId, timer]);
+}
+
+function timerTransitionControl(runtime: TimersTabProps["runtime"], item: Timer, remoteId: string, status: TimerMotion, row: number, singleton: boolean, offered: boolean) {
+  const transition = transitionByStatus[status];
+  const timer = shownTimer(item);
+  const before = timerWitness(remoteId, timer);
+  let receipt: { source: TimerTransitionSource; after?: string } | undefined;
+  return {
+    "data-alpha-thin-control": offered ? "clock-timers" : undefined,
+    "data-screen-label": offered ? singleton ? transition.label : `${transition.label} timer in row ${row + 1}` : undefined,
+    ref: (element: HTMLButtonElement | null) => {
+      if (element === null || !offered) return undefined;
+      return thinScreenDestination(element, () => {
+        const card = element.closest<HTMLElement>("[data-alpha-thin-row]");
+        const anchor = element.closest("[data-alpha-thin-layer='clock-timers']");
+        if (card === null || anchor === null) return undefined;
+        const current = () => !element.disabled && card.contains(element) && thinScreenRowAt(anchor, card, row) && timerDraws.get(card) === before;
+        if (!current()) return undefined;
+        const pending: NonNullable<typeof receipt> = { source: { timer, remoteId, row, singleton, current } };
+        receipt = pending;
+        return (arrived) => arrived === anchor && thinScreenRowAt(anchor, card, row)
+          && pending.after !== undefined && timerDraws.get(card) === pending.after
+          && (card.querySelector(`[aria-label="${transition.result}"]`)?.getClientRects().length ?? 0) > 0;
+      }, JSON.stringify([before, row, singleton]));
+    },
+    onClick: () => {
+      const pending = receipt;
+      receipt = undefined;
+      void runtime.runPromiseExit(transition.run(item.id, pending?.source)).then((result) => {
+        if (pending !== undefined && Exit.isSuccess(result) && result.value?.status === transition.result) {
+          pending.after = timerWitness(remoteId, shownTimer(result.value));
+        }
+      });
+    },
+  };
+}
 
 function TimerRing({
   remaining,
@@ -119,12 +170,15 @@ function TimerReadout({ runtime, item, title }: TimersTabProps & { item: Timer; 
 
 /** Multi-timer tab with one row of quick presets, the way to the New timer page, progress rings, and +1:00 extensions. */
 export function TimersTab({ runtime }: TimersTabProps) {
+  const standalone = use(StandaloneView) === "Clock";
   const timers = useTimed(runtime, useTimers);
   const timersState = timers.state;
   const view = useClockView(runtime);
   const meta = useClockMeta(runtime);
 
   const items = timersState?.items ?? [];
+  const soleRunning = standalone ? soleTimerIn(items, "Running") : undefined;
+  const solePaused = standalone ? soleTimerIn(items, "Paused") : undefined;
   const canOpenCustom = view.can({ type: "openSheet", sheet: { tag: "NewTimer" } });
 
   const openCustomPage = () => {
@@ -160,6 +214,7 @@ export function TimersTab({ runtime }: TimersTabProps) {
             size="sm"
             className="min-h-11 min-w-0 rounded-full px-0"
             aria-label="New timer"
+            data-alpha-thin-control="clock-timer-draft"
             disabled={!canOpenCustom}
             onClick={openCustomPage}
           >
@@ -170,14 +225,14 @@ export function TimersTab({ runtime }: TimersTabProps) {
 
       {items.length === 0 ? (
         <EmptyState icon={<TimerIcon aria-hidden />} title="No timers">
-          <Button className="rounded-full px-5" disabled={!canOpenCustom} onClick={openCustomPage}>
+          <Button className="rounded-full px-5" data-alpha-thin-control="clock-timer-draft" disabled={!canOpenCustom} onClick={openCustomPage}>
             <Plus aria-hidden className="size-4.5" />
             New timer
           </Button>
         </EmptyState>
       ) : (
         <div className="flex flex-col gap-2.5">
-          {items.map((item) => {
+          {items.map((item, row) => {
             const record = timerMetaOf(meta, item.id);
             const title = record.label || `Timer ${item.id}`;
             const canRemove = timers.can({ type: "remove", id: item.id });
@@ -187,8 +242,14 @@ export function TimersTab({ runtime }: TimersTabProps) {
             const canDismiss = timers.can({ type: "dismiss", id: item.id });
             const canAdd = timers.can({ type: "addTime", id: item.id, deltaMs: 60_000, at: untimed });
             const canReset = timers.can({ type: "reset", id: item.id });
+            const drawn = standalone ? timerWitness(record.remoteId, shownTimer(item)) : undefined;
+            const bindCard = (card: HTMLDivElement | null) => {
+              if (card === null || drawn === undefined) return undefined;
+              timerDraws.set(card, drawn);
+              return () => { if (timerDraws.get(card) === drawn) timerDraws.delete(card); };
+            };
             return (
-              <Card key={item.id} className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
+              <Card key={item.id} ref={bindCard} data-alpha-thin-row={standalone ? "" : undefined} className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
                 <div className="flex items-center gap-3.5">
                   <TimerReadout runtime={runtime} item={item} title={title} />
                   <Button
@@ -210,13 +271,15 @@ export function TimersTab({ runtime }: TimersTabProps) {
                     </Button>
                   )}
                   {item.status === "Running" && (
-                    <Button size="sm" variant="secondary" className="min-h-11 rounded-full bg-background px-4" aria-label={`Pause ${title}`} disabled={!canPause} onClick={() => void runtime.runPromise(pauseTimer(item.id))}>
+                    <Button size="sm" variant="secondary" className="min-h-11 rounded-full bg-background px-4" aria-label={`Pause ${title}`} disabled={!canPause}
+                      {...timerTransitionControl(runtime, item, record.remoteId, item.status, row, soleRunning === item, standalone && canPause && meta.timers.has(item.id))}>
                       <Pause aria-hidden className="size-4.5" />
                       Pause
                     </Button>
                   )}
                   {item.status === "Paused" && (
-                    <Button size="sm" className="min-h-11 rounded-full px-4" aria-label={`Resume ${title}`} disabled={!canResume} onClick={() => void runtime.runPromise(resumeTimer(item.id))}>
+                    <Button size="sm" className="min-h-11 rounded-full px-4" aria-label={`Resume ${title}`} disabled={!canResume}
+                      {...timerTransitionControl(runtime, item, record.remoteId, item.status, row, solePaused === item, standalone && canResume && meta.timers.has(item.id))}>
                       <Play aria-hidden className="size-4.5" />
                       Resume
                     </Button>

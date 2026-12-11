@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { scheduler } from "node:timers/promises";
+import { sleepMs } from "../../lib/sleep.ts";
 import type { CliContext, CommandResult, FlagValues } from "../../runner.ts";
 import { type Adb, adbFor, ALPHA_PACKAGE, isSerial, pressKey, readySerials, type ScreenPoint, tap, versionCode, wakeAndUnlock } from "./device-adb.ts";
 import { openPage, type Page, type PageState } from "./device-page.ts";
@@ -60,7 +60,7 @@ const ANSWER_ELSEWHERE = "The agent's answer in another task";
 async function frontOf(adb: Adb, attempt = 0): Promise<Front> {
   const read = await adb.shell("dumpsys activity activities | grep -m1 topResumedActivity").catch(async (dropped: unknown) => {
     if (attempt === 2) throw dropped;
-    await scheduler.wait(1500);
+    await sleepMs(1500);
     return undefined;
   });
   if (read === undefined) return frontOf(adb, attempt + 1);
@@ -96,7 +96,7 @@ async function openTile(run: Run, view: string): Promise<{ readonly front: Front
   const end = performance.now() + 8000;
   let front = drawn.front;
   while (appOf(front) !== view && !handedOff(view, front) && performance.now() < end) {
-    await scheduler.wait(400);
+    await sleepMs(400);
     front = await frontOf(run.adb);
   }
   return { front, state: drawn.state };
@@ -105,10 +105,10 @@ async function openTile(run: Run, view: string): Promise<{ readonly front: Front
 async function fromRecents(run: Run, act: (centre: ScreenPoint) => Promise<void>): Promise<void> {
   await pressKey(run.adb, "APP_SWITCH");
   const end = performance.now() + 8000;
-  while (!(await frontOf(run.adb)).activity.endsWith("RecentsActivity") && performance.now() < end) await scheduler.wait(400);
-  await scheduler.wait(1200);
+  while (!(await frontOf(run.adb)).activity.endsWith("RecentsActivity") && performance.now() < end) await sleepMs(400);
+  await sleepMs(1200);
   await act(run.centre);
-  await scheduler.wait(2500);
+  await sleepMs(2500);
 }
 
 function ask(prompt: string, startView: string): QaCase {
@@ -205,7 +205,7 @@ export async function runQaTasks(flags: FlagValues<typeof deviceFlags>, ctx: Cli
   fs.mkdirSync(outDir, { recursive: true });
   const [, width = "1080", height = "2400"] = /(\d+)x(\d+)/.exec(await adb.shell("wm size")) ?? [];
   await pressKey(adb, "HOME");
-  await scheduler.wait(1500);
+  await sleepMs(1500);
   const page = await openPage(adb);
   const session: DeviceSession = { adb, rootDir: ctx.rootDir, outDir, stateDir: await agentStateDir(adb), timeoutMs: Number(flags.timeout ?? "120") * 1000 };
   const run: Run = { adb, session, page, centre: { x: Math.round(Number(width) / 2), y: Math.round(Number(height) * 0.45) }, look: () => page.look("", []) };

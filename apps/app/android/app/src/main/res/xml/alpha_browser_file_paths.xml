@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="private_camera" path="browser-private-camera/" />
+    <cache-path name="overlay_camera" path="overlay-camera/" />
 </paths>

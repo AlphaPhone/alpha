@@ -1,0 +1,2397 @@
+package ai.alphacompute.nativeapp.clock
+
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
+import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.time.DayOfWeek
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+sealed interface ClockSyncEvent {
+    data class UpsertAlarm(val alarmId: String) : ClockSyncEvent
+    data class DeleteAlarm(val alarmId: String) : ClockSyncEvent
+    data class SnoozeAlarm(val alarmId: String, val minutes: Int) : ClockSyncEvent
+    data class DismissAlarm(val alarmId: String) : ClockSyncEvent
+    data class CreateTimer(val timerId: String) : ClockSyncEvent
+    data class UpdateTimer(val timerId: String, val action: String, val addMs: Long? = null) : ClockSyncEvent
+    data class DeleteTimer(val timerId: String) : ClockSyncEvent
+    data class AddWorldCity(val cityId: String) : ClockSyncEvent
+    data class RemoveWorldCity(val cityId: String) : ClockSyncEvent
+    data object SyncStopwatch : ClockSyncEvent
+}
+
+enum class ClockTab(val label: String) {
+    ALARMS("Alarms"),
+    TIMER("Timer"),
+    STOPWATCH("Stopwatch"),
+    WORLD("World"),
+}
+
+enum class TimerStatus {
+    IDLE,
+    RUNNING,
+    PAUSED,
+    RINGING,
+}
+
+data class AlarmRecord(
+    val id: String,
+    val hour: Int,
+    val minute: Int,
+    val daysMask: Int = 0,
+    val label: String = "",
+    val ringtoneUri: String? = null,
+    val ringtoneTitle: String = "Default alarm",
+    val vibrate: Boolean = true,
+    val enabled: Boolean = true,
+    val snoozeMinutes: Int = 10,
+    val nextTriggerEpochMs: Long = 0L,
+    val isRinging: Boolean = false,
+    val createdAtMs: Long = 0L,
+)
+
+data class AlarmDraft(
+    val visit: Long,
+    val editingAlarmId: String? = null,
+    val hour: Int = 7,
+    val minute: Int = 0,
+    val daysMask: Int = 0,
+    val label: String = "",
+    val ringtoneUri: String? = null,
+    val ringtoneTitle: String = "Default alarm",
+    val vibrate: Boolean = true,
+    val snoozeMinutes: Int = 10,
+) {
+    val isEditing: Boolean
+        get() = editingAlarmId != null
+}
+
+data class TimerRecord(
+    val id: String,
+    val label: String = "",
+    val durationMs: Long,
+    val remainingMs: Long,
+    val endEpochMs: Long = 0L,
+    val status: TimerStatus = TimerStatus.IDLE,
+    val createdAtMs: Long = 0L,
+) {
+    val progress: Float
+        get() = if (durationMs <= 0L) 0f else (remainingMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+}
+
+data class StopwatchLap(
+    val number: Int,
+    val lapDurationMs: Long,
+    val totalElapsedMs: Long,
+)
+
+data class StopwatchState(
+    val isRunning: Boolean = false,
+    val accumulatedMs: Long = 0L,
+    val startedMonotonicMs: Long = 0L,
+    val currentElapsedMs: Long = 0L,
+    val laps: List<StopwatchLap> = emptyList(),
+) {
+    val fastestLapNumber: Int?
+        get() = if (laps.size >= 2) laps.minByOrNull { it.lapDurationMs }?.number else null
+
+    val slowestLapNumber: Int?
+        get() = if (laps.size >= 2) laps.maxByOrNull { it.lapDurationMs }?.number else null
+}
+
+data class WorldCityRecord(
+    val id: String,
+    val city: String,
+    val region: String,
+    val timeZoneId: String,
+    val sortOrder: Int = 0,
+)
+
+data class RingingAlert(
+    val kind: Kind,
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val ringtoneUri: String?,
+    val vibrate: Boolean,
+) {
+    enum class Kind {
+        ALARM,
+        TIMER,
+    }
+}
+
+data class ClockUiState(
+    val selectedTab: ClockTab = ClockTab.ALARMS,
+    val alarms: List<AlarmRecord> = emptyList(),
+    val timers: List<TimerRecord> = emptyList(),
+    val stopwatch: StopwatchState = StopwatchState(),
+    val worldCities: List<WorldCityRecord> = emptyList(),
+    val alarmDraft: AlarmDraft? = null,
+    val timerCreatorHours: Int = 0,
+    val timerCreatorMinutes: Int = 5,
+    val timerCreatorSeconds: Int = 0,
+    val timerCreatorLabel: String = "",
+    val showAddCitySheet: Boolean = false,
+    val citySearchQuery: String = "",
+    val canScheduleExactAlarms: Boolean = true,
+    val nowEpochMs: Long = System.currentTimeMillis(),
+    val statusBanner: String? = null,
+    val agentLive: Boolean = false,
+    val isSyncing: Boolean = false,
+) {
+    val ringingAlert: RingingAlert?
+        get() {
+            val ringingAlarm = alarms.firstOrNull { it.isRinging }
+            if (ringingAlarm != null) {
+                return RingingAlert(
+                    kind = RingingAlert.Kind.ALARM,
+                    id = ringingAlarm.id,
+                    title = ringingAlarm.label.ifBlank { "Alarm" },
+                    subtitle = AlarmScheduleCalculator.formatAlarmTime(ringingAlarm.hour, ringingAlarm.minute),
+                    ringtoneUri = ringingAlarm.ringtoneUri,
+                    vibrate = ringingAlarm.vibrate,
+                )
+            }
+            val ringingTimer = timers.firstOrNull { it.status == TimerStatus.RINGING }
+            if (ringingTimer != null) {
+                return RingingAlert(
+                    kind = RingingAlert.Kind.TIMER,
+                    id = ringingTimer.id,
+                    title = ringingTimer.label.ifBlank { "Timer finished" },
+                    subtitle = AlarmScheduleCalculator.formatTimerDuration(ringingTimer.durationMs),
+                    ringtoneUri = null,
+                    vibrate = true,
+                )
+            }
+            return null
+        }
+
+    val nextScheduledAlarm: AlarmRecord?
+        get() = alarms
+            .filter { it.enabled && it.nextTriggerEpochMs > 0L }
+            .minByOrNull { it.nextTriggerEpochMs }
+}
+
+object AlarmScheduleCalculator {
+    const val MASK_SUN = 1 shl 0
+    const val MASK_MON = 1 shl 1
+    const val MASK_TUE = 1 shl 2
+    const val MASK_WED = 1 shl 3
+    const val MASK_THU = 1 shl 4
+    const val MASK_FRI = 1 shl 5
+    const val MASK_SAT = 1 shl 6
+    const val MASK_WEEKDAYS = MASK_MON or MASK_TUE or MASK_WED or MASK_THU or MASK_FRI
+    const val MASK_WEEKENDS = MASK_SUN or MASK_SAT
+    const val MASK_EVERY_DAY = 0x7F
+
+    val dayLabels: List<Pair<Int, String>> = listOf(
+        MASK_SUN to "S",
+        MASK_MON to "M",
+        MASK_TUE to "T",
+        MASK_WED to "W",
+        MASK_THU to "T",
+        MASK_FRI to "F",
+        MASK_SAT to "S",
+    )
+
+    private val shortDayNames = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+    private val time12Formatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+    private val worldTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+    private val fullDateFormatter = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.US)
+
+    fun dayBitForCalendarDay(calendarDayOfWeek: Int): Int {
+        return when (calendarDayOfWeek) {
+            1 -> MASK_SUN
+            2 -> MASK_MON
+            3 -> MASK_TUE
+            4 -> MASK_WED
+            5 -> MASK_THU
+            6 -> MASK_FRI
+            7 -> MASK_SAT
+            else -> 0
+        }
+    }
+
+    fun daysMaskFromCalendarDays(days: Collection<Int>?): Int {
+        if (days.isNullOrEmpty()) return 0
+        var mask = 0
+        for (day in days) {
+            mask = mask or dayBitForCalendarDay(day)
+        }
+        return mask and MASK_EVERY_DAY
+    }
+
+    fun computeNextTriggerEpochMs(
+        hour: Int,
+        minute: Int,
+        daysMask: Int,
+        afterEpochMs: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Long {
+        val safeHour = hour.coerceIn(0, 23)
+        val safeMinute = minute.coerceIn(0, 59)
+        val normalizedMask = daysMask and MASK_EVERY_DAY
+        val baseDate = Instant.ofEpochMilli(afterEpochMs).atZone(zone).toLocalDate()
+        val rules = zone.rules
+
+        for (offset in 0L..7L) {
+            val day = baseDate.plusDays(offset)
+            val weekdayIdx = dayOfWeekToSunZero(day.dayOfWeek)
+            if (normalizedMask != 0 && (normalizedMask and (1 shl weekdayIdx)) == 0) continue
+            val wall = day.atTime(safeHour, safeMinute)
+            val validOffsets = rules.getValidOffsets(wall)
+            val firstMs = if (validOffsets.isEmpty()) {
+                rules.getTransition(wall).instant.toEpochMilli()
+            } else {
+                wall.toInstant(validOffsets[0]).toEpochMilli()
+            }
+            if (firstMs > afterEpochMs) return firstMs
+            if (validOffsets.size == 2) {
+                val secondMs = wall.toInstant(validOffsets[1]).toEpochMilli()
+                if (secondMs > afterEpochMs) return secondMs
+            }
+        }
+        return afterEpochMs + 86_400_000L
+    }
+
+    fun formatAlarmTime(hour: Int, minute: Int): String {
+        val time = LocalTime.of(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+        return time.format(time12Formatter)
+    }
+
+    fun formatRepeatSummary(daysMask: Int): String {
+        val clean = daysMask and MASK_EVERY_DAY
+        return when (clean) {
+            0 -> "Once"
+            MASK_EVERY_DAY -> "Every day"
+            MASK_WEEKDAYS -> "Weekdays"
+            MASK_WEEKENDS -> "Weekends"
+            else -> shortDayNames.filterIndexed { index, _ -> (clean and (1 shl index)) != 0 }
+                .joinToString(", ")
+        }
+    }
+
+    fun formatCountdownUntil(targetEpochMs: Long, nowEpochMs: Long): String {
+        val deltaMs = (targetEpochMs - nowEpochMs).coerceAtLeast(0L)
+        val totalMinutes = (deltaMs + 59_999L) / 60_000L
+        val days = totalMinutes / (24L * 60L)
+        val hours = (totalMinutes % (24L * 60L)) / 60L
+        val minutes = totalMinutes % 60L
+        return when {
+            days > 0L && hours > 0L -> "in ${days}d ${hours}h"
+            days > 0L -> "in ${days}d"
+            hours > 0L && minutes > 0L -> "in ${hours}h ${minutes}m"
+            hours > 0L -> "in ${hours}h"
+            minutes > 1L -> "in ${minutes}m"
+            else -> "in less than 1 min"
+        }
+    }
+
+    fun formatTimerDuration(durationMs: Long): String {
+        val clamped = durationMs.coerceAtLeast(0L)
+        val totalSeconds = (clamped + 999L) / 1000L
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.US, "%02d:%02d", minutes, seconds)
+        }
+    }
+
+    fun formatStopwatch(elapsedMs: Long): String {
+        val clamped = elapsedMs.coerceAtLeast(0L)
+        val totalCentis = clamped / 10L
+        val centis = totalCentis % 100L
+        val totalSeconds = totalCentis / 100L
+        val seconds = totalSeconds % 60L
+        val minutes = (totalSeconds / 60L) % 60L
+        val hours = totalSeconds / 3600L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%d:%02d:%02d.%02d", hours, minutes, seconds, centis)
+        } else {
+            String.format(Locale.US, "%02d:%02d.%02d", minutes, seconds, centis)
+        }
+    }
+
+    fun formatWorldTime(epochMs: Long, zoneId: String): String {
+        val zone = runCatching { ZoneId.of(zoneId) }.getOrElse { ZoneId.systemDefault() }
+        return Instant.ofEpochMilli(epochMs).atZone(zone).toLocalTime().format(worldTimeFormatter)
+    }
+
+    fun formatLocalDate(epochMs: Long, zone: ZoneId): String {
+        return Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate().format(fullDateFormatter)
+    }
+
+    fun formatWorldOffsetRelative(epochMs: Long, targetZoneId: String, localZone: ZoneId): String {
+        val targetZone = runCatching { ZoneId.of(targetZoneId) }.getOrElse { localZone }
+        val instant = Instant.ofEpochMilli(epochMs)
+        val localZoned = instant.atZone(localZone)
+        val targetZoned = instant.atZone(targetZone)
+        val diffSeconds = targetZoned.offset.totalSeconds - localZoned.offset.totalSeconds
+        val dayDelta = Duration.between(
+            localZoned.toLocalDate().atStartOfDay(),
+            targetZoned.toLocalDate().atStartOfDay(),
+        ).toDays()
+        val dayLabel = when (dayDelta) {
+            -1L -> "Yesterday"
+            1L -> "Tomorrow"
+            else -> "Today"
+        }
+        val offsetPart = when {
+            diffSeconds == 0 -> "Same time"
+            diffSeconds % 3600 == 0 -> {
+                val hrs = diffSeconds / 3600
+                if (hrs > 0) "+${hrs}h" else "${hrs}h"
+            }
+            else -> {
+                val sign = if (diffSeconds > 0) "+" else "-"
+                val absSec = kotlin.math.abs(diffSeconds)
+                val hrs = absSec / 3600
+                val mins = (absSec % 3600) / 60
+                "${sign}${hrs}h ${mins}m"
+            }
+        }
+        return "$dayLabel | $offsetPart"
+    }
+
+    private fun dayOfWeekToSunZero(dayOfWeek: DayOfWeek): Int = dayOfWeek.value % 7
+}
+
+object WorldClockCatalog {
+    data class CitySpec(
+        val city: String,
+        val region: String,
+        val timeZoneId: String,
+    )
+
+    val allCities: List<CitySpec> = listOf(
+        CitySpec("San Francisco", "United States", "America/Los_Angeles"),
+        CitySpec("New York", "United States", "America/New_York"),
+        CitySpec("Chicago", "United States", "America/Chicago"),
+        CitySpec("Denver", "United States", "America/Denver"),
+        CitySpec("Anchorage", "United States", "America/Anchorage"),
+        CitySpec("Honolulu", "United States", "Pacific/Honolulu"),
+        CitySpec("Toronto", "Canada", "America/Toronto"),
+        CitySpec("Vancouver", "Canada", "America/Vancouver"),
+        CitySpec("Mexico City", "Mexico", "America/Mexico_City"),
+        CitySpec("Sao Paulo", "Brazil", "America/Sao_Paulo"),
+        CitySpec("Buenos Aires", "Argentina", "America/Argentina/Buenos_Aires"),
+        CitySpec("London", "United Kingdom", "Europe/London"),
+        CitySpec("Dublin", "Ireland", "Europe/Dublin"),
+        CitySpec("Lisbon", "Portugal", "Europe/Lisbon"),
+        CitySpec("Paris", "France", "Europe/Paris"),
+        CitySpec("Berlin", "Germany", "Europe/Berlin"),
+        CitySpec("Zurich", "Switzerland", "Europe/Zurich"),
+        CitySpec("Amsterdam", "Netherlands", "Europe/Amsterdam"),
+        CitySpec("Madrid", "Spain", "Europe/Madrid"),
+        CitySpec("Rome", "Italy", "Europe/Rome"),
+        CitySpec("Stockholm", "Sweden", "Europe/Stockholm"),
+        CitySpec("Athens", "Greece", "Europe/Athens"),
+        CitySpec("Istanbul", "Turkey", "Europe/Istanbul"),
+        CitySpec("Cairo", "Egypt", "Africa/Cairo"),
+        CitySpec("Johannesburg", "South Africa", "Africa/Johannesburg"),
+        CitySpec("Dubai", "UAE", "Asia/Dubai"),
+        CitySpec("Riyadh", "Saudi Arabia", "Asia/Riyadh"),
+        CitySpec("Mumbai", "India", "Asia/Kolkata"),
+        CitySpec("Bengaluru", "India", "Asia/Kolkata"),
+        CitySpec("Bangkok", "Thailand", "Asia/Bangkok"),
+        CitySpec("Singapore", "Singapore", "Asia/Singapore"),
+        CitySpec("Hong Kong", "China", "Asia/Hong_Kong"),
+        CitySpec("Shanghai", "China", "Asia/Shanghai"),
+        CitySpec("Taipei", "Taiwan", "Asia/Taipei"),
+        CitySpec("Seoul", "South Korea", "Asia/Seoul"),
+        CitySpec("Tokyo", "Japan", "Asia/Tokyo"),
+        CitySpec("Sydney", "Australia", "Australia/Sydney"),
+        CitySpec("Melbourne", "Australia", "Australia/Melbourne"),
+        CitySpec("Auckland", "New Zealand", "Pacific/Auckland"),
+        CitySpec("UTC", "Coordinated Universal Time", "UTC"),
+    )
+
+    fun search(query: String): List<CitySpec> {
+        val clean = query.trim().lowercase(Locale.ROOT)
+        if (clean.isEmpty()) return allCities
+        return allCities.filter {
+            it.city.lowercase(Locale.ROOT).contains(clean) ||
+                it.region.lowercase(Locale.ROOT).contains(clean) ||
+                it.timeZoneId.lowercase(Locale.ROOT).contains(clean)
+        }
+    }
+}
+
+sealed interface ParsedClockIntent {
+    data class SetAlarm(
+        val hour: Int?,
+        val minute: Int?,
+        val message: String,
+        val daysMask: Int,
+        val vibrate: Boolean,
+        val ringtoneUri: String?,
+        val skipUi: Boolean,
+    ) : ParsedClockIntent
+
+    data class SetTimer(
+        val lengthSeconds: Int?,
+        val message: String,
+        val skipUi: Boolean,
+    ) : ParsedClockIntent
+
+    data object ShowAlarms : ParsedClockIntent
+
+    data object ShowTimers : ParsedClockIntent
+
+    data class ShowTab(val tab: ClockTab) : ParsedClockIntent
+
+    data class DismissAlarm(
+        val message: String?,
+        val hour: Int?,
+        val minute: Int?,
+    ) : ParsedClockIntent
+
+    data class SnoozeAlarm(
+        val snoozeMinutes: Int?,
+    ) : ParsedClockIntent
+}
+
+object ClockIntentParser {
+    const val ACTION_SET_ALARM = "android.intent.action.SET_ALARM"
+    const val ACTION_SET_TIMER = "android.intent.action.SET_TIMER"
+    const val ACTION_SHOW_ALARMS = "android.intent.action.SHOW_ALARMS"
+    const val ACTION_SHOW_TIMERS = "android.intent.action.SHOW_TIMERS"
+    const val ACTION_DISMISS_ALARM = "android.intent.action.DISMISS_ALARM"
+    const val ACTION_SNOOZE_ALARM = "android.intent.action.SNOOZE_ALARM"
+    const val ACTION_VIEW = "android.intent.action.VIEW"
+
+    fun resolveTabFromUri(rawUri: String?, payloadJson: String? = null): ClockTab? {
+        val target = AlphaAgentOpenRouter.parse(rawUri, payloadJson) ?: return null
+        if (!AlphaAgentOpenRouter.hostMatchesView(target.host, "clock")) return null
+        val segment = target.firstSegment()?.lowercase(Locale.ROOT)
+        return when (segment) {
+            null, "" -> {
+                val hint = (
+                    target.query("tab", "clockTab", "section", "view")
+                        ?: target.payloadString("tab", "clockTab", "section")
+                    )?.lowercase(Locale.ROOT)
+                when (hint) {
+                    null, "", "clock", "alarms", "alarm" -> ClockTab.ALARMS
+                    "timer", "timers" -> ClockTab.TIMER
+                    "stopwatch" -> ClockTab.STOPWATCH
+                    "world", "world_clock" -> ClockTab.WORLD
+                    else -> null
+                }
+            }
+            "alarms", "alarm", "set_alarm", "new_alarm" -> ClockTab.ALARMS
+            "timer", "timers" -> ClockTab.TIMER
+            "stopwatch" -> ClockTab.STOPWATCH
+            "world", "world_clock" -> ClockTab.WORLD
+            else -> null
+        }
+    }
+
+    fun parse(
+        action: String?,
+        hour: Int? = null,
+        minute: Int? = null,
+        message: String? = null,
+        days: Collection<Int>? = null,
+        vibrate: Boolean = true,
+        ringtoneUri: String? = null,
+        skipUi: Boolean = false,
+        lengthSeconds: Int? = null,
+        snoozeMinutes: Int? = null,
+        dataUri: String? = null,
+    ): ParsedClockIntent? {
+        return when (action) {
+            ACTION_SET_ALARM -> ParsedClockIntent.SetAlarm(
+                hour = hour?.takeIf { it in 0..23 },
+                minute = minute?.takeIf { it in 0..59 },
+                message = message?.trim().orEmpty(),
+                daysMask = AlarmScheduleCalculator.daysMaskFromCalendarDays(days),
+                vibrate = vibrate,
+                ringtoneUri = ringtoneUri?.takeIf { it.isNotBlank() },
+                skipUi = skipUi,
+            )
+            ACTION_SET_TIMER -> ParsedClockIntent.SetTimer(
+                lengthSeconds = lengthSeconds?.takeIf { it > 0 },
+                message = message?.trim().orEmpty(),
+                skipUi = skipUi,
+            )
+            ACTION_SHOW_ALARMS -> ParsedClockIntent.ShowAlarms
+            ACTION_SHOW_TIMERS -> ParsedClockIntent.ShowTimers
+            ACTION_DISMISS_ALARM -> ParsedClockIntent.DismissAlarm(
+                message = message?.trim()?.takeIf { it.isNotEmpty() },
+                hour = hour?.takeIf { it in 0..23 },
+                minute = minute?.takeIf { it in 0..59 },
+            )
+            ACTION_SNOOZE_ALARM -> ParsedClockIntent.SnoozeAlarm(
+                snoozeMinutes = snoozeMinutes?.takeIf { it in 1..60 },
+            )
+            ACTION_VIEW -> {
+                resolveTabFromUri(dataUri)?.let { ParsedClockIntent.ShowTab(it) }
+            }
+            else -> null
+        }
+    }
+}
+
+interface ClockPersistence {
+    fun loadAlarms(): List<AlarmRecord>
+    fun upsertAlarm(alarm: AlarmRecord)
+    fun deleteAlarm(alarmId: String)
+
+    fun loadTimers(): List<TimerRecord>
+    fun upsertTimer(timer: TimerRecord)
+    fun deleteTimer(timerId: String)
+
+    fun loadWorldCities(): List<WorldCityRecord>
+    fun upsertWorldCity(city: WorldCityRecord)
+    fun deleteWorldCity(cityId: String)
+
+    fun loadMeta(key: String): String? = null
+    fun putMeta(key: String, value: String) = Unit
+}
+
+class InMemoryClockPersistence : ClockPersistence {
+    private val alarms = LinkedHashMap<String, AlarmRecord>()
+    private val timers = LinkedHashMap<String, TimerRecord>()
+    private val cities = LinkedHashMap<String, WorldCityRecord>()
+    private val meta = LinkedHashMap<String, String>()
+
+    override fun loadAlarms(): List<AlarmRecord> = alarms.values.toList()
+    override fun upsertAlarm(alarm: AlarmRecord) { alarms[alarm.id] = alarm }
+    override fun deleteAlarm(alarmId: String) { alarms.remove(alarmId) }
+
+    override fun loadTimers(): List<TimerRecord> = timers.values.toList()
+    override fun upsertTimer(timer: TimerRecord) { timers[timer.id] = timer }
+    override fun deleteTimer(timerId: String) { timers.remove(timerId) }
+
+    override fun loadWorldCities(): List<WorldCityRecord> = cities.values.sortedBy { it.sortOrder }
+    override fun upsertWorldCity(city: WorldCityRecord) { cities[city.id] = city }
+    override fun deleteWorldCity(cityId: String) { cities.remove(cityId) }
+
+    override fun loadMeta(key: String): String? = meta[key]
+    override fun putMeta(key: String, value: String) { meta[key] = value }
+}
+
+interface ClockAlertScheduler {
+    fun canScheduleExactAlarms(): Boolean = true
+    fun scheduleAlarm(alarm: AlarmRecord)
+    fun cancelAlarm(alarmId: String)
+    fun scheduleTimer(timer: TimerRecord)
+    fun cancelTimer(timerId: String)
+}
+
+object NoOpClockAlertScheduler : ClockAlertScheduler {
+    override fun scheduleAlarm(alarm: AlarmRecord) = Unit
+    override fun cancelAlarm(alarmId: String) = Unit
+    override fun scheduleTimer(timer: TimerRecord) = Unit
+    override fun cancelTimer(timerId: String) = Unit
+}
+
+class ClockStore(
+    private val persistence: ClockPersistence = InMemoryClockPersistence(),
+    private val scheduler: ClockAlertScheduler = NoOpClockAlertScheduler,
+    private val wallClockMs: () -> Long = { System.currentTimeMillis() },
+    private val monotonicClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val zoneProvider: () -> ZoneId = { ZoneId.systemDefault() },
+    private val agentClient: ClockAgentClient? = null,
+    private val onSyncEvent: ((ClockSyncEvent) -> Unit)? = null,
+) {
+    private val syncMutex = Mutex()
+    private val metaLock = Any()
+    private val syncedAlarmIds = LinkedHashSet<String>()
+    private val syncedTimerIds = LinkedHashSet<String>()
+    private val syncedWorldCityIds = LinkedHashSet<String>()
+    private val dirtyAlarmIds = LinkedHashSet<String>()
+    private val dirtyTimerIds = LinkedHashSet<String>()
+    private val pendingDeletedAlarmIds = LinkedHashSet<String>()
+    private val pendingDeletedTimerIds = LinkedHashSet<String>()
+    private val pendingDeletedWorldIds = LinkedHashSet<String>()
+    private val alarmRevisions = LinkedHashMap<String, Int>()
+    private val timerRevisions = LinkedHashMap<String, Int>()
+    private var dirtyWorld = false
+    private var dirtyStopwatch = false
+    private var stopwatchRevision = 0
+    private var stopwatchUpdatedAtMs = 0L
+    private var stopwatchStartedWallMs: Long? = null
+    private var remoteVersion = 0
+
+    private val _uiState = MutableStateFlow(loadInitialState())
+    val uiState: StateFlow<ClockUiState> = _uiState.asStateFlow()
+
+    private var nextDraftVisit = 1L
+
+    init {
+        synchronized(metaLock) {
+            syncedAlarmIds += ClockJsonCodec.decodeStringSet(persistence.loadMeta(META_SYNCED_ALARMS))
+            syncedTimerIds += ClockJsonCodec.decodeStringSet(persistence.loadMeta(META_SYNCED_TIMERS))
+            syncedWorldCityIds += ClockJsonCodec.decodeStringSet(persistence.loadMeta(META_SYNCED_WORLD))
+            dirtyAlarmIds += ClockJsonCodec.decodeStringSet(persistence.loadMeta(META_DIRTY_ALARMS))
+            dirtyTimerIds += ClockJsonCodec.decodeStringSet(persistence.loadMeta(META_DIRTY_TIMERS))
+            pendingDeletedAlarmIds += ClockJsonCodec.decodeStringSet(persistence.loadMeta(META_DEL_ALARMS))
+            pendingDeletedTimerIds += ClockJsonCodec.decodeStringSet(persistence.loadMeta(META_DEL_TIMERS))
+            pendingDeletedWorldIds += ClockJsonCodec.decodeStringSet(persistence.loadMeta(META_DEL_WORLD))
+            dirtyWorld = persistence.loadMeta(META_DIRTY_WORLD) == "1"
+            dirtyStopwatch = persistence.loadMeta(META_DIRTY_STOPWATCH) == "1"
+            ClockJsonCodec.parseStopwatch(persistence.loadMeta(META_STOPWATCH_STATE))?.let { saved ->
+                stopwatchRevision = saved.revision
+                stopwatchUpdatedAtMs = saved.updatedAtMs
+                stopwatchStartedWallMs = if (saved.status == "running") saved.startedAtMs else null
+            }
+            remoteVersion = persistence.loadMeta(META_REMOTE_VERSION)?.toIntOrNull() ?: 0
+        }
+        _uiState.update { it.copy(agentLive = agentClient?.isLive == true) }
+    }
+
+    fun setAgentLive(live: Boolean) {
+        _uiState.update { it.copy(agentLive = live) }
+    }
+
+    private fun loadInitialState(): ClockUiState {
+        val now = wallClockMs()
+        val loadedAlarms = persistence.loadAlarms().sortedWith(compareBy<AlarmRecord> { it.hour }.thenBy { it.minute })
+        val loadedTimers = persistence.loadTimers().map { timer ->
+            if (timer.status == TimerStatus.RUNNING && timer.endEpochMs > 0L) {
+                val rem = (timer.endEpochMs - now).coerceAtLeast(0L)
+                if (rem == 0L) timer.copy(remainingMs = 0L, status = TimerStatus.RINGING)
+                else timer.copy(remainingMs = rem)
+            } else {
+                timer
+            }
+        }
+        val loadedCities = persistence.loadWorldCities()
+        val loadedStopwatch = ClockJsonCodec.parseStopwatch(persistence.loadMeta(META_STOPWATCH_STATE))
+            ?.let { fromRemoteStopwatch(it, now, monotonicClockMs()) }
+            ?: StopwatchState()
+        return ClockUiState(
+            selectedTab = loadPersistedTab(),
+            alarms = loadedAlarms,
+            timers = loadedTimers,
+            stopwatch = loadedStopwatch,
+            worldCities = loadedCities,
+            canScheduleExactAlarms = scheduler.canScheduleExactAlarms(),
+            nowEpochMs = now,
+        )
+    }
+
+    private fun loadPersistedTab(): ClockTab {
+        val raw = persistence.loadMeta(META_SELECTED_TAB) ?: return ClockTab.ALARMS
+        return ClockTab.entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
+            ?: ClockTab.ALARMS
+    }
+
+    private fun persistSelectedTab(tab: ClockTab) {
+        synchronized(metaLock) {
+            persistence.putMeta(META_SELECTED_TAB, tab.name)
+        }
+    }
+
+    fun reloadFromPersistence() {
+        val fresh = loadInitialState()
+        _uiState.update { current ->
+            current.copy(
+                alarms = fresh.alarms,
+                timers = fresh.timers,
+                worldCities = fresh.worldCities,
+                canScheduleExactAlarms = scheduler.canScheduleExactAlarms(),
+                nowEpochMs = wallClockMs(),
+            )
+        }
+    }
+
+    fun selectTab(tab: ClockTab) {
+        persistSelectedTab(tab)
+        _uiState.update { it.copy(selectedTab = tab, statusBanner = null) }
+    }
+
+    fun applyParsedIntent(parsed: ParsedClockIntent): Boolean {
+        return when (parsed) {
+            is ParsedClockIntent.SetAlarm -> {
+                closeAddCitySheet()
+                if (parsed.hour != null) {
+                    createAlarmDirectly(
+                        hour = parsed.hour,
+                        minute = parsed.minute ?: 0,
+                        label = parsed.message,
+                        daysMask = parsed.daysMask,
+                        vibrate = parsed.vibrate,
+                        ringtoneUri = parsed.ringtoneUri,
+                    )
+                    parsed.skipUi
+                } else {
+                    selectTab(ClockTab.ALARMS)
+                    openNewAlarmDraft()
+                    false
+                }
+            }
+            is ParsedClockIntent.SetTimer -> {
+                closeAlarmDraft()
+                closeAddCitySheet()
+                selectTab(ClockTab.TIMER)
+                if (parsed.lengthSeconds != null) {
+                    createAndStartTimer(parsed.lengthSeconds.toLong() * 1000L, parsed.message)
+                    parsed.skipUi
+                } else {
+                    if (parsed.message.isNotBlank()) {
+                        updateTimerCreator(label = parsed.message)
+                    }
+                    false
+                }
+            }
+            ParsedClockIntent.ShowAlarms -> {
+                closeAlarmDraft()
+                closeAddCitySheet()
+                selectTab(ClockTab.ALARMS)
+                false
+            }
+            ParsedClockIntent.ShowTimers -> {
+                closeAlarmDraft()
+                closeAddCitySheet()
+                selectTab(ClockTab.TIMER)
+                false
+            }
+            is ParsedClockIntent.ShowTab -> {
+                closeAlarmDraft()
+                closeAddCitySheet()
+                selectTab(parsed.tab)
+                false
+            }
+            is ParsedClockIntent.DismissAlarm -> {
+                closeAlarmDraft()
+                closeAddCitySheet()
+                selectTab(ClockTab.ALARMS)
+                dismissAlarm(
+                    matchHour = parsed.hour,
+                    matchMinute = parsed.minute,
+                    matchLabel = parsed.message,
+                )
+                false
+            }
+            is ParsedClockIntent.SnoozeAlarm -> {
+                closeAlarmDraft()
+                closeAddCitySheet()
+                selectTab(ClockTab.ALARMS)
+                snoozeAlarm(overrideMinutes = parsed.snoozeMinutes)
+                false
+            }
+        }
+    }
+
+    fun openNewAlarmDraft(hour: Int = 7, minute: Int = 0): Long {
+        val visit = nextDraftVisit++
+        _uiState.update {
+            it.copy(
+                alarmDraft = AlarmDraft(
+                    visit = visit,
+                    hour = hour.coerceIn(0, 23),
+                    minute = minute.coerceIn(0, 59),
+                ),
+            )
+        }
+        return visit
+    }
+
+    fun openEditAlarmDraft(alarmId: String): Long? {
+        val alarm = _uiState.value.alarms.firstOrNull { it.id == alarmId } ?: return null
+        val visit = nextDraftVisit++
+        _uiState.update {
+            it.copy(
+                alarmDraft = AlarmDraft(
+                    visit = visit,
+                    editingAlarmId = alarm.id,
+                    hour = alarm.hour,
+                    minute = alarm.minute,
+                    daysMask = alarm.daysMask,
+                    label = alarm.label,
+                    ringtoneUri = alarm.ringtoneUri,
+                    ringtoneTitle = alarm.ringtoneTitle,
+                    vibrate = alarm.vibrate,
+                    snoozeMinutes = alarm.snoozeMinutes,
+                ),
+            )
+        }
+        return visit
+    }
+
+    fun updateAlarmDraftTime(visit: Long, hour: Int, minute: Int): Boolean {
+        val draft = _uiState.value.alarmDraft ?: return false
+        if (draft.visit != visit) return false
+        _uiState.update {
+            it.copy(
+                alarmDraft = draft.copy(
+                    hour = hour.mod(24),
+                    minute = minute.mod(60),
+                ),
+            )
+        }
+        return true
+    }
+
+    fun toggleAlarmDraftDay(visit: Long, dayBit: Int): Boolean {
+        val draft = _uiState.value.alarmDraft ?: return false
+        if (draft.visit != visit) return false
+        _uiState.update {
+            it.copy(alarmDraft = draft.copy(daysMask = draft.daysMask xor dayBit))
+        }
+        return true
+    }
+
+    fun updateAlarmDraftLabel(visit: Long, label: String): Boolean {
+        val draft = _uiState.value.alarmDraft ?: return false
+        if (draft.visit != visit) return false
+        _uiState.update { it.copy(alarmDraft = draft.copy(label = label)) }
+        return true
+    }
+
+    fun updateAlarmDraftVibrate(visit: Long, vibrate: Boolean): Boolean {
+        val draft = _uiState.value.alarmDraft ?: return false
+        if (draft.visit != visit) return false
+        _uiState.update { it.copy(alarmDraft = draft.copy(vibrate = vibrate)) }
+        return true
+    }
+
+    fun updateAlarmDraftRingtone(visit: Long, uri: String?, title: String): Boolean {
+        val draft = _uiState.value.alarmDraft ?: return false
+        if (draft.visit != visit) return false
+        _uiState.update {
+            it.copy(alarmDraft = draft.copy(ringtoneUri = uri, ringtoneTitle = title))
+        }
+        return true
+    }
+
+    fun updateAlarmDraftSnooze(visit: Long, minutes: Int): Boolean {
+        val draft = _uiState.value.alarmDraft ?: return false
+        if (draft.visit != visit) return false
+        _uiState.update {
+            it.copy(alarmDraft = draft.copy(snoozeMinutes = minutes.coerceIn(1, 30)))
+        }
+        return true
+    }
+
+    fun closeAlarmDraft(visit: Long? = null): Boolean {
+        val draft = _uiState.value.alarmDraft ?: return false
+        if (visit != null && draft.visit != visit) return false
+        _uiState.update { it.copy(alarmDraft = null) }
+        return true
+    }
+
+    fun saveAlarmDraft(visit: Long): AlarmRecord? {
+        val draft = _uiState.value.alarmDraft ?: return null
+        if (draft.visit != visit) return null
+        val saved = upsertAlarmInternal(
+            id = draft.editingAlarmId ?: "alarm-${UUID.randomUUID().toString().take(8)}",
+            hour = draft.hour,
+            minute = draft.minute,
+            daysMask = draft.daysMask,
+            label = draft.label.trim(),
+            ringtoneUri = draft.ringtoneUri,
+            ringtoneTitle = draft.ringtoneTitle,
+            vibrate = draft.vibrate,
+            enabled = true,
+            snoozeMinutes = draft.snoozeMinutes,
+        )
+        _uiState.update {
+            it.copy(
+                alarmDraft = null,
+                statusBanner = "Alarm set ${AlarmScheduleCalculator.formatCountdownUntil(saved.nextTriggerEpochMs, wallClockMs())}",
+            )
+        }
+        return saved
+    }
+
+    fun createAlarmDirectly(
+        hour: Int,
+        minute: Int,
+        label: String = "",
+        daysMask: Int = 0,
+        vibrate: Boolean = true,
+        ringtoneUri: String? = null,
+    ): AlarmRecord {
+        val saved = upsertAlarmInternal(
+            id = "alarm-${UUID.randomUUID().toString().take(8)}",
+            hour = hour.coerceIn(0, 23),
+            minute = minute.coerceIn(0, 59),
+            daysMask = daysMask,
+            label = label.trim(),
+            ringtoneUri = ringtoneUri,
+            ringtoneTitle = if (ringtoneUri.isNullOrBlank()) "Default alarm" else "Custom ringtone",
+            vibrate = vibrate,
+            enabled = true,
+            snoozeMinutes = 10,
+        )
+        persistSelectedTab(ClockTab.ALARMS)
+        _uiState.update {
+            it.copy(
+                selectedTab = ClockTab.ALARMS,
+                statusBanner = "Alarm set for ${AlarmScheduleCalculator.formatAlarmTime(saved.hour, saved.minute)}",
+            )
+        }
+        return saved
+    }
+
+    fun toggleAlarm(alarmId: String): Boolean {
+        val current = _uiState.value.alarms.firstOrNull { it.id == alarmId } ?: return false
+        val now = wallClockMs()
+        val nextEnabled = !current.enabled
+        val updated = if (nextEnabled) {
+            val trigger = AlarmScheduleCalculator.computeNextTriggerEpochMs(
+                hour = current.hour,
+                minute = current.minute,
+                daysMask = current.daysMask,
+                afterEpochMs = now,
+                zone = zoneProvider(),
+            )
+            current.copy(enabled = true, nextTriggerEpochMs = trigger, isRinging = false)
+        } else {
+            current.copy(enabled = false, nextTriggerEpochMs = 0L, isRinging = false)
+        }
+        persistence.upsertAlarm(updated)
+        if (updated.enabled) scheduler.scheduleAlarm(updated) else scheduler.cancelAlarm(updated.id)
+        markAlarmDirty(updated.id)
+        _uiState.update { state ->
+            state.copy(
+                alarms = state.alarms.map { if (it.id == alarmId) updated else it },
+                statusBanner = if (updated.enabled) {
+                    "Alarm set ${AlarmScheduleCalculator.formatCountdownUntil(updated.nextTriggerEpochMs, now)}"
+                } else {
+                    "Alarm off"
+                },
+            )
+        }
+        onSyncEvent?.invoke(ClockSyncEvent.UpsertAlarm(updated.id))
+        return true
+    }
+
+    fun deleteAlarm(alarmId: String): Boolean {
+        if (_uiState.value.alarms.none { it.id == alarmId }) return false
+        scheduler.cancelAlarm(alarmId)
+        persistence.deleteAlarm(alarmId)
+        val shouldSync = markAlarmDeleted(alarmId)
+        _uiState.update { state ->
+            state.copy(
+                alarms = state.alarms.filterNot { it.id == alarmId },
+                alarmDraft = if (state.alarmDraft?.editingAlarmId == alarmId) null else state.alarmDraft,
+                statusBanner = "Alarm deleted",
+            )
+        }
+        if (shouldSync) {
+            onSyncEvent?.invoke(ClockSyncEvent.DeleteAlarm(alarmId))
+        }
+        return true
+    }
+
+    fun triggerAlarmRinging(alarmId: String): Boolean {
+        val target = _uiState.value.alarms.firstOrNull { it.id == alarmId } ?: return false
+        val ringing = target.copy(isRinging = true)
+        persistence.upsertAlarm(ringing)
+        persistSelectedTab(ClockTab.ALARMS)
+        _uiState.update { state ->
+            state.copy(
+                selectedTab = ClockTab.ALARMS,
+                alarms = state.alarms.map { if (it.id == alarmId) ringing else it },
+            )
+        }
+        return true
+    }
+
+    fun snoozeAlarm(alarmId: String? = null, overrideMinutes: Int? = null): Boolean {
+        val target = if (alarmId != null) {
+            _uiState.value.alarms.firstOrNull { it.id == alarmId }
+        } else {
+            _uiState.value.alarms.firstOrNull { it.isRinging }
+                ?: _uiState.value.nextScheduledAlarm
+        } ?: return false
+        val now = wallClockMs()
+        val snoozeMins = (overrideMinutes ?: target.snoozeMinutes).coerceIn(1, 60)
+        val nextTrigger = now + snoozeMins * 60_000L
+        val snoozed = target.copy(
+            enabled = true,
+            isRinging = false,
+            nextTriggerEpochMs = nextTrigger,
+        )
+        persistence.upsertAlarm(snoozed)
+        scheduler.scheduleAlarm(snoozed)
+        markAlarmDirty(snoozed.id)
+        _uiState.update { state ->
+            state.copy(
+                alarms = state.alarms.map { if (it.id == target.id) snoozed else it },
+                statusBanner = "Snoozed for $snoozeMins min",
+            )
+        }
+        onSyncEvent?.invoke(ClockSyncEvent.SnoozeAlarm(snoozed.id, snoozeMins))
+        return true
+    }
+
+    fun dismissAlarm(alarmId: String? = null, matchHour: Int? = null, matchMinute: Int? = null, matchLabel: String? = null): Boolean {
+        val target = when {
+            alarmId != null -> _uiState.value.alarms.firstOrNull { it.id == alarmId }
+            else -> _uiState.value.alarms.firstOrNull { it.isRinging }
+                ?: _uiState.value.alarms.firstOrNull { alarm ->
+                    val labelMatch = matchLabel == null || alarm.label.equals(matchLabel, ignoreCase = true)
+                    val timeMatch = (matchHour == null || alarm.hour == matchHour) &&
+                        (matchMinute == null || alarm.minute == matchMinute)
+                    alarm.enabled && labelMatch && timeMatch
+                }
+        } ?: return false
+
+        val now = wallClockMs()
+        val updated = if (target.daysMask != 0) {
+            val next = AlarmScheduleCalculator.computeNextTriggerEpochMs(
+                hour = target.hour,
+                minute = target.minute,
+                daysMask = target.daysMask,
+                afterEpochMs = now,
+                zone = zoneProvider(),
+            )
+            target.copy(isRinging = false, enabled = true, nextTriggerEpochMs = next)
+        } else {
+            target.copy(isRinging = false, enabled = false, nextTriggerEpochMs = 0L)
+        }
+        persistence.upsertAlarm(updated)
+        if (updated.enabled) scheduler.scheduleAlarm(updated) else scheduler.cancelAlarm(updated.id)
+        markAlarmDirty(updated.id)
+        _uiState.update { state ->
+            state.copy(
+                alarms = state.alarms.map { if (it.id == target.id) updated else it },
+                statusBanner = "Alarm dismissed",
+            )
+        }
+        onSyncEvent?.invoke(ClockSyncEvent.DismissAlarm(updated.id))
+        return true
+    }
+
+    fun updateTimerCreator(hours: Int? = null, minutes: Int? = null, seconds: Int? = null, label: String? = null) {
+        _uiState.update { state ->
+            state.copy(
+                timerCreatorHours = (hours ?: state.timerCreatorHours).coerceIn(0, 23),
+                timerCreatorMinutes = (minutes ?: state.timerCreatorMinutes).coerceIn(0, 59),
+                timerCreatorSeconds = (seconds ?: state.timerCreatorSeconds).coerceIn(0, 59),
+                timerCreatorLabel = label ?: state.timerCreatorLabel,
+            )
+        }
+    }
+
+    fun startTimerFromCreator(): TimerRecord? {
+        val state = _uiState.value
+        val totalMs = (state.timerCreatorHours * 3600L + state.timerCreatorMinutes * 60L + state.timerCreatorSeconds) * 1000L
+        if (totalMs <= 0L) return null
+        return createAndStartTimer(totalMs, state.timerCreatorLabel.trim())
+    }
+
+    fun createAndStartTimer(durationMs: Long, label: String = ""): TimerRecord? {
+        if (durationMs <= 0L) return null
+        val now = wallClockMs()
+        val record = TimerRecord(
+            id = "timer-${UUID.randomUUID().toString().take(8)}",
+            label = label.trim(),
+            durationMs = durationMs,
+            remainingMs = durationMs,
+            endEpochMs = now + durationMs,
+            status = TimerStatus.RUNNING,
+            createdAtMs = now,
+        )
+        persistence.upsertTimer(record)
+        scheduler.scheduleTimer(record)
+        markTimerDirty(record.id)
+        persistSelectedTab(ClockTab.TIMER)
+        _uiState.update { state ->
+            state.copy(
+                selectedTab = ClockTab.TIMER,
+                timers = listOf(record) + state.timers,
+                timerCreatorLabel = "",
+                statusBanner = "Timer started (${AlarmScheduleCalculator.formatTimerDuration(durationMs)})",
+            )
+        }
+        onSyncEvent?.invoke(ClockSyncEvent.CreateTimer(record.id))
+        return record
+    }
+
+    fun pauseTimer(timerId: String): Boolean {
+        val current = _uiState.value.timers.firstOrNull { it.id == timerId } ?: return false
+        if (current.status != TimerStatus.RUNNING) return false
+        val remaining = (current.endEpochMs - wallClockMs()).coerceAtLeast(0L)
+        val paused = current.copy(
+            remainingMs = remaining,
+            endEpochMs = 0L,
+            status = TimerStatus.PAUSED,
+        )
+        scheduler.cancelTimer(timerId)
+        persistence.upsertTimer(paused)
+        markTimerDirty(timerId)
+        _uiState.update { state ->
+            state.copy(timers = state.timers.map { if (it.id == timerId) paused else it })
+        }
+        onSyncEvent?.invoke(ClockSyncEvent.UpdateTimer(timerId, "pause"))
+        return true
+    }
+
+    fun resumeTimer(timerId: String): Boolean {
+        val current = _uiState.value.timers.firstOrNull { it.id == timerId } ?: return false
+        if (current.status != TimerStatus.PAUSED && current.status != TimerStatus.IDLE) return false
+        val remaining = if (current.remainingMs > 0L) current.remainingMs else current.durationMs
+        val now = wallClockMs()
+        val running = current.copy(
+            remainingMs = remaining,
+            endEpochMs = now + remaining,
+            status = TimerStatus.RUNNING,
+        )
+        persistence.upsertTimer(running)
+        scheduler.scheduleTimer(running)
+        markTimerDirty(timerId)
+        _uiState.update { state ->
+            state.copy(timers = state.timers.map { if (it.id == timerId) running else it })
+        }
+        onSyncEvent?.invoke(ClockSyncEvent.UpdateTimer(timerId, "resume"))
+        return true
+    }
+
+    fun resetTimer(timerId: String): Boolean {
+        val current = _uiState.value.timers.firstOrNull { it.id == timerId } ?: return false
+        scheduler.cancelTimer(timerId)
+        val reset = current.copy(
+            remainingMs = current.durationMs,
+            endEpochMs = 0L,
+            status = TimerStatus.IDLE,
+        )
+        persistence.upsertTimer(reset)
+        markTimerDirty(timerId)
+        _uiState.update { state ->
+            state.copy(timers = state.timers.map { if (it.id == timerId) reset else it })
+        }
+        onSyncEvent?.invoke(ClockSyncEvent.UpdateTimer(timerId, "reset"))
+        return true
+    }
+
+    fun addMinuteToTimer(timerId: String): Boolean {
+        val current = _uiState.value.timers.firstOrNull { it.id == timerId } ?: return false
+        val now = wallClockMs()
+        val extra = 60_000L
+        val updated = when (current.status) {
+            TimerStatus.RUNNING -> {
+                val nextEnd = maxOf(current.endEpochMs, now) + extra
+                current.copy(
+                    durationMs = current.durationMs + extra,
+                    remainingMs = nextEnd - now,
+                    endEpochMs = nextEnd,
+                )
+            }
+            TimerStatus.RINGING -> current.copy(
+                durationMs = current.durationMs + extra,
+                remainingMs = extra,
+                endEpochMs = now + extra,
+                status = TimerStatus.RUNNING,
+            )
+            else -> current.copy(
+                durationMs = current.durationMs + extra,
+                remainingMs = current.remainingMs + extra,
+            )
+        }
+        persistence.upsertTimer(updated)
+        if (updated.status == TimerStatus.RUNNING) scheduler.scheduleTimer(updated)
+        markTimerDirty(timerId)
+        _uiState.update { state ->
+            state.copy(timers = state.timers.map { if (it.id == timerId) updated else it })
+        }
+        onSyncEvent?.invoke(ClockSyncEvent.UpdateTimer(timerId, "add_time", extra))
+        return true
+    }
+
+    fun dismissTimer(timerId: String): Boolean {
+        val current = _uiState.value.timers.firstOrNull { it.id == timerId } ?: return false
+        scheduler.cancelTimer(timerId)
+        val reset = current.copy(
+            remainingMs = current.durationMs,
+            endEpochMs = 0L,
+            status = TimerStatus.IDLE,
+        )
+        persistence.upsertTimer(reset)
+        markTimerDirty(timerId)
+        _uiState.update { state ->
+            state.copy(timers = state.timers.map { if (it.id == timerId) reset else it })
+        }
+        onSyncEvent?.invoke(ClockSyncEvent.UpdateTimer(timerId, "dismiss"))
+        return true
+    }
+
+    fun deleteTimer(timerId: String): Boolean {
+        if (_uiState.value.timers.none { it.id == timerId }) return false
+        scheduler.cancelTimer(timerId)
+        persistence.deleteTimer(timerId)
+        val shouldSync = markTimerDeleted(timerId)
+        _uiState.update { state ->
+            state.copy(timers = state.timers.filterNot { it.id == timerId })
+        }
+        if (shouldSync) {
+            onSyncEvent?.invoke(ClockSyncEvent.DeleteTimer(timerId))
+        }
+        return true
+    }
+
+    fun triggerTimerRinging(timerId: String): Boolean {
+        val current = _uiState.value.timers.firstOrNull { it.id == timerId } ?: return false
+        val ringing = current.copy(remainingMs = 0L, endEpochMs = 0L, status = TimerStatus.RINGING)
+        persistence.upsertTimer(ringing)
+        persistSelectedTab(ClockTab.TIMER)
+        _uiState.update { state ->
+            state.copy(
+                selectedTab = ClockTab.TIMER,
+                timers = state.timers.map { if (it.id == timerId) ringing else it },
+            )
+        }
+        return true
+    }
+
+    fun startStopwatch() {
+        val sw = _uiState.value.stopwatch
+        if (sw.isRunning) return
+        val now = wallClockMs()
+        val mono = monotonicClockMs()
+        val updated = sw.copy(
+            isRunning = true,
+            startedMonotonicMs = mono,
+        )
+        _uiState.update { state ->
+            state.copy(stopwatch = updated)
+        }
+        markStopwatchMutated(updated, now, startedWall = now)
+        onSyncEvent?.invoke(ClockSyncEvent.SyncStopwatch)
+    }
+
+    fun pauseStopwatch() {
+        val sw = _uiState.value.stopwatch
+        if (!sw.isRunning) return
+        val now = wallClockMs()
+        val rawElapsed = sw.accumulatedMs + (monotonicClockMs() - sw.startedMonotonicMs).coerceAtLeast(0L)
+        val maxLap = sw.laps.maxOfOrNull { it.totalElapsedMs } ?: 0L
+        val elapsed = maxOf(rawElapsed, maxLap)
+        val updated = sw.copy(
+            isRunning = false,
+            accumulatedMs = elapsed,
+            currentElapsedMs = elapsed,
+            startedMonotonicMs = 0L,
+        )
+        _uiState.update { state ->
+            state.copy(stopwatch = updated)
+        }
+        markStopwatchMutated(updated, now, startedWall = null)
+        onSyncEvent?.invoke(ClockSyncEvent.SyncStopwatch)
+    }
+
+    fun toggleStopwatch() {
+        if (_uiState.value.stopwatch.isRunning) pauseStopwatch() else startStopwatch()
+    }
+
+    fun recordStopwatchLap(): StopwatchLap? {
+        val sw = _uiState.value.stopwatch
+        if (!sw.isRunning && sw.currentElapsedMs <= 0L) return null
+        if (sw.laps.size >= ClockJsonCodec.MAX_STOPWATCH_LAPS) return null
+        val now = wallClockMs()
+        val mono = monotonicClockMs()
+        val rawTotal = if (sw.isRunning) {
+            sw.accumulatedMs + (mono - sw.startedMonotonicMs).coerceAtLeast(0L)
+        } else {
+            sw.currentElapsedMs
+        }
+        val previousTotal = sw.laps.firstOrNull()?.totalElapsedMs ?: 0L
+        val total = maxOf(rawTotal, previousTotal)
+        val lapDuration = (total - previousTotal).coerceAtLeast(0L)
+        val lap = StopwatchLap(
+            number = sw.laps.size + 1,
+            lapDurationMs = lapDuration,
+            totalElapsedMs = total,
+        )
+        val updated = sw.copy(
+            accumulatedMs = if (sw.isRunning) sw.accumulatedMs else maxOf(sw.accumulatedMs, total),
+            currentElapsedMs = total,
+            laps = listOf(lap) + sw.laps,
+        )
+        _uiState.update { state ->
+            state.copy(stopwatch = updated)
+        }
+        val startedWall = if (sw.isRunning) {
+            synchronized(metaLock) {
+                stopwatchStartedWallMs ?: (now - (mono - sw.startedMonotonicMs).coerceAtLeast(0L))
+            }
+        } else {
+            null
+        }
+        markStopwatchMutated(updated, now, startedWall = startedWall)
+        onSyncEvent?.invoke(ClockSyncEvent.SyncStopwatch)
+        return lap
+    }
+
+    fun resetStopwatch() {
+        val sw = _uiState.value.stopwatch
+        if (!sw.isRunning && sw.accumulatedMs == 0L && sw.currentElapsedMs == 0L && sw.laps.isEmpty()) return
+        val now = wallClockMs()
+        val reset = StopwatchState()
+        _uiState.update { state ->
+            state.copy(stopwatch = reset)
+        }
+        markStopwatchMutated(reset, now, startedWall = null)
+        onSyncEvent?.invoke(ClockSyncEvent.SyncStopwatch)
+    }
+
+    fun openAddCitySheet() {
+        _uiState.update { it.copy(showAddCitySheet = true, citySearchQuery = "") }
+    }
+
+    fun closeAddCitySheet() {
+        _uiState.update { it.copy(showAddCitySheet = false, citySearchQuery = "") }
+    }
+
+    fun updateCitySearch(query: String) {
+        _uiState.update { it.copy(citySearchQuery = query) }
+    }
+
+    fun addWorldCity(city: String, region: String, timeZoneId: String): WorldCityRecord? {
+        val validZone = runCatching { ZoneId.of(timeZoneId) }.getOrNull() ?: return null
+        val existing = _uiState.value.worldCities
+        if (existing.any { it.city.equals(city, ignoreCase = true) && it.timeZoneId == validZone.id }) {
+            _uiState.update { it.copy(showAddCitySheet = false, statusBanner = "$city already added") }
+            return null
+        }
+        val record = WorldCityRecord(
+            id = "city-${UUID.randomUUID().toString().take(8)}",
+            city = city.trim(),
+            region = region.trim(),
+            timeZoneId = validZone.id,
+            sortOrder = existing.size,
+        )
+        persistence.upsertWorldCity(record)
+        synchronized(metaLock) {
+            dirtyWorld = true
+            pendingDeletedWorldIds.remove(record.id)
+            persistSyncMetaLocked()
+        }
+        _uiState.update { state ->
+            state.copy(
+                worldCities = state.worldCities + record,
+                showAddCitySheet = false,
+                citySearchQuery = "",
+                statusBanner = "Added ${record.city}",
+            )
+        }
+        onSyncEvent?.invoke(ClockSyncEvent.AddWorldCity(record.id))
+        return record
+    }
+
+    fun removeWorldCity(cityId: String): Boolean {
+        if (_uiState.value.worldCities.none { it.id == cityId }) return false
+        persistence.deleteWorldCity(cityId)
+        val shouldSync = synchronized(metaLock) {
+            val isRemote = cityId in syncedWorldCityIds
+            if (isRemote) {
+                pendingDeletedWorldIds.add(cityId)
+            }
+            dirtyWorld = true
+            persistSyncMetaLocked()
+            isRemote
+        }
+        _uiState.update { state ->
+            state.copy(worldCities = state.worldCities.filterNot { it.id == cityId })
+        }
+        if (shouldSync) {
+            onSyncEvent?.invoke(ClockSyncEvent.RemoveWorldCity(cityId))
+        }
+        return true
+    }
+
+    fun tick() {
+        val now = wallClockMs()
+        val mono = monotonicClockMs()
+        var newlyFinishedTimers: List<TimerRecord> = emptyList()
+        _uiState.update { state ->
+            val updatedTimers = state.timers.map { timer ->
+                if (timer.status == TimerStatus.RUNNING && timer.endEpochMs > 0L) {
+                    val rem = (timer.endEpochMs - now).coerceAtLeast(0L)
+                    if (rem == 0L) {
+                        val finished = timer.copy(remainingMs = 0L, endEpochMs = 0L, status = TimerStatus.RINGING)
+                        newlyFinishedTimers = newlyFinishedTimers + finished
+                        finished
+                    } else {
+                        timer.copy(remainingMs = rem)
+                    }
+                } else {
+                    timer
+                }
+            }
+            val sw = state.stopwatch
+            val updatedSw = if (sw.isRunning) {
+                val elapsed = sw.accumulatedMs + (mono - sw.startedMonotonicMs).coerceAtLeast(0L)
+                sw.copy(currentElapsedMs = elapsed)
+            } else {
+                sw
+            }
+            state.copy(
+                timers = updatedTimers,
+                stopwatch = updatedSw,
+                nowEpochMs = now,
+                canScheduleExactAlarms = scheduler.canScheduleExactAlarms(),
+            )
+        }
+        for (finished in newlyFinishedTimers) {
+            persistence.upsertTimer(finished)
+        }
+    }
+
+    fun dismissRingingAlert() {
+        val alert = _uiState.value.ringingAlert ?: return
+        when (alert.kind) {
+            RingingAlert.Kind.ALARM -> dismissAlarm(alert.id)
+            RingingAlert.Kind.TIMER -> dismissTimer(alert.id)
+        }
+    }
+
+    fun snoozeRingingAlert() {
+        val alert = _uiState.value.ringingAlert ?: return
+        if (alert.kind == RingingAlert.Kind.ALARM) {
+            snoozeAlarm(alert.id)
+        } else {
+            addMinuteToTimer(alert.id)
+        }
+    }
+
+    fun clearStatusBanner() {
+        _uiState.update { it.copy(statusBanner = null) }
+    }
+
+    private fun upsertAlarmInternal(
+        id: String,
+        hour: Int,
+        minute: Int,
+        daysMask: Int,
+        label: String,
+        ringtoneUri: String?,
+        ringtoneTitle: String,
+        vibrate: Boolean,
+        enabled: Boolean,
+        snoozeMinutes: Int,
+    ): AlarmRecord {
+        val now = wallClockMs()
+        val trigger = if (enabled) {
+            AlarmScheduleCalculator.computeNextTriggerEpochMs(
+                hour = hour,
+                minute = minute,
+                daysMask = daysMask,
+                afterEpochMs = now,
+                zone = zoneProvider(),
+            )
+        } else {
+            0L
+        }
+        val record = AlarmRecord(
+            id = id,
+            hour = hour,
+            minute = minute,
+            daysMask = daysMask,
+            label = label,
+            ringtoneUri = ringtoneUri,
+            ringtoneTitle = ringtoneTitle,
+            vibrate = vibrate,
+            enabled = enabled,
+            snoozeMinutes = snoozeMinutes,
+            nextTriggerEpochMs = trigger,
+            isRinging = false,
+            createdAtMs = now,
+        )
+        persistence.upsertAlarm(record)
+        if (enabled) scheduler.scheduleAlarm(record) else scheduler.cancelAlarm(record.id)
+        markAlarmDirty(record.id)
+        _uiState.update { state ->
+            val exists = state.alarms.any { it.id == id }
+            val nextList = if (exists) {
+                state.alarms.map { if (it.id == id) record else it }
+            } else {
+                state.alarms + record
+            }.sortedWith(compareBy<AlarmRecord> { it.hour }.thenBy { it.minute })
+            state.copy(alarms = nextList)
+        }
+        onSyncEvent?.invoke(ClockSyncEvent.UpsertAlarm(record.id))
+        return record
+    }
+
+    suspend fun syncWithAgent(): Boolean {
+        val client = agentClient ?: return false
+        if (!client.isLive) {
+            _uiState.update { it.copy(agentLive = false, isSyncing = false) }
+            return false
+        }
+        return syncMutex.withLock {
+            _uiState.update { it.copy(isSyncing = true, agentLive = true) }
+            val remote = client.fetchSnapshot()
+            if (remote == null) {
+                _uiState.update { it.copy(isSyncing = false, agentLive = client.isLive) }
+                return@withLock false
+            }
+            applyRemoteSnapshotLocked(remote, clearLocalDirty = false)
+            val needsPush = hasPendingLocalChangesLocked(remote)
+            if (needsPush) {
+                val now = wallClockMs()
+                val mergedState = _uiState.value
+                val remoteAlarmRevById = remote.alarms.associate { it.id to it.revision }
+                val remoteTimerRevById = remote.timers.associate { it.id to it.revision }
+                val (version, delAlarms, delTimers, almRevs, tmrRevs, stopwatchPayload) = synchronized(metaLock) {
+                    val v = maxOf(remoteVersion, remote.version) + 1
+                    val resolvedAlarmRevs = HashMap(alarmRevisions)
+                    for (dirtyId in dirtyAlarmIds) {
+                        val localRev = resolvedAlarmRevs[dirtyId] ?: 0
+                        val remoteRev = remoteAlarmRevById[dirtyId] ?: 0
+                        val bumped = maxOf(localRev, remoteRev + 1)
+                        resolvedAlarmRevs[dirtyId] = bumped
+                        alarmRevisions[dirtyId] = bumped
+                    }
+                    val resolvedTimerRevs = HashMap(timerRevisions)
+                    for (dirtyId in dirtyTimerIds) {
+                        val localRev = resolvedTimerRevs[dirtyId] ?: 0
+                        val remoteRev = remoteTimerRevById[dirtyId] ?: 0
+                        val bumped = maxOf(localRev, remoteRev + 1)
+                        resolvedTimerRevs[dirtyId] = bumped
+                        timerRevisions[dirtyId] = bumped
+                    }
+                    val swPayload = if (dirtyStopwatch) {
+                        val remoteSwRev = remote.stopwatch?.revision ?: 0
+                        stopwatchRevision = maxOf(stopwatchRevision, remoteSwRev + 1)
+                        buildRemoteStopwatchLocked(mergedState.stopwatch, now, stopwatchRevision)
+                    } else if (
+                        stopwatchRevision > 0 ||
+                        mergedState.stopwatch.isRunning ||
+                        mergedState.stopwatch.currentElapsedMs > 0L ||
+                        mergedState.stopwatch.laps.isNotEmpty()
+                    ) {
+                        buildRemoteStopwatchLocked(mergedState.stopwatch, now, stopwatchRevision)
+                    } else {
+                        null
+                    }
+                    SyncPushBundle(
+                        version = v,
+                        deletedAlarms = pendingDeletedAlarmIds.toSet(),
+                        deletedTimers = pendingDeletedTimerIds.toSet(),
+                        alarmRevs = resolvedAlarmRevs,
+                        timerRevs = resolvedTimerRevs,
+                        stopwatch = swPayload,
+                    )
+                }
+                val body = ClockJsonCodec.encodeSyncSnapshotBody(
+                    version = version,
+                    alarms = mergedState.alarms,
+                    timers = mergedState.timers,
+                    worldCities = mergedState.worldCities,
+                    deletedAlarmIds = delAlarms,
+                    deletedTimerIds = delTimers,
+                    alarmRevisions = almRevs,
+                    timerRevisions = tmrRevs,
+                    nowMs = now,
+                    stopwatch = stopwatchPayload,
+                )
+                val acked = client.syncSnapshot(body)
+                if (acked != null) {
+                    applyRemoteSnapshotLocked(acked, clearLocalDirty = true)
+                }
+            } else {
+                synchronized(metaLock) {
+                    dirtyAlarmIds.clear()
+                    dirtyTimerIds.clear()
+                    pendingDeletedAlarmIds.clear()
+                    pendingDeletedTimerIds.clear()
+                    pendingDeletedWorldIds.clear()
+                    dirtyWorld = false
+                    dirtyStopwatch = false
+                    persistSyncMetaLocked()
+                }
+            }
+            _uiState.update { it.copy(isSyncing = false, agentLive = true) }
+            true
+        }
+    }
+
+    suspend fun pushSyncEvent(event: ClockSyncEvent): Boolean {
+        val client = agentClient ?: return false
+        if (!client.isLive) return false
+        return syncMutex.withLock {
+            val snapshot: ClockRemoteSnapshot? = when (event) {
+                is ClockSyncEvent.UpsertAlarm -> {
+                    val alarm = _uiState.value.alarms.firstOrNull { it.id == event.alarmId } ?: return@withLock false
+                    val isKnownRemote = synchronized(metaLock) { event.alarmId in syncedAlarmIds }
+                    if (isKnownRemote) {
+                        client.updateAlarm(alarm) ?: client.createAlarm(alarm)
+                    } else {
+                        client.createAlarm(alarm) ?: client.updateAlarm(alarm)
+                    }
+                }
+                is ClockSyncEvent.DeleteAlarm -> client.deleteAlarm(event.alarmId)
+                is ClockSyncEvent.SnoozeAlarm -> client.snoozeAlarm(event.alarmId, event.minutes)
+                is ClockSyncEvent.DismissAlarm -> client.dismissAlarm(event.alarmId)
+                is ClockSyncEvent.CreateTimer -> {
+                    val timer = _uiState.value.timers.firstOrNull { it.id == event.timerId } ?: return@withLock false
+                    client.createTimer(timer)
+                }
+                is ClockSyncEvent.UpdateTimer -> client.updateTimer(event.timerId, event.action, event.addMs)
+                is ClockSyncEvent.DeleteTimer -> client.deleteTimer(event.timerId)
+                is ClockSyncEvent.AddWorldCity -> {
+                    val city = _uiState.value.worldCities.firstOrNull { it.id == event.cityId } ?: return@withLock false
+                    client.addWorldCity(city)
+                }
+                is ClockSyncEvent.RemoveWorldCity -> client.removeWorldCity(event.cityId)
+                ClockSyncEvent.SyncStopwatch -> {
+                    val now = wallClockMs()
+                    val sw = _uiState.value.stopwatch
+                    val (version, wire) = synchronized(metaLock) {
+                        (remoteVersion + 1) to buildRemoteStopwatchLocked(sw, now)
+                    }
+                    val firstAck = client.syncStopwatch(version, wire)
+                    val ackedSw = firstAck?.stopwatch
+                    if (firstAck != null && ackedSw != null && ackedSw.revision > wire.revision) {
+                        val (retryVersion, retryWire) = synchronized(metaLock) {
+                            stopwatchRevision = maxOf(stopwatchRevision, ackedSw.revision + 1)
+                            stopwatchUpdatedAtMs = now.coerceAtLeast(0L)
+                            val bumped = buildRemoteStopwatchLocked(sw, now, stopwatchRevision)
+                            persistence.putMeta(META_STOPWATCH_STATE, ClockJsonCodec.encodeStopwatch(bumped))
+                            persistSyncMetaLocked()
+                            (maxOf(remoteVersion, firstAck.version) + 1) to bumped
+                        }
+                        client.syncStopwatch(retryVersion, retryWire) ?: firstAck
+                    } else {
+                        firstAck
+                    }
+                }
+            }
+            if (snapshot != null) {
+                clearEventDirtyFlagsLocked(event)
+                applyRemoteSnapshotLocked(snapshot, clearLocalDirty = false)
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    private data class SyncPushBundle(
+        val version: Int,
+        val deletedAlarms: Set<String>,
+        val deletedTimers: Set<String>,
+        val alarmRevs: Map<String, Int>,
+        val timerRevs: Map<String, Int>,
+        val stopwatch: ClockRemoteStopwatch?,
+    )
+
+    private fun hasPendingLocalChangesLocked(remote: ClockRemoteSnapshot): Boolean {
+        val state = _uiState.value
+        val remoteAlarmIds = remote.alarms.map { it.id }.toSet()
+        val remoteTimerIds = remote.timers.map { it.id }.toSet()
+        val remoteDeletedAlarms = remote.deletedAlarmIds.toSet()
+        val remoteDeletedTimers = remote.deletedTimerIds.toSet()
+        return synchronized(metaLock) {
+            dirtyAlarmIds.isNotEmpty() ||
+                dirtyTimerIds.isNotEmpty() ||
+                pendingDeletedAlarmIds.isNotEmpty() ||
+                pendingDeletedTimerIds.isNotEmpty() ||
+                pendingDeletedWorldIds.isNotEmpty() ||
+                dirtyWorld ||
+                dirtyStopwatch ||
+                state.alarms.any { it.id !in remoteAlarmIds && it.id !in remoteDeletedAlarms && it.id !in syncedAlarmIds } ||
+                state.timers.any { it.id !in remoteTimerIds && it.id !in remoteDeletedTimers && it.id !in syncedTimerIds }
+        }
+    }
+
+    private fun clearEventDirtyFlagsLocked(event: ClockSyncEvent) {
+        synchronized(metaLock) {
+            when (event) {
+                is ClockSyncEvent.UpsertAlarm -> {
+                    dirtyAlarmIds.remove(event.alarmId)
+                    syncedAlarmIds.add(event.alarmId)
+                }
+                is ClockSyncEvent.DeleteAlarm -> {
+                    pendingDeletedAlarmIds.remove(event.alarmId)
+                    syncedAlarmIds.remove(event.alarmId)
+                }
+                is ClockSyncEvent.SnoozeAlarm -> {
+                    dirtyAlarmIds.remove(event.alarmId)
+                    syncedAlarmIds.add(event.alarmId)
+                }
+                is ClockSyncEvent.DismissAlarm -> {
+                    dirtyAlarmIds.remove(event.alarmId)
+                    syncedAlarmIds.add(event.alarmId)
+                }
+                is ClockSyncEvent.CreateTimer -> {
+                    dirtyTimerIds.remove(event.timerId)
+                    syncedTimerIds.add(event.timerId)
+                }
+                is ClockSyncEvent.UpdateTimer -> {
+                    dirtyTimerIds.remove(event.timerId)
+                    syncedTimerIds.add(event.timerId)
+                }
+                is ClockSyncEvent.DeleteTimer -> {
+                    pendingDeletedTimerIds.remove(event.timerId)
+                    syncedTimerIds.remove(event.timerId)
+                }
+                is ClockSyncEvent.AddWorldCity -> {
+                    syncedWorldCityIds.add(event.cityId)
+                    dirtyWorld = false
+                }
+                is ClockSyncEvent.RemoveWorldCity -> {
+                    pendingDeletedWorldIds.remove(event.cityId)
+                    syncedWorldCityIds.remove(event.cityId)
+                    dirtyWorld = false
+                }
+                ClockSyncEvent.SyncStopwatch -> {
+                    dirtyStopwatch = false
+                }
+            }
+            persistSyncMetaLocked()
+        }
+    }
+
+    private fun applyRemoteSnapshotLocked(
+        remote: ClockRemoteSnapshot,
+        clearLocalDirty: Boolean,
+    ) {
+        val now = wallClockMs()
+        val mono = monotonicClockMs()
+        val zone = zoneProvider()
+        val currentState = _uiState.value
+        val existingAlarmsById = currentState.alarms.associateBy { it.id }
+        val existingTimersById = currentState.timers.associateBy { it.id }
+        val existingCitiesById = currentState.worldCities.associateBy { it.id }
+        val remoteDeletedAlarms = remote.deletedAlarmIds.toSet()
+        val remoteDeletedTimers = remote.deletedTimerIds.toSet()
+
+        val metaView = synchronized(metaLock) {
+            SyncMetaView(
+                knownAlarms = syncedAlarmIds.toSet(),
+                dirtyAlarms = if (clearLocalDirty) emptySet() else dirtyAlarmIds.toSet(),
+                pendingDelAlarms = if (clearLocalDirty) emptySet() else pendingDeletedAlarmIds.toSet(),
+                knownTimers = syncedTimerIds.toSet(),
+                dirtyTimers = if (clearLocalDirty) emptySet() else dirtyTimerIds.toSet(),
+                pendingDelTimers = if (clearLocalDirty) emptySet() else pendingDeletedTimerIds.toSet(),
+                knownWorld = syncedWorldCityIds.toSet(),
+                pendingDelWorld = if (clearLocalDirty) emptySet() else pendingDeletedWorldIds.toSet(),
+                isWorldDirty = !clearLocalDirty && dirtyWorld,
+                isStopwatchDirty = !clearLocalDirty && dirtyStopwatch,
+                localStopwatchRev = stopwatchRevision,
+                localStopwatchUpdatedAtMs = stopwatchUpdatedAtMs,
+                localStopwatchStartedWallMs = stopwatchStartedWallMs,
+            )
+        }
+        val knownAlarms = metaView.knownAlarms
+        val dirtyAlarms = metaView.dirtyAlarms
+        val pendingDelAlarms = metaView.pendingDelAlarms
+        val knownTimers = metaView.knownTimers
+        val dirtyTimers = metaView.dirtyTimers
+        val pendingDelTimers = metaView.pendingDelTimers
+        val knownWorld = metaView.knownWorld
+        val pendingDelWorld = metaView.pendingDelWorld
+        val isWorldDirty = metaView.isWorldDirty
+        val isStopwatchDirty = metaView.isStopwatchDirty
+
+        val mergedAlarms = LinkedHashMap<String, AlarmRecord>()
+        for (remoteAlarm in remote.alarms) {
+            if (remoteAlarm.id in pendingDelAlarms || remoteAlarm.id in remoteDeletedAlarms) continue
+            val local = existingAlarmsById[remoteAlarm.id]
+            val resolved = if (local != null && remoteAlarm.id in dirtyAlarms) {
+                local
+            } else {
+                fromRemoteAlarm(remoteAlarm, local, now, zone)
+            }
+            mergedAlarms[resolved.id] = resolved
+            persistence.upsertAlarm(resolved)
+            if (resolved.enabled) scheduler.scheduleAlarm(resolved) else scheduler.cancelAlarm(resolved.id)
+        }
+        for (local in currentState.alarms) {
+            if (local.id in mergedAlarms) continue
+            val keepLocal = local.id !in knownAlarms && local.id !in remoteDeletedAlarms
+            if (keepLocal) {
+                mergedAlarms[local.id] = local
+            } else {
+                scheduler.cancelAlarm(local.id)
+                persistence.deleteAlarm(local.id)
+            }
+        }
+
+        val mergedTimers = LinkedHashMap<String, TimerRecord>()
+        for (remoteTimer in remote.timers) {
+            if (remoteTimer.id in pendingDelTimers || remoteTimer.id in remoteDeletedTimers) continue
+            val local = existingTimersById[remoteTimer.id]
+            val resolved = if (local != null && remoteTimer.id in dirtyTimers) {
+                local
+            } else {
+                fromRemoteTimer(remoteTimer, now)
+            }
+            mergedTimers[resolved.id] = resolved
+            persistence.upsertTimer(resolved)
+            if (resolved.status == TimerStatus.RUNNING && resolved.endEpochMs > now) {
+                scheduler.scheduleTimer(resolved)
+            } else {
+                scheduler.cancelTimer(resolved.id)
+            }
+        }
+        for (local in currentState.timers) {
+            if (local.id in mergedTimers) continue
+            val keepLocal = local.id !in knownTimers && local.id !in remoteDeletedTimers
+            if (keepLocal) {
+                mergedTimers[local.id] = local
+            } else {
+                scheduler.cancelTimer(local.id)
+                persistence.deleteTimer(local.id)
+            }
+        }
+
+        val mergedCities = LinkedHashMap<String, WorldCityRecord>()
+        for (remoteCity in remote.world.sortedBy { it.order }) {
+            if (remoteCity.id in pendingDelWorld) continue
+            val validZone = runCatching { ZoneId.of(remoteCity.timeZone) }.getOrNull() ?: continue
+            val record = WorldCityRecord(
+                id = remoteCity.id,
+                city = remoteCity.city,
+                region = remoteCity.region,
+                timeZoneId = validZone.id,
+                sortOrder = mergedCities.size,
+            )
+            mergedCities[record.id] = record
+            persistence.upsertWorldCity(record)
+        }
+        for (localCity in existingCitiesById.values.sortedBy { it.sortOrder }) {
+            if (localCity.id in mergedCities) continue
+            val alreadyMatchZone = mergedCities.values.any {
+                it.city.equals(localCity.city, ignoreCase = true) && it.timeZoneId == localCity.timeZoneId
+            }
+            val keepLocal = !alreadyMatchZone && (localCity.id !in knownWorld || isWorldDirty)
+            if (keepLocal) {
+                val kept = localCity.copy(sortOrder = mergedCities.size)
+                mergedCities[kept.id] = kept
+                persistence.upsertWorldCity(kept)
+            } else {
+                persistence.deleteWorldCity(localCity.id)
+            }
+        }
+
+        val sortedAlarms = mergedAlarms.values.sortedWith(compareBy<AlarmRecord> { it.hour }.thenBy { it.minute })
+        val sortedTimers = mergedTimers.values.sortedByDescending { it.createdAtMs }
+        val sortedCities = mergedCities.values.sortedBy { it.sortOrder }
+        val remoteStopwatch = remote.stopwatch
+        val shouldApplyRemoteStopwatch = remoteStopwatch != null && !isStopwatchDirty && (
+            clearLocalDirty ||
+                metaView.localStopwatchRev == 0 ||
+                remoteStopwatch.revision > metaView.localStopwatchRev ||
+                (remoteStopwatch.revision == metaView.localStopwatchRev && remoteStopwatch.updatedAtMs >= metaView.localStopwatchUpdatedAtMs)
+            )
+        val mergedStopwatch = if (shouldApplyRemoteStopwatch) {
+            val sameRunningStopwatch = currentState.stopwatch.isRunning &&
+                remoteStopwatch.status == "running" &&
+                remoteStopwatch.revision == metaView.localStopwatchRev &&
+                remoteStopwatch.updatedAtMs == metaView.localStopwatchUpdatedAtMs &&
+                remoteStopwatch.startedAtMs == metaView.localStopwatchStartedWallMs &&
+                remoteStopwatch.accumulatedMs == currentState.stopwatch.accumulatedMs &&
+                remoteStopwatch.laps.size == currentState.stopwatch.laps.size
+            if (sameRunningStopwatch) {
+                currentState.stopwatch
+            } else {
+                fromRemoteStopwatch(remoteStopwatch, now, mono)
+            }
+        } else {
+            currentState.stopwatch
+        }
+
+        synchronized(metaLock) {
+            syncedAlarmIds.clear()
+            syncedAlarmIds.addAll(remote.alarms.map { it.id })
+            syncedTimerIds.clear()
+            syncedTimerIds.addAll(remote.timers.map { it.id })
+            syncedWorldCityIds.clear()
+            syncedWorldCityIds.addAll(remote.world.map { it.id })
+            remote.alarms.forEach { remoteAlarm ->
+                if (!clearLocalDirty && remoteAlarm.id in dirtyAlarmIds) {
+                    val localRev = alarmRevisions[remoteAlarm.id] ?: 0
+                    alarmRevisions[remoteAlarm.id] = maxOf(localRev, remoteAlarm.revision) + 1
+                } else {
+                    alarmRevisions[remoteAlarm.id] = remoteAlarm.revision
+                }
+            }
+            remote.timers.forEach { remoteTimer ->
+                if (!clearLocalDirty && remoteTimer.id in dirtyTimerIds) {
+                    val localRev = timerRevisions[remoteTimer.id] ?: 0
+                    timerRevisions[remoteTimer.id] = maxOf(localRev, remoteTimer.revision) + 1
+                } else {
+                    timerRevisions[remoteTimer.id] = remoteTimer.revision
+                }
+            }
+            if (remoteStopwatch != null) {
+                if (!clearLocalDirty && dirtyStopwatch) {
+                    stopwatchRevision = maxOf(stopwatchRevision, remoteStopwatch.revision + 1)
+                } else if (shouldApplyRemoteStopwatch) {
+                    stopwatchRevision = remoteStopwatch.revision
+                    stopwatchUpdatedAtMs = remoteStopwatch.updatedAtMs
+                    stopwatchStartedWallMs = if (remoteStopwatch.status == "running") remoteStopwatch.startedAtMs else null
+                    persistence.putMeta(META_STOPWATCH_STATE, ClockJsonCodec.encodeStopwatch(remoteStopwatch))
+                }
+            }
+            remoteVersion = maxOf(remoteVersion, remote.version)
+            if (clearLocalDirty) {
+                dirtyAlarmIds.clear()
+                dirtyTimerIds.clear()
+                pendingDeletedAlarmIds.clear()
+                pendingDeletedTimerIds.clear()
+                pendingDeletedWorldIds.clear()
+                dirtyWorld = false
+                dirtyStopwatch = false
+            }
+            persistSyncMetaLocked()
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                alarms = sortedAlarms,
+                timers = sortedTimers,
+                stopwatch = mergedStopwatch,
+                worldCities = sortedCities,
+                nowEpochMs = now,
+                canScheduleExactAlarms = scheduler.canScheduleExactAlarms(),
+            )
+        }
+    }
+
+    private fun fromRemoteAlarm(
+        remote: ClockRemoteAlarm,
+        existingLocal: AlarmRecord?,
+        now: Long,
+        zone: ZoneId,
+    ): AlarmRecord {
+        val ringing = remote.enabled && remote.phase == "ringing"
+        val nextTrigger = when {
+            !remote.enabled -> 0L
+            remote.phase == "snoozed" && remote.snoozeUntilMs != null && remote.snoozeUntilMs > 0L -> remote.snoozeUntilMs
+            remote.fireAtMs != null && remote.fireAtMs > 0L -> remote.fireAtMs
+            else -> AlarmScheduleCalculator.computeNextTriggerEpochMs(
+                hour = remote.hour,
+                minute = remote.minute,
+                daysMask = remote.daysMask,
+                afterEpochMs = now,
+                zone = zone,
+            )
+        }
+        return AlarmRecord(
+            id = remote.id,
+            hour = remote.hour,
+            minute = remote.minute,
+            daysMask = remote.daysMask,
+            label = remote.label,
+            ringtoneUri = existingLocal?.ringtoneUri,
+            ringtoneTitle = existingLocal?.ringtoneTitle ?: "Default alarm",
+            vibrate = remote.vibrate,
+            enabled = remote.enabled,
+            snoozeMinutes = remote.snoozeMinutes,
+            nextTriggerEpochMs = nextTrigger,
+            isRinging = ringing,
+            createdAtMs = existingLocal?.createdAtMs?.takeIf { it > 0L }
+                ?: remote.updatedAtMs.takeIf { it > 0L }
+                ?: now,
+        )
+    }
+
+    private fun fromRemoteTimer(remote: ClockRemoteTimer, now: Long): TimerRecord {
+        val status = when (remote.status) {
+            "running" -> TimerStatus.RUNNING
+            "paused" -> TimerStatus.PAUSED
+            "ringing" -> TimerStatus.RINGING
+            else -> TimerStatus.IDLE
+        }
+        return when (status) {
+            TimerStatus.RUNNING -> {
+                val endAt = remote.endAtMs?.takeIf { it > 0L } ?: (now + remote.remainingMs.coerceAtLeast(0L))
+                val rem = (endAt - now).coerceAtLeast(0L)
+                if (rem == 0L) {
+                    TimerRecord(
+                        id = remote.id,
+                        label = remote.label,
+                        durationMs = remote.durationMs,
+                        remainingMs = 0L,
+                        endEpochMs = 0L,
+                        status = TimerStatus.RINGING,
+                        createdAtMs = remote.updatedAtMs.takeIf { it > 0L } ?: now,
+                    )
+                } else {
+                    TimerRecord(
+                        id = remote.id,
+                        label = remote.label,
+                        durationMs = remote.durationMs,
+                        remainingMs = rem,
+                        endEpochMs = endAt,
+                        status = TimerStatus.RUNNING,
+                        createdAtMs = remote.updatedAtMs.takeIf { it > 0L } ?: now,
+                    )
+                }
+            }
+            TimerStatus.PAUSED -> TimerRecord(
+                id = remote.id,
+                label = remote.label,
+                durationMs = remote.durationMs,
+                remainingMs = remote.remainingMs.coerceIn(0L, remote.durationMs),
+                endEpochMs = 0L,
+                status = TimerStatus.PAUSED,
+                createdAtMs = remote.updatedAtMs.takeIf { it > 0L } ?: now,
+            )
+            TimerStatus.RINGING -> TimerRecord(
+                id = remote.id,
+                label = remote.label,
+                durationMs = remote.durationMs,
+                remainingMs = 0L,
+                endEpochMs = 0L,
+                status = TimerStatus.RINGING,
+                createdAtMs = remote.updatedAtMs.takeIf { it > 0L } ?: now,
+            )
+            TimerStatus.IDLE -> TimerRecord(
+                id = remote.id,
+                label = remote.label,
+                durationMs = remote.durationMs,
+                remainingMs = remote.durationMs,
+                endEpochMs = 0L,
+                status = TimerStatus.IDLE,
+                createdAtMs = remote.updatedAtMs.takeIf { it > 0L } ?: now,
+            )
+        }
+    }
+
+    private fun fromRemoteStopwatch(
+        remote: ClockRemoteStopwatch,
+        now: Long,
+        mono: Long,
+    ): StopwatchState {
+        if (remote.status == "reset") return StopwatchState()
+        val lapsDesc = remote.laps
+            .sortedByDescending { it.number }
+            .map { lap ->
+                StopwatchLap(
+                    number = lap.number,
+                    lapDurationMs = lap.splitMs,
+                    totalElapsedMs = lap.totalMs,
+                )
+            }
+        val acc = remote.accumulatedMs.coerceAtLeast(0L)
+        return if (remote.status == "running") {
+            val startedWall = remote.startedAtMs ?: now
+            val delta = (now - startedWall).coerceAtLeast(0L)
+            StopwatchState(
+                isRunning = true,
+                accumulatedMs = acc,
+                startedMonotonicMs = mono - delta,
+                currentElapsedMs = acc + delta,
+                laps = lapsDesc,
+            )
+        } else {
+            val maxLap = lapsDesc.maxOfOrNull { it.totalElapsedMs } ?: 0L
+            val settled = maxOf(acc, maxLap)
+            StopwatchState(
+                isRunning = false,
+                accumulatedMs = settled,
+                startedMonotonicMs = 0L,
+                currentElapsedMs = settled,
+                laps = lapsDesc,
+            )
+        }
+    }
+
+    private fun buildRemoteStopwatchLocked(
+        sw: StopwatchState,
+        now: Long,
+        revisionOverride: Int? = null,
+    ): ClockRemoteStopwatch {
+        val rev = (revisionOverride ?: stopwatchRevision).coerceAtLeast(0)
+        val updated = if (stopwatchUpdatedAtMs > 0L) stopwatchUpdatedAtMs else now.coerceAtLeast(0L)
+        val sortedLaps = sw.laps.sortedBy { it.number }.take(ClockJsonCodec.MAX_STOPWATCH_LAPS)
+        val wireLaps = ArrayList<ClockRemoteStopwatchLap>(sortedLaps.size)
+        var prevTotal = 0L
+        sortedLaps.forEachIndexed { idx, lap ->
+            val total = maxOf(lap.totalElapsedMs.coerceAtLeast(0L), prevTotal)
+            val split = (total - prevTotal).coerceAtLeast(0L)
+            wireLaps += ClockRemoteStopwatchLap(number = idx + 1, totalMs = total, splitMs = split)
+            prevTotal = total
+        }
+        if (sw.isRunning) {
+            val monoDelta = (monotonicClockMs() - sw.startedMonotonicMs).coerceAtLeast(0L)
+            val startedWall = (stopwatchStartedWallMs ?: (now - monoDelta)).coerceAtLeast(0L)
+            return ClockRemoteStopwatch(
+                status = "running",
+                startedAtMs = startedWall,
+                accumulatedMs = sw.accumulatedMs.coerceAtLeast(0L),
+                laps = wireLaps,
+                revision = rev,
+                updatedAtMs = updated,
+            )
+        }
+        val maxLap = wireLaps.lastOrNull()?.totalMs ?: 0L
+        if (sw.accumulatedMs > 0L || sw.currentElapsedMs > 0L || wireLaps.isNotEmpty()) {
+            val acc = maxOf(sw.accumulatedMs, sw.currentElapsedMs, maxLap).coerceAtLeast(0L)
+            return ClockRemoteStopwatch(
+                status = "paused",
+                startedAtMs = null,
+                accumulatedMs = acc,
+                laps = wireLaps,
+                revision = rev,
+                updatedAtMs = updated,
+            )
+        }
+        return ClockRemoteStopwatch(
+            status = "reset",
+            startedAtMs = null,
+            accumulatedMs = 0L,
+            laps = emptyList(),
+            revision = rev,
+            updatedAtMs = updated,
+        )
+    }
+
+    private fun markStopwatchMutated(
+        sw: StopwatchState,
+        now: Long,
+        startedWall: Long?,
+    ) {
+        synchronized(metaLock) {
+            stopwatchRevision += 1
+            stopwatchUpdatedAtMs = now.coerceAtLeast(0L)
+            stopwatchStartedWallMs = if (sw.isRunning) (startedWall ?: now).coerceAtLeast(0L) else null
+            dirtyStopwatch = true
+            persistence.putMeta(
+                META_STOPWATCH_STATE,
+                ClockJsonCodec.encodeStopwatch(buildRemoteStopwatchLocked(sw, now)),
+            )
+            persistSyncMetaLocked()
+        }
+    }
+
+    private data class SyncMetaView(
+        val knownAlarms: Set<String>,
+        val dirtyAlarms: Set<String>,
+        val pendingDelAlarms: Set<String>,
+        val knownTimers: Set<String>,
+        val dirtyTimers: Set<String>,
+        val pendingDelTimers: Set<String>,
+        val knownWorld: Set<String>,
+        val pendingDelWorld: Set<String>,
+        val isWorldDirty: Boolean,
+        val isStopwatchDirty: Boolean,
+        val localStopwatchRev: Int,
+        val localStopwatchUpdatedAtMs: Long,
+        val localStopwatchStartedWallMs: Long?,
+    )
+
+    private fun markAlarmDirty(alarmId: String) {
+        synchronized(metaLock) {
+            dirtyAlarmIds.add(alarmId)
+            pendingDeletedAlarmIds.remove(alarmId)
+            alarmRevisions[alarmId] = (alarmRevisions[alarmId] ?: 0) + 1
+            persistSyncMetaLocked()
+        }
+    }
+
+    private fun markAlarmDeleted(alarmId: String): Boolean {
+        return synchronized(metaLock) {
+            dirtyAlarmIds.remove(alarmId)
+            val isRemote = alarmId in syncedAlarmIds
+            if (isRemote) {
+                pendingDeletedAlarmIds.add(alarmId)
+            }
+            persistSyncMetaLocked()
+            isRemote
+        }
+    }
+
+    private fun markTimerDirty(timerId: String) {
+        synchronized(metaLock) {
+            dirtyTimerIds.add(timerId)
+            pendingDeletedTimerIds.remove(timerId)
+            timerRevisions[timerId] = (timerRevisions[timerId] ?: 0) + 1
+            persistSyncMetaLocked()
+        }
+    }
+
+    private fun markTimerDeleted(timerId: String): Boolean {
+        return synchronized(metaLock) {
+            dirtyTimerIds.remove(timerId)
+            val isRemote = timerId in syncedTimerIds
+            if (isRemote) {
+                pendingDeletedTimerIds.add(timerId)
+            }
+            persistSyncMetaLocked()
+            isRemote
+        }
+    }
+
+    private fun persistSyncMetaLocked() {
+        persistence.putMeta(META_SYNCED_ALARMS, ClockJsonCodec.encodeStringSet(syncedAlarmIds))
+        persistence.putMeta(META_SYNCED_TIMERS, ClockJsonCodec.encodeStringSet(syncedTimerIds))
+        persistence.putMeta(META_SYNCED_WORLD, ClockJsonCodec.encodeStringSet(syncedWorldCityIds))
+        persistence.putMeta(META_DIRTY_ALARMS, ClockJsonCodec.encodeStringSet(dirtyAlarmIds))
+        persistence.putMeta(META_DIRTY_TIMERS, ClockJsonCodec.encodeStringSet(dirtyTimerIds))
+        persistence.putMeta(META_DEL_ALARMS, ClockJsonCodec.encodeStringSet(pendingDeletedAlarmIds))
+        persistence.putMeta(META_DEL_TIMERS, ClockJsonCodec.encodeStringSet(pendingDeletedTimerIds))
+        persistence.putMeta(META_DEL_WORLD, ClockJsonCodec.encodeStringSet(pendingDeletedWorldIds))
+        persistence.putMeta(META_DIRTY_WORLD, if (dirtyWorld) "1" else "0")
+        persistence.putMeta(META_DIRTY_STOPWATCH, if (dirtyStopwatch) "1" else "0")
+        persistence.putMeta(META_REMOTE_VERSION, remoteVersion.toString())
+    }
+
+    companion object {
+        private const val META_SYNCED_ALARMS = "clock_synced_alarms"
+        private const val META_SYNCED_TIMERS = "clock_synced_timers"
+        private const val META_SYNCED_WORLD = "clock_synced_world"
+        private const val META_DIRTY_ALARMS = "clock_dirty_alarms"
+        private const val META_DIRTY_TIMERS = "clock_dirty_timers"
+        private const val META_DEL_ALARMS = "clock_del_alarms"
+        private const val META_DEL_TIMERS = "clock_del_timers"
+        private const val META_DEL_WORLD = "clock_del_world"
+        private const val META_DIRTY_WORLD = "clock_dirty_world"
+        private const val META_DIRTY_STOPWATCH = "clock_dirty_stopwatch"
+        private const val META_STOPWATCH_STATE = "clock_stopwatch_state"
+        private const val META_REMOTE_VERSION = "clock_remote_version"
+        private const val META_SELECTED_TAB = "clock_selected_tab"
+    }
+}
+
+object ClockContextBuilder {
+    fun fromState(state: ClockUiState): ForegroundContextSnapshot {
+        val ringing = state.ringingAlert
+        val activeAlarmCount = state.alarms.count { it.enabled }
+        val runningTimerCount = state.timers.count { it.status == TimerStatus.RUNNING }
+        val nextAlarm = state.nextScheduledAlarm
+        return when {
+            ringing != null -> ForegroundContextSnapshot(
+                view = "clock",
+                route = "alpha://clock/ringing",
+                screen = "ringing_alert",
+                focusedEntityId = ringing.id,
+                summary = "Ringing: ${ringing.title} (${ringing.subtitle})",
+                sensitive = false,
+                metadata = mapOf(
+                    "kind" to ringing.kind.name.lowercase(Locale.ROOT),
+                ),
+            )
+            state.alarmDraft != null -> ForegroundContextSnapshot(
+                view = "clock",
+                route = "alpha://clock/alarm-editor",
+                screen = "alarm_editor",
+                summary = "Editing alarm ${AlarmScheduleCalculator.formatAlarmTime(state.alarmDraft.hour, state.alarmDraft.minute)}",
+                sensitive = false,
+            )
+            else -> ForegroundContextSnapshot(
+                view = "clock",
+                route = "alpha://clock/${state.selectedTab.name.lowercase(Locale.ROOT)}",
+                screen = state.selectedTab.name.lowercase(Locale.ROOT),
+                summary = buildString {
+                    append("${activeAlarmCount} active alarm(s)")
+                    if (nextAlarm != null) {
+                        append(", next ${AlarmScheduleCalculator.formatAlarmTime(nextAlarm.hour, nextAlarm.minute)}")
+                    }
+                    if (runningTimerCount > 0) {
+                        append(", $runningTimerCount running timer(s)")
+                    }
+                },
+                sensitive = false,
+                metadata = mapOf(
+                    "tab" to state.selectedTab.name.lowercase(Locale.ROOT),
+                    "activeAlarms" to activeAlarmCount.toString(),
+                    "runningTimers" to runningTimerCount.toString(),
+                    "stopwatchRunning" to state.stopwatch.isRunning.toString(),
+                    "worldCities" to state.worldCities.size.toString(),
+                ),
+            )
+        }
+    }
+}
+
+object ClockAgentOpenHandler {
+    fun apply(store: ClockStore, verified: VerifiedAgentOpen): Boolean {
+        val target = verified.parseTarget()
+        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "clock")) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        val segment = target.firstSegment()?.lowercase(Locale.ROOT)
+        val effectiveRoute = if (segment.isNullOrEmpty()) {
+            (
+                target.query("tab", "clockTab", "section", "view")
+                    ?: target.payloadString("tab", "clockTab", "section")
+                )?.lowercase(Locale.ROOT)
+        } else {
+            segment
+        }
+        val handled = when (effectiveRoute) {
+            null, "", "clock", "alarms", "alarm" -> {
+                store.closeAlarmDraft()
+                store.closeAddCitySheet()
+                store.selectTab(ClockTab.ALARMS)
+                true
+            }
+            "set_alarm", "new_alarm" -> {
+                val hour = target.queryOrPayload("hour")?.toIntOrNull()
+                val minute = target.queryOrPayload("minute")?.toIntOrNull()
+                val label = target.queryOrPayload("label", "message").orEmpty()
+                if (hour != null && hour in 0..23) {
+                    store.createAlarmDirectly(hour = hour, minute = minute ?: 0, label = label)
+                } else {
+                    store.selectTab(ClockTab.ALARMS)
+                    store.openNewAlarmDraft()
+                }
+                true
+            }
+            "timer", "timers" -> {
+                store.closeAlarmDraft()
+                store.closeAddCitySheet()
+                store.selectTab(ClockTab.TIMER)
+                val seconds = target.queryOrPayload("seconds", "length")?.toIntOrNull()
+                val label = target.queryOrPayload("label", "message").orEmpty()
+                if (seconds != null && seconds > 0) {
+                    store.createAndStartTimer(seconds.toLong() * 1000L, label)
+                }
+                true
+            }
+            "stopwatch" -> {
+                store.closeAlarmDraft()
+                store.closeAddCitySheet()
+                store.selectTab(ClockTab.STOPWATCH)
+                when (target.queryOrPayload("action", "op")?.lowercase(Locale.ROOT)) {
+                    "start", "resume" -> store.startStopwatch()
+                    "stop", "pause" -> store.pauseStopwatch()
+                    "lap" -> store.recordStopwatchLap()
+                    "reset" -> store.resetStopwatch()
+                }
+                true
+            }
+            "world", "world_clock" -> {
+                store.closeAlarmDraft()
+                store.selectTab(ClockTab.WORLD)
+                val cityQuery = target.queryOrPayload("city", "q")
+                if (!cityQuery.isNullOrBlank()) {
+                    val match = WorldClockCatalog.search(cityQuery).firstOrNull()
+                    if (match != null) {
+                        store.addWorldCity(match.city, match.region, match.timeZoneId)
+                    }
+                }
+                true
+            }
+            else -> false
+        }
+        if (handled) {
+            val resultJson = """{"view":"clock","route":"${BinderJsonCodec.escape(verified.uri)}"}"""
+            verified.reply(true, resultJson, null)
+        } else {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+        }
+        return handled
+    }
+}

@@ -50,6 +50,7 @@ import {
   writeModeChosen,
 } from "../platform/index.vibe"
 import { accountIdNumber, toMillis } from "./clock.vibe"
+import { canWriteSharedAccountPreferences } from "../surface.ts"
 
 module nativeBridge {
   /** Opens a URL in a browser window when running outside the native Android shell. @throws {never} */
@@ -249,15 +250,30 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   const store = try KeyValueStore.KeyValueStore
   const wifi = try WiFi
   const agent = try Agent
-  const rawLlmMode = parseAiMode(store.get(LLM_MODE_KEY) catch () => undefined)
-  const rawLegacyMode = parseAiMode(store.get(AI_MODE_KEY) catch () => undefined)
-  const initialMode = rawLlmMode ?? rawLegacyMode ?? "cloud"
-  const rawVoiceMode = parseVoiceMode(store.get(VOICE_MODE_KEY) catch () => undefined)
-  const initialVoiceMode: VoiceMode = rawVoiceMode ?? (rawLegacyMode === "local" ? "local" : "cloud")
-  const initialModelRaw = store.get(LOCAL_MODEL_KEY) catch () => undefined
-  const initialModel = initialModelRaw !== undefined && initialModelRaw.trim() !== ""
-    ? initialModelRaw.trim()
-    : DEFAULT_LOCAL_MODEL_ID
+  effect function readAiPreferences(): {
+    readonly llmMode: AiMode | undefined
+    readonly legacyMode: AiMode | undefined
+    readonly voiceMode: VoiceMode | undefined
+    readonly localModel: string | undefined
+  }!! {
+    const [rawLlmValue, rawLegacyValue, rawVoiceValue, rawModel] = try Effect.all([
+      Effect.orElseSucceed(store.get(LLM_MODE_KEY), () => undefined),
+      Effect.orElseSucceed(store.get(AI_MODE_KEY), () => undefined),
+      Effect.orElseSucceed(store.get(VOICE_MODE_KEY), () => undefined),
+      Effect.orElseSucceed(store.get(LOCAL_MODEL_KEY), () => undefined),
+    ], { concurrency: "unbounded" })
+    return {
+      llmMode: parseAiMode(rawLlmValue),
+      legacyMode: parseAiMode(rawLegacyValue),
+      voiceMode: parseVoiceMode(rawVoiceValue),
+      localModel: rawModel !== undefined && rawModel.trim() !== "" ? rawModel.trim() : undefined,
+    }
+  }
+
+  const initialPrefs = try readAiPreferences()
+  const initialMode = initialPrefs.llmMode ?? initialPrefs.legacyMode ?? "cloud"
+  const initialVoiceMode: VoiceMode = initialPrefs.voiceMode ?? (initialPrefs.legacyMode === "local" ? "local" : "cloud")
+  const initialModel = initialPrefs.localModel ?? DEFAULT_LOCAL_MODEL_ID
   let current: AccountDetailsSnapshot = { ...emptySnapshot, aiMode: initialMode, voiceMode: initialVoiceMode, localModel: initialModel }
   activeCrossAreaShelf = current
   const listeners = new Set<() => void>()
@@ -299,21 +315,20 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   }))
 
   effect function readProviderMeta(): StoredProvider!! {
-    const storedLlm = parseAiMode(store.get(LLM_MODE_KEY) catch () => undefined)
-    const storedLegacy = parseAiMode(store.get(AI_MODE_KEY) catch () => undefined)
-    const storedMode = storedLlm ?? storedLegacy
-    const storedVoice = parseVoiceMode(store.get(VOICE_MODE_KEY) catch () => undefined)
-      ?? (storedLegacy === "local" ? "local" : undefined)
-    const storedModel = store.get(LOCAL_MODEL_KEY) catch () => undefined
-    if (storedMode !== undefined || storedVoice !== undefined || (storedModel !== undefined && storedModel.trim() !== "")) {
+    const [prefs, raw] = try Effect.all([
+      readAiPreferences(),
+      Effect.orElseSucceed(store.get(providerStorageKey), () => undefined),
+    ], { concurrency: "unbounded" })
+    const storedMode = prefs.llmMode ?? prefs.legacyMode
+    const storedVoice = prefs.voiceMode ?? (prefs.legacyMode === "local" ? "local" : undefined)
+    if (storedMode !== undefined || storedVoice !== undefined || prefs.localModel !== undefined) {
       mutate((now) => ({
         ...now,
         ...(storedMode !== undefined ? { aiMode: storedMode } : {}),
         ...(storedVoice !== undefined ? { voiceMode: storedVoice } : {}),
-        ...(storedModel !== undefined && storedModel.trim() !== "" ? { localModel: storedModel.trim() } : {}),
+        ...(prefs.localModel !== undefined ? { localModel: prefs.localModel } : {}),
       }))
     }
-    const raw = store.get(providerStorageKey) catch () => undefined
     if (raw === undefined) return defaultProviderMeta
     const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(StoredProviderSchema))(raw)
     if (Option.isNone(decoded)) return defaultProviderMeta
@@ -323,6 +338,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
 
   /** Records once whether a phone kept from an earlier build had a mode under `modeKey`, which Account's AI settings wrote and a tool preparing the phone never did, writing `alpha.aiMode` alone. */
   effect function keepEarlierChoice(chosenKey: string, modeKey: string): void!! {
+    if (!canWriteSharedAccountPreferences()) return
     if ((store.get(chosenKey) catch () => undefined) !== undefined) return
     const pickedEarlier = (store.get(modeKey) catch () => undefined) !== undefined
     provide KeyValueStore.KeyValueStore = store {
@@ -330,8 +346,10 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     }
   }
 
-  try keepEarlierChoice(LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY)
-  try keepEarlierChoice(VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY)
+  try Effect.all([
+    keepEarlierChoice(LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY),
+    keepEarlierChoice(VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY),
+  ], { concurrency: "unbounded" })
 
   effect function setAiMode(mode: AiMode, localModel?: string): boolean!! {
     const selectedModel = localModel !== undefined && localModel.trim() !== "" ? localModel.trim() : current.localModel
@@ -358,13 +376,17 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
 
   /** Moves a language model or voice the owner never chose from the phone to Alpha Cloud while `open`, writing nothing when neither moves. */
   effect function followAccount(open: boolean): void!! {
+    if (!open || !canWriteSharedAccountPreferences()) return
     provide KeyValueStore.KeyValueStore = store, Agent = agent {
-      const llmChosen = try readModeChosen(LLM_MODE_CHOSEN_KEY)
-      const voiceChosen = try readModeChosen(VOICE_MODE_CHOSEN_KEY)
-      const llm = placeOf(parseAiMode(store.get(LLM_MODE_KEY) catch () => undefined) ?? parseAiMode(store.get(AI_MODE_KEY) catch () => undefined))
-      const voice = placeOf(try readStoredVoiceMode())
-      const llmMoves = Session.followsAccount(llm, llmChosen, open) !== llm
-      const voiceMoves = Session.followsAccount(voice, voiceChosen, open) !== voice
+      const [rawLlm, rawLegacy, voiceMode] = try Effect.all([
+        Effect.orElseSucceed(store.get(LLM_MODE_KEY), () => undefined),
+        Effect.orElseSucceed(store.get(AI_MODE_KEY), () => undefined),
+        readStoredVoiceMode(),
+      ], { concurrency: "unbounded" })
+      const llm = placeOf(parseAiMode(rawLlm) ?? parseAiMode(rawLegacy))
+      const voice = placeOf(voiceMode)
+      const llmMoves = Session.followsAccount(llm, false, open) !== llm && !(try readModeChosen(LLM_MODE_CHOSEN_KEY))
+      const voiceMoves = Session.followsAccount(voice, false, open) !== voice && !(try readModeChosen(VOICE_MODE_CHOSEN_KEY))
       if (llmMoves && (try setLocalLlmMode("cloud", current.localModel))) mutate((now) => ({ ...now, aiMode: "cloud" }))
       if (voiceMoves && (try setVoiceMode("cloud"))) mutate((now) => ({ ...now, voiceMode: "cloud" }))
     }

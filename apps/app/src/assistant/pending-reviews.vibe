@@ -75,7 +75,7 @@ function mediaCardKind(op: DeviceOperation): PendingReviewKind {
   if (op.type === "contact_create" || op.type === "contact_show" || op.type === "contact_update" || op.type === "contact_delete") return "contact"
   if (op.type === "phone_call" || op.type === "phone_dial" || op.type === "calls_read_recent"
     || op.type === "voicemail_read_selected" || op.type === "voicemail_delete_selected") return "call"
-  if (op.type === "calendar_availability" || op.type === "calendar_read_day"
+  if (op.type === "calendar_availability" || op.type === "calendar_read_day" || op.type === "calendar_read_next"
     || op.type === "calendar_create_local" || op.type === "calendar_edit_local") return "calendar"
   if (op.type.startsWith("files_")) return "files"
   if (op.type.startsWith("browser_")) return "browser"

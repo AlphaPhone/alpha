@@ -119,6 +119,7 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
           auth: { stage: "Authenticated", work: "Idle", ticket: 0, account: 1, credentialRev: 1, floodUntil: 0, resendAt: 0, qrExpiresAt: 0, clock: 0, trouble: "Fine" },
         },
         absent: false,
+        unreachable: false,
         asking: false,
         list: {
           state: listState,

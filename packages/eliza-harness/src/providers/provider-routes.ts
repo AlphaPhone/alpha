@@ -3,7 +3,7 @@ import http, { type ClientRequest, type IncomingMessage, type ServerResponse } f
 import https from "node:https";
 import type { AddressInfo } from "node:net";
 import { pipeline } from "node:stream";
-import { scheduler } from "node:timers/promises";
+import { Effect } from "effect";
 import { PayloadTooLargeError } from "vibestack/emulate";
 import type { googleGmailFake } from "./google-gmail.ts";
 import type { googleMapsFake } from "./google-maps.ts";
@@ -76,7 +76,12 @@ class InvalidJsonError extends Error {
 }
 
 const standaloneHostNote = /^Note from the agent host(?:, not the person)?: /u;
-const ownerWords = (text: string) => text.split(/(?:^|\n+)Note from the agent host\b/u, 1)[0].trimEnd();
+const pathEMessageTimestamp = /^\[message_at=[^\]]*\]\s*/u;
+const ownerWords = (text: string) =>
+  text
+    .replace(pathEMessageTimestamp, "")
+    .split(/(?:^|\n+)(?:Note from the agent host\b|\[(?:ctx\b|mode=|turn\b))/u, 1)[0]
+    .trimEnd();
 const repeated = (said: string) => `[answer] You said: ${ownerWords(said)}`;
 
 const uniformTools = (tools: readonly Tool[]): Tool[] =>
@@ -167,7 +172,7 @@ function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: Se
     if (answer.statusCode === 429 && attempt === 0 && !outgoing.destroyed) {
       answer.resume();
       const seconds = Number(wait);
-      void scheduler.wait(Math.min(Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 30_000, 45_000)).then(() => {
+      void Effect.runPromise(Effect.sleep(Math.min(Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 30_000, 45_000))).then(() => {
         if (!outgoing.destroyed) forwarded(real, input, outgoing, attempt + 1);
       });
       return;
@@ -367,7 +372,10 @@ export async function startProvider(
     if (reply.kind === "tool" && reply.descriptionIncludes !== undefined) {
       const tools = input.tools as readonly Tool[] | undefined;
       const description = tools?.find((tool) => tool.function.name === reply.name)?.function.description;
-      if (!description?.includes(reply.descriptionIncludes)) {
+      const discovered = reply.name === "run_action"
+        ? messages.filter(({ role }) => role === "tool").map(({ content }) => (typeof content === "string" ? content : JSON.stringify(content))).join("\n")
+        : undefined;
+      if (!description?.includes(reply.descriptionIncludes) && !discovered?.includes(reply.descriptionIncludes)) {
         return json(outgoing, 400, { error: { message: `${reply.name} did not offer the expected instructions.` } });
       }
     }

@@ -1,5 +1,5 @@
 import { Archive, Check, ChevronDown, FileText, Inbox, Mail, Send, ShieldAlert, Star, Trash2 } from "lucide-react";
-import { useRef } from "react";
+import { type RefCallback, useRef } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Button } from "../Button.tsx";
 import { Chip } from "../Chip.tsx";
@@ -19,6 +19,8 @@ export type InboxFolderBarProps = {
   unavailable?: boolean;
   /** Called with the folder chosen; a folder is offered only where mail can be read, and the one shown does nothing. Left out, every folder refuses. */
   onChoose?: (folder: InboxFolder) => void;
+  /** Binds a signed read of the primary folder on the actual chip. */
+  thinChoose?: ((folder: InboxFolder) => RefCallback<HTMLButtonElement> | undefined) | undefined;
 };
 
 /**
@@ -26,7 +28,7 @@ export type InboxFolderBarProps = {
  *
  * @model spec/app/inbox/index.md
  */
-export function InboxFolderBar({ folder, unavailable = false, onChoose }: InboxFolderBarProps) {
+export function InboxFolderBar({ folder, unavailable = false, onChoose, thinChoose }: InboxFolderBarProps) {
   const moreSelected = moreFolders.some((name) => name === folder);
   const moreLabel = moreSelected ? inboxFolders[folder] : "More";
   const pointerRef = useRef(false);
@@ -36,21 +38,24 @@ export function InboxFolderBar({ folder, unavailable = false, onChoose }: InboxF
     <div role="group" aria-label="Folder" tabIndex={0} className={cn(focusRing, "-mx-4 flex touch-pan-x gap-2 overflow-x-auto px-5 py-1.5")}>
       {primaryFolders.map((name) => {
         const Icon = icons[name];
+        const navigate = name === folder || refused(name) ? undefined : thinChoose?.(name);
         return (
-          <Chip key={name} pressed={name === folder} disabled={refused(name)} onPressedChange={() => name !== folder && onChoose?.(name)} className="h-11 shrink-0 [&>button]:h-11 [&>button]:px-3">
+          <Chip key={name} ref={navigate} data-alpha-thin-control={navigate === undefined ? undefined : "inbox-list"}
+            pressed={name === folder} disabled={refused(name)} onPressedChange={() => name !== folder && onChoose?.(name)} className="h-11 shrink-0 [&>button]:h-11 [&>button]:px-3">
             <span className="inline-flex items-center gap-1.5"><Icon size={16} aria-hidden />{inboxFolders[name]}</span>
           </Chip>
         );
       })}
       <Menu modal={false}>
         <MenuTrigger asChild>
-          <Button ref={triggerRef} variant="secondary" size="sm" aria-label={moreSelected ? `${moreLabel}, more folders` : "More folders"} disabled={!onChoose}
+          <Button ref={triggerRef} variant="secondary" size="sm" aria-label={moreSelected ? `${moreLabel}, more folders` : "More folders"}
+            data-alpha-thin-control={onChoose === undefined ? undefined : "inbox-folders"} disabled={!onChoose}
             onPointerDown={() => { pointerRef.current = true; }} onKeyDown={() => { pointerRef.current = false; }}
             className={cn("h-11 gap-3 px-3.5 before:inset-0", moreSelected && "w-28 justify-start bg-foreground text-background hover:bg-foreground active:bg-foreground")}>
             {moreLabel}<ChevronDown aria-hidden className="size-4" />
           </Button>
         </MenuTrigger>
-        <MenuContent align="end" sideOffset={8} aria-label="Mail folders"
+        <MenuContent align="end" sideOffset={8} aria-label="Mail folders" data-alpha-thin-layer="inbox-folders"
           onCloseAutoFocus={(event) => {
             if (!pointerRef.current) return;
             event.preventDefault();
@@ -61,7 +66,7 @@ export function InboxFolderBar({ folder, unavailable = false, onChoose }: InboxF
             const Icon = icons[name];
             const current = name === folder;
             return (
-              <MenuItem key={name} role="menuitemradio" aria-checked={current} disabled={refused(name)} onSelect={() => !current && onChoose?.(name)}
+              <MenuItem key={name} role="menuitemradio" aria-checked={current} disabled={refused(name)} data-alpha-thin-control="inbox-list" onSelect={() => !current && onChoose?.(name)}
                 className={cn("min-h-12 rounded-option px-3 py-2.5 leading-row hover:bg-secondary data-highlighted:bg-secondary", current && "bg-secondary font-semibold")}>
                 <Icon aria-hidden className="size-5" /><span className="min-w-0 flex-1">{inboxFolders[name]}</span><Check aria-hidden className={cn("size-4.5", !current && "invisible")} />
               </MenuItem>

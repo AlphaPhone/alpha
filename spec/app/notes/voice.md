@@ -109,6 +109,18 @@ pure def openVoice(v: VoiceNote, note: int, revision: int, segments: int, heard:
 
 ### The phone transcribes all the audio not yet transcribed, one request at a time, shown or not, until the owner cancels or a transcription fails
 
+On a saved recording with playback stopped, Ask Alpha can press Generate
+transcript or Try again when the corresponding control is visible. A receipt
+requires the same note to show the new request in progress or its staged
+transcript ready to review. The embedded Notes view and the Notes APK both
+require this confirmation. The recording and staged words stay on the phone.
+The Notes APK selects each bounded recording window from its own encrypted
+store and sends it through a native descriptor to the signed Core recognizer.
+Core accepts only the live Notes window, and only the corresponding words
+return to Notes. An abandoned visit retires both the window and its result.
+A final window beyond the encoded audio contributes no words, since the
+recorder can retain a longer elapsed duration than the file encodes.
+
 ```quint
 pure def canTranscribe(v: VoiceNote, by: Actor): bool =
   by == Phone and v.note > 0 and v.listen.status != R::Loading and v.heard < v.segments and not(v.deaf) and not(v.quiet)
@@ -131,6 +143,13 @@ pure def transcribed(v: VoiceNote, ticket: int, ok: bool, by: Actor): VoiceNote 
 ```
 
 ### The owner cancels a transcription, and only the owner's Try again transcribes after a failure or a cancel
+
+While a saved voice note is open and transcribing, Ask Alpha can describe
+the progress and press Cancel transcription at the owner's request. The
+phone confirms the same note shows Try again for that cancelled request.
+Playback can continue or finish on the same request. The audio and transcript
+stay private, and a late result from the cancelled request cannot appear for
+review.
 
 ```quint
 pure def canCancelTranscription(v: VoiceNote, by: Actor): bool = by == Owner and v.listen.status == R::Loading
@@ -169,6 +188,13 @@ pure def alwaysTheTranscriptIsAPrefixOfTheAudio(v: VoiceNote): bool =
 ```
 
 ### The owner reads the new transcript, and adding it writes it to the note only as it was shown
+
+On a saved voice note with a transcript already waiting, Ask Alpha can
+press Review transcript and then Cancel in that same sheet, at rest or
+during confirmed playback. The sheet shares its fixed title and Cancel
+label. The Launcher places Ask Alpha in that same sheet. The transcript and
+Add to note stay with the owner. Closing retains the unadded transcript, and
+the same playback can continue or finish on its own.
 
 ```quint
 pure def canShowTranscript(v: VoiceNote, by: Actor): bool =
@@ -340,6 +366,11 @@ The effect carries the opening and revision of the note as it was shown.
 The phone reads that saved revision again before it offers the text to the
 system, clipboard, file chooser or email composer. A closed chooser gives
 no consent to a second destination.
+In Notes, Ask Alpha can press Close share after the owner opens it
+on a saved voice note, including during playback. Closing returns to the same
+voice note and its More control. Playback continues on the same request or
+returns to Play recording if that request finishes on its own while Share is
+closing. The share destinations stay with the owner.
 
 ```quint
 pure def canOpenShare(v: VoiceNote, by: Actor): bool =
@@ -391,6 +422,9 @@ screen offers playback controls when the note has retained audio the phone
 or browser can play. Before making a browser clip audible, the browser
 matches its saved recording and note IDs against the current selection.
 Leaving the page stops playback and retires the clip URL.
+In Notes, Ask Alpha can press Play recording for the current saved
+voice note. It confirms the same playback request only after the player
+starts and the same note displays Stop recording playback.
 
 ```quint
 pure def canPlay(v: VoiceNote, from: int, by: Actor): bool =
@@ -413,6 +447,9 @@ Until then the voice note is still playing, and nothing records
 ([Recording](./recording.md), "Capture starts or goes on only while the
 microphone is allowed and free, nothing of Notes plays, the phone is in no
 call, and Notes is in front").
+In Notes, Ask Alpha can press Stop recording playback for the
+current saved voice note. A confirmed stop retires playback still being
+prepared and returns the same note to its Play recording control.
 
 ```quint
 pure def silent(v: VoiceNote): bool = v.play.status != R::Loading
@@ -463,6 +500,11 @@ pure def sometimesStopUnconfirmed(v: VoiceNote): bool = v.unconfirmed and v.show
 
 > As the owner, I want Back and leaving Notes to close what is open over the
 > voice note, then the voice note, while its transcript goes on being made.
+
+In Notes, Ask Alpha can press More or Back to notes from the
+current owner-opened voice note while it is idle. More opens its actions
+menu and shares only the fixed Note actions title. Back confirms the same
+loaded Notes list after the note closes.
 
 ### Back closes the transcript on show first, then the voice note; leaving Notes closes both; closing the voice note asks the phone to stop playing it
 

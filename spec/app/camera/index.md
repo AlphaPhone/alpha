@@ -219,7 +219,8 @@ pure def lastSeen(s: Camera, visit: int, previous: int, newest: int, by: Actor):
 ### Camera asks Android for the camera and the microphone once, and afterwards sends the owner to Settings
 
 A video records sound only with the microphone allowed; without it the owner
-can record without sound.
+can record without sound. After the microphone request settles, Camera
+checks Android for the current grant.
 
 ```quint
 pure def canAskAccess(s: Camera, by: Actor): bool = by == Owner and s.showing and P::canAsk(s.permission)
@@ -480,11 +481,16 @@ pure def setMode(s: Camera, mode: Mode, by: Actor): Camera = { ...s, mode: mode,
 The switch is named by the lens a press shows, "Switch to front camera" or
 "Switch to back camera", so the owner, a screen reader and Alpha pressing
 it for the owner each know the lens in use without seeing the viewfinder.
+On Android it is offered only when the device list for this preview includes
+the other lens. If the other lens is missing or the list cannot be read, the
+current preview stays available for capture. When Core can still see that
+viewfinder, it answers a direct request for the unavailable switch without
+starting another action.
 
 ```quint
-pure def canFlip(s: Camera, by: Actor): bool = by == Owner and ready(s) and free(s)
+pure def canFlip(s: Camera, alternate: bool, by: Actor): bool = by == Owner and alternate and ready(s) and free(s)
 
-pure def flip(s: Camera, by: Actor): Done =
+pure def flip(s: Camera, alternate: bool, by: Actor): Done =
   starting(List(StopPreview({ ticket: s.preview })),
     { ...s, lens: if (s.lens == Back) Front else Back, flash: false, flashAuto: false, zoom: oneTime })
 ```
@@ -552,14 +558,32 @@ pure val eval_witness_sometimesTorchIsLit = (
 
 ### Alpha confirms a Camera setting on the viewfinder that accepted its press
 
-Alpha presses the same light, lens or mode control the owner presses.
-A lens switch is confirmed by its new preview, and a native light or mode
+Alpha presses the same light, lens, zoom or mode control the owner presses.
+A lens switch is confirmed by its new preview, and a native light, zoom or mode
 change by the phone's answer to its write. On the web, light is confirmed by
 its own torch answer; either answer reaches the rule as whether the press
 was applied. A press is reported as applied only when Camera is still ready
 as the answer comes: showing, with access, its preview ready and not covered
 by Ask Alpha. A press whose setting was refused, or whose viewfinder changed
 before the answer, is not reported as applied.
+
+In standalone Camera, a ready native Photo viewfinder with flash offers its
+three visible flash choices with or without microphone access. Ask Alpha can
+press an inactive flash choice and confirms it from the current preview's
+write. An idle native Video viewfinder with a light offers Light off and
+Light on. A press uses the current light setting of the same Video preview
+and confirms the phone's answer to turning its light off or on. A light
+change retires the previous offer. A recording keeps the light controls
+with the owner. An idle standalone viewfinder also offers its visible switch
+to the other lens with or without microphone access. Alpha confirms that
+switch only when the requested lens's next native preview is ready on the
+same visit.
+
+An idle native back viewfinder offers its available fixed zoom choices.
+Alpha confirms the requested zoom from the current preview's native write.
+A replacement preview requests its retained zoom before becoming ready when
+its native start did not already restore it. A lens change returns the old
+preview to one time before release so its zoom cannot follow to the new lens.
 
 ```quint
 pure def confirmsControl(s: Camera, visit: int, ticket: int, applied: bool): bool =
@@ -690,6 +714,9 @@ pure val fair_captured = "weak"
 
 ### A recording starts in Video mode over a ready preview, with sound only when the microphone is allowed
 
+If the owner asks Alpha to press Record without sound in the microphone
+prompt, the recording starts only after the owner reviews that press.
+
 ```quint
 pure def canStartRecording(s: Camera, sound: bool, by: Actor): bool =
   by == Owner and ready(s) and s.mode == Video and free(s) and F::canStart(s.film)
@@ -819,6 +846,9 @@ pure def alwaysRecordingHoldsThePreview(s: Camera): bool =
 
 ### The banner says what was not taken or not saved, until the owner dismisses it
 
+On the standalone viewfinder, a named press of Dismiss camera message clears
+the same banner. Alpha confirms the press when that viewfinder shows it gone.
+
 ```quint
 pure def canDismiss(s: Camera, by: Actor): bool = by == Owner and s.said != Quiet
 
@@ -836,6 +866,10 @@ pure val fair_recordingEnded = "weak"
 ```
 
 ### The last capture opens in Photos
+
+In the launcher, Ask Alpha can press the mounted **Open last photo** or **Open last video** control for the Camera visit and saved capture it saw. The same owner action opens that capture in Photos. The turn confirms the action once Photos draws the matching decoded still or video while the request is live. An older tile, a different capture, or a Photos page without that media cannot confirm the action.
+
+On the signed standalone Camera and Photos apps, the same two labels open one saved item in a temporary Photos activity. A saved capture rediscovered when Camera reopens can still be offered by its kind and confirmed Camera-owned library identity, including when the library supplies no path. Camera verifies ownership and lends Photos a single read of that capture. The item and its storage identity stay out of the screen offer and the agent turn. Photos replies after it draws that exact item. Back closes the temporary activity and returns to Camera.
 
 ```quint
 pure def canOpenLast(s: Camera, by: Actor): bool = by == Owner and s.showing and s.last != 0 and not(recording(s))

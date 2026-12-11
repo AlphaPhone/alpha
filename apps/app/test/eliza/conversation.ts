@@ -1,5 +1,6 @@
 import { owned, type Reply } from "@repo/eliza-harness";
-import { Effect } from "effect";
+import { ConversationRecord } from "@elizaos/agent";
+import { Effect, Schema } from "effect";
 import { afterEach, beforeAll, expect, vi } from "vitest";
 import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe";
 import { Machine as Composer } from "../../gen/app__assistant__composer.effect.vibe";
@@ -8,11 +9,16 @@ import { Machine as Shell } from "../../gen/app__shell.effect.vibe";
 import type { Shell as ShellState } from "../../gen/app__shell.ts";
 import { at } from "../../src/areas.ts";
 import assistant from "../../src/assistant/index.tsx";
+import type { ScreenOperation } from "../../src/assistant/screen-control.vibe";
 import type { Alpha } from "../../src/runtime/area.tsx";
+import { attachCoreScreen } from "../../src/assistant/core-screen.vibe";
+import { fresh } from "../../src/platform/preferenceDocuments.vibe";
 import { button, closeAll, drawn, fill, hardware, only, openOver, press, underAct, until } from "../alpha.tsx";
+import { plugIn } from "../fakes/phone.ts";
+import { plugins } from "../fakes/plugins.ts";
 import { scene } from "../fakes/scene.ts";
 import { fakeWorld } from "../fakes/world.vibe";
-import { forward } from "./forward.ts";
+import { type Exchange, forward } from "./forward.ts";
 
 /** Register the journey's React act/cleanup hooks and open its isolated eliza owner in `beforeAll`. */
 export function elizaOwner(name: string) {
@@ -117,4 +123,116 @@ export async function askOnPhone(mine: Awaited<ReturnType<typeof owned>>) {
   await until(alpha, alpha.runtime, Shell, (state) => state.image && state.contacts);
   await until(alpha, alpha.runtime, Phone, (state) => state.telecom === "NoCall");
   return { alpha, runtime, world, journal: enrollment.journal, send };
+}
+
+/** Open a resident conversation against `mine`'s real agent server on an enrolled phone fixture. */
+export async function createResidentConversation(
+  mine: Awaited<ReturnType<typeof owned>>,
+  wrapAgent?: (route: ReturnType<typeof forward>) => ReturnType<typeof forward>,
+) {
+  const { world, enrollment } = enrolledPhone();
+  const exchanges: Exchange[] = [];
+  const route = forward(mine.agent.origin, mine.agent.token, exchanges);
+  const agent = wrapAgent ? wrapAgent(route) : route;
+  const created = await agent(new Request("http://agent.phone/api/conversations", {
+    method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+  }));
+  const { conversation } = Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }))(await created.json());
+  return { world, enrollment, exchanges, agent, conversation };
+}
+
+export interface CoreScreenReply {
+  readonly id?: string;
+  readonly kind: string;
+  readonly text?: string;
+}
+
+export interface CoreScreenCard {
+  readonly id: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly action?: unknown;
+}
+
+/** Mount `attachCoreScreen` against a real resident conversation with scripted native screen & review hooks. */
+export async function mountCoreScreen(
+  mine: Awaited<ReturnType<typeof owned>>,
+  options: {
+    readonly askFirst?: boolean;
+    readonly wrapAgent?: (route: ReturnType<typeof forward>) => ReturnType<typeof forward>;
+    readonly isCurrent: (lease: string) => boolean;
+    readonly getNativeScreen: () => unknown;
+    readonly performNativeScreenAction: (asked: { lease: string; role: string; label: string; value?: string }) => { applied: boolean };
+  },
+) {
+  const { world, exchanges, agent, conversation } = await createResidentConversation(mine, options.wrapAgent);
+  let emitEvent: ((name: string, value: unknown) => void) | undefined;
+  let reviewCard: CoreScreenCard | undefined;
+  let decideReview: ((result: { approved: boolean }) => void) | undefined;
+  const replies: CoreScreenReply[] = [];
+  const preferences = options.askFirst === undefined ? undefined : JSON.stringify({ ...fresh, askFirst: options.askFirst });
+  const unplug = plugIn({
+    ...plugins(world, { agent, cloud: forward(mine.cloud.local, mine.key.token) }),
+    ...(preferences === undefined ? {} : { AlphaPreferences: () => ({ get: () => Promise.resolve({ found: true, value: preferences }) }) }),
+    AlphaCoreScreen: (emit) => {
+      emitEvent = emit;
+      return {
+        ready: () => Promise.resolve(undefined),
+        current: ({ lease }: { lease: string }) => Promise.resolve({ current: options.isCurrent(lease) }),
+        review: (asked: CoreScreenCard) => new Promise((resolve) => { reviewCard = asked; decideReview = resolve; }),
+        reply: (entry: CoreScreenReply) => { replies.push(entry); return Promise.resolve(); },
+      };
+    },
+    AlphaOverlayHost: () => ({
+      getNativeScreen: () => Promise.resolve({ screen: options.getNativeScreen() }),
+      performNativeScreenAction: (asked: { lease: string; role: string; label: string; value?: string }) =>
+        Promise.resolve(options.performNativeScreenAction(asked)),
+    }),
+  });
+  await attachCoreScreen();
+  return {
+    conversation,
+    exchanges,
+    replies,
+    unplug,
+    turn: (id: string, text: string) => emitEvent?.("turn", { id, text, conversation }),
+    card: () => reviewCard,
+    decide: (approved: boolean) => decideReview?.({ approved }),
+  };
+}
+
+export interface CoreScreenControlStep {
+  readonly view: string;
+  readonly layer: string;
+  readonly operation: ScreenOperation;
+}
+
+/** Verify each exact control through the resident stream, its native dispatch and its settled receipt. */
+export async function verifyCoreScreenControlSteps({ mine, host, steps, setLease, dispatched, privateValues }: {
+  readonly mine: Awaited<ReturnType<typeof owned>>;
+  readonly host: Awaited<ReturnType<typeof mountCoreScreen>>;
+  readonly steps: readonly CoreScreenControlStep[];
+  readonly setLease: (lease: string) => void;
+  readonly dispatched: () => number;
+  readonly privateValues: readonly string[];
+}) {
+  for (const [position, { view, layer, operation }] of steps.entries()) {
+    const id = `native-${position}`;
+    const text = operation.type === "screen_fill" ? `Fill ${operation.label} with ${operation.value}` : `Press ${operation.label}`;
+    const handle = crypto.randomUUID();
+    setLease(handle);
+    await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation } }, text);
+    await mine.script({ kind: "text", parts: ["[answer] I can do that."] }, text);
+    host.turn(id, text);
+    const terminal = () => host.replies.find((reply) => reply.id === id && reply.kind !== "preview");
+    await onScreen(() => expect(terminal() ?? host.card()).toBeDefined(), 60_000);
+    expect(host.card()).toBeUndefined();
+    const turn = host.exchanges.findLast(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(text));
+    expect(turn).toMatchObject({ status: 200 });
+    for (const visible of [view, layer, operation.label]) expect(turn?.asked).toContain(visible);
+    for (const privateValue of [handle, ...privateValues]) expect(turn?.asked).not.toContain(privateValue);
+    expect(terminal()).toEqual({ id, kind: "finished", text: "Done." });
+    expect(dispatched()).toBe(position + 1);
+    expect(host.exchanges.filter(({ path, status }) => path.endsWith("/receipt") && status === 200)).toHaveLength(position + 1);
+  }
 }

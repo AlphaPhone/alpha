@@ -2,7 +2,7 @@
 import type { ElizaFilesPlugin, FileOutcomeRow, FilesCategory, StorageEntry, TrashEntry } from "@elizaos/os-bridges"
 import * as Browser from "../../gen/app__files.effect.vibe"
 import type { Actor, Count, Effect as Out, Event, Tally, Volume } from "../../gen/app__files.effect.vibe"
-import { type Filter, type Where, everything, inDates, ofKind } from "../../gen/app__files__search.effect.vibe"
+import { type Filter, type Where, everything, inDates } from "../../gen/app__files__search.effect.vibe"
 import { type Item, type Kind, fitsKind } from "../../gen/app__files__shared.effect.vibe"
 import * as Bin from "../../gen/app__files__trash.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
@@ -154,6 +154,9 @@ effect function looked(ticket: number, trail: ReadonlyArray<number>, category: K
 
 /** The most rows the phone's search gives in one answer: an answer that fills it may have stopped short of every match. */
 const queryMost = 500
+const examinedMost = 20_000
+const folderMost = 64
+const folderBatch = 4
 
 /** Whether the phone's search reached every file: as it says, or, where it does not say, an answer short of a full page. */
 function whole(reply: { readonly entries?: ReadonlyArray<unknown> }): boolean {
@@ -179,8 +182,57 @@ effect function query(where: Where, wanted: Filter): (NativeQuery & { volume: st
   }
 }
 
-function matches(wanted: Filter, item: Item): boolean {
-  return containsText(item.name, wanted.text) && ofKind(wanted, item) && inDates(wanted, item.revision)
+function matches(wanted: Filter, item: Pick<Item, "name" | "kind" | "revision">): boolean {
+  return containsText(item.name, wanted.text) && (wanted.anyKind || fitsKind(wanted.kind, item.kind)) && inDates(wanted, item.revision)
+}
+
+function matchesEntry(wanted: Filter, entry: StorageEntry): boolean {
+  return matches(wanted, { name: entry.name, kind: kindOf(entry), revision: Math.max(0, Math.trunc(entry.modified)) })
+}
+
+type PhysicalMatches = { readonly entries: ReadonlyArray<StorageEntry>; readonly complete: boolean }
+
+function newestMatches(entries: StorageEntry[], complete: boolean): PhysicalMatches {
+  return { entries: entries.toSorted((first, second) => second.modified - first.modified).slice(0, queryMost), complete: complete && entries.length <= queryMost }
+}
+
+/** Named primary folders include their descendant files. The storage index may not have seen them. */
+effect function searchFolder(path: string, wanted: Filter): (PhysicalMatches | undefined)!!Files {
+  const folders = [path]
+  const matches: StorageEntry[] = []
+  let read = 0
+  let remaining = examinedMost
+  let complete = true
+  while (read < folders.length && remaining > 0) {
+    const batch = folders.slice(read, read + folderBatch)
+    const replies = try Effect.forEach(batch, effect (path) => {
+      return called("storageList", (plugin) => plugin.storageList({ volume: primary, path })) catch () => undefined
+    }, { concurrency: folderBatch })
+    for (const [index, folder] of batch.entries()) {
+      const reply = replies[index]
+      const entries = reply?.entries
+      if (reply?.status !== "ready" || entries === undefined) {
+        if (read === 0) return undefined
+        complete = false
+        continue
+      }
+      const examined = entries.slice(0, remaining)
+      remaining -= examined.length
+      if (reply.truncated !== false || examined.length < entries.length) complete = false
+      for (const entry of examined) {
+        if (entry.path === folder || parentPath(entry.path) !== folder) {
+          complete = false
+          continue
+        }
+        if (entry.directory) {
+          if (folders.length < folderMost) folders.push(entry.path)
+          else complete = false
+        } else if (matchesEntry(wanted, entry)) matches.push(entry)
+      }
+    }
+    read += batch.length
+  }
+  return newestMatches(matches, complete && read === folders.length)
 }
 
 // spec/app/files/index.md, "The owner sets a filter of a kind and a text for the place showing, as a chip the owner sees and clears; only what matches both is shown"
@@ -194,6 +246,17 @@ effect function searched(ticket: number, where: Where, wanted: Filter): Event!!(
       if (reply.status !== "ready") return failed
       const entries = (try itemsOf(volume, reply.entries ?? [])).filter((item) => matches(wanted, item))
       return { type: "searched", ticket, ok: true, complete: reply.truncated !== true && !(reply.entries ?? []).some((entry) => entry.directory), entries }
+    }
+    if (where.inCategory && where.category === "Download" && asked.folders !== true) {
+      const reply = try called("storageCategory", (plugin) => plugin.storageCategory({ category: "downloads" }))
+      if (reply.status !== "ready" || reply.entries === undefined) return failed
+      const found = newestMatches(reply.entries.filter((entry) => matchesEntry(wanted, entry)), reply.truncated === false)
+      return { type: "searched", ticket, ok: true, complete: found.complete, entries: try itemsOf(volume, found.entries) }
+    }
+    if (!where.inCategory && asked.folder !== undefined && asked.folders !== true) {
+      const found = try searchFolder(asked.folder, wanted)
+      if (found === undefined) return failed
+      return { type: "searched", ticket, ok: true, complete: found.complete, entries: try itemsOf(volume, found.entries) }
     }
     const reply = try called("storageQuery", (plugin) => plugin.storageQuery(asked))
     if (reply.status !== "ready") return { type: "searched", ticket, ok: false, complete: false, entries: [] }
@@ -840,6 +903,20 @@ effect function downloadsAt(fromBrowser: boolean): void!!(Files | Handles | Brow
 effect function filesOnce(ready: (state: Browser.Files) => boolean): (Browser.Files | undefined)!!Browser.Machine {
   const machine: Browser.Machine.Shape = try Browser.Machine
   return Option.getOrUndefined(try Stream.runHead(Stream.filter(machine.changes, ready)))
+}
+
+// spec/app/files/destination.md, "Story: Choose a destination"
+export effect function moveDestinationParent(event: Extract<Event, { type: "moveUp" }>, current: (state: Browser.Files) => boolean): boolean!!Browser.Machine {
+  const machine: Browser.Machine.Shape = try Browser.Machine
+  const sent = machine.send(event, From.owner, current) catch () => undefined
+  if (sent === undefined) return false
+  const target = sent.state.sheet
+  if (target.trail.length === 0) return true
+  const ticket = target.reading.ticket
+  const settled = try Effect.timeoutOption(filesOnce((state) => !state.sheet.open
+    || state.sheet.reading.ticket !== ticket || state.sheet.reading.status !== "Loading"), "4 seconds")
+  const after = Option.getOrUndefined(settled)?.sheet
+  return after?.open === true && after.reading.ticket === ticket && after.reading.status === "Loaded"
 }
 
 function sameListing(one: Browser.Files, other: Browser.Files): boolean {

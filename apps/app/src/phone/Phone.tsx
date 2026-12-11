@@ -3,9 +3,9 @@ import type { TelephonyCallLogEntry } from "@elizaos/os-bridges";
 import { Alert, Banner, Button, Chip, EmptyState, Input, Spinner, Tabs, TabsContent, cn, dockClearance, focusRing } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
 import { History, Phone as Handset } from "lucide-react";
-import { memo, useCallback, useMemo, useRef } from "react";
+import { memo, use, useCallback, useMemo, useRef } from "react";
 import { Machine as PhoneMachine, type Tab } from "../../gen/app__phone.effect.vibe";
-import { dialable, historyFailed, logNeeded, noCalls, noMatchingCalls } from "../../gen/app__phone.ts";
+import { type Phone as PhoneState, dialable, historyFailed, logNeeded, noCalls, noMatchingCalls } from "../../gen/app__phone.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import type { Machine as VoicemailMachine } from "../../gen/app__phone__voicemail.effect.vibe";
 import { useMachine as useVoicemail } from "../../gen/app__phone__voicemail.react.ts";
@@ -13,6 +13,8 @@ import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { type Shell, enabled } from "../../gen/app__shell.ts";
 import { type Alpha, shallow, useStore, useTyped } from "../runtime/ui.tsx";
 import { useFirstPageBack } from "../shell/ui.tsx";
+import { StandaloneView } from "../surface.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { Time } from "../runtime/index.vibe";
 import { Dialer, type Dialing, keypadDigits } from "./phone.vibe";
 import type { Player, Voicemails } from "./voicemail.vibe";
@@ -20,7 +22,7 @@ import { callerTitle, displayNumber, judge, shortWhen } from "./words.ts";
 import { CommsBar, type CommsServices } from "./CommsBar.tsx";
 import { CallAvatar } from "./CallAvatar.tsx";
 import { PhoneTabs } from "./PhoneTabs.tsx";
-import { VoicemailTab } from "./VoicemailTab.tsx";
+import { VoicemailTab, voicemailPlaybackReady } from "./VoicemailTab.tsx";
 import { CallIn, CallOut, EraseDigit } from "./icons.ts";
 
 export interface PhoneProps {
@@ -33,6 +35,8 @@ const missed = new Set(["missed", "rejected", "blocked"]);
 const contacts = { type: "openView", view: "Contacts" } as const;
 const stagedContacts = { type: "openCommsView", view: "Contacts" } as const;
 const shellOf = (shell: Shell | undefined) => shell && { sheet: shell.assistant === "Sheet", contacts: enabled(shell, contacts) };
+const preCallKeypad = (state: PhoneState) =>
+  state.front && state.tab === "Keypad" && state.telecom === "NoCall" && !state.dialled && state.dial.status !== "Loading";
 
 const RecentRow = memo(function RecentRow({ row, date, enabled, call, first }: {
   row: TelephonyCallLogEntry;
@@ -65,6 +69,7 @@ export function Phone({ runtime, alpha }: PhoneProps) {
   const phone = usePhone(runtime);
   const shell = useShell(runtime, shellOf, shallow);
   const firstPageBack = useFirstPageBack(alpha);
+  const standalone = use(StandaloneView) === "Phone";
   const voicemail = useVoicemail(runtime).state;
   const zeroDownRef = useRef<number | undefined>(undefined);
   const longZeroRef = useRef(false);
@@ -73,6 +78,7 @@ export function Phone({ runtime, alpha }: PhoneProps) {
   }, [runtime]);
   const { state, can, send } = phone;
   const dialer = useStore(useMemo(() => runtime.runSync(Effect.map(Dialer, (held) => held.dialing)), [runtime]));
+  const enteredDigits = () => runtime.runSync(Effect.flatMap(Dialer, (held) => held.get())).digits;
   const set = (change: Partial<Dialing>) => runtime.runSync(Effect.flatMap(Dialer, (held) => held.set(change)));
   const edit = (number: string) => {
     const digits = keypadDigits(number);
@@ -86,7 +92,7 @@ export function Phone({ runtime, alpha }: PhoneProps) {
   if (!state) return null;
   const now = runtime.runSync(Effect.flatMap(Time, (time) => time.latest()));
   const changeDigit = (key?: string) => {
-    const current = runtime.runSync(Effect.flatMap(Dialer, (held) => held.get())).digits;
+    const current = enteredDigits();
     const digits = key === undefined ? current.slice(0, -1) : current + key;
     const event = { type: key === undefined ? "takeBack" : "press", typed: judge(digits) } as const;
     if (can(event)) {
@@ -94,6 +100,19 @@ export function Phone({ runtime, alpha }: PhoneProps) {
       void send(event);
     }
   };
+  const thinKeypad = standalone && preCallKeypad(state) && typedDigits === dialer.digits && state.digits === typedDigits.length;
+  const keyReadiness = thinKeypad ? String(state.lookup.ticket + 1) : undefined;
+  const confirmDigit = (element: HTMLButtonElement, key?: string) => thinScreenDestination(element, () => {
+    const anchor = element.closest("[data-alpha-phone]");
+    const number = anchor?.querySelector<HTMLInputElement>("[data-alpha-phone-number]");
+    const current = enteredDigits();
+    const latest = runtime.runSync(Effect.flatMap(PhoneMachine, (machine) => machine.get()));
+    if (!anchor || !number || zeroDownRef.current !== undefined || !preCallKeypad(latest)
+      || latest.lookup.ticket !== state.lookup.ticket || latest.digits !== current.length
+      || current !== typedDigits || number.value !== current) return undefined;
+    const expected = key === undefined ? current.slice(0, -1) : current + key;
+    return (drawn) => drawn === anchor && anchor.contains(number) && number.value === expected && enteredDigits() === expected;
+  });
   const select = (tab: string) => {
     if (tab === "Contacts") {
       if (shell.can(stagedContacts)) void shell.send(stagedContacts);
@@ -114,10 +133,12 @@ export function Phone({ runtime, alpha }: PhoneProps) {
   const waiting = state.dial.status === "Loading";
   const sheet = shell.state?.sheet ?? false;
   const rows = state.rows > 0 ? dialer.rows : [];
+  const voicemailPlayback = standalone && voicemail !== undefined && voicemailPlaybackReady(state, voicemail);
   return (
-    <section aria-label="Phone" data-alpha-phone="" className="flex min-h-0 flex-1 flex-col">
+    <section aria-label="Phone" data-alpha-phone="" data-alpha-thin-layer={state.front && !voicemailPlayback ? thinKeypad ? "phone-keypad" : "phone-tabs" : undefined}
+      data-alpha-thin-ready={thinKeypad ? String(state.lookup.ticket) : undefined} className="flex min-h-0 flex-1 flex-col">
       <Tabs value={state.tab} onValueChange={select} className="min-h-0 flex-1 gap-0">
-        <PhoneTabs title={state.tab} contacts={shell.state?.contacts ?? false} voicemail={state.voicemail} unheard={(voicemail?.unheard ?? 0) > 0}
+        <PhoneTabs title={state.tab} contacts={shell.state?.contacts ?? false} voicemail={state.voicemail} unheard={(voicemail?.unheard ?? 0) > 0} thinNavigation={state.front}
           onBack={firstPageBack ? () => void alpha.back() : undefined} />
         {state.failedDial && <Banner variant="destructive" className="mx-4 mb-2">Couldn’t open dialer</Banner>}
         {state.unsureDial && <Banner variant="warn" className="mx-4 mb-2">Call status unconfirmed</Banner>}
@@ -139,9 +160,10 @@ export function Phone({ runtime, alpha }: PhoneProps) {
           {rows.length > 0 && <div role="group" aria-label="Recent calls" data-screen-withheld="">{rows.map((row, index) => <RecentRow key={row.id} row={row}
             date={shortWhen(row.date, now)} enabled={can({ type: "dialRecent", number: row.number })} call={dialRecent} first={index === 0} />)}</div>}
         </TabsContent>
-        <TabsContent value="Keypad" data-alpha-phone-keypad="" data-screen-withheld="" className={cn("min-h-0 flex-1 overflow-y-auto rounded-none", sheet && "touch-pan-y overscroll-contain")}>
+        <TabsContent value="Keypad" data-alpha-phone-keypad="" data-screen-withheld={thinKeypad ? undefined : ""}
+          className={cn("min-h-0 flex-1 overflow-y-auto rounded-none", sheet && "touch-pan-y overscroll-contain")}>
           <div className={cn("mx-auto flex min-h-full max-w-103 flex-col [--dial-key:clamp(3rem,18.93vw,4.875rem)]", sheet ? "h-full pb-5" : "justify-center pb-3.5")}>
-            <div className={cn("flex flex-none flex-col items-center justify-center gap-1.5 px-6 py-1", sheet ? "min-h-18" : "min-h-20")}>
+            <div data-screen-withheld="" className={cn("flex flex-none flex-col items-center justify-center gap-1.5 px-6 py-1", sheet ? "min-h-18" : "min-h-20")}>
               <Input type="tel" inputMode="none" autoComplete="off" maxLength={40} aria-label="Phone number" data-alpha-phone-number=""
                 value={typedDigits} onChange={(event) => typeDigits(keypadDigits(event.currentTarget.value))} disabled={waiting}
                 className="h-11 rounded-none border-0 bg-transparent px-0.5 py-px text-center text-keypad-number font-medium tabular-nums shadow-none" />
@@ -157,40 +179,62 @@ export function Phone({ runtime, alpha }: PhoneProps) {
             </div>
             <div className={sheet ? "flex min-h-[calc(264px_+_1rem)] flex-1 flex-col justify-end [container-type:size] [--dial-key:clamp(48px,min(18.93vw,calc((100cqh_-_1rem)/5.5)),4.875rem)]" : "contents"}>
               <div role="group" aria-label="Keypad" className="grid shrink-0 grid-cols-3 justify-items-center gap-x-[min(5.825vw,1.5rem)] gap-y-[calc(var(--dial-key)*.15)] px-[min(10.68vw,2.75rem)]">
-                {keys.map(([key, letters]) => (
-                  <Button key={key} variant="secondary" size="icon" aria-label={key}
-                    className="size-(--dial-key) flex-col gap-px" disabled={waiting || !can({ type: "press", typed: judge(dialer.digits + key) })}
-                    onPointerDown={key === "0" ? (event) => { zeroDownRef.current = event.timeStamp; longZeroRef.current = false; } : undefined}
-                    onPointerUp={key === "0" ? (event) => {
-                      const began = zeroDownRef.current;
-                      zeroDownRef.current = undefined;
-                      if (began === undefined || event.timeStamp - began < 500 || dialer.digits !== "") return;
-                      longZeroRef.current = true;
-                      changeDigit("+");
-                    } : undefined}
-                    onPointerCancel={key === "0" ? () => { zeroDownRef.current = undefined; longZeroRef.current = false; } : undefined}
-                    onContextMenu={key === "0" ? (event) => event.preventDefault() : undefined}
-                    onClick={(event) => {
-                      if (key === "0" && longZeroRef.current && event.detail !== 0) { longZeroRef.current = false; return; }
-                      changeDigit(key);
-                    }}>
-                    <span className="text-keypad-digit font-medium">{key}</span>
-                    <span aria-hidden className="h-3 text-keypad-letters font-semibold text-muted-foreground">{letters}</span>
-                  </Button>
-                ))}
+                {keys.map(([key, letters]) => {
+                  const symbol = key === "*" || key === "#";
+                  const readiness = symbol ? undefined : keyReadiness;
+                  return (
+                    <Button key={key} variant="secondary" size="icon" aria-label={key} data-screen-withheld={symbol ? "" : undefined}
+                      data-alpha-thin-control={readiness === undefined ? undefined : "phone-keypad"} data-alpha-thin-ready={readiness}
+                      ref={readiness === undefined ? undefined : (element) => element ? confirmDigit(element, key) : undefined}
+                      className="size-(--dial-key) flex-col gap-px" disabled={waiting || !can({ type: "press", typed: judge(dialer.digits + key) })}
+                      onPointerDown={key === "0" ? (event) => {
+                        if (!event.isTrusted) return;
+                        zeroDownRef.current = event.timeStamp;
+                        longZeroRef.current = false;
+                      } : undefined}
+                      onPointerUp={key === "0" ? (event) => {
+                        if (!event.isTrusted) return;
+                        const began = zeroDownRef.current;
+                        zeroDownRef.current = undefined;
+                        if (began === undefined || event.timeStamp - began < 500 || dialer.digits !== "") return;
+                        longZeroRef.current = true;
+                        changeDigit("+");
+                      } : undefined}
+                      onPointerLeave={key === "0" ? (event) => {
+                        if (event.isTrusted && !event.currentTarget.hasPointerCapture(event.pointerId)) zeroDownRef.current = undefined;
+                      } : undefined}
+                      onPointerCancel={key === "0" ? (event) => {
+                        if (!event.isTrusted) return;
+                        zeroDownRef.current = undefined;
+                        longZeroRef.current = false;
+                      } : undefined}
+                      onContextMenu={key === "0" ? (event) => event.preventDefault() : undefined}
+                      onClick={(event) => {
+                        if (key === "0" && longZeroRef.current && event.detail !== 0) { longZeroRef.current = false; return; }
+                        changeDigit(key);
+                      }}>
+                      <span className="text-keypad-digit font-medium">{key}</span>
+                      <span aria-hidden className="h-3 text-keypad-letters font-semibold text-muted-foreground">{letters}</span>
+                    </Button>
+                  );
+                })}
               </div>
               <div className="grid shrink-0 grid-cols-3 items-center justify-items-center gap-x-[min(5.825vw,1.5rem)] px-[min(10.68vw,2.75rem)] pt-[min(3.88vw,1rem)]">
                 <Button className="col-start-2 size-(--dial-key) bg-dial text-dial-foreground hover:bg-dial/90 active:bg-dial/80"
-                  size="icon" data-alpha-phone-call="" aria-label="Call" disabled={!can({ type: "dialTyped" }) || !dialable(state)}
+                  size="icon" data-alpha-phone-call="" data-screen-withheld="" aria-label="Call" disabled={!can({ type: "dialTyped" }) || !dialable(state)}
                   onClick={() => void send({ type: "dialTyped" })}><Handset className="size-7.5" /></Button>
                 {dialer.digits !== "" && <Button variant="ghost" size="icon" aria-label="Delete digit" className="col-start-3 size-14 rounded-none"
+                  data-alpha-thin-control={keyReadiness === undefined ? undefined : "phone-keypad"} data-alpha-thin-ready={keyReadiness}
+                  data-consequence={keyReadiness === undefined ? undefined : "none"}
+                  ref={keyReadiness === undefined ? undefined : (element) => element ? confirmDigit(element) : undefined}
                   disabled={waiting || !can({ type: "takeBack", typed: judge(dialer.digits.slice(0, -1)) })} onClick={() => changeDigit()}><EraseDigit className="size-6.5" /></Button>}
               </div>
             </div>
           </div>
         </TabsContent>
-        <TabsContent value="Voicemail" data-alpha-phone-voicemail="" data-screen-withheld="" className={cn("min-h-0 flex-1 overflow-y-auto rounded-none", dockClearance)}>
-          <VoicemailTab runtime={runtime} now={now} />
+        <TabsContent value="Voicemail" data-alpha-phone-voicemail="" data-screen-withheld={voicemailPlayback ? undefined : ""}
+          className={cn("min-h-0 flex-1 overflow-y-auto rounded-none", dockClearance)}>
+          <VoicemailTab runtime={runtime} now={now} thinPlayback={voicemailPlayback} />
         </TabsContent>
       </Tabs>
       <CommsBar runtime={runtime} />

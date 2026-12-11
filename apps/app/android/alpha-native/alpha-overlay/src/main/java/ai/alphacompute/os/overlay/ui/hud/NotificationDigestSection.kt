@@ -11,14 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Forum
-import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.LocalOffer
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Newspaper
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -30,21 +22,28 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.model.DigestBundle
 import ai.alphacompute.os.overlay.model.NotificationDigestEntry
+import ai.alphacompute.os.overlay.ui.components.AlphaLucideIcons
+import ai.alphacompute.os.overlay.ui.theme.LocalAlphaOverlayDockTokens
 import ai.alphacompute.os.overlay.ui.theme.LocalAlphaOverlayStatusColors
 
 /**
  * Compact Native Notification Digest Sheet section rendered inside the overlay HUD.
- * Highlights fail-closed privacy redaction for 2FA/OTP alerts (never sent to cloud) alongside
- * Android 17 grouped notification summaries.
+ * Displays live notifications screened fail-closed by `NotificationPrivacyFilter`,
+ * with honest empty, disconnected, and error states when no notifications are available.
  */
 @Composable
 fun NotificationDigestSection(
     entries: List<NotificationDigestEntry>,
+    brokerConnected: Boolean,
+    digestLoaded: Boolean,
+    errorMessage: String?,
     modifier: Modifier = Modifier,
 ) {
     val statusColors = LocalAlphaOverlayStatusColors.current
+    val tokens = LocalAlphaOverlayDockTokens.current
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -58,7 +57,7 @@ fun NotificationDigestSection(
             Text(
                 text = "Grouped summaries",
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = tokens.ink,
             )
 
             Surface(
@@ -71,13 +70,13 @@ fun NotificationDigestSection(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.VerifiedUser,
+                        imageVector = AlphaLucideIcons.ShieldCheck,
                         contentDescription = null,
                         tint = statusColors.onVerifiedContainer,
                         modifier = Modifier.size(13.dp),
                     )
                     Text(
-                        text = "On-device · Zero GMS",
+                        text = "On-device - Zero GMS",
                         style = MaterialTheme.typography.labelSmall,
                         color = statusColors.onVerifiedContainer,
                     )
@@ -85,10 +84,64 @@ fun NotificationDigestSection(
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            entries.forEach { entry ->
-                DigestEntryCard(entry = entry)
+        if (entries.isEmpty()) {
+            val (emptyTitle, emptyDetail) = when {
+                !brokerConnected ->
+                    "Alpha Core is not connected" to
+                        "Open Alpha Phone to load live notifications with on-device privacy filtering."
+                errorMessage != null ->
+                    "Notification feed unavailable" to AlphaOverlayBrokerProtocol.formatBrokerErrorMessage(
+                        errorCode = null,
+                        errorMessage = errorMessage,
+                        fallback = "Could not load notifications from Alpha Core.",
+                    )
+                !digestLoaded ->
+                    "Loading notifications" to
+                        "Checking Alpha Core for unread notifications."
+                else ->
+                    "No unread notifications" to
+                        "New notifications appear here with sensitive 2FA, credential, and financial alerts redacted on-device."
             }
+            DigestStatusCard(title = emptyTitle, detail = emptyDetail)
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                entries.forEach { entry ->
+                    DigestEntryCard(entry = entry)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DigestStatusCard(
+    title: String,
+    detail: String,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalAlphaOverlayDockTokens.current
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = tokens.composerSurface,
+        border = BorderStroke(width = 1.dp, color = tokens.border),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = tokens.ink,
+            )
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.muted,
+            )
         }
     }
 }
@@ -99,22 +152,19 @@ private fun DigestEntryCard(
     modifier: Modifier = Modifier,
 ) {
     val statusColors = LocalAlphaOverlayStatusColors.current
+    val tokens = LocalAlphaOverlayDockTokens.current
     val isRedacted = entry.isPrivacyRedacted
 
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        color = if (isRedacted) {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        } else {
-            MaterialTheme.colorScheme.surfaceContainer
-        },
+        color = tokens.composerSurface,
         border = BorderStroke(
             width = 1.dp,
             color = if (isRedacted) {
                 statusColors.verified.copy(alpha = 0.45f)
             } else {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                tokens.border
             },
         ),
     ) {
@@ -137,18 +187,18 @@ private fun DigestEntryCard(
                             if (isRedacted) {
                                 statusColors.verifiedContainer
                             } else {
-                                MaterialTheme.colorScheme.secondaryContainer
+                                tokens.dockSurface
                             },
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = if (isRedacted) Icons.Rounded.Lock else bundleIcon(entry.bundle),
+                        imageVector = if (isRedacted) AlphaLucideIcons.Lock else bundleIcon(entry.bundle),
                         contentDescription = null,
                         tint = if (isRedacted) {
                             statusColors.onVerifiedContainer
                         } else {
-                            MaterialTheme.colorScheme.onSecondaryContainer
+                            tokens.accent
                         },
                         modifier = Modifier.size(16.dp),
                     )
@@ -158,15 +208,15 @@ private fun DigestEntryCard(
                     Text(
                         text = entry.threadTitle,
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = tokens.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${entry.appName} · ${entry.bundle.displayLabel}" +
+                        text = "${entry.appName} - ${entry.bundle.displayLabel}" +
                             if (entry.messageCount > 1) " (${entry.messageCount})" else "",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = tokens.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -175,7 +225,7 @@ private fun DigestEntryCard(
                 Text(
                     text = entry.timestampLabel,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = tokens.muted,
                 )
             }
 
@@ -190,7 +240,7 @@ private fun DigestEntryCard(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Shield,
+                            imageVector = AlphaLucideIcons.Shield,
                             contentDescription = "Privacy redacted",
                             tint = statusColors.onVerifiedContainer,
                             modifier = Modifier.size(13.dp),
@@ -207,7 +257,7 @@ private fun DigestEntryCard(
             Text(
                 text = entry.summaryText,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = tokens.muted,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -216,9 +266,10 @@ private fun DigestEntryCard(
 }
 
 private fun bundleIcon(bundle: DigestBundle): ImageVector = when (bundle) {
-    DigestBundle.SECURITY_REDACTED -> Icons.Rounded.Lock
-    DigestBundle.CONVERSATIONS -> Icons.Rounded.Forum
-    DigestBundle.SOCIAL -> Icons.Rounded.Groups
-    DigestBundle.NEWS -> Icons.Rounded.Newspaper
-    DigestBundle.PROMOTIONS -> Icons.Rounded.LocalOffer
+    DigestBundle.SECURITY_REDACTED -> AlphaLucideIcons.Lock
+    DigestBundle.CONVERSATIONS -> AlphaLucideIcons.MessageSquare
+    DigestBundle.SOCIAL -> AlphaLucideIcons.Users
+    DigestBundle.NEWS -> AlphaLucideIcons.Newspaper
+    DigestBundle.PROMOTIONS -> AlphaLucideIcons.Tag
+    DigestBundle.UPDATES -> AlphaLucideIcons.Bell
 }

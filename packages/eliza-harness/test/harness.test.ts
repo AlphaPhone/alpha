@@ -1,15 +1,16 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { alone, checkout, checkoutSource, pinBranchMembership, prepared } from "../src/checkout.ts";
-import { packEntryName, packRoot, stagePackEntry } from "../src/pack.ts";
+import { packEntryName, packRoot, seedPreparedArtifacts, stagePackEntry, workflowWorkers } from "../src/pack.ts";
 import { pinnedCheckout } from "../src/pinned.vibe";
 import { startProvider } from "../src/providers/provider-routes.ts";
 import { qaState } from "../src/qa.ts";
@@ -336,9 +337,10 @@ describe("the eliza harness", () => {
       execFileSync("git", ["add", "-A"], { cwd: tree });
 
       const check = () => spawnSync(process.execPath, [path.join(import.meta.dirname, "../scripts/no-bun.ts")], { cwd: tree, encoding: "utf8" });
+      const reportedFiles = (stderr: string) => stderr.trimEnd().split("\n").slice(1).map((line) => line.slice(0, line.indexOf(":"))).sort();
       const failed = check();
       expect(failed.status, failed.stderr).toBe(1);
-      expect(failed.stderr.trimEnd().split("\n").slice(1).map((line) => line.slice(0, line.indexOf(":"))).sort()).toEqual([
+      expect(reportedFiles(failed.stderr)).toEqual([
         ".github/workflows/ci.yml",
         "Dockerfile",
         "apps/agent/bun.lockb",
@@ -356,9 +358,32 @@ describe("the eliza harness", () => {
       ]);
 
       execFileSync("git", ["rm", "-qrf", ".github", "Dockerfile", "apps", "bun.lock", "bunfig.toml", "package.json", "scripts"], { cwd: tree });
+      const sample = [
+        fs.readFileSync(path.join(import.meta.dirname, "fixtures/bun/scripts/build.sh"), "utf8"),
+        fs.readFileSync(path.join(import.meta.dirname, "fixtures/bun/scripts/store.ts"), "utf8"),
+      ].join("\n");
+      fs.mkdirSync(path.join(tree, "vibestack"), { recursive: true });
+      for (const file of ["vibestack/doctor.ts", "vibestack/guard.ts", "vibestack/selftest.ts"]) {
+        fs.writeFileSync(path.join(tree, file), sample);
+      }
+      execFileSync("git", ["add", "-A"], { cwd: tree });
       const passed = check();
       expect(passed.status, passed.stderr).toBe(0);
       expect(passed.stdout).toContain("No Bun commands");
+
+      fs.writeFileSync(path.join(tree, "vibestack/other.ts"), sample);
+      fs.writeFileSync(path.join(tree, "vibestack/bun.lock"), "");
+      execFileSync("git", ["add", "-A"], { cwd: tree });
+      const leaked = check();
+      expect(leaked.status, leaked.stderr).toBe(1);
+      expect(reportedFiles(leaked.stderr)).toEqual([
+        "vibestack/bun.lock",
+        "vibestack/other.ts",
+        "vibestack/other.ts",
+        "vibestack/other.ts",
+        "vibestack/other.ts",
+        "vibestack/other.ts",
+      ]);
     } finally {
       fs.rmSync(tree, { recursive: true, force: true });
     }
@@ -386,6 +411,97 @@ describe("the eliza harness", () => {
       expect(fs.readdirSync(path.join(root, ".alpha")).filter((name) => name.startsWith(".pack-entry-"))).toEqual([]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('restores the exact runnable worker on a warm cache hit (spec/agent/index.md, "Story: Build the pack only from the pinned eliza")', async () => {
+    const root = scratch();
+    try {
+      const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+      const program = 'process.stdout.write(require("node:fs").readFileSync(require("node:path").join(__dirname, "answer"), "utf8"))';
+      for (const answer of ["first", "second"]) {
+        const dist = path.join(root, "builds", answer);
+        fs.mkdirSync(dist, { recursive: true });
+        await workflowWorkers(dist, "same reviewed SDK").publish((output) => {
+          fs.mkdirSync(output);
+          const files: Record<string, string> = { "main.cjs": program, answer, "workflow-worker.json": JSON.stringify({ executable: "main.cjs", sha256: sha256(program) }) };
+          if (answer === "second") files["second-only"] = "owned by the second generation";
+          for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(output, name), text);
+          fs.writeFileSync(path.join(output, "manifest.json"), JSON.stringify({ files: Object.fromEntries(Object.entries(files).map(([name, text]) => [name, sha256(text)])) }));
+          return Promise.resolve();
+        }, () => Promise.reject(new Error("The fresh fixture already held this worker")));
+      }
+      const { packageManager } = JSON.parse(fs.readFileSync(path.join(repository, "package.json"), "utf8")) as { packageManager: string };
+      const build = "node -e \"const chosen=fs.readFileSync('selected','utf8');fs.rmSync('dist',{force:true,recursive:true});fs.cpSync('builds/'+chosen,'dist',{recursive:true});fs.appendFileSync('executed',chosen+' ')\"";
+      fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "worker-restore", private: true, version: "1.0.0", packageManager, scripts: { build } }));
+      fs.writeFileSync(path.join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\nimporters:\n  .: {}\n");
+      fs.writeFileSync(path.join(root, "turbo.json"), JSON.stringify({ tasks: { build: { inputs: ["selected"], outputs: ["dist/**"] } } }));
+      fs.writeFileSync(path.join(root, ".gitignore"), "dist/\n.turbo/\n");
+      execFileSync("git", ["init", "-q"], { cwd: root });
+      const turbo = path.join(repository, "node_modules", ".bin", "turbo");
+      const restore = (answer: string) => {
+        fs.writeFileSync(path.join(root, "selected"), answer);
+        execFileSync(turbo, ["run", "build", "--cache=local:rw"], { cwd: root, env: { ...process.env, TURBO_FORCE: "false" }, stdio: "pipe" });
+      };
+      const workers = workflowWorkers(path.join(root, "dist"), "same reviewed SDK");
+      restore("first");
+      const first = workers.read();
+      restore("second");
+      const active = workers.read();
+      expect(fs.existsSync(first.runtimeDir)).toBe(false);
+      restore("first");
+      expect(fs.readFileSync(path.join(root, "executed"), "utf8")).toBe("first second ");
+      const restored = workers.read();
+      expect(() => workflowWorkers(path.join(root, "dist"), "another SDK").read()).toThrow();
+      const run = (worker: typeof active) => promisify(execFile)(process.execPath, [path.join(worker.runtimeDir, worker.executable)]);
+      const observed = await Promise.all([run(active), run(restored)]);
+      expect(observed.map(({ stdout }) => stdout)).toEqual(["second", "first"]);
+      expect(fs.existsSync(path.join(restored.runtimeDir, "second-only"))).toBe(false);
+      fs.appendFileSync(path.join(restored.runtimeDir, "manifest.json"), " ");
+      expect(() => workers.read()).toThrow("manifest differs");
+    } finally {
+      fs.rmSync(root, { force: true, recursive: true });
+    }
+  }, 60_000);
+
+  it("seeds prepared eliza dist and gen artifacts into the pack clone only when the shared checkout matches the pinned commit", () => {
+    const dir = scratch();
+    try {
+      const shared = path.join(dir, "shared");
+      const pack = path.join(dir, "pack");
+      fs.mkdirSync(path.join(shared, ".alpha"), { recursive: true });
+      fs.mkdirSync(path.join(shared, "dist"), { recursive: true });
+      fs.mkdirSync(path.join(shared, "gen"), { recursive: true });
+      fs.mkdirSync(path.join(shared, "packages/core/gen"), { recursive: true });
+      fs.mkdirSync(path.join(shared, "packages/design-system/generated"), { recursive: true });
+      fs.mkdirSync(path.join(shared, "vibestack/studio/dist"), { recursive: true });
+      fs.mkdirSync(pack, { recursive: true });
+      fs.writeFileSync(path.join(shared, "README.md"), "eliza\n");
+      execFileSync("git", ["init", "-q"], { cwd: shared });
+      execFileSync("git", ["add", "README.md"], { cwd: shared });
+      execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@alpha.test", "commit", "-q", "-m", "init"], { cwd: shared });
+      const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: shared, encoding: "utf8" }).trim();
+      fs.writeFileSync(path.join(shared, "dist/spec.js"), "export {}\n");
+      fs.writeFileSync(path.join(shared, "gen/root.ts"), "export const r = 1;\n");
+      fs.writeFileSync(path.join(shared, "packages/core/gen/core.ts"), "export const c = 2;\n");
+      fs.writeFileSync(path.join(shared, "packages/design-system/generated/tokens.css"), ":root {}\n");
+      fs.writeFileSync(path.join(shared, "vibestack/studio/dist/index.html"), "<html></html>\n");
+
+      expect(seedPreparedArtifacts(shared, pack, commit)).toBe(false);
+
+      fs.writeFileSync(path.join(shared, ".alpha/ready.json"), JSON.stringify({ commit: "0".repeat(40) }));
+      expect(seedPreparedArtifacts(shared, pack, commit)).toBe(false);
+
+      fs.writeFileSync(path.join(shared, ".alpha/ready.json"), JSON.stringify({ commit }));
+      expect(seedPreparedArtifacts(shared, shared, commit)).toBe(false);
+      expect(seedPreparedArtifacts(shared, pack, commit)).toBe(true);
+      expect(fs.readFileSync(path.join(pack, "dist/spec.js"), "utf8")).toBe("export {}\n");
+      expect(fs.readFileSync(path.join(pack, "gen/root.ts"), "utf8")).toBe("export const r = 1;\n");
+      expect(fs.readFileSync(path.join(pack, "packages/core/gen/core.ts"), "utf8")).toBe("export const c = 2;\n");
+      expect(fs.readFileSync(path.join(pack, "packages/design-system/generated/tokens.css"), "utf8")).toBe(":root {}\n");
+      expect(fs.readFileSync(path.join(pack, "vibestack/studio/dist/index.html"), "utf8")).toBe("<html></html>\n");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 

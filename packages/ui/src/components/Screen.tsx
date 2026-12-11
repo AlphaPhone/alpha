@@ -9,6 +9,8 @@ export type ScreenProps = Omit<ComponentProps<"div">, "title"> &
     actions?: ReactNode;
     /** Element for the scrollable body region; pass `"div"` when an outer shell owns the page's `<main>`. */
     as?: "div" | "section" | "main";
+    /** Include the body region's clipping when Alpha reads the screen. */
+    screenScrollport?: boolean;
     /** What the screen shows, in the scrollable region under the header. */
     children?: ReactNode;
   };
@@ -21,12 +23,13 @@ const screenRegion = cn(focusRing, dockClearance, "min-h-0 flex-1 overflow-y-aut
  * the Ask Alpha bar. It fills its parent, so the app shell sizes it: the viewport on a phone, one pane of a
  * list-and-detail layout on a wide screen, where the shell gives only one of them the `main`.
  */
-export function Screen({ title, leading, titleControl, detail, actions, as = "main", className, children, ...props }: ScreenProps) {
+export function Screen({ title, leading, titleControl, detail, actions, as = "main", screenScrollport, className, children, ...props }: ScreenProps) {
   const Region = as;
   return (
     <div className={cn(screenFrame, className)} {...props}>
       <AppHeader title={title} leading={leading} titleControl={titleControl} detail={detail} className="mx-auto w-full max-w-(--breakpoint-md) shrink-0">{actions}</AppHeader>
-      <Region aria-label={as === "div" ? undefined : title} tabIndex={0} className={screenRegion}>
+      <Region aria-label={as === "div" ? undefined : title} tabIndex={0} className={screenRegion}
+        data-screen-scrollport={screenScrollport ? "" : undefined}>
         <div className="mx-auto flex w-full max-w-(--breakpoint-md) flex-col gap-3 px-4 pt-1">{children}</div>
       </Region>
     </div>

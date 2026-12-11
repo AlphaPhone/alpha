@@ -1,5 +1,5 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
-import { Agent } from "./agent.vibe"
+import { Agent, type Reached } from "./agent.vibe"
 import { type Failure, Garbled, ask } from "./remote.vibe"
 
 const LocalOwner = Schema.Struct({
@@ -7,9 +7,82 @@ const LocalOwner = Schema.Struct({
   access: Schema.Struct({ role: Schema.Literal("OWNER"), mode: Schema.Literal("local") }),
 })
 
+module held {
+  import type { Reached } from "./agent.vibe"
+
+  const owners = new WeakMap<Reached, { readonly epoch: number; readonly visibility: number; readonly id: string }>()
+  const launches = new WeakMap<Reached, { readonly epoch: number; readonly visibility: number; readonly agentId: string; readonly identityId: string }>()
+  let visibility = 0
+  let bound: Document | undefined
+
+  /** @throws {never} */
+  export function visibilityMark(): number {
+    if (typeof document !== "undefined" && bound !== document) {
+      bound = document
+      document.addEventListener("visibilitychange", () => {
+        visibility += 1
+      })
+    }
+    return visibility
+  }
+
+  /** @throws {never} */
+  export function cachedOwner(agent: Reached, epoch: number, seen: number): string | undefined {
+    const entry = owners.get(agent)
+    return entry !== undefined && entry.epoch === epoch && entry.visibility === seen ? entry.id : undefined
+  }
+
+  /** @throws {never} */
+  export function rememberOwner(agent: Reached, epoch: number, seen: number, id: string): void {
+    owners.set(agent, { epoch, visibility: seen, id })
+  }
+
+  /** @throws {never} */
+  export function clearOwner(agent: Reached): void {
+    owners.delete(agent)
+    launches.delete(agent)
+  }
+
+  /** @throws {never} */
+  export function cachedLaunch(agent: Reached, epoch: number, seen: number, agentId: string): { readonly agentId: string; readonly identityId: string } | undefined {
+    const entry = launches.get(agent)
+    return entry !== undefined && entry.epoch === epoch && entry.visibility === seen && entry.agentId === agentId
+      ? { agentId: entry.agentId, identityId: entry.identityId }
+      : undefined
+  }
+
+  /** @throws {never} */
+  export function rememberLaunch(agent: Reached, epoch: number, seen: number, owner: { readonly agentId: string; readonly identityId: string }): void {
+    launches.set(agent, { epoch, visibility: seen, agentId: owner.agentId, identityId: owner.identityId })
+  }
+}
+import { cachedLaunch, cachedOwner, clearOwner, rememberLaunch, rememberOwner, visibilityMark } from held
+
+effect function runningEpoch(agent: Reached): (number | undefined)!! {
+  const status = agent.life.status() catch () => undefined
+  if (status?.state === "running" && status.epoch > 0) return status.epoch
+  clearOwner(agent)
+  return undefined
+}
+
+/** Drop any cached owner proof for the current resident agent before an explicit fresh check. */
+export effect function forgetOwner(): void!!Agent {
+  clearOwner(try Agent)
+}
+
 /** The identity the resident agent gives the root caller of this launch. */
 export effect function ownerAt(): string!Failure!Agent {
+  const agent = try Agent
+  const epoch = try runningEpoch(agent)
+  const seen = visibilityMark()
+  if (epoch !== undefined) {
+    const cached = cachedOwner(agent, epoch, seen)
+    if (cached !== undefined) return cached
+  }
   const owner = try ask(Agent, HttpClientRequest.get("/api/auth/me"), LocalOwner)
+  if (epoch !== undefined && visibilityMark() === seen && (try runningEpoch(agent)) === epoch) {
+    rememberOwner(agent, epoch, seen, owner.identity.id)
+  }
   return owner.identity.id
 }
 
@@ -27,9 +100,20 @@ const CapabilitiesOwner = Schema.Struct({
 
 /** The device offer attests the launch owner for the agent named by local auth. */
 export effect function launchOwnerOf(agentId: string): ResidentOwner!Failure!Agent {
+  const agent = try Agent
+  const epoch = try runningEpoch(agent)
+  const seen = visibilityMark()
+  if (epoch !== undefined) {
+    const cached = cachedLaunch(agent, epoch, seen, agentId)
+    if (cached !== undefined) return cached
+  }
   const offer = try ask(Agent, HttpClientRequest.get("/api/client-devices/capabilities"), CapabilitiesOwner)
   if (offer.agentId !== agentId) throw new Garbled({ cause: "Resident agent changed" })
-  return { agentId, identityId: offer.identityId }
+  const resolved = { agentId, identityId: offer.identityId }
+  if (epoch !== undefined && visibilityMark() === seen && (try runningEpoch(agent)) === epoch) {
+    rememberLaunch(agent, epoch, seen, resolved)
+  }
+  return resolved
 }
 
 export effect function launchOwnerAt(): ResidentOwner!Failure!Agent {

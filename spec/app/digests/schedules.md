@@ -21,6 +21,13 @@ it runs is a [Schedule](../workflows/schedule.md) of the daily kind.
 > one, and see a change that was not saved with Retry, and Discard while it
 > was never sent.
 
+In standalone Workflows, Ask Alpha can open Scheduled digests from Add to
+Workflows and open Schedule digest when the owner's panel has loaded. It
+can press an offered template, fill the labeled Time, and cancel the new
+schedule before returning to Add to Workflows. These draft controls carry
+no source names, selected values or time zone. Choosing a source, review,
+saving a schedule and running a digest stay with the owner.
+
 ### Schedules holds the owner, the schedules as last read with the one in focus, the editor, the review, one change and what it asks, and one Run now
 
 ```quint

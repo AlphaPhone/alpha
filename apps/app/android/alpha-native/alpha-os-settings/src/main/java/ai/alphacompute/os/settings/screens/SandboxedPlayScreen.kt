@@ -1,5 +1,7 @@
 package ai.alphacompute.os.settings.screens
 
+import ai.alphacompute.ipc.NativeSettingsScreen
+import ai.alphacompute.nativeipc.PlayInstallPhase
 import ai.alphacompute.nativeipc.PlayStepStatus
 import ai.alphacompute.nativeipc.SandboxedPlayState
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
@@ -33,6 +35,7 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -42,23 +45,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 
+private const val PLAY_HERO = "play_hero"
+
 /**
  * Screen 4: Sandboxed Google Play - GrapheneOS / Seeker-grade native Material 3 screen with
  * 1-tap install, strict 3-step `GSF -> GMS -> Play Store` sequence, and `/data/app` + `0 privileged grants`
  * verification card.
  */
 @Composable
-fun SandboxedPlayScreen(
+internal fun SandboxedPlayScreen(
     state: SandboxedPlayState,
     onBack: () -> Unit,
     onInstall: () -> Unit,
     onUninstall: () -> Unit,
+    choices: VisibleSettingsChoices,
 ) {
     AndroidSettingsScaffold(
-        title = "Sandboxed Play",
+        title = NativeSettingsScreen.Panel.SANDBOXED_PLAY.title,
         onNavigateBack = onBack,
+        listState = choices.listState,
     ) {
-        item(key = "play_hero") {
+        item(key = PLAY_HERO) {
             SettingsCardGroup {
                 item {
                     Column(
@@ -105,6 +112,29 @@ fun SandboxedPlayScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
 
+                        val progressDetail = state.progressDetail
+                        if (state.isBusy && !progressDetail.isNullOrBlank()) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = progressDetail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                val fraction = state.downloadProgressFraction
+                                if (fraction != null) {
+                                    LinearProgressIndicator(
+                                        progress = { fraction },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                } else {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                            }
+                        }
+
                         val failureMessage = state.failureMessage
                         if (!failureMessage.isNullOrBlank()) {
                             Text(
@@ -114,6 +144,11 @@ fun SandboxedPlayScreen(
                             )
                         }
 
+                        val installLabel = when {
+                            state.isBusy -> NativeSettingsScreen.INSTALLING_PLAY
+                            state.isFullyInstalled -> NativeSettingsScreen.INSTALLED_PLAY
+                            else -> NativeSettingsScreen.INSTALL_PLAY
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -128,30 +163,26 @@ fun SandboxedPlayScreen(
                                         modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.dp,
                                     )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Installing…")
                                 } else if (state.isFullyInstalled) {
                                     Icon(
                                         imageVector = Icons.Rounded.CheckCircle,
                                         contentDescription = null,
                                         modifier = Modifier.size(18.dp),
                                     )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Installed in /data/app")
                                 } else {
                                     Icon(
                                         imageVector = Icons.Rounded.Download,
                                         contentDescription = null,
                                         modifier = Modifier.size(18.dp),
                                     )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Install Play services")
                                 }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(installLabel, modifier = choices.track(PLAY_HERO, installLabel, false))
                             }
 
                             if (state.isFullyInstalled) {
                                 OutlinedButton(onClick = onUninstall) {
-                                    Text("Remove")
+                                    Text(NativeSettingsScreen.REMOVE_PLAY, modifier = choices.track(PLAY_HERO, NativeSettingsScreen.REMOVE_PLAY, false))
                                 }
                             }
                         }
@@ -170,7 +201,11 @@ fun SandboxedPlayScreen(
                     item {
                         val (pillLabel, pillTone) = when (step.status) {
                             PlayStepStatus.PENDING -> "Pending" to StatusTone.Neutral
-                            PlayStepStatus.IN_PROGRESS -> "Installing" to StatusTone.Active
+                            PlayStepStatus.IN_PROGRESS -> when (state.phase) {
+                                PlayInstallPhase.DOWNLOADING -> "Downloading" to StatusTone.Active
+                                PlayInstallPhase.VERIFYING -> "Verifying" to StatusTone.Active
+                                else -> "Installing" to StatusTone.Active
+                            }
                             PlayStepStatus.INSTALLED -> "Verified" to StatusTone.Ok
                             PlayStepStatus.FAILED -> "Failed" to StatusTone.Error
                         }

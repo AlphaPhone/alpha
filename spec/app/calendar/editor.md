@@ -18,6 +18,42 @@ this writes.
 > which occurrences a change applies to, and have it saved once, by the
 > account I am signed in to.
 
+Ask Alpha can fill the event title in the open draft. Asking it to press
+Save event first shows the owner a review with the draft title and nearby
+fields. The draft stays open and the event stays unchanged if the owner
+declines.
+
+In standalone Calendar, Ask Alpha can open a new event, fill its visible
+title, dates, times, location or notes, toggle All day and return to the
+calendar. The app keeps draft values on the phone and the owner saves in
+Calendar.
+
+For a new event on this phone's calendar, Ask Alpha can press a visible
+Repeat choice. Calendar confirms the choice only when the same draft shows
+and keeps it. The choice changes the draft, which the owner can leave and
+resume without scheduling an event or opening Android Calendar.
+
+Ask Alpha can choose This phone's calendar from an ordinary new event
+draft while the phone calendar is already available and allowed. Calendar
+keeps that destination in the same draft without asking for access or
+saving an event.
+
+In an ordinary kept draft for this phone's calendar, Ask Alpha can press
+the visible Alert choices None, At start, 10 min or 1 hour. Calendar
+confirms the choice when it is shown and kept in the same draft. The draft's
+other fields stay as they were. The choice does not schedule an event or
+open Android Calendar.
+
+The owner can open an existing event and use Ask Alpha to enter its
+ordinary local editor. Fields the form can change carry their fixed
+labels. Back returns to the same event and keeps any draft as Calendar
+normally does. Calendar keeps the stored and typed values on the phone.
+The owner controls Save, recurrence scope, and any conflict.
+In either of these open event drafts, Ask Alpha can open Add people, fill
+Name or email and close the picker back to that draft. This input is local
+to the picker. Calendar keeps the address and attendee controls out of the
+screen description, and adding or removing people is the owner's action.
+
 ### The editor holds the form and the event it edits, the form's draft and recovery banner, the one write in flight, and what is in doubt
 
 A form is for a new event or for an existing one, on screen or kept aside.
@@ -354,6 +390,10 @@ its own: while the agent's calendar is chosen, these rows offer only what
 that calendar holds (once, no alert, no video link), so Save stays in
 reach. Choosing the agent's calendar sets them back to that.
 
+In the standalone new-event editor, Ask Alpha can press Video link when
+This phone's calendar is selected. The switch confirms the checked state
+of the same draft. The owner chooses whether to finish in Android Calendar.
+
 ### People, a video call or alerts make the form one for Android Calendar
 
 ```quint
@@ -640,6 +680,17 @@ pure def restart(s: Editor): Editor =
 ```
 
 ### The owner restores the draft offered, read against the event as it now is, or discards it
+
+An existing event draft resumed over Calendar keeps its named screen
+controls while the current event still matches the draft. Back returns to
+the Calendar view beneath it. An open event detail remains the return
+destination when the owner edited from there.
+
+In standalone Calendar, the owner can ask Alpha to press Cancel in the
+discard question for a kept reminder draft. The screen offer gives the
+fixed question and Cancel. Cancel closes that question and returns to the
+same mounted draft with the same fields kept on the phone. Discard stays
+with the owner. The returned screen gives the fixed reminder-draft title.
 
 ```quint
 pure def canRestore(s: Editor, revision: int): bool = s.banner == Available and revision >= s.revision

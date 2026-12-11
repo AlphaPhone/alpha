@@ -107,6 +107,14 @@ export interface Life {
 
 export service Agent: Reached {}
 
+/** The epoch of each resident launch that begins serving requests. */
+export function residentServingEpochs(life: Life): Stream.Stream<number> {
+  const announced = Stream.catch(life.changes, () => Stream.empty)
+  const current = Stream.catch(Stream.fromEffect(life.status()), () => Stream.empty)
+  const serving = Stream.filter(Stream.merge(announced, current), (status) => status.available && status.state === "running")
+  return Stream.changes(Stream.map(serving, (status) => status.epoch))
+}
+
 /**
  * `schema`, where what it decodes is exactly eliza's exported type `Wire`: a variant or a field eliza adds, removes
  * or changes stops Alpha compiling, at the commit of eliza.lock.json, and not on a phone. Use it for every answer of

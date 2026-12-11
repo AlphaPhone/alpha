@@ -14,10 +14,13 @@ module web {
     setSystemBarAppearance(options: { dark: boolean }): Promise<void>
     setAgentGoogleConsent(options: { gmailChanges: boolean; calendarEdits: boolean }): Promise<void>
     diagnosticsFacts(): Promise<unknown>
+    imageProvisioning(): Promise<{ readonly admitted: boolean }>
     textAsk(): Promise<{ readonly ticket: number }>
     closeTextAsk(options: { readonly ticket: number }): Promise<{ readonly closed: boolean }>
     copyText(options: { text: string }): Promise<void>
     takeBillingReturn(): Promise<unknown>
+    hasPendingScreenshot(): Promise<unknown>
+    takePendingScreenshot(): Promise<unknown>
     shareText(options: { readonly title: string; readonly text: string }): Promise<{ readonly status: string }>
   }
   /** @throws {never} */
@@ -25,11 +28,16 @@ module web {
     return capacitorPlugin<AlphaDevice>("AlphaDevice")
   }
 
-  /** Whether the phone's host registered `plugin` in this build. @throws {never} */
-  export function registered(plugin: string): boolean {
+  /** Whether the phone's host registered the plugin or requested method in this build. @throws {never} */
+  export function registered(plugin: string, method?: string): boolean {
     if (!Capacitor.isNativePlatform()) return false
-    const headers = (globalThis as { Capacitor?: { PluginHeaders?: ReadonlyArray<{ readonly name: string }> } }).Capacitor?.PluginHeaders
-    return headers !== undefined ? headers.some((one) => one.name === plugin) : Capacitor.isPluginAvailable(plugin)
+    const headers = (globalThis as { Capacitor?: { PluginHeaders?: ReadonlyArray<{
+      readonly name: string
+      readonly methods?: ReadonlyArray<{ readonly name: string }>
+    }> } }).Capacitor?.PluginHeaders
+    return headers !== undefined ? headers.some((one) => one.name === plugin
+      && (method === undefined || one.methods?.some((entry) => entry.name === method) === true))
+      : method === undefined && Capacitor.isPluginAvailable(plugin)
   }
   /** Whether the page runs inside the phone's host. @throws {never} */
   export function native(): boolean {
@@ -112,6 +120,46 @@ export effect function takeBillingReturn(): (string | null)!! {
 /** The host received a return while it already had an activity. */
 export const billReturned = Stream.suspend(() => Stream.as(Stream.fromEventListener(page(), "alpha-billing-return"), true))
 
+/** A screenshot or image staged from SystemUI Add to chat or Android share into Ask Alpha. */
+export interface PendingScreenshot {
+  readonly id: string
+  readonly name: string
+  readonly mimeType: string
+  readonly data: string
+}
+
+const PendingScreenshotReply = Schema.Struct({
+  screenshot: Schema.NullOr(Schema.Struct({
+    id: Schema.NonEmptyString,
+    name: Schema.NonEmptyString,
+    mimeType: Schema.NonEmptyString,
+    data: Schema.NonEmptyString,
+  })),
+})
+
+schema PendingScreenshotFlag {
+  pending: boolean
+}
+
+/** Whether an unexpired screenshot handoff is currently waiting in Alpha's native intake store. */
+export effect function hasPendingScreenshot(): boolean!! {
+  if (!registered("AlphaDevice")) return false
+  const raw = tryPromise(() => alpha().hasPendingScreenshot()) catch () => undefined
+  const decoded = Schema.decodeUnknownOption(PendingScreenshotFlag)(raw)
+  return Option.isSome(decoded) && decoded.value.pending
+}
+
+/** Consumes the latest unexpired screenshot staged by Alpha's native intake activity. */
+export effect function takePendingScreenshot(): (PendingScreenshot | null)!! {
+  if (!registered("AlphaDevice")) return null
+  const raw = tryPromise(() => alpha().takePendingScreenshot()) catch () => undefined
+  const decoded = Schema.decodeUnknownOption(PendingScreenshotReply)(raw)
+  return Option.isSome(decoded) ? decoded.value.screenshot : null
+}
+
+/** The host signaled that a screenshot is ready to stage into the Ask Alpha composer. */
+export const screenshotIntakeReceived = Stream.suspend(() => Stream.as(Stream.fromEventListener(page(), "alpha-screenshot-intake"), true))
+
 
 /** Whether a text chooser opened or the owner cancelled it without a handoff. */
 export effect function shareSystemText(title: string, text: string): boolean!! {
@@ -155,6 +203,7 @@ export service Device {
   mark(name: string, value: string | undefined): void!!
   readonly buttons: Stream.Stream<Button>
   readonly textAskVisits: Stream.Stream<unknown>
+  readonly imageChanges: Stream.Stream<unknown>
   /** Each error the page throws that no code of Alpha caught. */
   readonly uncaught: Stream.Stream<unknown>
   textAsk(): number!!
@@ -228,6 +277,7 @@ effect function paged() {
     mark: (name: string, value: string | undefined) => sync(() => marked(name, value)),
     buttons,
     textAskVisits: Stream.suspend(() => Stream.merge(Stream.fromEventListener(page(), "alpha-text-ask"), Stream.fromEventListener(page(), "focus"))),
+    imageChanges: Stream.suspend(() => Stream.fromEventListener(page(), "alpha-image-provisioning")),
     uncaught: Stream.suspend(() => Stream.fromEventListener(page(), "error")),
     visible: heard(),
     showing: () => sync(showing),
@@ -244,11 +294,11 @@ effect function scaleOf(): Option.Option<number>!! {
   return Number.isFinite(answer.timeoutMs) && answer.timeoutMs > 0 ? Option.some(Math.round(answer.timeoutMs / 50)) : Option.none()
 }
 
-/** The plugins whose presence in this build is what the phone admits: eliza's telephony plugin, which a host registers only on an Alpha image, and its contacts plugin where that image grants contacts. */
+/** Native transports for the phone's image-provisioned apps. */
 const telephony = "ElizaTelephony"
 const contacts = "ElizaContacts"
 
-/** The phone: what it admits is which plugins its host registered, and an image's plugins only on an image. */
+/** On Android the image owner decides admission independently of the page's native transport registrations. */
 export const phoneDevice = Layer.effect(Device, effect {
   return {
     ...(try paged()),
@@ -271,7 +321,12 @@ export const phoneDevice = Layer.effect(Device, effect {
     agentConsent: (consent: GoogleConsent) => registered(alphaDevice) ? Effect.map(Effect.option(tryPromise(() => alpha().setAgentGoogleConsent(consent))), Option.isSome) : succeed(true),
     copyText: (text: string) => registered(alphaDevice) ? Effect.map(Effect.option(tryPromise(() => alpha().copyText({ text }))), Option.isSome) : succeed(false),
     effect capabilities() {
-      const variant = variantOf(native(), registered(telephony))
+      let available = registered(telephony)
+      if (available && isAndroidNative()) {
+        const provisioning = timeout(tryPromise(() => alpha().imageProvisioning()), "5 seconds") catch () => undefined
+        available = provisioning?.admitted === true
+      }
+      const variant = variantOf(native(), available)
       return { image: variant === "Image", contacts: reachable("ImageOnly", variant) && registered(contacts) }
     },
   }

@@ -16,6 +16,14 @@ back says of a write. A library: the [editor](./editor.md) and the
 
 ### Times are minutes of the day; the start stays within the day and nudges by fifteen minutes
 
+Start earlier is disabled at midnight, and Start later is disabled at 23:59.
+
+In standalone Calendar, Ask Alpha can press Start earlier or Start later on a
+timed new event's ordinary draft when the nudge reaches a different valid
+local time. The existing duration is kept. The press settles when the same
+draft has been kept locally and shows its new start and end. Saving the event
+still belongs to the owner.
+
 ```quint
 pure def atLeast(value: int, minimum: int): int = if (value < minimum) minimum else value
 
@@ -32,6 +40,10 @@ pure def lawStartStaysInTheDay(start: int): bool =
 ### The duration is at least one minute, and an end at or before the start is refused
 
 A date edit changes the chosen day, never the duration.
+End earlier is disabled when the duration is already exactly one minute.
+In standalone Calendar's timed new event draft, Ask Alpha can use End earlier
+and End later when they change the rendered end. The start stays fixed. The
+press settles when the same locally kept draft shows the new end.
 
 ```quint
 pure def longerEnd(duration: int): int = duration + 15

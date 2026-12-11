@@ -3,10 +3,11 @@ import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { createServer } from "node:http";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { DateTime, Effect } from "effect";
 import type { RuntimeJsonBridge, RuntimeStatus, RuntimeStreamFrame } from "@elizaos/agent";
-import { type Cloud, type DeviceKey, packCheckout, said, scratch, startCloud } from "@repo/eliza-harness";
+import { type Cloud, type DeviceKey, packagedWorkflowWorker, said, scratch, startCloud } from "@repo/eliza-harness";
 
 /** The owner every journey of the pack signs in. */
 const owner = "owner@alpha.test";
@@ -50,16 +51,28 @@ export const manifest = () => JSON.parse(fs.readFileSync(path.join(pack, "bundle
 };
 
 /**
- * The workflow worker the bundle pinned, where the pack's clone built it, the clone prepared where a build cache
- * restored the pack without it: the phone stages the same executable beside the bundle and names it in the launch
+ * The workflow worker artifact the bundle pinned, as the phone stages it beside the bundle and names it in the launch
  * (`spec/agent/index.md`, "The launch names the pack's pinned workflow worker").
  */
-export async function pinnedWorker() {
-  const plugins = (read("policy.json") as { plugins: { load: string[] } }).plugins.load.filter((name) => name.startsWith("@elizaos/plugin-"));
-  const clone = await packCheckout(plugins);
-  const runtimeDir = path.join(clone.packages.get("@elizaos/plugin-workflow") ?? "", "dist");
-  const { executable } = JSON.parse(fs.readFileSync(path.join(runtimeDir, "workflow-worker.json"), "utf8")) as { executable: string };
-  return { runtimeDir, executable, sha256: manifest().workflowWorkerSha256 ?? "" };
+export function pinnedWorker() {
+  return packagedWorkflowWorker();
+}
+
+/** Read a separate restored pack, then read it again with an undeclared dependency in the selected worker. */
+export async function readWorkerWithExtra(runtimeDir: string) {
+  const copy = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "alpha-worker-extra-"));
+  try {
+    const relative = path.relative(pack, runtimeDir);
+    const generation = path.join(copy, relative);
+    fs.mkdirSync(path.dirname(generation), { recursive: true });
+    fs.copyFileSync(path.join(path.dirname(runtimeDir), "manifest.json"), path.join(path.dirname(generation), "manifest.json"));
+    fs.cpSync(runtimeDir, generation, { recursive: true });
+    const verified = await packagedWorkflowWorker(copy);
+    fs.writeFileSync(path.join(verified.runtimeDir, "unlisted-dependency.js"), "export default 0");
+    return await packagedWorkflowWorker(copy);
+  } finally {
+    fs.rmSync(copy, { force: true, recursive: true });
+  }
 }
 
 /**

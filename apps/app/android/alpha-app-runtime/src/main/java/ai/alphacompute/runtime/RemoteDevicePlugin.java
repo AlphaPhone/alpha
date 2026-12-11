@@ -1,5 +1,6 @@
 package ai.alphacompute.runtime;
 
+import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaPlatformBroker;
@@ -18,6 +19,7 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.DeadObjectException;
 import android.os.Looper;
 import android.os.RemoteException;
 import android.os.UserManager;
@@ -43,6 +45,8 @@ import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.UUID;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.json.JSONTokener;
@@ -219,9 +223,18 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
                 call.reject("Alpha view is unavailable");
                 return;
             }
-            WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(activity.getWindow(), activity.getWindow().getDecorView());
-            bars.setAppearanceLightStatusBars(!dark);
-            bars.setAppearanceLightNavigationBars(!dark);
+            AlphaThinThemeSync.Palette curated = AlphaThinThemeSync.curatedPaletteForMode(
+                AlphaThinThemeSync.queryActiveThemeMode(activity)
+            );
+            boolean effectiveDark = AlphaThinThemeSync.effectiveSystemBarDark(curated, dark);
+            if (curated != null) {
+                var bridge = getBridge();
+                AlphaThinThemeSync.applyToWindow(activity, bridge == null ? null : bridge.getWebView(), curated, true);
+            } else {
+                WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(activity.getWindow(), activity.getWindow().getDecorView());
+                bars.setAppearanceLightStatusBars(!effectiveDark);
+                bars.setAppearanceLightNavigationBars(!effectiveDark);
+            }
             call.resolve();
         });
     }
@@ -499,6 +512,20 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
                         call.resolve(new JSObject(raw));
                         return;
                     }
+                } catch (DeadObjectException dead) {
+                    invalidateBroker(broker);
+                    IAlphaPlatformBroker retry = connectBroker();
+                    if (retry != null) {
+                        try {
+                            String raw = retry.diagnosticsFactsJson();
+                            if (raw != null && !raw.isBlank()) {
+                                call.resolve(new JSObject(raw));
+                                return;
+                            }
+                        } catch (RemoteException | SecurityException | JSONException ignored) {
+                            if (ignored instanceof DeadObjectException) invalidateBroker(retry);
+                        }
+                    }
                 } catch (RemoteException | SecurityException | JSONException ignored) {
                 }
             }
@@ -538,6 +565,7 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
                     call.reject("Agent consent could not be saved");
                 }
             } catch (RemoteException | SecurityException refused) {
+                if (refused instanceof DeadObjectException) invalidateBroker(broker);
                 call.reject("Agent consent could not be saved");
             }
         });
@@ -557,24 +585,25 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
                 boolean opened = broker.openAlphaOverlay(entrySource, initialQuery, startVoice);
                 call.resolve(new JSObject().put("opened", opened));
             } catch (RemoteException | SecurityException refused) {
+                if (refused instanceof DeadObjectException) invalidateBroker(broker);
                 call.reject("AlphaCoreUnavailable", "AlphaCoreUnavailable");
             }
         });
     }
 
     @PluginMethod public void launchSiblingApp(PluginCall call) {
-        String targetPackage = resolveSiblingPackage(
+        String target = resolveSiblingTarget(
+            AlphaSuitePolicy.defaults(),
             call.getString("targetPackage"),
             call.getString("view"),
             call.getString("appId")
         );
-        if (targetPackage == null || targetPackage.isBlank()) {
+        if (target == null || target.isBlank()) {
             call.reject("Unknown sibling app");
             return;
         }
         String uri = call.getString("uri", "");
-        JSObject extras = call.getObject("extras");
-        String extrasJson = extras == null ? "{}" : extras.toString();
+        String extrasJson = resolveSiblingExtrasJson(call.getString("extrasJson"), call.getObject("extras"));
         runOnWorker(call, () -> {
             IAlphaPlatformBroker broker = connectBroker();
             if (broker == null) {
@@ -582,11 +611,47 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
                 return;
             }
             try {
-                boolean launched = broker.launchSiblingApp(targetPackage, uri, extrasJson);
-                call.resolve(new JSObject().put("launched", launched).put("targetPackage", targetPackage));
+                boolean launched = broker.launchSiblingApp(target, uri, extrasJson);
+                call.resolve(new JSObject().put("launched", launched).put("targetPackage", target));
             } catch (RemoteException | SecurityException refused) {
+                if (refused instanceof DeadObjectException) invalidateBroker(broker);
                 call.reject("AlphaCoreUnavailable", "AlphaCoreUnavailable");
             }
+        });
+    }
+
+    @PluginMethod public void openCameraCapture(PluginCall call) {
+        String kind = call.getString("kind");
+        if (!AlphaCameraCaptureHandoff.validKind(kind) || !(getActivity() instanceof AlphaBaseActivity activity)
+            || !AlphaCameraCaptureHandoff.CAMERA_PACKAGE.equals(activity.getPackageName())) {
+            call.resolve(new JSObject().put("launched", false));
+            return;
+        }
+        String selected = call.getData().toString();
+        String claim = UUID.randomUUID().toString();
+        runOnWorker(call, () -> {
+            IAlphaPlatformBroker broker = connectBroker();
+            if (broker == null) {
+                call.resolve(new JSObject().put("launched", false));
+                return;
+            }
+            activity.runOnUiThread(() -> activity.prepareOwnerCameraCapture(claim, kind, selected, source -> {
+                if (source == null) {
+                    call.resolve(new JSObject().put("launched", false));
+                    return;
+                }
+                runOnWorker(call, () -> {
+                    boolean launched = false;
+                    try {
+                        launched = activity.isForegroundFocused() && broker.openCameraCapture(claim, kind, source);
+                    } catch (RemoteException | RuntimeException unavailable) {
+                        if (unavailable instanceof DeadObjectException) invalidateBroker(broker);
+                    } finally {
+                        if (!launched) source.close();
+                    }
+                    call.resolve(new JSObject().put("launched", launched));
+                });
+            }));
         });
     }
 
@@ -598,16 +663,31 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
     @PluginMethod public void continueUpdate(PluginCall call) { forwardToCore(call, "continueUpdate"); }
     @PluginMethod public void openUpdatePermissionSettings(PluginCall call) { forwardToCore(call, "openUpdatePermissionSettings"); }
 
-    private static String resolveSiblingPackage(String explicitPackage, String view, String appId) {
-        if (explicitPackage != null && !explicitPackage.isBlank()) return explicitPackage;
-        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
-        if (view != null && !view.isBlank()) {
-            AlphaSuitePolicy.AppRule rule = policy.ruleForView(view);
-            if (rule != null) return rule.applicationId();
-        }
-        if (appId != null && !appId.isBlank()) {
-            AlphaSuitePolicy.AppRule rule = policy.ruleForId(appId);
-            if (rule != null) return rule.applicationId();
+    static String resolveSiblingTarget(AlphaSuitePolicy policy, String explicitPackage, String view, String appId) {
+        if (policy == null) return null;
+        String candidate = firstNonBlank(explicitPackage, view, appId);
+        if (candidate == null) return null;
+        AlphaSuitePolicy.AppRule byPkg = policy.ruleForPackage(candidate);
+        if (byPkg != null) return byPkg.applicationId();
+        String normalized = candidate.toLowerCase(Locale.ROOT);
+        AlphaSuitePolicy.AppRule nativeRule = normalized.startsWith("native_")
+            ? policy.ruleForId(normalized)
+            : policy.ruleForId("native_" + normalized);
+        if (nativeRule != null) return candidate;
+        if (policy.ruleForView(candidate) != null) return candidate;
+        if (policy.ruleForId(normalized) != null) return candidate;
+        return null;
+    }
+
+    static String resolveSiblingExtrasJson(String extrasJson, JSObject extras) {
+        if (extrasJson != null && !extrasJson.isBlank()) return extrasJson;
+        return extras == null ? null : extras.toString();
+    }
+
+    private static String firstNonBlank(String... candidates) {
+        if (candidates == null) return null;
+        for (String value : candidates) {
+            if (value != null && !value.isBlank()) return value.trim();
         }
         return null;
     }

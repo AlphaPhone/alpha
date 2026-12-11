@@ -9,6 +9,9 @@ import android.provider.Settings;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -22,6 +25,7 @@ public final class AlphaThemeBridge {
     private static final String PREFS_NAME = "alpha_os_theme_bridge";
     private static final String KEY_THEME_PACK = "active_theme_pack";
     private static final String KEY_NAV_MODE = "active_nav_mode";
+    private static final Pattern HEX_SEED = Pattern.compile("^[0-9A-Fa-f]{6}$");
 
     /** Port wrapping Android {@code OverlayManager} operations for full-OS RRO switching. */
     public interface OverlayBackend {
@@ -46,18 +50,19 @@ public final class AlphaThemeBridge {
 
     private final OverlayBackend overlays;
     private final StateStore store;
+    private final Object switchLock = new Object();
 
     /** Constructs a live Android theme bridge over {@code OverlayManager} and {@code SharedPreferences}. */
     public AlphaThemeBridge(Context context) {
-        Context appContext = context.getApplicationContext();
+        Context appContext = Objects.requireNonNull(context, "context").getApplicationContext();
         this.overlays = new AndroidOverlayBackend(appContext);
         this.store = new SharedPrefsStateStore(appContext);
     }
 
     /** Constructs a theme bridge with explicit ports for deterministic JVM unit tests. */
     public AlphaThemeBridge(OverlayBackend overlays, StateStore store) {
-        this.overlays = overlays;
-        this.store = store;
+        this.overlays = Objects.requireNonNull(overlays, "overlays");
+        this.store = Objects.requireNonNull(store, "store");
     }
 
     /** Returns all six curated theme packs and both navigation modes as JSON. */
@@ -94,6 +99,12 @@ public final class AlphaThemeBridge {
 
     /** Returns the currently active theme pack, navigation mode, and OS overlay availability. */
     public JSONObject statusJson() throws JSONException {
+        synchronized (switchLock) {
+            return statusJsonLocked();
+        }
+    }
+
+    private JSONObject statusJsonLocked() throws JSONException {
         AlphaThemeCatalog.ThemePackSpec activePack = activeThemePack();
         AlphaThemeCatalog.NavModeSpec activeNav = activeNavMode();
         return new JSONObject()
@@ -109,9 +120,15 @@ public final class AlphaThemeBridge {
      * and Settings RROs. Rolls back all applied overlays if any target fails.
      */
     public JSONObject applyTheme(String packId) throws JSONException {
+        synchronized (switchLock) {
+            return applyThemeLocked(packId);
+        }
+    }
+
+    private JSONObject applyThemeLocked(String packId) throws JSONException {
         AlphaThemeCatalog.ThemePackSpec target = AlphaThemeCatalog.findPack(packId);
         if (target == null) {
-            return failureJson("UNKNOWN_THEME_PACK", "Unsupported theme pack: " + packId);
+            return failureJsonLocked("UNKNOWN_THEME_PACK", "Unsupported theme pack: " + packId);
         }
         AlphaThemeCatalog.ThemePackSpec previous = activeThemePack();
         if (overlays.isSupported()) {
@@ -128,7 +145,7 @@ public final class AlphaThemeBridge {
                 }
                 if (!ok) {
                     rollbackOverlays(appliedIndices, previousOverlays);
-                    return failureJson(
+                    return failureJsonLocked(
                         "OVERLAY_APPLY_FAILED",
                         "Failed activating overlay " + overlayPkg + "; rolled back to " + previous.id()
                     );
@@ -141,14 +158,20 @@ public final class AlphaThemeBridge {
             }
         }
         store.putString(KEY_THEME_PACK, target.id());
-        return statusJson();
+        return statusJsonLocked();
     }
 
     /** Toggles between stock Android Recents gestures and focused Home + Back via mutable Launcher3 RRO. */
     public JSONObject setNavigationMode(String modeId) throws JSONException {
+        synchronized (switchLock) {
+            return setNavigationModeLocked(modeId);
+        }
+    }
+
+    private JSONObject setNavigationModeLocked(String modeId) throws JSONException {
         AlphaThemeCatalog.NavModeSpec target = AlphaThemeCatalog.findNavMode(modeId);
         if (target == null) {
-            return failureJson("UNKNOWN_NAV_MODE", "Unsupported navigation mode: " + modeId);
+            return failureJsonLocked("UNKNOWN_NAV_MODE", "Unsupported navigation mode: " + modeId);
         }
         if (overlays.isSupported()) {
             boolean ok;
@@ -158,23 +181,63 @@ public final class AlphaThemeBridge {
                 ok = false;
             }
             if (!ok) {
-                return failureJson(
+                return failureJsonLocked(
                     "NAV_OVERLAY_APPLY_FAILED",
                     "Failed activating navigation overlay " + target.overlayPackage()
                 );
             }
         }
         store.putString(KEY_NAV_MODE, target.id());
-        return statusJson();
+        return statusJsonLocked();
     }
 
-    /** Resets both theme pack and navigation policy back to Ink Dark and Stock Android gestures. */
+    /** Resets both theme pack and navigation policy atomically back to Ink Dark and Stock Android gestures. */
     public JSONObject resetDefaults() throws JSONException {
-        JSONObject themeResult = applyTheme(AlphaThemeCatalog.DEFAULT_THEME_ID);
-        if (!themeResult.optBoolean("ok", false)) {
-            return themeResult;
+        synchronized (switchLock) {
+            AlphaThemeCatalog.ThemePackSpec previousTheme = activeThemePack();
+            JSONObject themeResult = applyThemeLocked(AlphaThemeCatalog.DEFAULT_THEME_ID);
+            if (!themeResult.optBoolean("ok", false)) {
+                return themeResult;
+            }
+            JSONObject navResult = setNavigationModeLocked(AlphaThemeCatalog.DEFAULT_NAV_MODE_ID);
+            if (!navResult.optBoolean("ok", false)) {
+                if (!previousTheme.id().equals(AlphaThemeCatalog.DEFAULT_THEME_ID)) {
+                    applyThemeLocked(previousTheme.id());
+                }
+                return failureJsonLocked(
+                    navResult.optString("failureCode", "NAV_OVERLAY_APPLY_FAILED"),
+                    navResult.optString("failureMessage", "Failed resetting navigation mode")
+                );
+            }
+            return navResult;
         }
-        return setNavigationMode(AlphaThemeCatalog.DEFAULT_NAV_MODE_ID);
+    }
+
+    /** Merges Alpha Monet seed keys into an existing {@code theme_customization_overlay_packages} JSON payload. */
+    static String mergeThemeCustomizationPayload(String existingJson, String seedHex) {
+        if (seedHex == null || !HEX_SEED.matcher(seedHex.trim()).matches()) {
+            return null;
+        }
+        String normalizedSeed = seedHex.trim().toUpperCase(Locale.ROOT);
+        JSONObject root;
+        if (existingJson != null && !existingJson.trim().isEmpty()) {
+            try {
+                root = new JSONObject(existingJson);
+            } catch (JSONException invalid) {
+                root = new JSONObject();
+            }
+        } else {
+            root = new JSONObject();
+        }
+        try {
+            root.put("android.theme.customization.system_palette", normalizedSeed);
+            root.put("android.theme.customization.accent_color", normalizedSeed);
+            root.put("android.theme.customization.theme_style", "TONAL_SPOT");
+            root.put("android.theme.customization.color_source", "preset");
+            return root.toString();
+        } catch (JSONException impossible) {
+            return null;
+        }
     }
 
     private AlphaThemeCatalog.ThemePackSpec activeThemePack() {
@@ -199,8 +262,8 @@ public final class AlphaThemeBridge {
         }
     }
 
-    private JSONObject failureJson(String code, String message) throws JSONException {
-        JSONObject status = statusJson();
+    private JSONObject failureJsonLocked(String code, String message) throws JSONException {
+        JSONObject status = statusJsonLocked();
         status.put("ok", false);
         status.put("failureCode", code);
         status.put("failureMessage", message);
@@ -260,8 +323,8 @@ public final class AlphaThemeBridge {
                     String.class,
                     UserHandle.class
                 );
-                method.invoke(manager, overlayPackage, Process.myUserHandle());
-                return true;
+                Object result = method.invoke(manager, overlayPackage, Process.myUserHandle());
+                return !(result instanceof Boolean) || (Boolean) result;
             } catch (ReflectiveOperationException | RuntimeException error) {
                 return false;
             }
@@ -278,15 +341,18 @@ public final class AlphaThemeBridge {
                 }
             }
             try {
-                String payload = "{\"android.theme.customization.system_palette\":\"" + seedHex + "\","
-                    + "\"android.theme.customization.accent_color\":\"" + seedHex + "\","
-                    + "\"android.theme.customization.theme_style\":\"TONAL_SPOT\","
-                    + "\"android.theme.customization.color_source\":\"preset\"}";
-                Settings.Secure.putString(
+                String existing = Settings.Secure.getString(
                     context.getContentResolver(),
-                    "theme_customization_overlay_packages",
-                    payload
+                    "theme_customization_overlay_packages"
                 );
+                String payload = mergeThemeCustomizationPayload(existing, seedHex);
+                if (payload != null) {
+                    Settings.Secure.putString(
+                        context.getContentResolver(),
+                        "theme_customization_overlay_packages",
+                        payload
+                    );
+                }
             } catch (RuntimeException ignored) {
             }
         }

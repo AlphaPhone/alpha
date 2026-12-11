@@ -2,7 +2,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import timersPromises from "node:timers/promises";
+import { sleepMs } from "../lib/sleep.ts";
 import type { CliContext, CommandResult } from "../runner.ts";
 import { resolveAapt2Path, resolveAndroidSdkRoot } from "./alpha-next-validate.ts";
 
@@ -623,7 +623,7 @@ async function pollUntil<T>(
   const deadline = Date.now() + timeoutMs;
   let latest = sample();
   while (!done(latest) && Date.now() < deadline) {
-    await timersPromises.scheduler.wait(intervalMs);
+    await sleepMs(intervalMs);
     latest = sample();
   }
   return latest;
@@ -664,7 +664,7 @@ async function waitForEmulatorBoot(
         serial = explicitSerial ?? serial;
       }
     }
-    await timersPromises.scheduler.wait(1000);
+    await sleepMs(1000);
   }
   throw new Error(`Emulator did not finish booting within ${String(timeoutSeconds)}s`);
 }
@@ -742,14 +742,14 @@ export async function stopBootedEmulator(
       if (Date.now() > deadline - 5_000 && isRunning()) {
         bootedProcess.kill("SIGTERM");
       }
-      await timersPromises.scheduler.wait(500);
+      await sleepMs(500);
     }
     if (isRunning()) bootedProcess.kill("SIGKILL");
     return label;
   }
   if (bootedProcess && isRunning()) {
     bootedProcess.kill("SIGTERM");
-    await timersPromises.scheduler.wait(500);
+    await sleepMs(500);
     if (isRunning()) bootedProcess.kill("SIGKILL");
     return "Terminated emulator process before serial attached";
   }
@@ -906,7 +906,7 @@ async function verifyDeviceSuite(
 
   shell(["settings", "put", "secure", "accessibility_enabled", "0"]);
   shell(["settings", "delete", "secure", "enabled_accessibility_services"]);
-  await timersPromises.scheduler.wait(500);
+  await sleepMs(500);
   shell(["logcat", "-c"]);
   shell(["settings", "put", "secure", "enabled_accessibility_services", ACCESSIBILITY_COMPONENT]);
   shell(["settings", "put", "secure", "accessibility_enabled", "1"]);

@@ -187,6 +187,11 @@ to ask for, Search and the signed-out list's Sign in open Account above the
 current Inbox visit, where a signed-out owner can sign in. Back closes Account
 and keeps the search field and its text.
 
+In standalone Inbox, Ask Alpha can press the Inbox, Sent and Archive folder
+chips when enabled for a different folder. The action is confirmed when the
+same account's chosen folder shows the messages from that first read or its
+empty state. The folder labels are fixed and the message contents stay private.
+
 ```quint
 pure def canChooseFolder(s: Mailbox, folder: Folder): bool =
   readable(s) and folder != s.selected.folder and searchableIn(folder, s)
@@ -202,6 +207,10 @@ pure def search(s: Mailbox, query: str): Moved = asking(0, turned({ ...s.selecte
 
 ### Back from a search shows its folder without the search, before Back leaves Inbox
 
+On standalone Inbox, Ask Alpha can press Clear search for an unsubmitted
+draft with text. The same Search mail field becomes empty and the folder's
+current read remains. The draft value stays private.
+
 As in Sunday's v119, Search opens the search field in place of the folder's
 title, and the field stays open while it is empty. While it is open the
 folders are not drawn under it. Back, the phone's or the field's own where
@@ -213,6 +222,15 @@ then leaves Inbox. Emptying the field reads the folder without the search
 and keeps the field open, a search kept through a restart too. Leaving Inbox closes a field with nothing searched, so the
 next visit opens on the folder. Off the launcher the field draws its own Back; on the
 launcher Inbox draws no Back, so the field runs the full width.
+
+On the standalone phone, a ready online folder can offer Search email.
+Once the search field is open, Search mail and Back to inbox can be offered
+for that same account, folder and loaded page. Filling Search mail edits the
+unsubmitted draft through the ordinary input, and Back discards it and
+confirms that the original list is visible again. Neither starts a Gmail
+read. An edit retires the offer. A submitted search, changed account or
+listing, selection or review ends it. The search text, account and mail
+are kept on the phone.
 
 ```quint
 pure def searchOpen(s: Mailbox): bool = s.searching or s.selected.query != ""
@@ -241,6 +259,16 @@ phone's screen is on, the first page of its folder, with no search, is
 read again each minute, but never while messages are chosen or a review
 is open: a fresh first page forgets the messages chosen and puts their
 review out of date, which only the owner's own Refresh may do.
+
+In standalone Inbox, Ask Alpha can open Mail options on a fresh, ordinary
+folder and press its Refresh. The menu closes and the same folder shows the
+newly accepted first page or empty state. Mail selection and account
+changes stay with the owner.
+
+Ask Alpha can press Try again after a transient failure, either before the
+first page appears or while the folder's prior list stays on screen. The
+same folder's newly accepted first page or empty state confirms recovery.
+A failed retry still shows the failure.
 
 ```quint
 pure def canRefresh(s: Mailbox): bool =
@@ -373,6 +401,11 @@ pure def sometimesSpamIsUnavailable(s: Mailbox): bool = readable(s) and not(s.se
 
 > As the owner, I want more messages when I ask for them, without the same
 > page twice or a list that never ends.
+
+In standalone Inbox, Ask Alpha can press Load more on a fresh, ordinary
+mail folder. The action is confirmed when the current page request has
+added messages to the same displayed folder and its prior messages remain.
+The account, page cursor and messages stay with the owner.
 
 ### More messages are read with the page cursor, which is given up as its page is asked
 
@@ -774,6 +807,11 @@ pure def sometimesACheckIsAskedAgainBeforeItAnswers(s: Mailbox): bool =
 > As the owner, I want the list I last saw while Alpha cannot reach Gmail,
 > marked as saved, replaced as soon as a fresh one arrives, and gone once
 > the account it was read under is known to be withdrawn.
+
+When the account check has failed after an offline restart and standalone
+Inbox shows the owner's saved message list, Ask Alpha can describe it as
+Message list.
+The description carries the fixed title and an empty list of controls.
 
 ### A restart keeps the selection, the list kept for it and its credential, whether Spam and Trash can be searched, and the count as no longer fresh, and forgets the rest
 

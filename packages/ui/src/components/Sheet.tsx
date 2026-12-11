@@ -12,7 +12,7 @@ export type SheetTriggerProps = ComponentProps<typeof DialogPrimitive.Trigger>;
 export type SheetCloseProps = ComponentProps<typeof DialogPrimitive.Close>;
 export type SheetContentProps = Omit<ComponentProps<typeof DialogPrimitive.Content>, "title"> & {
   /** The sheet's heading and accessible name. */
-  title: string;
+  title: ReactNode;
   /** What the sheet is about, under its title. */
   description?: ReactNode;
   /** The sheet's buttons, in a row at its foot, each as wide as the others. */
@@ -27,10 +27,17 @@ export type SheetContentProps = Omit<ComponentProps<typeof DialogPrimitive.Conte
   overlayClassName?: string;
   /** Names a close button beside the title; leave out where the sheet's own actions close it. */
   closeLabel?: string;
+  /** Attaches a reference or a screen-action marker to the close button beside the title. */
+  closeButtonProps?: Pick<ComponentProps<typeof Button>, "ref" | "onClick"> & {
+    "data-alpha-thin-control"?: string;
+    "data-screen-press-receipt"?: string;
+    "data-consequence"?: "none";
+  };
 };
 
 const panelLook = "gap-3 border-t border-border/60 bg-popover px-5 pt-7 pb-[max(--spacing(9.5),var(--alpha-safe-bottom))] text-popover-foreground shadow-lift in-data-[alpha-covered]:pt-6 in-data-[alpha-covered]:pb-4 in-data-[alpha-native-keyboard=true]:pt-6 in-data-[alpha-native-keyboard=true]:pb-4 dark:border-border dark:shadow-lift-dark";
 const sheetContent = cn(sheetPanel, sheetHandle, panelLook);
+const companionHeight = "max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(8))]";
 const sheetTitle = cn(surfaceTitle, "min-w-0 flex-1 pt-1.5");
 
 /** A task that rises from the foot of the screen: holds a `SheetTrigger` and a `SheetContent`. */
@@ -45,7 +52,7 @@ export const SheetTrigger = DialogPrimitive.Trigger;
 export const SheetClose = DialogPrimitive.Close;
 
 /** The panel at the foot of a dimmed page, under a grab handle: its title, a body that scrolls, and its actions. Escape and a press outside dismiss it. */
-export function SheetContent({ title, description, actions, container, overlayClassName, closeLabel, frame, className, children, ref, onPointerDownOutside, onInteractOutside, onEscapeKeyDown, withAskAlpha = false, ...props }: SheetContentProps) {
+export function SheetContent({ title, description, actions, container, overlayClassName, closeLabel, closeButtonProps, frame, className, children, ref, onPointerDownOutside, onInteractOutside, onEscapeKeyDown, withAskAlpha = false, ...props }: SheetContentProps) {
   const placed = /(?:^|\s)(?:inset-0|inset-y-|bottom-)/.test(className ?? "");
   const surface = useLayerSurface("SheetLayer", { container: frame?.container ?? container, ref, onPointerDownOutside, onInteractOutside });
   const availableCompanion = use(LayerCompanionContext);
@@ -57,7 +64,8 @@ export function SheetContent({ title, description, actions, container, overlayCl
       {frame ? frame.backdrop : <DialogOverlay className={cn("z-sheet", overDock && aboveDock, overlayClassName)} />}
       <DialogPrimitive.Content
         {...(description ? {} : { "aria-describedby": undefined })}
-        className={cn(sheetContent, !placed && sheetKeyboard, overDock && [aboveDock, aboveDockFootPadding], className)}
+        className={cn(sheetContent, !placed && sheetKeyboard, overDock && [aboveDock, aboveDockFootPadding],
+          !placed && companion && companionHeight, className)}
         {...surface.contentProps}
         {...props}
         onEscapeKeyDown={(event) => {
@@ -69,14 +77,14 @@ export function SheetContent({ title, description, actions, container, overlayCl
           <DialogPrimitive.Title className={sheetTitle}>{title}</DialogPrimitive.Title>
           {closeLabel ? (
             <DialogPrimitive.Close asChild>
-              <Button variant="ghost" size="icon" aria-label={closeLabel} data-consequence="none" className="-mt-0.5 -mr-2 rounded-tile [&_svg:not([class*='size-'])]:size-5">
+              <Button variant="ghost" size="icon" aria-label={closeLabel} data-consequence="none" className="-mt-0.5 -mr-2 rounded-tile [&_svg:not([class*='size-'])]:size-5" {...closeButtonProps}>
                 <X aria-hidden />
               </Button>
             </DialogPrimitive.Close>
           ) : null}
         </div>
         {description ? <DialogPrimitive.Description className={cn(surfaceDescription, "shrink-0")}>{description}</DialogPrimitive.Description> : null}
-        {children ? <div className="-mx-5 -my-1 min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pb-4 px-5 pt-1 pb-2">{children}</div> : null}
+        {children ? <div data-screen-scrollport="" className="-mx-5 -my-1 min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pb-4 px-5 pt-1 pb-2">{children}</div> : null}
         {actions ? <div className={cn("flex shrink-0 gap-2.5 *:h-13.5 *:flex-1 *:text-md", children ? "border-t border-border/50 pt-3" : "mt-2")}>{actions}</div> : null}
         {companion ? <div ref={attach} className="min-w-0 shrink-0" /> : null}
       </DialogPrimitive.Content>

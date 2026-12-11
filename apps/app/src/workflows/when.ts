@@ -1,9 +1,15 @@
 // spec/app/workflows/list.md, "Story: Find a workflow": the words a row shows for when it runs.
 
-const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+export const weekdayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
 
 /** One instant as every list row and run line words it ("Nov 25, 2026, 4:00 AM"), in the phone's zone. */
 export const instant = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+/** The hour and minute entered in a Workflows time field. */
+export function workflowTimeEdit(value: string): { readonly type: "setTime"; readonly hour: number; readonly minute: number } | undefined {
+  const parts = /^(\d{2}):(\d{2})$/u.exec(value);
+  return parts ? { type: "setTime", hour: Number(parts[1]), minute: Number(parts[2]) } : undefined;
+}
 
 function clockWords(hour: number, minute: number): string {
   const h12 = hour % 12 === 0 ? 12 : hour % 12;
@@ -29,7 +35,7 @@ export function cadence(expression: string): string | undefined {
   if (weekday === "*") return `Every day at ${time}`;
   if (weekday === "1-5") return `Every weekday at ${time}`;
   if (weekday === "0,6") return `Every weekend at ${time}`;
-  if (/^[0-6]$/.test(weekday)) return `Every ${dayNames[Number(weekday)] ?? ""} at ${time}`;
+  if (/^[0-6]$/.test(weekday)) return `Every ${weekdayNames[Number(weekday)] ?? ""} at ${time}`;
   return undefined;
 }
 

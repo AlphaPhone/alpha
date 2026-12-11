@@ -40,8 +40,9 @@ export const meta: ComponentMeta<InboxMessageScreenProps> = {
       onClose.mockClear();
       const canvas = within(canvasElement);
       await expect(canvas.getAllByRole("heading").length).toBe(1);
-      const summary = canvas.getByText("To me · 09:41").closest("summary")!;
-      const details = summary.closest("details")!;
+      const summary = canvas.getByText("To me · 09:41").closest("summary");
+      const details = summary?.closest("details");
+      if (!summary || !details) throw new Error("Missing message details summary");
       const date = canvas.getByText(fullDate);
       await expect(details.open).toBe(false);
       await waitFor(() => expect(summary).toBeVisible());

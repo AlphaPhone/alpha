@@ -18,6 +18,14 @@ is the shell's: it sends `suspend` when Alpha is hidden.
 > As the owner, I want to say what Clock should do, with a time, a label
 > and repeat days where my phone can carry them, before anything is sent.
 
+Ask Alpha is available inside Clock alarms. It can fill the alarm draft
+and open the handoff review. Confirming the review belongs to the owner.
+In standalone Workflows, Ask Alpha can fill the visible Alarm time and
+Alarm label fields of the current Set alarm draft. The offer names the
+fields and withholds their current values. A draft edit is confirmed once
+the same field shows the requested value. A changed draft or a new visit
+retires prior actions.
+
 ### The page holds whether Clock is there, the last handoff read, what to ask of Clock, the review of it, the handoff and its receipt
 
 The label is counted in characters. Repeat days are the days of the week,
@@ -96,6 +104,13 @@ pure def historyRead(c: Clock, ticket: int, ok: bool, repeats: bool, lastKind: H
 
 Every change closes the review, which no longer counts.
 
+In standalone Workflows, Ask Alpha can press a visible alternate Clock
+draft kind after Clock history loads. This includes Set alarm, Show alarms,
+Snooze and Dismiss. A press is confirmed when the same form marks the
+chosen kind as selected. Show alarms and Dismiss have no draft fields.
+Switching keeps the alarm time, label, repeat days and snooze minutes, and
+does not send anything to Clock.
+
 ```quint
 pure def voided(r: V::Review): V::Review = V::dismiss(V::revise(r))
 
@@ -127,6 +142,11 @@ pure def setLabel(c: Clock, chars: int): Clock = { ...c, label: chars, review: v
 
 ### A snooze asks for 1 to 60 minutes
 
+In standalone Workflows, Ask Alpha can fill the visible Snooze minutes
+field with a whole number from 1 to 60 and confirm that the same unsent
+draft displays it.
+The minutes value stays private when Alpha describes the view.
+
 ```quint
 pure def canSetSnooze(c: Clock, minutes: int): bool =
   editable(c) and c.kind == Snooze and 1 <= minutes and minutes <= maxSnooze
@@ -137,6 +157,15 @@ pure def setSnooze(c: Clock, minutes: int): Clock = { ...c, snooze: minutes, rev
 ### Repeat days are offered only on a phone that carries them to Clock
 
 So a repeating alarm is never sent as, or reduced to, a one-time alarm.
+
+In standalone Workflows, Ask Alpha can press any visible Repeat on day
+control in the current Set alarm draft after its history has loaded. The
+same draft must display the changed choice and keep every other day,
+time and label. This edits the unsent alarm. A new visit, another draft
+edit or a review retires the offered press.
+
+Ask Alpha can describe whether each visible repeat day is on or off.
+The screen description keeps the time and label values private.
 
 ```quint
 pure def canToggleDay(c: Clock, day: int): bool =
@@ -207,8 +236,19 @@ pure def handoffKept(c: Clock, id: int, ok: bool): Moved =
 ### A review ends when Alpha is hidden or the page is closed, and a handoff not yet sent is withdrawn
 
 Closing waits for a handoff in flight. Hiding does not, so the handoff
-recorded for a review that is gone is never sent. Tapping Ask Alpha closes
-the Clock page when that same close is allowed.
+recorded for a review that is gone is never sent. Opening Ask Alpha inside
+Clock alarms keeps that draft open.
+
+In standalone Workflows, Ask Alpha can press the visible Clock alarms row
+from the current Add to Workflows page, with or without an account. It
+confirms when the same visit's Clock form is drawn and its history has
+loaded. The press opens the form and does not send a handoff to Clock.
+An ordinary Clock alarms page with its history read can offer Close Clock
+to Ask Alpha while no review or handoff is in progress.
+Closing returns to the same Add to Workflows page and preserves the Clock
+draft. Standalone screen actions only edit the draft. Preparing the
+review and confirming the handoff are owner actions. While the review
+or handoff is in progress, the draft controls are withheld.
 
 ```quint
 pure def withdrawn(c: Clock): A::Attempt = if (c.handoff.outcome == A::Recorded) A::plan(c.handoff.id) else c.handoff

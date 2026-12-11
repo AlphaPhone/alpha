@@ -43,8 +43,8 @@
         "packages/eliza-harness/src/providers/provider-routes.ts"
       ],
       "status": "verified",
-      "contractHash": "81493ef3074949ee34f6efc15a866473f8447f68428e1746147114cf067ea4d8",
-      "verifiedAt": "2026-12-04T07:22:55.967Z",
+      "contractHash": "35746f15994381751be1a9c6398e6c7ea597f87a445c834dab42a42402647ebd",
+      "verifiedAt": "2026-12-06T03:40:00.000Z",
       "verifiedEndpoints": [
         "GET /v1/models",
         "POST /v1/chat/completions"
@@ -75,7 +75,7 @@
         "packages/cli/test/fakes/pixel_bundle_github.py"
       ],
       "status": "unverified",
-      "contractHash": "0dd32734795290b4d7094288eb87fc0ea3a3d64624a77c12eda49945d409770c",
+      "contractHash": "8871be8f646ba62b625e142178d436bce74f35af321d0a15c958c29e6c84a914",
       "notes": "Loopback GitHub Releases and OTA manifest fake for pixel-bundle and OTA release workflows. Unverified against live GitHub API."
     },
     {
@@ -88,7 +88,7 @@
         "packages/eliza-harness/src/providers/google-gmail.ts"
       ],
       "status": "unverified",
-      "contractHash": "eebd9ee47ff96103cd9798e890261df962624ef1bcc478649cde6dd39944747a",
+      "contractHash": "6be1cda8e8899a674f197d32cabd0e1ce53c8544f7f9f3fa9c342d8f8805a797",
       "notes": "Stateful multi-account Google OAuth2 PKCE, Gmail (read, drafts, send), Calendar v3 (calendarList, events CRUD, freeBusy), and FaultArmory emulator. Unverified against live Google APIs because no live user OAuth refresh token is provisioned locally."
     },
     {
@@ -102,8 +102,8 @@
         "apps/app/test/fakes/maps.ts"
       ],
       "status": "verified",
-      "contractHash": "59b23870df80323b46b35e01bda0e24645ff5b6c32808997c6bdae4debdc86ee",
-      "verifiedAt": "2026-12-04T07:22:55.967Z",
+      "contractHash": "6e3752d2427116647535665abf15f8ff271a0d164f5988af19516e73a9602e6d",
+      "verifiedAt": "2026-12-06T03:40:00.000Z",
       "verifiedEndpoints": [
         "GET /maps/api/geocode/json",
         "POST /v1/places:searchText"
@@ -125,6 +125,45 @@
       "notes": "Hugging Face Hub GGUF model artifact download URLs referenced by the local-llm plugin. Unverified live to avoid multi-GB model downloads during offline tests."
     },
     {
+      "service": "met",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "MET_BASE_URL",
+      "docsUrl": "https://api.met.no/weatherapi/locationforecast/2.0/documentation",
+      "files": [
+        "apps/agent/test/fakes/met-weather.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "ca72878d79c7b70b4b4b5470723d40700b855c3e6185ccad6ff2c184056b9346",
+      "notes": "Loopback MET Norway Locationforecast 2.0 compact emulator (/weatherapi/locationforecast/2.0/compact) enforcing an identifying User-Agent header, coordinate validation, and scripted status, malformed-body, oversized-stream, and dropped-connection faults for WEATHER_LOOKUP fallback tests."
+    },
+    {
+      "service": "nominatim",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "NOMINATIM_BASE_URL",
+      "docsUrl": "https://nominatim.org/release-docs/latest/api/Search/",
+      "files": [
+        "apps/agent/test/fakes/met-weather.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "ca72878d79c7b70b4b4b5470723d40700b855c3e6185ccad6ff2c184056b9346",
+      "notes": "Loopback OpenStreetMap Nominatim JSONv2 place search emulator (/search) enforcing an identifying User-Agent header and scripted faults for WEATHER_LOOKUP fallback geocoding tests."
+    },
+    {
+      "service": "open-meteo",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "ALPHA_WEATHER_BASE_URL",
+      "docsUrl": "https://open-meteo.com/en/docs",
+      "files": [
+        "apps/agent/test/fakes/open-meteo.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "7bd87dc3b5bdc05158017fb111837161e467ce8d2f194c9fd215d9871c0f41a4",
+      "notes": "Loopback Open-Meteo geocoding (/v1/search) and forecast (/v1/forecast) fake at one origin, as the key-holding weather service WEATHER_LOOKUP reads through ALPHA_WEATHER_BASE_URL; scripted 5xx, malformed-body and dropped-connection faults. Pending a live capture from that service."
+    },
+    {
       "service": "openai",
       "kind": "llm",
       "provider": "vibestack-custom",
@@ -134,7 +173,7 @@
         "packages/eliza-harness/src/providers/provider-routes.ts"
       ],
       "status": "unverified",
-      "contractHash": "81493ef3074949ee34f6efc15a866473f8447f68428e1746147114cf067ea4d8",
+      "contractHash": "35746f15994381751be1a9c6398e6c7ea597f87a445c834dab42a42402647ebd",
       "notes": "BYOK OpenAI-compatible chat completions preset covered structurally by the local OpenAI-compatible provider routes. Unverified against live OpenAI API."
     },
     {
@@ -147,7 +186,7 @@
         "apps/app/test/fakes/maps.ts"
       ],
       "status": "unverified",
-      "contractHash": "ae73ea3f956ac7062e70e8c6f3a54889c8bc4fd252bf427ea0857b839edb4e29",
+      "contractHash": "1ccda99150c2e14ec0f48ee20daf1bd89d3b9abd36c81406c21e24bcd0578eb7",
       "notes": "OpenFreeMap MapLibre style endpoint (https://tiles.openfreemap.org/styles/bright) stubbed in offline app tests via apps/app/test/fakes/maps.ts. Unverified against live OpenFreeMap tiles."
     },
     {
@@ -160,7 +199,7 @@
         "packages/eliza-harness/src/providers/provider-routes.ts"
       ],
       "status": "unverified",
-      "contractHash": "81493ef3074949ee34f6efc15a866473f8447f68428e1746147114cf067ea4d8",
+      "contractHash": "35746f15994381751be1a9c6398e6c7ea597f87a445c834dab42a42402647ebd",
       "notes": "BYOK OpenRouter OpenAI-compatible chat completions preset covered structurally by the local OpenAI-compatible provider routes. Unverified against live OpenRouter API."
     },
     {
@@ -174,7 +213,7 @@
         "packages/eliza-harness/src/providers/shared.ts"
       ],
       "status": "unverified",
-      "contractHash": "65442a24681962bc402cf36e192eecff5b6f0c8c469c55ee0b00c20f7b125a64",
+      "contractHash": "a8289217e84dc7ce336e18a02d5e0b2a6135d677270699a4abe4480445d766c3",
       "notes": "Stateful Slack user-account HTTP+SSE emulator with V2 external file uploads built on vibestack/emulate. Unverified against live Slack API because no live xoxp- user token is provisioned locally."
     },
     {
@@ -187,8 +226,8 @@
         "packages/eliza-harness/src/providers/provider-routes.ts"
       ],
       "status": "verified",
-      "contractHash": "81493ef3074949ee34f6efc15a866473f8447f68428e1746147114cf067ea4d8",
-      "verifiedAt": "2026-12-04T07:22:55.967Z",
+      "contractHash": "35746f15994381751be1a9c6398e6c7ea597f87a445c834dab42a42402647ebd",
+      "verifiedAt": "2026-12-06T03:40:00.000Z",
       "verifiedEndpoints": [
         "GET /v1/products",
         "GET /v1/prices"

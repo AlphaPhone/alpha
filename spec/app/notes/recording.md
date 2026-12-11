@@ -212,6 +212,12 @@ interrupted recording goes on under a new capture. When Android reports that
 the owner has already paused or resumed the matching recording from its
 notification, Notes adopts the reported phase without issuing another command.
 
+Ask Alpha can press the visible Pause or Resume on the current recording
+the owner started. It confirms the change after the phone acknowledges that
+command for the same take and the recorder shows the resulting phase. A
+recovered recording that would need to start its microphone uses the
+owner's existing Resume action.
+
 ```quint
 pure def canPause(r: Recorder, take: int, by: Actor): bool = by == Owner and r.phase == Recording and take == r.take
 
@@ -458,6 +464,9 @@ pure val fair_noteFound = "weak"
 The question appears above the recorder controls. Keep closes it without
 interrupting the recording. Pause and Resume still control the recording
 under review. Stop closes the question and saves.
+When the owner opens the question on an active take, Ask Alpha can see it
+and press Keep. The same recorder and take stay in view after the question
+closes. The permanent Discard choice stays with the owner.
 
 ### The owner reviews the current take before discarding it
 

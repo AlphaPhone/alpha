@@ -17,6 +17,13 @@ emergency call.
 - [Phone details](./details.md): Settings → Phone: each line's SIM, carrier, number and network, and the role holders
 - [Agent requests](../contacts/agent.md): calls and contact changes the agent proposes, which the owner approves on the phone
 
+In standalone Phone, Ask Alpha can open a fully visible alphabetical
+Contacts row or Favorites card by position. Positions count separately
+within the filtered list and the Favorites carousel. The offer keeps
+contact details on the device. Phone confirms the selected contact's
+detail sheet after its contents and Close control are drawn. Closing a
+sheet Ask Alpha opened confirms the original row or card is visible again.
+
 ## Domain
 
 ### What Phone holds
@@ -95,6 +102,13 @@ pure val weight_press = 3
 > As the owner, I want my recent calls listed, all or only the missed ones,
 > and to be told plainly when there are none, when they could not be read
 > and when Alpha has no access to the call log.
+
+In standalone Phone, Ask Alpha can expand or collapse the actions on a
+fully visible Recents row by naming its position in the current filtered
+list. Positions count calls in their displayed order across date groups.
+The offer keeps names, numbers, times, and call details on the device.
+Phone confirms the same row's action panel appeared or closed. This press
+does not look up the caller, send a message, place a call, or save a contact.
 
 ### Phone reads the call log whenever Recents comes to the front
 
@@ -327,6 +341,12 @@ pure def stepThePromptNeedsTheControl(before: Phone, via: str, after: Phone, out
 The keypad distinguishes a blank, a partial number and a number Android can
 accept. Android classifies a complete number independently of the contact lookup.
 The owner can also edit or paste the number directly.
+
+On the standalone keypad, when Phone knows no call is live, Ask Alpha can
+press a digit or Delete digit. A press settles when that keystroke is
+reflected in the current draft. The screen offer keeps the number and
+matched contact private. Call and the other dial controls remain with
+the owner.
 
 ```quint
 pure def judged(digits: int, typed: Typed, s: Phone): Moved =
@@ -567,6 +587,9 @@ A call whose kind the phone cannot rule out as an emergency call may be
 one; without phone-state access Alpha does not know whether a call is live.
 The carrier is ready only when Android reports an active voice line in service.
 If Android cannot provide a reading, carrier availability is unknown.
+Standalone Phone uses the same Android call-state reader as Alpha's launcher
+with its own phone-state access. The packaged keypad verifies a fresh idle
+reading before offering an action and before accepting its handle.
 
 ```quint
 pure def telecomReported(s: Phone, telecom: Telecom, carrier: Carrier): Phone = { ...s, telecom: telecom, carrier: carrier }

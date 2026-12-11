@@ -1675,4 +1675,25 @@ describe("Maps in a browser", () => {
       { at: { lat: 51_500_000, lng: -120_000 }, accuracy: 40, approximate: true },
     ]);
   });
+
+  it(`Renders a non-interactive top status scrim behind Maps chrome in dark mode while keeping Search interactive (spec/app/maps/credits.md, "Story: See the map for what I am looking at"; spec/app/maps/connection.md, "Story: See the map")`, async () => {
+    document.documentElement.classList.add("dark");
+    document.documentElement.dataset.alphaTheme = "tokyo-night";
+    onTestFinished(() => {
+      document.documentElement.classList.remove("dark", "light");
+      delete document.documentElement.dataset.alphaTheme;
+    });
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime } = await openMaps(world);
+
+    const scrim = document.querySelector<HTMLElement>("section[aria-label=Maps] [data-maps-status-scrim]");
+    const searchForm = document.querySelector<HTMLFormElement>("section[aria-label=Maps] form[role=search]");
+    expect(scrim).not.toBeNull();
+    expect(scrim?.getAttribute("aria-hidden")).toBe("true");
+    expect(searchForm).not.toBeNull();
+    expect(Boolean(scrim && searchForm && (scrim.compareDocumentPosition(searchForm) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+
+    await searchFor(alpha, runtime, "harbour");
+    expect(results()).toEqual(["Harbour Cafe", "Harbour Gallery"]);
+  });
 });

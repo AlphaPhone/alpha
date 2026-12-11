@@ -1,4 +1,4 @@
-import type { ComponentProps } from "react";
+import type { ComponentProps, RefCallback } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 
 /** One day of the week strip. */
@@ -19,6 +19,8 @@ export interface CalendarStripDay {
   busy?: boolean;
   /** Shows the day; left out, the day cannot be chosen now. */
   onPick?: () => void;
+  /** The full date for Ask Alpha and its press when choosing this day is available. */
+  thin?: { readonly label: string; readonly press?: { readonly layer: string; readonly ref: RefCallback<HTMLButtonElement> } };
 }
 
 export type CalendarWeekStripProps = Omit<ComponentProps<"nav">, "children"> & {
@@ -32,6 +34,7 @@ export function CalendarWeekStrip({ days, className, ...props }: CalendarWeekStr
     <nav aria-label="Week" data-alpha-calendar-week="" className={cn("grid shrink-0 grid-cols-7 px-3 pt-1 pb-2", className)} {...props}>
       {days.map((day) => (
         <button key={day.key} type="button" aria-label={`${day.letter} ${day.date}`} aria-description={day.label} aria-current={day.selected ? "date" : undefined} disabled={!day.onPick} onClick={day.onPick}
+          ref={day.thin?.press?.ref} data-screen-label={day.thin?.label} data-alpha-thin-control={day.thin?.press?.layer}
           className={cn(focusRing, "flex min-w-0 flex-col items-center gap-1.25 rounded-lg py-1 disabled:cursor-default")}>
           <span className="text-2xs leading-tight font-medium text-muted-foreground">{day.letter}</span>{" "}
           <span className={cn("flex size-10 items-center justify-center rounded-full text-base leading-plain font-semibold",

@@ -57,7 +57,7 @@ export function LifecycleReview({ runtime, row, owner, unfinished }: Pick<Lifecy
   const reviewNameText = state.proposed === "Rename" && snapshot.edit?.row === row ? snapshot.edit.name : "";
   const confirmation: Event = state.change.offered ? { type: "confirmResend" } : { type: "confirmChange", unfinished };
   return (
-    <div role="group" aria-label="Review workflow change" className="mt-4.5 rounded-action bg-secondary p-4">
+    <div role="group" aria-label="Review workflow change" data-screen-withheld="" className="mt-4.5 rounded-action bg-secondary p-4">
       <p className="text-base leading-chat">
         {state.change.offered
           ? `Resend: ${reviewCopy(state.proposed, state.unknownShown, reviewNameText)}`
@@ -101,9 +101,9 @@ export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted,
       <div className="mt-3.5 flex items-center gap-2">
         <span role="status" aria-label="Workflow run status" className="min-w-0 flex-1 text-caption leading-chat text-muted-foreground">{status}</span>
         {run}
-        {(rename || model.can(remove) || model.can(restore)) && <WorkflowActions label="Workflow actions" align="end">
+        {(rename || model.can(remove) || model.can(restore)) && <WorkflowActions label="Workflow actions" align="end" thinLayer="workflows-actions">
           {rename && <WorkflowAction icon={<Pencil aria-hidden />} onSelect={() => setName(title)}>Change</WorkflowAction>}
-          {model.can(remove) && <WorkflowAction icon={<Trash2 aria-hidden />} onSelect={() => send(remove)}>Remove workflow</WorkflowAction>}
+          {model.can(remove) && <WorkflowAction icon={<Trash2 aria-hidden />} data-alpha-thin-control="" onSelect={() => send(remove)}>Remove workflow</WorkflowAction>}
           {model.can(restore) && <WorkflowAction icon={<Trash2 aria-hidden />} onSelect={() => send(restore)}>Restore workflow</WorkflowAction>}
         </WorkflowActions>}
       </div>

@@ -1,0 +1,60 @@
+--- a/tools/releasetools/verity_utils.py
++++ b/tools/releasetools/verity_utils.py
+@@ -22,9 +22,12 @@
+
+ from __future__ import print_function
+
++import errno
+ import logging
+ import os.path
+ import shlex
++import shutil
++import stat
+ import struct
+ import sys
+
+@@ -322,20 +325,34 @@
+   """Calculates the vbmeta digest of the images in the extracted target_file"""
+
+   images_dir = common.MakeTempDir()
++  images = {}
+   for name in ("PREBUILT_IMAGES", "RADIO", "IMAGES"):
+     path = os.path.join(extracted_dir, name)
+-    if not os.path.exists(path):
++    try:
++      mode = os.lstat(path).st_mode
++    except FileNotFoundError:
+       continue
+-
+-    # Create symlink for image files under PREBUILT_IMAGES, RADIO and IMAGES,
+-    # and put them into one directory.
++    if not stat.S_ISDIR(mode):
++      raise ValueError("Expected a partition image directory: " + name)
+     for filename in os.listdir(path):
+-      if not filename.endswith(".img"):
+-        continue
+-      symlink_path = os.path.join(images_dir, filename)
+-      # The files in latter directory overwrite the existing links
+-      common.RunAndCheckOutput(
+-        ['ln', '-sf', os.path.join(path, filename), symlink_path])
++      if filename.endswith(".img"):
++        images[filename] = os.path.join(path, filename)
++
++  for filename, source in images.items():
++    staged = os.path.join(images_dir, filename)
++    try:
++      os.link(source, staged, follow_symlinks=False)
++    except OSError as error:
++      if error.errno != errno.EXDEV:
++        raise
++      fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
++      with os.fdopen(fd, "rb") as src:
++        if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
++          raise ValueError("Expected a regular partition image: " + filename)
++        with open(staged, "xb") as dst:
++          shutil.copyfileobj(src, dst, 1024 * 1024)
++    if not stat.S_ISREG(os.lstat(staged).st_mode):
++      raise ValueError("Expected a regular partition image: " + filename)
+
+   cmd = [avbtool, "calculate_vbmeta_digest", "--image",
+          os.path.join(images_dir, 'vbmeta.img')]

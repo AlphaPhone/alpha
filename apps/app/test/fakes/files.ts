@@ -11,6 +11,7 @@ export interface Stored {
   readonly directory: boolean;
   readonly mimeType: string;
   readonly size: number;
+  readonly indexed?: boolean;
   modified: number;
 }
 
@@ -76,7 +77,7 @@ export interface FilesScene {
 /** A drawn PDF page: white paper with the file's name, lines of text and its page number, as an image the page can load. */
 function drawnPage(path: string, page: number): string {
   const lines = [88, 92, 80, 95, 70, 90, 84, 60].map((width, at) => `<rect x='56' y='${160 + at * 28}' width='${width * 5}' height='10' rx='5' fill='#ddd'/>`).join("");
-  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='612' height='792'><rect width='612' height='792' fill='#fff'/><text x='56' y='110' font-family='Georgia,serif' font-size='30' fill='#1a1a1a'>${leaf(path)}</text>${lines}<text x='572' y='766' font-family='sans-serif' font-size='14' text-anchor='end' fill='#555'>${page}</text></svg>`;
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='612' height='792'><rect width='612' height='792' fill='#fff'/><rect width='16' height='16' fill='rgb(${page},0,0)'/><text x='56' y='110' font-family='Georgia,serif' font-size='30' fill='#1a1a1a'>${leaf(path)}</text>${lines}<text x='572' y='766' font-family='sans-serif' font-size='14' text-anchor='end' fill='#555'>${page}</text></svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
@@ -179,7 +180,7 @@ export function elizaFiles(scene: FilesScene): Faked {
       async storageList({ volume, path }) {
         called("storageList");
         await scene.gate;
-        if (lost("storageList")) throw new Error("The phone did not answer");
+        if (lost("storageList") || lost(`storageList:${path}`)) throw new Error("The phone did not answer");
         if (denied()) return refused();
         const there = on(volume);
         if (path !== "" && !find(there, path)?.directory) return { status: "missing" };
@@ -192,16 +193,18 @@ export function elizaFiles(scene: FilesScene): Faked {
         const of = (one: Stored) => category === "downloads" ? parent(one.path) === "Download"
           : category === "documents" ? one.mimeType === "application/pdf" || one.mimeType.startsWith("text/")
           : one.mimeType.startsWith(`${category.replace(/s$/, "")}/`);
-        const entries = scene.stored.filter((one) => one.volume === "primary" && !one.directory && of(one)).map(entry);
+        const entries = scene.stored.filter((one) => one.volume === "primary" && !one.directory
+          && (category === "downloads" || one.indexed !== false) && of(one)).map(entry);
         return Promise.resolve({ status: "ready", entries, count: entries.length, bytes: entries.reduce((sum, one) => sum + one.size, 0), truncated: false });
       },
       storageQuery({ text, mimePrefix, documents, folders, folder, from, to }) {
         called("storageQuery");
         if (denied()) return Promise.resolve(refused());
         const entries = scene.stored.filter((one) => one.volume === "primary" && one.directory === (folders === true)
+          && (folders === true || one.indexed !== false)
           && (from === undefined || one.modified >= from)
           && (to === undefined || one.modified <= to)
-          && (folder === undefined || parent(one.path) === folder)
+          && (!folder || one.path.startsWith(`${folder}/`))
           && (text === undefined || leaf(one.path).toLowerCase().includes(text.toLowerCase()))
           && (mimePrefix === undefined || one.mimeType.startsWith(mimePrefix))
           && (!documents || one.mimeType === "application/pdf" || one.mimeType.startsWith("text/"))).map(entry);
@@ -439,9 +442,15 @@ export function selectedDocuments(scene: FilesScene): Faked {
       },
       pdfSelected({ selectionId, page }) {
         const found = held(selectionId);
-        if (found?.mimeType === "application/pdf" && scene.refusing.includes("pdfSelected:locked")) return Promise.resolve({ status: "unsupported", message: "This PDF needs a password" });
-        if (scene.refusing.includes("pdfSelected:page") && (page ?? 1) > 1) return Promise.resolve({ status: "failed", message: "" });
-        const drawn = found?.mimeType === "application/pdf" ? { status: "rendered" as const, message: "", page, pageCount: scene.pdfPages ?? 3, imageUri: scene.drawsPages ? drawnPage(found.path, page) : `page://${found.path}/${page}` } : { status: "unsupported" as const, message: "" };
+        if (found?.mimeType !== "application/pdf") return Promise.resolve({ status: "unsupported", message: "" });
+        if (scene.refusing.includes("pdfSelected:locked")) return Promise.resolve({ status: "unsupported", message: "This PDF needs a password" });
+        const index = page ?? 0;
+        const pageCount = scene.pdfPages ?? 3;
+        if (!Number.isSafeInteger(index) || index < 0 || index >= pageCount || (scene.refusing.includes("pdfSelected:page") && index > 0)) {
+          return Promise.resolve({ status: "failed", message: "" });
+        }
+        const imageUri = scene.drawsPages ? drawnPage(found.path, index + 1) : `page://${found.path}/${index + 1}`;
+        const drawn = { status: "rendered" as const, message: "", page: index, pageCount, imageUri };
         return scene.hold === undefined ? Promise.resolve(drawn) : scene.hold.then(() => drawn);
       },
       readSelected({ selectionId }) {

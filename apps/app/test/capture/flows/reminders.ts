@@ -82,7 +82,7 @@ const banner = (page: Page) => page.getByRole("alertdialog", { name: /^Due remin
 /** The Sort and filter menu opened, and its item named `name` picked. */
 async function sortBy(page: Page, name: string) {
   await tap(page, "Sort and filter");
-  await page.getByRole("menuitem", { name }).click();
+  await page.getByRole("menuitem", { name, exact: true }).or(page.getByRole("menuitemradio", { name, exact: true })).click();
 }
 
 /** `option` chosen in the editor's select named `name`. */

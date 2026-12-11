@@ -1,21 +1,34 @@
 // spec/app/reminders/index.md, "Creating, renaming and deleting custom lists protects the default Reminders list and keeps every item in a valid list"
 import type { ReminderListColor, ReminderListIcon, ReminderListRecord } from "@repo/launcher-records";
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, Input, Label, cn, focusRing } from "@repo/ui";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { DeleteMode } from "../../gen/app__reminders.ts";
+import { thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
+import type { ReviewedReminderListResult } from "./reminders.vibe";
 import { LIST_COLORS, LIST_ICONS, ListIcon, listColorBadgeClass, listColorLabel, listIconLabel } from "./visuals.tsx";
+
+/** The signed overview behind an ordinary list editor, bound to its current read. */
+export interface ListEditorReturn {
+  readonly layer: "reminders-lists" | "reminders-items";
+  readonly marker: string;
+  readonly current: () => boolean;
+  readonly save?: (name: string, color: ReminderListColor, icon: ReminderListIcon, current: () => Promise<boolean>) => Promise<ReviewedReminderListResult>;
+}
 
 /** Dialog for creating or renaming a custom reminder list with color and icon choices. */
 export function ListEditorDialog({
   open,
   initial,
   canSubmit,
+  returnTo,
   onClose,
   onSubmit,
 }: {
   readonly open: boolean;
   readonly initial: ReminderListRecord | null;
   readonly canSubmit: boolean;
+  readonly returnTo?: ListEditorReturn;
   readonly onClose: () => void;
   readonly onSubmit: (name: string, color: ReminderListColor, icon: ReminderListIcon) => Promise<boolean>;
 }) {
@@ -24,7 +37,65 @@ export function ListEditorDialog({
   const [icon, setIcon] = useState<ReminderListIcon>(initial?.icon ?? "list");
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const draft = useMemo(() => ({ name, color, icon, initial, layer: returnTo?.layer, marker: returnTo?.marker }), [name, color, icon, initial, returnTo?.layer, returnTo?.marker]);
+  const mountedDraftRef = useRef<object | null>(null);
   const trimmed = name.trim();
+  const saveLabel = initial ? "Save list" : "Create list";
+
+  const bindClose = (button: HTMLButtonElement | null) => {
+    if (button === null || returnTo === undefined) return;
+    return thinScreenDestination(button, () => {
+      const dialog = dialogRef.current;
+      const app = button.closest('main[data-alpha-view="Reminders"]');
+      const list = app?.querySelector(`[data-alpha-thin-layer="${returnTo.layer}"]`);
+      if (submittingRef.current || !returnTo.current() || !dialog?.contains(button) || dialog.dataset.state !== "open" || !list) return;
+      return (anchor) => anchor === list && !dialog.isConnected && returnTo.current()
+        && list.getAttribute("data-alpha-thin-ready") === returnTo.marker;
+    }, draft);
+  };
+
+  const bindSave = (button: HTMLButtonElement | null) => {
+    if (button === null || returnTo?.save === undefined || trimmed === "") return;
+    const { save, layer, current } = returnTo;
+    mountedDraftRef.current = draft;
+    const retire = thinScreenReview(button, draft, () => {
+      const dialog = dialogRef.current;
+      const app = button.closest('main[data-alpha-view="Reminders"]');
+      const list = app?.querySelector(`[data-alpha-thin-layer="${layer}"]`);
+      if (submittingRef.current || !current() || !dialog?.contains(button) || !list) return Promise.resolve(undefined);
+      const sameDraft = () => mountedDraftRef.current === draft && dialog.isConnected && dialog.contains(button);
+      const action = initial ? `Save “${initial.name}” as “${trimmed}”.` : `Create “${trimmed}”.`;
+      return Promise.resolve({
+        title: saveLabel,
+        detail: `${action} Color ${listColorLabel(color)}. Icon ${listIconLabel(icon)}.`,
+        perform: async (approved) => {
+          if (submittingRef.current) return "refused";
+          submittingRef.current = true;
+          setSubmitting(true);
+          try {
+            const result = await save(trimmed, color, icon, async () => sameDraft() && await approved());
+            if (result.kind !== "applied") return result.kind;
+            if (!sameDraft()) return "uncertain";
+            // eslint-disable-next-line @eslint-react/dom-no-flush-sync -- the approval receipt must observe the actual returned list
+            flushSync(onClose);
+            const row = Array.from(list.querySelectorAll("[data-alpha-reminders-list]"))
+              .find((candidate) => candidate.getAttribute("data-alpha-reminders-list") === result.record.id);
+            const visibleName = layer === "reminders-items" ? list.querySelector("h1")?.textContent === trimmed
+              : Array.from(row?.querySelectorAll('button[aria-label]') ?? []).some((control) => control.getAttribute("aria-label") === `Manage ${trimmed}`);
+            return !dialog.isConnected && list.isConnected && visibleName ? "applied" : "uncertain";
+          } finally {
+            submittingRef.current = false;
+            setSubmitting(false);
+          }
+        },
+      });
+    });
+    return () => {
+      retire();
+      if (mountedDraftRef.current === draft) mountedDraftRef.current = null;
+    };
+  };
 
   async function handleSave() {
     if (submittingRef.current || !canSubmit || trimmed === "") return;
@@ -40,7 +111,8 @@ export function ListEditorDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent closeLabel="Close list editor" aria-describedby={undefined} withAskAlpha>
+      <DialogContent ref={dialogRef} closeLabel="Close list editor" aria-describedby={undefined} withAskAlpha data-alpha-thin-layer="reminders-list-draft"
+        closeButtonProps={returnTo === undefined || submitting ? undefined : { ref: bindClose, "data-alpha-thin-control": returnTo.layer }}>
         <DialogTitle>{initial ? "Edit list" : "New list"}</DialogTitle>
         <div className="flex flex-col gap-4">
           <div className="flex justify-center">
@@ -52,6 +124,7 @@ export function ListEditorDialog({
             <Label htmlFor="reminder-list-name">Name</Label>
             <Input
               id="reminder-list-name"
+              data-alpha-thin-control=""
               value={name}
               placeholder="List name"
               onChange={(event) => setName(event.target.value)}
@@ -66,6 +139,7 @@ export function ListEditorDialog({
                   key={swatch}
                   type="button"
                   aria-label={listColorLabel(swatch)}
+                  data-alpha-thin-control=""
                   aria-pressed={color === swatch}
                   onClick={() => setColor(swatch)}
                   className={cn(
@@ -95,6 +169,7 @@ export function ListEditorDialog({
                   size="sm"
                   className="min-h-11"
                   aria-label={listIconLabel(choice)}
+                  data-alpha-thin-control=""
                   aria-pressed={icon === choice}
                   onClick={() => setIcon(choice)}
                 >
@@ -104,8 +179,8 @@ export function ListEditorDialog({
             </div>
           </div>
           <div className="grid grid-cols-2 gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
-            <Button type="button" data-consequence="outward" disabled={!canSubmit || submitting || trimmed === ""} onClick={() => { void handleSave(); }}>{initial ? "Save list" : "Create list"}</Button>
+            <Button type="button" variant="secondary" data-alpha-thin-control="reminders-lists" onClick={onClose}>Cancel</Button>
+            <Button type="button" ref={bindSave} data-alpha-thin-control="" data-consequence="outward" disabled={!canSubmit || submitting || trimmed === ""} onClick={() => { void handleSave(); }}>{saveLabel}</Button>
           </div>
         </div>
       </DialogContent>

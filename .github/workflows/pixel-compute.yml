@@ -15,6 +15,27 @@ on:
         type: string
       os_ci_attempt:
         type: string
+      native_ui:
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      ALPHA_APP_RELEASE_KEYSTORE_B64:
+        required: true
+      ALPHA_APP_RELEASE_KEYSTORE_PASSWORD:
+        required: true
+      ALPHA_OS_RELEASE_KEYS_PART1_B64:
+        required: true
+      ALPHA_OS_RELEASE_KEYS_PART2_B64:
+        required: true
+      ALPHA_OS_RELEASE_KEYS_PASSPHRASE:
+        required: true
+      ALPHA_OS_MODULE_KEYS_PART1_B64:
+        required: true
+      ALPHA_OS_MODULE_KEYS_PART2_B64:
+        required: true
+      ALPHA_OS_MODULE_KEYS_PASSPHRASE:
+        required: true
 
 permissions: {}
 
@@ -43,6 +64,7 @@ jobs:
       PIXEL_ROLE: build
       PIXEL_SOURCE: ${{ inputs.source }}
       PIXEL_ATTEMPT: ${{ inputs.attempt }}
+      PIXEL_NATIVE_UI: ${{ inputs.native_ui }}
     outputs:
       ready: ${{ steps.wait.outputs.ready }}
       owner: ${{ steps.create.outputs.owner }}
@@ -55,6 +77,11 @@ jobs:
         with:
           name: pixel-delivery-${{ inputs.attempt }}
           path: ${{ runner.temp }}/delivery
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        if: inputs.native_ui
+        with:
+          name: pixel-suite-${{ inputs.attempt }}
+          path: ${{ runner.temp }}/suite-apks
       - uses: ./.github/actions/pixel-vm
         with:
           image: ${{ needs.host.outputs.image }}
@@ -64,7 +91,12 @@ jobs:
       - id: image
         run: echo "id=$PIXEL_RELEASE_IMAGE_ID" >> "$GITHUB_OUTPUT"
       - run: bash "$VM" connect
-      - run: bash "$VM" prepare "$RUNNER_TEMP/delivery/private-storage-receipt.json"
+      - run: |
+          if [[ "${PIXEL_NATIVE_UI:-false}" == true ]]; then
+            bash "$VM" prepare "$RUNNER_TEMP/delivery/private-storage-receipt.json" "$RUNNER_TEMP/suite-apks"
+          else
+            bash "$VM" prepare "$RUNNER_TEMP/delivery/private-storage-receipt.json"
+          fi
       - run: bash "$VM" build
       - id: wait
         run: bash "$VM" wait 15000
@@ -121,7 +153,8 @@ jobs:
       actions: read
       contents: read
       id-token: write
-    uses: AlphaPhone/alpha/.github/workflows/pixel-sign.yml@522a4759799f5c37f03672f2cc44cd2d5b843ff4
+    uses: AlphaPhone/alpha/.github/workflows/pixel-sign.yml@16d0a5bcf839d63b342cc2b8e5847cd51d3d3a40
+    secrets: inherit
     with:
       source: ${{ inputs.source }}
       purpose: ${{ inputs.purpose }}
@@ -130,6 +163,7 @@ jobs:
       host_image_id: ${{ needs.host.outputs.image_id }}
       os_ci_run: ${{ inputs.os_ci_run }}
       os_ci_attempt: ${{ inputs.os_ci_attempt }}
+      native_ui: ${{ inputs.native_ui }}
 
   release-downloads:
     needs: sign

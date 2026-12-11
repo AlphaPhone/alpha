@@ -7,7 +7,10 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
+import ai.alphacompute.alphaphone.overlay.AlphaBootReceiver;
+import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.localllm.AlphaLocalModelManager;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.os.agent.AgentService;
@@ -15,12 +18,26 @@ import android.app.Application;
 import android.app.Service;
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.content.pm.ApplicationInfo;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
+import android.os.UserManager;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -37,6 +54,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 import org.robolectric.util.ReflectionHelpers;
@@ -55,6 +73,8 @@ public final class AlphaAgentServiceLocalHandoffTest {
     @Before
     public void setUp() {
         app = RuntimeEnvironment.getApplication();
+        RuntimeUpdatePause.configureStartAdmission(() -> true);
+        setUserForeground(true);
         AlphaAgentService.stopAgent(app);
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud");
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "cloud");
@@ -63,13 +83,23 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     @After
     public void tearDown() {
+        RuntimeUpdatePause.configureStartAdmission(() -> true);
+        setUserForeground(true);
         AlphaAgentService.stopAgent(app);
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud");
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "cloud");
         app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).edit().clear().commit();
     }
 
+    private void setUserForeground(boolean foreground) {
+        UserManager users = app.getSystemService(UserManager.class);
+        if (users != null) {
+            Shadows.shadowOf(users).setUserForeground(foreground);
+        }
+    }
+
     @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void localHandoffStartCommandReturnsNotStickyAndPreservesLocalRuntimeOnDestroy() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         assertTrue(AlphaAgentService.shouldUseLocalRunner(app));
@@ -95,6 +125,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void explicitActionStopInLocalModeStopsLocalRunner() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         AlphaAgentService.startAgent(app);
@@ -177,8 +208,16 @@ public final class AlphaAgentServiceLocalHandoffTest {
     private void assertObsoletePayloadCannotPublish(boolean startAgain) throws Exception {
         CountDownLatch reading = new CountDownLatch(1);
         CountDownLatch unavailable = new CountDownLatch(1);
+        Path files = Files.createTempDirectory(app.getCacheDir().toPath(), "local-agent-race");
+        Files.createDirectory(files.resolve("agent-runtime"));
         Context packages = new ContextWrapper(app) {
             @Override public Context getApplicationContext() { return this; }
+            @Override public File getFilesDir() { return files.toFile(); }
+            @Override public ApplicationInfo getApplicationInfo() {
+                ApplicationInfo info = new ApplicationInfo(super.getApplicationInfo());
+                info.nativeLibraryDir = files.toString();
+                return info;
+            }
             @Override public AssetManager getAssets() {
                 reading.countDown();
                 try {
@@ -367,10 +406,13 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void keepGoogleConsentPersistsAndPreservesActiveLocalRunner() {
+        UnavailableVoiceBundle.requested.set(false);
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         AlphaAgentService.startAgent(app);
         AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(UnavailableVoiceBundle.requested.get());
         assertTrue(runner.isActive());
 
         assertTrue(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(true, false)));
@@ -383,5 +425,185 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertFalse(prefs.getBoolean("google-gmail-changes", true));
         assertTrue(prefs.getBoolean("google-calendar-edits", false));
         assertTrue(runner.isActive());
+    }
+
+    @Test
+    public void evictLocalMemoryReportsNoResidentModelAndOnlyMemoryPressureTrimsIt() {
+        AlphaLocalModelManager manager = AlphaLocalModelManager.shared(app);
+        assertFalse(AlphaAgentService.evictLocalMemory(app, "avf_terminal_launch"));
+        assertEquals("avf_terminal_launch", manager.lastEvictionReason());
+        assertTrue(manager.lastEvictionAtMs() > 0L);
+
+        AlphaApplication alphaApp = new AlphaApplication();
+        alphaApp.attachBaseContext(app);
+        alphaApp.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+        assertEquals("avf_terminal_launch", manager.lastEvictionReason());
+        alphaApp.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND);
+        assertEquals("trim_background", manager.lastEvictionReason());
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void nonForegroundSecondaryUserRefusesResidentAgentAutostart() {
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        assertTrue(AlphaAgentService.isForegroundUser(app));
+
+        setUserForeground(false);
+        assertFalse(AlphaAgentService.isForegroundUser(app));
+
+        AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
+        AlphaAgentService.startAgent(app);
+        assertFalse(runner.isActive());
+        assertEquals("stopped", AlphaAgentService.status(app).optString("state"));
+
+        AlphaAgentService.restartAgent(app);
+        assertFalse(runner.isActive());
+
+        AlphaAgentService.onAiPreferenceChanged(app);
+        assertFalse(runner.isActive());
+
+        ServiceController<AlphaAgentService> controller = Robolectric.buildService(AlphaAgentService.class).create();
+        Intent startIntent = new Intent(app, AlphaAgentService.class).setAction(AgentService.ACTION_START);
+        int startMode = controller.get().onStartCommand(startIntent, 0, 19);
+        assertEquals(Service.START_NOT_STICKY, startMode);
+        assertFalse(runner.isActive());
+
+        boolean refused = false;
+        try {
+            controller.get().configureLaunch(new LinkedHashMap<>());
+        } catch (Exception expected) {
+            refused = "LaunchRefused".equals(expected.getClass().getSimpleName())
+                && expected.getMessage() != null
+                && expected.getMessage().contains("foreground user");
+        }
+        assertTrue(refused);
+        controller.destroy();
+
+        setUserForeground(true);
+        assertTrue(AlphaAgentService.isForegroundUser(app));
+        AlphaAgentService.startAgent(app);
+        assertTrue(runner.isActive());
+        AlphaAgentService.stopAgent(app);
+        assertFalse(runner.isActive());
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void stopIfCreatedAndAwaitDrainsLocalChildAndHonorsUpdatePause() throws Exception {
+        AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
+        AtomicBoolean destroyed = new AtomicBoolean();
+        AtomicBoolean waited = new AtomicBoolean();
+        AtomicBoolean forciblyDestroyed = new AtomicBoolean();
+        Process fakeChild = new Process() {
+            @Override public OutputStream getOutputStream() { return new ByteArrayOutputStream(); }
+            @Override public InputStream getInputStream() { return new ByteArrayInputStream(new byte[0]); }
+            @Override public InputStream getErrorStream() { return new ByteArrayInputStream(new byte[0]); }
+            @Override public int waitFor() { waited.set(true); return 0; }
+            @Override public boolean waitFor(long timeout, TimeUnit unit) {
+                waited.set(true);
+                return true;
+            }
+            @Override public int exitValue() { return 0; }
+            @Override public void destroy() { destroyed.set(true); }
+            @Override public Process destroyForcibly() {
+                forciblyDestroyed.set(true);
+                return this;
+            }
+        };
+
+        ScheduledThreadPoolExecutor serial = ReflectionHelpers.getField(runner, "serial");
+        serial.submit(() -> {
+            ReflectionHelpers.setField(runner, "childProcess", fakeChild);
+            ReflectionHelpers.setField(runner, "childEpoch", 77L);
+        }).get(5, TimeUnit.SECONDS);
+
+        assertTrue(AlphaLocalAgentRunner.stopIfCreatedAndAwait(5_000L));
+        assertTrue("Pre-OTA stop must send graceful destroy() before returning", destroyed.get());
+        assertTrue("Pre-OTA stop must wait for child teardown before returning", waited.get());
+        assertFalse("Gracefully exiting child should not be forcibly killed", forciblyDestroyed.get());
+        assertEquals(null, ReflectionHelpers.getField(runner, "childProcess"));
+        assertStoppedSnapshot(runner);
+
+        RuntimeUpdatePause.configureStartAdmission(() -> false);
+        runner.start(Map.of(), null);
+        assertStoppedAfterLaunches(runner);
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void bootReceiverRestartsZeroCloudLocalAgentOnPackageReplacedAndBoot() {
+        AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
+        AlphaBootReceiver receiver = new AlphaBootReceiver();
+
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud"));
+        receiver.onReceive(app, new Intent(Intent.ACTION_MY_PACKAGE_REPLACED));
+        assertFalse("Cloud mode launcher must not start zero-cloud local runner on MY_PACKAGE_REPLACED", runner.isActive());
+
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        AlphaAgentService.stopAgent(app);
+        assertFalse(runner.isActive());
+        RuntimeUpdatePause.configureStartAdmission(() -> false);
+        receiver.onReceive(app, new Intent(Intent.ACTION_MY_PACKAGE_REPLACED));
+        assertFalse("Update pause must defer local runner restart cleanly without throwing", runner.isActive());
+
+        RuntimeUpdatePause.configureStartAdmission(() -> true);
+        receiver.onReceive(app, new Intent(Intent.ACTION_MY_PACKAGE_REPLACED));
+        assertTrue("MY_PACKAGE_REPLACED must restart zero-cloud local runner on launcher flavor", runner.isActive());
+        AlphaAgentService.stopAgent(app);
+        assertFalse(runner.isActive());
+
+        receiver.onReceive(app, new Intent(Intent.ACTION_BOOT_COMPLETED));
+        assertTrue("BOOT_COMPLETED must restart zero-cloud local runner on launcher flavor", runner.isActive());
+        AlphaAgentService.stopAgent(app);
+        assertFalse(runner.isActive());
+
+        receiver.onReceive(app, new Intent(Intent.ACTION_USER_UNLOCKED));
+        assertTrue("USER_UNLOCKED must restart zero-cloud local runner on launcher flavor", runner.isActive());
+        AlphaAgentService.stopAgent(app);
+        assertFalse(runner.isActive());
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void deferredUpdateReleasesPauseAndRestartsZeroCloudLocalAgent() throws Exception {
+        LauncherUpdateCoordinator.resetForTest();
+        try {
+            PackageInfo installed = new PackageInfo();
+            installed.packageName = app.getPackageName();
+            installed.setLongVersionCode(BuildConfig.VERSION_CODE);
+            installed.applicationInfo = new ApplicationInfo(app.getApplicationInfo());
+            installed.signingInfo = new SigningInfo();
+            Shadows.shadowOf(installed.signingInfo).setSignatures(new Signature[] {new Signature(new byte[] {0x12, 0x34})});
+            Shadows.shadowOf(app.getPackageManager()).installPackage(installed);
+            assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+            LauncherUpdateCoordinator coordinator = LauncherUpdateCoordinator.get(app);
+            AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
+            AlphaAgentService.startAgent(app);
+            assertTrue(runner.isActive());
+
+            PackageInstaller installer = app.getPackageManager().getPackageInstaller();
+            PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            params.setAppPackageName(app.getPackageName());
+            int sessionId = installer.createSession(params);
+            var preparation = new LauncherUpdatePolicy.UpdateBarrier.Preparation<>(null, true, Set.of());
+            long target = BuildConfig.VERSION_CODE + 1L;
+            String sha = "3".repeat(64);
+            LauncherUpdateCoordinator.UpdatePause.acquire(preparation.id, sessionId, target, sha, 4);
+            try {
+                LauncherUpdateCoordinator.UpdatePause.stop(target, sha);
+            } catch (Exception unconfirmedHold) {
+            }
+            assertFalse("The update pause drains the local agent before commit", runner.isActive());
+
+            installer.abandonSession(sessionId);
+            ReflectionHelpers.callInstanceMethod(coordinator, "finishPreparation",
+                ReflectionHelpers.ClassParameter.from(LauncherUpdatePolicy.UpdateBarrier.Preparation.class, preparation),
+                ReflectionHelpers.ClassParameter.from(boolean.class, true));
+
+            assertEquals(null, LauncherUpdateCoordinator.UpdatePause.store().read());
+            assertTrue("A deferred update that releases its pause restarts the zero-cloud local agent", runner.isActive());
+        } finally {
+            LauncherUpdateCoordinator.resetForTest();
+        }
     }
 }

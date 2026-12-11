@@ -351,7 +351,7 @@ installed the tools has `README.md` in `node_modules/vibestack/`.
 | [`make-it-better` skill](.agents/skills/make-it-better/SKILL.md) | turning working code into its canonical version: pattern unification, UI de-slop and prototype alignment, deduplication and deleting legacy paths |
 | [`make-it-complete` skill](.agents/skills/make-it-complete/SKILL.md) | finalizing a feature to production and merge-to-main readiness: requirements, Vibestack tests, existing docs, production env vars and deploy checks |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | generated files, tests, caching and CI; adding a package or task, or changing the tools under `vibestack/` |
-| [vibestack/README.md](vibestack/README.md#commands) | the commands, Studio, configuration, and [using the tools from another package](vibestack/README.md#using-it-from-another-package) |
+| [vibestack/README.md](vibestack/README.md#commands) | the commands, Studio, configuration, and [adding Vibestack to an existing project](vibestack/README.md#add-to-an-existing-project) |
 
 ## Hard rules
 
@@ -691,4 +691,5 @@ How `pnpm check` runs them, in its `tests` stage:
   and your final reply includes Vibestack Studio's review link
   (`<studioUrl>&view=prototypes` when prototypes exist or changed).
 - What you wrote has had its passes under "Writing code".
-- Your summary follows "When you stop" in the sync skill.
+- Your summary follows "When you stop" in the sync skill. Explain each new,
+  changed or removed story, rule or contract and report its signoff status.

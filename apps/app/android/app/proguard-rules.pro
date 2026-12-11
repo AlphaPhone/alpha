@@ -11,6 +11,7 @@
 -keep class ai.eliza.voice.** { *; }
 -keep class ai.eliza.os.agent.inference.** { *; }
 -keep class ai.elizaos.** { *; }
+-keep class org.signal.libsignal.** { *; }
 -keep,allowoptimization class ai.eliza.plugins.media.PermittedMediaCatalog
 -keep,allowoptimization class ai.eliza.plugins.media.OwnedPhotoEdits
 -keep,allowoptimization class ai.eliza.plugins.media.OwnedVideoPlayback

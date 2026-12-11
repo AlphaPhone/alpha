@@ -32,7 +32,7 @@ type Theme = System | Light | Dark
 type Look = LightLook | DarkLook
 type SizeOutcome = Applied | NotConfirmed | NoTextSize
 type Notice = Quiet | NotSaved | SizeNotConfirmed | SizeUnavailable | NotRecovered
-type Share = AgentLocation | BrowserPage | GmailChanges | CalendarEdits | TelegramContext | SlackContext
+type Share = AgentLocation | BrowserPage | GmailChanges | CalendarEdits | TelegramContext | SlackContext | SignalContext
 
 type Preferences = {
   theme: Theme, kept: Theme, legible: bool, keptLegible: bool, keeping: T::Timed, phoneLook: Look,
@@ -72,6 +72,8 @@ the same choice, kept or applied by the phone the same way, and taken back
 the same way when the phone does not keep it. Legible text, what Alpha asks
 before it acts, what it loads and what it shares stay the owner's alone.
 Display leaves the Legible text switch out of Ask Alpha's screen controls.
+On Display, Ask Alpha can press the named appearance and text size choices.
+It reports a change only after the phone confirms the choice.
 
 ```quint
 pure def chooses(by: Sender): bool = by == Owner
@@ -392,7 +394,7 @@ type Chosen = { askFirst: bool, images: bool, shares: List[Share] }
 
 pure val newPhone: Chosen = {
   askFirst: false, images: true,
-  shares: List(AgentLocation, BrowserPage, GmailChanges, CalendarEdits, TelegramContext, SlackContext),
+  shares: List(AgentLocation, BrowserPage, GmailChanges, CalendarEdits, TelegramContext, SlackContext, SignalContext),
 }
 
 pure def lawANewPhoneAllowsEveryShare(share: Share): bool = newPhone.shares.includes(share) and not(newPhone.askFirst) and newPhone.images
@@ -407,8 +409,8 @@ pure val docReadValues = Set(1, 2, 3)
 pure val sharesValues = Set(
   List(),
   List(AgentLocation, BrowserPage, TelegramContext),
-  List(AgentLocation, BrowserPage, GmailChanges, CalendarEdits, TelegramContext, SlackContext))
-pure val shareValues = Set(AgentLocation, BrowserPage, GmailChanges, TelegramContext, SlackContext)
+  List(AgentLocation, BrowserPage, GmailChanges, CalendarEdits, TelegramContext, SlackContext, SignalContext))
+pure val shareValues = Set(AgentLocation, BrowserPage, GmailChanges, TelegramContext, SlackContext, SignalContext)
 
 pure def safe(document: T::Timed, s: Preferences): Preferences = { ...s, document: document, askFirst: true, images: false, shares: List() }
 

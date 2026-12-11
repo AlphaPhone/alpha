@@ -1,0 +1,212 @@
+package ai.alphacompute.nativeapp.workflows
+
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+enum class WorkflowsTab(val label: String) {
+    ROUTINES("Routines"),
+    APPROVALS("Approvals"),
+    RUN_LOGS("Run Logs"),
+}
+
+enum class AutomationKind(val label: String) {
+    WORKFLOW("Workflow"),
+    TRIGGER("Scheduled Prompt"),
+    SCHEDULED_TASK("Scheduled Task"),
+}
+
+data class WorkflowStepSummary(
+    val label: String,
+)
+
+data class RoutineItem(
+    val id: String,
+    val kind: AutomationKind,
+    val name: String,
+    val description: String,
+    val instructions: String = "",
+    val enabled: Boolean,
+    val removed: Boolean = false,
+    val versionId: String = "",
+    val revision: Int = 1,
+    val scheduleSummary: String = "Manual",
+    val cronExpression: String? = null,
+    val scheduledAtIso: String? = null,
+    val timezone: String = ZoneId.systemDefault().id,
+    val status: String = if (enabled) "active" else "paused",
+    val lastFiredAt: String? = null,
+    val lastDecisionLog: String? = null,
+    val steps: List<WorkflowStepSummary> = emptyList(),
+)
+
+data class WorkflowRunEvent(
+    val type: String,
+    val timestamp: String,
+    val nodeId: String = "",
+    val detail: String = "",
+)
+
+data class WorkflowExecutionLog(
+    val id: String,
+    val automationId: String,
+    val automationName: String,
+    val automationKind: AutomationKind,
+    val workflowVersionId: String = "",
+    val status: String,
+    val startedAt: String,
+    val stoppedAt: String? = null,
+    val finished: Boolean = true,
+    val output: String = "",
+    val error: String? = null,
+    val events: List<WorkflowRunEvent> = emptyList(),
+)
+
+enum class ApprovalSource {
+    AGENT_PROPOSAL,
+    WORKFLOW_EXECUTION,
+}
+
+data class PendingApprovalItem(
+    val id: String,
+    val source: ApprovalSource,
+    val title: String,
+    val summary: String,
+    val operation: String,
+    val target: String,
+    val account: String = "This phone",
+    val expiresAtMs: Long? = null,
+    val runId: String? = null,
+    val workflowId: String? = null,
+    val workflowVersionId: String? = null,
+    val nodeId: String? = null,
+    val iteration: Int = 0,
+    val requestDigest: String? = null,
+    val supported: Boolean = true,
+)
+
+enum class SchedulePreset(val label: String, val cronDays: String) {
+    DAILY("Daily", "*"),
+    WEEKDAYS("Weekdays", "1-5"),
+    WEEKENDS("Weekends", "0,6"),
+    WEEKLY_MONDAY("Mondays", "1"),
+    ONCE("One-time", ""),
+}
+
+data class ScheduledWorkflowDraft(
+    val editingTriggerId: String? = null,
+    val editingRevision: Int = 1,
+    val displayName: String = "",
+    val instructions: String = "",
+    val preset: SchedulePreset = SchedulePreset.DAILY,
+    val hour: Int = 9,
+    val minute: Int = 0,
+    val onceDate: String = "",
+    val timezone: String = ZoneId.systemDefault().id,
+    val enabled: Boolean = true,
+)
+
+data class WorkflowsUiState(
+    val activeTab: WorkflowsTab = WorkflowsTab.ROUTINES,
+    val searchQuery: String = "",
+    val routines: List<RoutineItem> = emptyList(),
+    val approvals: List<PendingApprovalItem> = emptyList(),
+    val runLogs: List<WorkflowExecutionLog> = emptyList(),
+    val selectedRoutineId: String? = null,
+    val selectedRoutineLogs: List<WorkflowExecutionLog> = emptyList(),
+    val editorDraft: ScheduledWorkflowDraft? = null,
+    val isLoading: Boolean = false,
+    val isLoadingDetail: Boolean = false,
+    val busyItemIds: Set<String> = emptySet(),
+    val agentLive: Boolean = false,
+    val lastSyncedAtMs: Long? = null,
+    val statusNotice: String? = null,
+) {
+    val selectedRoutine: RoutineItem?
+        get() = routines.firstOrNull { it.id == selectedRoutineId }
+
+    val filteredRoutines: List<RoutineItem>
+        get() {
+            val q = searchQuery.trim().lowercase(Locale.ROOT)
+            val active = routines.filterNot { it.removed }
+            if (q.isEmpty()) return active
+            return active.filter {
+                it.name.lowercase(Locale.ROOT).contains(q) ||
+                    it.description.lowercase(Locale.ROOT).contains(q) ||
+                    it.instructions.lowercase(Locale.ROOT).contains(q) ||
+                    it.scheduleSummary.lowercase(Locale.ROOT).contains(q)
+            }
+        }
+}
+
+object WorkflowScheduleCodec {
+    private val timeFmt = DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US)
+
+    fun buildCron(preset: SchedulePreset, hour: Int, minute: Int): String {
+        val h = hour.coerceIn(0, 23)
+        val m = minute.coerceIn(0, 59)
+        val days = preset.cronDays.ifBlank { "*" }
+        return "$m $h * * $days"
+    }
+
+    fun parseCronPreset(cronExpression: String?): Triple<SchedulePreset, Int, Int>? {
+        val raw = cronExpression?.trim().orEmpty()
+        val match = Regex("""^([0-5]?\d)\s+([01]?\d|2[0-3])\s+\*\s+\*\s+(\S+)$""").matchEntire(raw)
+            ?: return null
+        val minute = match.groupValues[1].toIntOrNull() ?: return null
+        val hour = match.groupValues[2].toIntOrNull() ?: return null
+        val dow = match.groupValues[3]
+        val preset = when (dow) {
+            "*", "0-6", "0,1,2,3,4,5,6" -> SchedulePreset.DAILY
+            "1-5", "1,2,3,4,5" -> SchedulePreset.WEEKDAYS
+            "0,6", "6,0" -> SchedulePreset.WEEKENDS
+            "1" -> SchedulePreset.WEEKLY_MONDAY
+            else -> SchedulePreset.DAILY
+        }
+        return Triple(preset, hour, minute)
+    }
+
+    fun describeCron(cronExpression: String?): String {
+        val parsed = parseCronPreset(cronExpression) ?: return cronExpression?.takeIf { it.isNotBlank() } ?: "Scheduled"
+        val (preset, hour, minute) = parsed
+        return "${preset.label} at ${formatClock(hour, minute)}"
+    }
+
+    fun formatClock(hour: Int, minute: Int): String {
+        val h24 = hour.coerceIn(0, 23)
+        val min = minute.coerceIn(0, 59)
+        val suffix = if (h24 >= 12) "PM" else "AM"
+        val h12 = when {
+            h24 == 0 -> 12
+            h24 > 12 -> h24 - 12
+            else -> h24
+        }
+        return "%d:%02d %s".format(Locale.US, h12, min, suffix)
+    }
+
+    fun formatTimestamp(isoOrEpoch: String, zone: ZoneId = ZoneId.systemDefault()): String {
+        val trimmed = isoOrEpoch.trim()
+        if (trimmed.isEmpty()) return ""
+        val epochMs = trimmed.toLongOrNull()
+        val instant = if (epochMs != null) {
+            Instant.ofEpochMilli(epochMs)
+        } else {
+            runCatching { Instant.parse(trimmed) }.getOrNull() ?: return trimmed.take(19)
+        }
+        return instant.atZone(zone).format(timeFmt)
+    }
+
+    fun parseTimeText(raw: String?): Pair<Int, Int>? {
+        val cleaned = raw?.trim().orEmpty()
+        val match = Regex("""^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$""", RegexOption.IGNORE_CASE).matchEntire(cleaned)
+            ?: return null
+        var h = match.groupValues[1].toIntOrNull() ?: return null
+        val m = match.groupValues[2].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 0
+        val mer = match.groupValues[3].lowercase(Locale.ROOT)
+        if (mer == "pm" && h in 1..11) h += 12
+        if (mer == "am" && h == 12) h = 0
+        if (h !in 0..23 || m !in 0..59) return null
+        return h to m
+    }
+}

@@ -108,11 +108,12 @@ function carry(fx: Out): Job<Event, Needs, []> {
   }
 }
 
-export effect function setAlarmLabel(text: string): void!!(Model.Machine | AlarmLabel) {
+export effect function setAlarmLabel(text: string, current?: (state: Model.Clock) => boolean): void!!(Model.Machine | AlarmLabel) {
   const machine = try Model.Machine
-  if (!Model.canSetLabel(try machine.get(), text.length)) return
-  try (try AlarmLabel).set(text)
-  try ignore(machine.send({ type: "setLabel", chars: text.length }))
+  uninterruptible {
+    const accepted = try exit(machine.send({ type: "setLabel", chars: text.length }, current))
+    if (Exit.isSuccess(accepted)) try (try AlarmLabel).set(text)
+  }
 }
 
 export effect function reviewAlarm(): void!!(Model.Machine | AlarmLabel) {
@@ -148,8 +149,4 @@ const settledLabel = applying(
   },
 )
 
-const openedAsk = applying(Shell.Machine, (state) => Shell.showing(state, "Workflows") && state.assistant !== "Bar", effect (opened: boolean) => {
-  if (opened) try ignore((try Model.Machine).send({ type: "closeClock" }))
-})
-
-export const clock = together(reacting(Model, { carry }), label, hidden, gone, settledLabel, openedAsk)
+export const clock = together(reacting(Model, { carry }), label, hidden, gone, settledLabel)

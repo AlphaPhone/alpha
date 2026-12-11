@@ -573,7 +573,7 @@ describe("The Browser on a phone", () => {
     expect(cancellations()).toBe(2);
   });
 
-  it('Shows the clean 8-item Browser menu and attaches the open page as an inline Ask Alpha chip without modal dialogs (spec/app/browser/reading.md, "Story: Ask Alpha about the page"; spec/app/browser/share.md, "Story: Share the page")', async () => {
+  it('Shows the Browser menu with Find and attaches the open page as an inline Ask Alpha chip without modal dialogs (spec/app/browser/reading.md, "Story: Ask Alpha about the page"; spec/app/browser/share.md, "Story: Share the page"; spec/app/browser/address.md, "Story: Find in page")', async () => {
     const world = { ...scene(), phone: true, image: true };
     world.browser.pageTitle = (url) => url === "https://example.test/article" ? "Example Article" : undefined;
     let modalReads = 0;
@@ -603,6 +603,7 @@ describe("The Browser on a phone", () => {
       "New private tab",
       "Bookmark",
       "Library, bookmarks and history",
+      "Find in page",
       "Share",
       "Password manager",
       "Ask about page",
@@ -905,7 +906,7 @@ describe("The Browser on a phone", () => {
       reading.resolve();
       return captured.promise;
     };
-    const whenPageChanged = ask(running, "What do you see on screen?");
+    const whenPageChanged = ask(running, "Summarize the web page in front of me");
     await reading.promise;
     const load = selectedPage(runtime, tab).runSync(Effect.flatMap(Page, (page) => Effect.map(page.get(), (state) => state.load)));
     await drawn(() => world.browser.navigateFromPage?.(`tab${tab}`, "https://enclave.example/keys-in-hardware"));

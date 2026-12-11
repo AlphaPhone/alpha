@@ -2,7 +2,7 @@
 import { Effect } from "effect";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
-import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
+import { initial as initialViewer, Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
 import { Machine as Trash } from "../gen/app__photos__trash.effect.vibe";
 import { Machine as Messages } from "../gen/app__messages.effect.vibe";
 import { Machine as Adding } from "../gen/app__inbox__adding.effect.vibe";
@@ -28,12 +28,14 @@ import { fakeWorld } from "./fakes/world.vibe";
 underAct();
 afterEach(closeAll);
 
+const openPhotoMenu = (menuLabel = "Photo actions") => drawn(() => {
+  const menu = button(menuLabel);
+  if (!menu) throw new Error(`No ${menuLabel} menu`);
+  menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+});
+
 const photoAction = async (label: string, menuLabel = "Photo actions") => {
-  await drawn(() => {
-    const menu = button(menuLabel);
-    if (!menu) throw new Error(`No ${menuLabel} menu`);
-    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-  });
+  await openPhotoMenu(menuLabel);
   await drawn(() => {
     const item = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((option) => option.textContent === label);
     if (!item) throw new Error(`No ${label} photo action`);
@@ -271,7 +273,20 @@ it('Use a photo in Messages from its still-open viewer (spec/app/photos/viewer.m
     await press(source.name);
     await until(alpha, runtime, Viewer, (state) => state.read.status === "Loaded");
   };
+  const setProvisioned = async (admitted: boolean) => {
+    world.image = admitted;
+    await drawn(() => window.dispatchEvent(new Event("alpha-image-provisioning")));
+    await until(alpha, alpha.runtime, Shell, (shell) => shell.image === admitted);
+  };
   await openPicture();
+  await setProvisioned(false);
+  await openPhotoMenu();
+  const menu = document.querySelector<HTMLElement>("[role=menu]");
+  if (!menu) throw new Error("The viewer action menu did not open");
+  expect(menu.textContent).toContain("Email");
+  expect(menu.textContent).not.toContain("Use in Messages");
+  await drawn(() => menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  await setProvisioned(true);
   await photoAction("Use in Messages");
   await started.promise;
   await press("Back from photo");
@@ -320,17 +335,21 @@ it('Offer the original photo for Inbox to review (spec/app/photos/viewer.md, "St
   expect([world.inbox.changes, world.inbox.attached, world.inbox.drafts.size]).toEqual([[], [], 0]);
 });
 
-it('Resume an already-sent photo edit from an older viewer record (spec/app/photos/viewer.md, "A restart forgets the viewer but keeps the save; a save still on its way is no longer trusted, and is looked up")', async () => {
+it.each(["legacy", "CameraCapture"] as const)('Resume an already-sent photo edit from the %s viewer record (spec/app/photos/viewer.md, "A restart forgets the viewer but keeps the save; a save still on its way is no longer trusted, and is looked up")', async (prior) => {
   const kept = "alpha/app/photos/viewer@1";
   const operationId = "alpha-test-photo-edit";
-  localStorage.setItem(kept, JSON.stringify({
+  const earlier = {
     visible: true, secure: false, scope: [], open: 1, openedBy: "Owner", listed: true,
     read: { status: "Loaded", ticket: 1 }, kind: "Still", duration: 0, revision: 1, favourite: false, gone: false,
     zoom: 1, playing: false, position: 0, info: false, editing: true,
     edit: { turns: 1, cropped: false, look: "Original", start: 0, end: 0 },
     preview: { showing: false, revision: 2, shown: 2 }, unavailable: false, refusal: "NoRefusal", replace: false,
     save: { id: 4, outcome: "Sent" }, attempts: 4, lookup: { status: "Idle", ticket: 0 }, found: false, restored: false,
-  }));
+  };
+  const state = prior === "legacy" ? earlier : {
+    ...initialViewer, ...earlier, origin: prior, edit: { ...initialViewer.edit, ...earlier.edit },
+  };
+  localStorage.setItem(kept, JSON.stringify(state));
   localStorage.setItem(kept + ".epoch", "earlier-viewer");
   localStorage.setItem("alpha/photos/edit/4", operationId);
 

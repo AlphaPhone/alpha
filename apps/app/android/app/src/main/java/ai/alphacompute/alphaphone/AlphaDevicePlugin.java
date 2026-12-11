@@ -25,9 +25,33 @@ import com.getcapacitor.annotation.PermissionCallback;
  @Permission(alias = "notifications", strings = {Manifest.permission.POST_NOTIFICATIONS})
 })
 public final class AlphaDevicePlugin extends Plugin {
+ @PluginMethod public void imageProvisioning(PluginCall call) {
+  call.resolve(new JSObject().put("admitted", AlphaImageCapability.verified(getContext())));
+ }
+
  @PluginMethod public void takeBillingReturn(PluginCall call) {
   String session = BillingReturn.take();
   call.resolve(new JSObject().put("session", session == null ? org.json.JSONObject.NULL : session));
+ }
+
+ @PluginMethod public void hasPendingScreenshot(PluginCall call) {
+  call.resolve(new JSObject().put("pending", PendingScreenshotHandoff.hasPending()));
+ }
+
+ @PluginMethod public void takePendingScreenshot(PluginCall call) {
+  android.app.Activity activity = getActivity();
+  if (activity == null) {
+   call.resolve(new JSObject().put("screenshot", org.json.JSONObject.NULL));
+   return;
+  }
+  activity.runOnUiThread(() -> {
+   if (!shareForeground(activity)) {
+    call.resolve(new JSObject().put("screenshot", org.json.JSONObject.NULL));
+    return;
+   }
+   PendingScreenshotHandoff.StagedScreenshot staged = PendingScreenshotHandoff.take();
+   call.resolve(new JSObject().put("screenshot", staged == null ? org.json.JSONObject.NULL : staged.toJson()));
+  });
  }
 
  @PluginMethod public void textAsk(PluginCall call) {
@@ -392,6 +416,16 @@ public final class AlphaDevicePlugin extends Plugin {
  /** Headless update manifest check reusing LauncherUpdateCoordinator's verified HTTPS reader. */
  static JSObject checkForUpdateHeadless(Context context) throws Exception {
   return LauncherUpdateCoordinator.get(context).checkForUpdateHeadless();
+ }
+
+ /** Headless OTA installer reusing LauncherUpdateCoordinator's verified staging and commit pipeline. */
+ static void installUpdateHeadless(
+  Context context,
+  org.json.JSONObject options,
+  java.util.function.Consumer<org.json.JSONObject> resolve,
+  java.util.function.BiConsumer<String, String> reject
+ ) {
+  LauncherUpdateCoordinator.get(context).installUpdateHeadless(options, resolve, reject);
  }
 
  /** Headless opener for Android's install-unknown-apps permission page. */

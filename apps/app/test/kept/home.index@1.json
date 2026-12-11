@@ -1,9 +1,9 @@
 {
   "key": "alpha/app/home/index@1",
   "spec": "spec/app/home/index.md",
-  "shape": "c7ba4c249ffd4a5f",
+  "shape": "be9288bb1066c6ea",
   "sealed": {
-    "shape": "c7ba4c249ffd4a5f",
+    "shape": "be9288bb1066c6ea",
     "state": "c429293821a2e285"
   },
   "state": {

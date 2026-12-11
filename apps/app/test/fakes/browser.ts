@@ -38,6 +38,8 @@ interface Held {
 /** What the fake phone's tab host keeps, as `AlphaBrowserPlugin` keeps it: its saved session, bookmarks and the tabs it holds. */
 export interface BrowserScene {
   saved: BrowserSavedState;
+  holdRestore?: Promise<unknown>;
+  holdPresentation?: (id: string) => Promise<void> | undefined;
   beforeSave?: (saved: BrowserSavedState) => Promise<void>;
   reviewQuestion?: (page: BrowserPageGuard) => Promise<{ text: string }>;
   reviewReading?: BrowserTabHostPlugin["reviewReading"];
@@ -71,6 +73,7 @@ export interface BrowserScene {
   readdressFromPage?: (id: string, url: string) => void;
   /** A load commits only once this settles: while it waits, the page is loading. */
   hold?: Promise<unknown>;
+  holdBookmarks?: Promise<unknown>;
   /** Methods the tab host rejects outright. */
   refusing?: string[];
   /** Hosts whose pages fail: `unreachable` as the network fails, `insecure` as a site with no HTTPS connection. */
@@ -79,6 +82,9 @@ export interface BrowserScene {
   readonly elsewhere: string[];
   /** When true, `find`/`findNext` hold back their automatic `findResult` reply so tests can emit custom replies. */
   holdFindReply?: boolean;
+  findStepSupport?: boolean;
+  holdFindStepPaint?: Promise<void>;
+  rejectFindStepWithMatchingResult?: boolean;
   emitFindResult?: (event: TabEvents["findResult"]) => void;
 }
 
@@ -246,7 +252,7 @@ function statusView(tab: Held): HTMLElement {
  * over the place the Browser marks, as Android lays the web view there; here it draws develop's reference pages.
  */
 export function alphaBrowser(world: BrowserScene): Faked {
-  return plugin<BrowserTabHostPlugin & {
+  return plugin<Omit<BrowserTabHostPlugin, "stepFind"> & {
     openFailedPage(options: BrowserPageGuard): Promise<void>;
     pageContext(options: BrowserPageGuard): Promise<Record<string, unknown>>;
     searchSite(options: BrowserPageGuard & { readonly query: string }): Promise<{ readonly submitted: boolean; readonly ready: boolean }>;
@@ -270,14 +276,21 @@ export function alphaBrowser(world: BrowserScene): Faked {
         ...(tab.elsewhere === "" ? {} : { elsewhereUrl: tab.elsewhere }),
       };
     };
-    const found = (tab: Held) => {
+    const found = (tab: Held, paint = Promise.resolve()) => {
       if (world.holdFindReply) return;
       const navigation = tab.findNavigation ?? String(tab.navigation);
       const ticket = tab.findTicket;
-      void Promise.resolve().then(() => {
+      const index = tab.match;
+      const count = tab.matches;
+      void paint.then(() => {
         if (!active) return;
-        emit("findResult", { session, id: tab.id, navigation, ...(ticket === undefined ? {} : { ticket }), index: tab.match, count: tab.matches, done: true });
+        emit("findResult", { session, id: tab.id, navigation, ...(ticket === undefined ? {} : { ticket }), index, count, done: true });
       });
+    };
+    const nextMatch = (tab: Held, forward: boolean) => ((tab.match - 1 + (forward ? 1 : -1) + tab.matches) % tab.matches) + 1;
+    const moveMatch = (tab: Held, forward: boolean, paint?: Promise<void>) => {
+      if (tab.matches > 0) tab.match = nextMatch(tab, forward);
+      found(tab, paint);
     };
     const told = (tab: Held) => {
       if (!active) return;
@@ -407,13 +420,14 @@ export function alphaBrowser(world: BrowserScene): Faked {
         beginLoad(tab);
         return Promise.resolve(stateOf(tab));
       },
-      present: (options) => {
+      present: async (options) => {
         world.calls.push("present");
+        const heldPresentation = options.id === null ? undefined : world.holdPresentation?.(options.id);
+        if (heldPresentation !== undefined) await heldPresentation;
         world.shown = options.id === null ? undefined : { id: options.id, x: options.x, y: options.y, width: options.width, height: options.height };
         world.layer = options.id !== null && "layer" in options && options.layer === "below-host" ? "below-host" : "above-host";
         world.hostRects = world.layer === "below-host" && "hostRects" in options && Array.isArray(options.hostRects) ? options.hostRects : [];
         draw();
-        return Promise.resolve();
       },
       close: (options) => {
         world.calls.push("close");
@@ -447,10 +461,27 @@ export function alphaBrowser(world: BrowserScene): Faked {
       findNext: (options) => {
         const tab = held(options);
         if (tab.findTicket === undefined && tab.findNavigation === undefined) return Promise.resolve(stateOf(tab));
-        if (tab.matches > 0) tab.match = ((tab.match - 1 + (options.forward === false ? -1 : 1) + tab.matches) % tab.matches) + 1;
-        found(tab);
+        moveMatch(tab, options.forward !== false);
         return Promise.resolve(stateOf(tab));
       },
+      ...(world.findStepSupport ? {
+        stepFind: (options: { readonly session: string; readonly id: string; readonly navigation: string;
+          readonly ticket: number; readonly index: number; readonly count: number; readonly forward: boolean }) => {
+          const tab = held(options);
+          const current = world.shown?.id === tab.id && !tab.private && tab.committed && !tab.loading
+            && tab.findNavigation === options.navigation && tab.findTicket === options.ticket
+            && tab.match === options.index && tab.matches === options.count && tab.matches > 1;
+          if (!current) return Promise.resolve({ applied: false });
+          if (world.rejectFindStepWithMatchingResult) {
+            emit("findResult", { session, id: tab.id, navigation: options.navigation, ticket: options.ticket,
+              index: nextMatch(tab, options.forward), count: tab.matches, done: true });
+            return Promise.resolve({ applied: false });
+          }
+          world.calls.push("stepFind");
+          moveMatch(tab, options.forward, world.holdFindStepPaint);
+          return Promise.resolve({ applied: true });
+        },
+      } : {}),
       clearFind: (options) => {
         const tab = held(options);
         tab.findTicket = undefined;
@@ -460,7 +491,14 @@ export function alphaBrowser(world: BrowserScene): Faked {
         emit("findResult", { session, id: tab.id, navigation: String(tab.navigation), cleared: true });
         return Promise.resolve(stateOf(tab));
       },
-      bookmarks: () => refuses("bookmarks:damaged") ? Promise.reject(rejection("Bookmark list damaged")) : refuses("bookmarks") ? Promise.reject(rejection("Could not read bookmarks")) : Promise.resolve(listed()),
+      bookmarks: () => {
+        world.calls.push("bookmarks");
+        return Promise.resolve(world.holdBookmarks).then(() => {
+          if (refuses("bookmarks:damaged")) throw rejection("Bookmark list damaged");
+          if (refuses("bookmarks")) throw rejection("Could not read bookmarks");
+          return listed();
+        });
+      },
       setBookmark: ({ url, saved, title }) => {
         if (refuses("setBookmark")) return Promise.reject(rejection("Could not save bookmarks"));
         world.bookmarks = saved ? [{ url, ...(title === undefined ? {} : { title }) }, ...world.bookmarks.filter((one) => one.url !== url)] : world.bookmarks.filter((one) => one.url !== url);
@@ -470,7 +508,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
         world.calls.push("browsingState");
         session = asked;
         if (refuses("browsingState")) return Promise.reject(rejection("Could not read the session"));
-        return Promise.resolve(world.saved);
+        return Promise.resolve(world.holdRestore).then(() => world.saved);
       },
       saveBrowsingState: async ({ session: asked, ...saved }) => {
         world.calls.push("saveBrowsingState");

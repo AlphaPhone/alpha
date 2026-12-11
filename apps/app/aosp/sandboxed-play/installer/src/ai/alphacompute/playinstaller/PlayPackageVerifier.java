@@ -20,14 +20,28 @@ import java.util.regex.Pattern;
 
 /**
  * Verifies Sandboxed Google Play release manifests, Ed25519 metadata signatures,
- * APK SHA-256 digests, official Google signing certificate pinning, and strict
- * GSF -> GMS -> Play Store installation order before any PackageInstaller session
- * is created.
+ * single and multi-split APK SHA-256 digests, official Google signing certificate
+ * pinning, and strict GSF -> GMS -> Play Store installation order before any
+ * PackageInstaller session is created.
  */
 public final class PlayPackageVerifier {
-    /** Official Google LLC APK signing certificate SHA-256 for GSF, GMS, and Play Store. */
+    /** Legacy official Google LLC APK signing certificate SHA-256 for GSF, GMS, and Play Store. */
     public static final String OFFICIAL_GOOGLE_SIGNER_SHA256 =
             "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83";
+
+    /** Rotated official Google Inc. v3 APK signing certificate SHA-256 for GSF, GMS, and Play Store. */
+    public static final String OFFICIAL_GOOGLE_SIGNER_V3_SHA256 =
+            "7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053";
+
+    /** Rotated official Google Inc. v3 APK signing certificate SHA-256 for GMS Android 15+ builds. */
+    public static final String OFFICIAL_GOOGLE_SIGNER_GMS_V3_SHA256 =
+            "5f2391277b1dbd489000467e4c2fa6af802430080457dce2f618992e9dfb5402";
+
+    /** Closed pinned set of official Google signing certificate SHA-256 digests. */
+    public static final List<String> OFFICIAL_GOOGLE_SIGNER_SHA256S = List.of(
+            OFFICIAL_GOOGLE_SIGNER_SHA256,
+            OFFICIAL_GOOGLE_SIGNER_V3_SHA256,
+            OFFICIAL_GOOGLE_SIGNER_GMS_V3_SHA256);
 
     /** Package ID for Google Services Framework. */
     public static final String PACKAGE_GSF = "com.google.android.gsf";
@@ -47,6 +61,12 @@ public final class PlayPackageVerifier {
     /** Supported release manifest schema version. */
     public static final int SUPPORTED_SCHEMA_VERSION = 1;
 
+    /** Maximum number of APK splits accepted in one multi-split package transaction. */
+    public static final int MAX_SPLITS_PER_PACKAGE = 32;
+
+    /** Maximum cumulative size across all splits for a single package transaction. */
+    public static final long MAX_PACKAGE_TOTAL_BYTES = 512L * 1024L * 1024L;
+
     private static final Pattern HEX_SHA256 = Pattern.compile("^[0-9a-f]{64}$");
     private static final Pattern SAFE_APK_FILENAME = Pattern.compile("^[A-Za-z0-9._-]+\\.apk$");
     private static final int STREAM_BUFFER_BYTES = 64 * 1024;
@@ -62,6 +82,40 @@ public final class PlayPackageVerifier {
             String apkSha256,
             String signerSha256,
             long sizeBytes) {}
+
+    /** Single APK split file descriptor within a multi-split Google Play package. */
+    public record SplitApkEntry(
+            String apkFileName,
+            String apkSha256,
+            long sizeBytes) {}
+
+    /** Multi-split package descriptor for atomic PackageInstaller session verification. */
+    public record MultiSplitPackageEntry(
+            String packageName,
+            long versionCode,
+            String signerSha256,
+            List<SplitApkEntry> splits) {
+        public MultiSplitPackageEntry {
+            splits = splits == null
+                    ? Collections.emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(splits));
+        }
+
+        /** Returns the cumulative expected byte size across all declared APK splits. */
+        public long totalSizeBytes() {
+            long total = 0L;
+            for (SplitApkEntry split : splits) {
+                if (split == null || split.sizeBytes() <= 0L) {
+                    return -1L;
+                }
+                if (total > MAX_PACKAGE_TOTAL_BYTES - split.sizeBytes()) {
+                    return -1L;
+                }
+                total += split.sizeBytes();
+            }
+            return total;
+        }
+    }
 
     /** Verified release manifest describing the three official Google Play packages. */
     public record PlayReleaseManifest(
@@ -88,6 +142,20 @@ public final class PlayPackageVerifier {
         public static VerificationResult fail(String failureCode, String message) {
             return new VerificationResult(false, failureCode, message);
         }
+    }
+
+    /** Returns true only when {@code sha256Hex} matches one of the pinned official Google certificates. */
+    public static boolean isOfficialGoogleSigner(String sha256Hex) {
+        final String normalized = normalizeHex(sha256Hex);
+        if (!HEX_SHA256.matcher(normalized).matches()) {
+            return false;
+        }
+        for (String pinned : OFFICIAL_GOOGLE_SIGNER_SHA256S) {
+            if (constantTimeHexEquals(pinned, normalized)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Verifies an Ed25519 signature over raw manifest bytes against a pinned public key. */
@@ -163,6 +231,61 @@ public final class PlayPackageVerifier {
         return validateInstallOrder(declaredOrder);
     }
 
+    /** Validates metadata, split count, unique filenames, size bounds, and signer pin for a multi-split package. */
+    public static VerificationResult validateMultiSplitEntry(MultiSplitPackageEntry entry) {
+        if (entry == null || entry.packageName() == null) {
+            return VerificationResult.fail("NULL_ENTRY", "Multi-split package entry is null");
+        }
+        if (!REQUIRED_INSTALL_ORDER.contains(entry.packageName())) {
+            return VerificationResult.fail(
+                    "UNKNOWN_PACKAGE", "Package is not part of Sandboxed Google Play: " + entry.packageName());
+        }
+        if (entry.versionCode() <= 0L) {
+            return VerificationResult.fail("INVALID_VERSION", "versionCode must be positive");
+        }
+        if (!isOfficialGoogleSigner(entry.signerSha256())) {
+            return VerificationResult.fail(
+                    "UNTRUSTED_MANIFEST_SIGNER",
+                    "Manifest entry signer must match pinned official Google certificate");
+        }
+        final List<SplitApkEntry> splits = entry.splits();
+        if (splits.isEmpty() || splits.size() > MAX_SPLITS_PER_PACKAGE) {
+            return VerificationResult.fail(
+                    "INVALID_SPLIT_COUNT",
+                    "Split count must be between 1 and " + MAX_SPLITS_PER_PACKAGE);
+        }
+        final Set<String> seenNames = new HashSet<>();
+        long cumulativeBytes = 0L;
+        for (SplitApkEntry split : splits) {
+            if (split == null) {
+                return VerificationResult.fail("NULL_SPLIT", "Split APK entry is null");
+            }
+            if (split.apkFileName() == null
+                    || split.apkFileName().contains("..")
+                    || !SAFE_APK_FILENAME.matcher(split.apkFileName()).matches()) {
+                return VerificationResult.fail(
+                        "UNSAFE_FILENAME", "Unsafe APK filename: " + split.apkFileName());
+            }
+            if (!seenNames.add(split.apkFileName())) {
+                return VerificationResult.fail(
+                        "DUPLICATE_SPLIT_FILENAME", "Duplicate split filename: " + split.apkFileName());
+            }
+            if (split.sizeBytes() <= 0L || split.sizeBytes() > MAX_SINGLE_APK_BYTES) {
+                return VerificationResult.fail("INVALID_SIZE", "APK size outside permitted bounds");
+            }
+            if (cumulativeBytes > MAX_PACKAGE_TOTAL_BYTES - split.sizeBytes()) {
+                return VerificationResult.fail(
+                        "PACKAGE_SIZE_EXCEEDED", "Cumulative split size exceeds permitted bounds");
+            }
+            cumulativeBytes += split.sizeBytes();
+            final String expectedHash = normalizeHex(split.apkSha256());
+            if (!HEX_SHA256.matcher(expectedHash).matches()) {
+                return VerificationResult.fail("INVALID_APK_SHA256", "Malformed APK SHA-256 digest");
+            }
+        }
+        return VerificationResult.pass();
+    }
+
     /** Enforces exact GSF -> GMS -> Play Store installation order. */
     public static VerificationResult validateInstallOrder(List<String> requestedOrder) {
         if (requestedOrder == null || !REQUIRED_INSTALL_ORDER.equals(requestedOrder)) {
@@ -199,53 +322,119 @@ public final class PlayPackageVerifier {
         if (!metadataCheck.ok()) {
             return metadataCheck;
         }
+        final SplitApkEntry singleSplit =
+                new SplitApkEntry(entry.apkFileName(), entry.apkSha256(), entry.sizeBytes());
+        final VerificationResult fileCheck = verifySplitFile(entry.packageName(), singleSplit, apkPath);
+        if (!fileCheck.ok()) {
+            return fileCheck;
+        }
+        return verifyArchiveFacts(entry, archiveFacts);
+    }
+
+    /** Verifies every staged split APK file and extracted archive facts for one multi-split package. */
+    public static VerificationResult verifySplitPackage(
+            MultiSplitPackageEntry entry,
+            List<Path> stagedPaths,
+            List<ApkArchiveFacts> archiveFactsList) {
+        final VerificationResult entryCheck = validateMultiSplitEntry(entry);
+        if (!entryCheck.ok()) {
+            return entryCheck;
+        }
+        final List<SplitApkEntry> splits = entry.splits();
+        if (stagedPaths == null || stagedPaths.size() != splits.size()) {
+            return VerificationResult.fail(
+                    "SPLIT_COUNT_MISMATCH", "Staged split path count does not match manifest");
+        }
+        if (archiveFactsList == null || archiveFactsList.size() != splits.size()) {
+            return VerificationResult.fail(
+                    "MISSING_ARCHIVE_FACTS", "Split APK archive metadata count mismatch");
+        }
+        for (int index = 0; index < splits.size(); index++) {
+            final VerificationResult fileCheck =
+                    verifySplitFile(entry.packageName(), splits.get(index), stagedPaths.get(index));
+            if (!fileCheck.ok()) {
+                return fileCheck;
+            }
+            final VerificationResult factsCheck = verifyArchiveFactsForPackage(
+                    entry.packageName(),
+                    entry.versionCode(),
+                    entry.signerSha256(),
+                    archiveFactsList.get(index));
+            if (!factsCheck.ok()) {
+                return factsCheck;
+            }
+        }
+        return VerificationResult.pass();
+    }
+
+    /** Verifies one staged split file on disk for non-symlink status, filename, byte size, and SHA-256. */
+    public static VerificationResult verifySplitFile(
+            String packageName, SplitApkEntry split, Path apkPath) {
+        if (split == null) {
+            return VerificationResult.fail("NULL_SPLIT", "Split APK entry is null");
+        }
         if (apkPath == null || !Files.isRegularFile(apkPath) || Files.isSymbolicLink(apkPath)) {
             return VerificationResult.fail("APK_UNREADABLE", "APK must be a regular non-symlink file");
         }
         final Path fileName = apkPath.getFileName();
-        if (fileName == null || !entry.apkFileName().equals(fileName.toString())) {
+        if (fileName == null || !split.apkFileName().equals(fileName.toString())) {
             return VerificationResult.fail(
                     "APK_FILENAME_MISMATCH",
-                    "Staged APK filename does not match manifest entry " + entry.apkFileName());
+                    "Staged APK filename does not match manifest entry " + split.apkFileName());
         }
         final long actualSize;
         final String actualSha256;
         try {
             actualSize = Files.size(apkPath);
-            if (actualSize != entry.sizeBytes()) {
+            if (actualSize != split.sizeBytes()) {
                 return VerificationResult.fail(
                         "APK_SIZE_MISMATCH",
-                        "Expected " + entry.sizeBytes() + " bytes, observed " + actualSize);
+                        "Expected " + split.sizeBytes() + " bytes, observed " + actualSize);
             }
             actualSha256 = sha256File(apkPath);
         } catch (IOException ioError) {
             return VerificationResult.fail("APK_IO_ERROR", "Failed reading APK: " + ioError.getMessage());
         }
-        if (!constantTimeHexEquals(entry.apkSha256(), actualSha256)) {
+        if (!constantTimeHexEquals(split.apkSha256(), actualSha256)) {
             return VerificationResult.fail(
                     "APK_DIGEST_MISMATCH",
-                    "Tampered or corrupted APK digest for " + entry.packageName());
+                    "Tampered or corrupted APK digest for " + packageName);
         }
-        return verifyArchiveFacts(entry, archiveFacts);
+        return VerificationResult.pass();
     }
 
     /** Verifies extracted APK package identity, version floor, and official Google signer cert. */
     public static VerificationResult verifyArchiveFacts(
             PlayPackageEntry entry, ApkArchiveFacts archiveFacts) {
+        if (entry == null) {
+            return VerificationResult.fail("NULL_ENTRY", "Package entry is null");
+        }
+        return verifyArchiveFactsForPackage(
+                entry.packageName(),
+                entry.versionCode(),
+                entry.signerSha256(),
+                archiveFacts);
+    }
+
+    private static VerificationResult verifyArchiveFactsForPackage(
+            String expectedPackageName,
+            long expectedVersionFloor,
+            String expectedSignerSha256,
+            ApkArchiveFacts archiveFacts) {
         if (archiveFacts == null) {
             return VerificationResult.fail("MISSING_ARCHIVE_FACTS", "APK archive metadata unavailable");
         }
-        if (!Objects.equals(entry.packageName(), archiveFacts.archivePackageName())) {
+        if (!Objects.equals(expectedPackageName, archiveFacts.archivePackageName())) {
             return VerificationResult.fail(
                     "PACKAGE_NAME_MISMATCH",
                     "APK declares " + archiveFacts.archivePackageName()
-                            + ", expected " + entry.packageName());
+                            + ", expected " + expectedPackageName);
         }
-        if (archiveFacts.archiveVersionCode() < entry.versionCode()) {
+        if (archiveFacts.archiveVersionCode() < expectedVersionFloor) {
             return VerificationResult.fail(
                     "VERSION_DOWNGRADE",
                     "APK versionCode " + archiveFacts.archiveVersionCode()
-                            + " is below manifest floor " + entry.versionCode());
+                            + " is below manifest floor " + expectedVersionFloor);
         }
         if (archiveFacts.hasMultipleSigners()) {
             return VerificationResult.fail(
@@ -258,8 +447,8 @@ public final class PlayPackageVerifier {
                     "INVALID_SIGNER_COUNT", "APK must expose exactly one signing certificate");
         }
         final String observedCert = normalizeHex(certs.get(0));
-        if (!HEX_SHA256.matcher(observedCert).matches()
-                || !constantTimeHexEquals(OFFICIAL_GOOGLE_SIGNER_SHA256, observedCert)) {
+        if (!isOfficialGoogleSigner(observedCert)
+                || !constantTimeHexEquals(expectedSignerSha256, observedCert)) {
             return VerificationResult.fail(
                     "SIGNING_CERT_MISMATCH",
                     "APK signer does not match pinned official Google certificate");
@@ -307,9 +496,7 @@ public final class PlayPackageVerifier {
         if (!HEX_SHA256.matcher(expectedApkHash).matches()) {
             return VerificationResult.fail("INVALID_APK_SHA256", "Malformed APK SHA-256 digest");
         }
-        final String expectedSigner = normalizeHex(entry.signerSha256());
-        if (!HEX_SHA256.matcher(expectedSigner).matches()
-                || !constantTimeHexEquals(OFFICIAL_GOOGLE_SIGNER_SHA256, expectedSigner)) {
+        if (!isOfficialGoogleSigner(entry.signerSha256())) {
             return VerificationResult.fail(
                     "UNTRUSTED_MANIFEST_SIGNER",
                     "Manifest entry signer must match pinned official Google certificate");
@@ -347,12 +534,16 @@ public final class PlayPackageVerifier {
         for (int index = 0; index < length; index++) {
             final int high = Character.digit(hex.charAt(index * 2), 16);
             final int low = Character.digit(hex.charAt(index * 2 + 1), 16);
-            if (high < 0 || low < 0) {
+            if (high < 0 || loCheck(low)) {
                 return null;
             }
             out[index] = (byte) ((high << 4) | low);
         }
         return out;
+    }
+
+    private static boolean loCheck(int low) {
+        return low < 0;
     }
 
     private static String toHex(byte[] bytes) {

@@ -12,15 +12,16 @@ import { type Layers, pageInert } from "../../gen/app__shell__layers.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { useMachineSelector as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
+import { reportScreenPress } from "../assistant/screen-dom.ts";
 import { type Resident, type Shown, shallow, useStore } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
-import { homeEditFrame, landscapeHomeInput } from "../shell/index.vibe";
+import { homeAddFrame, homeEditFrame, landscapeHomeInput } from "../shell/index.vibe";
 import { feel } from "../shell/index.vibe";
 import { views } from "../shell/views.tsx";
 import { currentSurface, drawnView } from "../surface.ts";
 import { useDayCards } from "./Cards.tsx";
 import { homeFrame } from "./firstFrame.ts";
-import { actOnAddHome, addLayerAt, openAddHome, reconcileAddHome } from "./addHome.vibe";
+import { actOnAddHome, addLayerAt, addedTileKept, openAddHome, reconcileAddHome } from "./addHome.vibe";
 import { catalog, labelOf } from "./catalog.vibe";
 import { type AppsInput, type HomeEditInput, actInApps, beginHomeEditing, chooseApp, closeApps, editHome, openApps, openHomeFavorite, openOwnInApps, openOwnTile, told } from "./home.vibe";
 import { launcherHeld, openNotifications, pullAdmitted, watchHomePull } from "./pull.vibe";
@@ -32,10 +33,10 @@ const noop = () => undefined;
 const noSnapshot = () => null;
 
 /** What Home reads of the canvas: the frame's width and height above the keyboard only while Home is being edited, where they scope the tiles' gestures. */
-type HomeFrame = { readonly landscapeInput: boolean; readonly editFrame: boolean; readonly width?: number; readonly visible?: number };
+type HomeFrame = { readonly landscapeInput: boolean; readonly editFrame: boolean; readonly addFrame: boolean; readonly portrait: boolean; readonly width?: number; readonly visible?: number };
 
-const frameAtRest = (canvas: Canvas | undefined): HomeFrame => ({ landscapeInput: landscapeHomeInput(canvas), editFrame: homeEditFrame(canvas) });
-const frameEditing = (canvas: Canvas | undefined): HomeFrame => ({ ...frameAtRest(canvas), width: canvas?.width, visible: canvas?.visible });
+const frameAtRest = (canvas: Canvas | undefined): HomeFrame => ({ landscapeInput: landscapeHomeInput(canvas), editFrame: homeEditFrame(canvas), addFrame: false, portrait: canvas?.landscape === false });
+const frameEditing = (canvas: Canvas | undefined): HomeFrame => ({ ...frameAtRest(canvas), addFrame: homeAddFrame(canvas), width: canvas?.width, visible: canvas?.visible });
 
 /** What Home reads of the layers: whether the page under them takes no touch, and the layers themselves only while Add to Home is open. */
 type HomeLayers = { readonly inert: boolean; readonly adding?: Layers } | undefined;
@@ -76,6 +77,9 @@ const pressTile = (id: string) => { if (id.startsWith("view:")) homeFrame.want(i
 /** Home's tiles as shown, one per line: its id, then `!` for an installed tile that takes no touch. */
 const tilesKey = (h: Home.Home, s: Shell, beside: boolean): string => Home.tilesShown(h, s).map((tile) =>
   idOf(tile) + (tile.tag === "Installed" && !h.editing && !Home.favoriteAt(h, tile.app, s, beside) ? "!" : "")).join("\n");
+
+const mountedTileOrder = (frame: Element) => Array.from(frame.querySelectorAll("[data-home-tile]"),
+  (tile) => tile.getAttribute("data-home-tile")).join("\n");
 
 function tileItem(tile: Tile, known: ReadonlyMap<string, InstalledApp>, said?: string, editing = false): HomeTileItem {
   if (tile.tag === "Own") {
@@ -155,17 +159,73 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
   const can = (event: Home.Event) => home.can(event, owner);
   const editVisible = Home.editSite(s, alongside) && canvas.editFrame && layers !== undefined && !layers.inert;
   const editing = h.editing && editVisible;
+  const portraitEditBar = h.editing && canvas.portrait && canvas.addFrame && (s.assistant === "Typing" || s.assistant === "Sheet")
+    && Home.addSite(s, false) && layers !== undefined && !layers.inert;
+  const editButtons = editVisible || portraitEditBar;
   const notice = inline && inline.place === Home.noticeAt(h, s, alongside) ? inline.notice : undefined;
   const beginEditing = { type: "beginEditing", shell: s, beside: alongside } as const;
   const mayEdit = editing && !saving(h.tiles);
-  const addLayer = layers?.adding && h.adding && Home.editSite(s, alongside) && canvas.editFrame
-    && (!alongside || mount !== undefined) ? addLayerAt(layers.adding, s.route, alongside) : undefined;
+  const addBeside = layers?.adding && h.adding && alongside && canvas.editFrame && mount
+    ? addLayerAt(layers.adding, s.route, true) : undefined;
+  const addModal = layers?.adding && h.adding && canvas.addFrame && Home.addSite(s, false)
+    ? addLayerAt(layers.adding, s.route, false) : undefined;
+  const addLayer = addBeside ?? addModal;
   const add = { type: "showHidden", shell: s, beside: alongside } as const;
-  const onShowHidden = editVisible && mount && can(add) ? () => {
-    void runtime.runPromise(openAddHome(s.route, alongside, mount.current));
+  const onShowHidden = editButtons && mount && can(add) ? (control: HTMLButtonElement) => {
+    const before = mountedTileOrder(mount.frame);
+    const opening = runtime.runPromise(openAddHome(s.route, alongside, mount.current));
+    reportScreenPress(control, opening.then((id) => id === undefined ? false : () => {
+      const sheet = mount.frame.ownerDocument.querySelector('[data-home-add-visit][data-state="open"]');
+      return mount.current() && mount.frame.ownerDocument.visibilityState === "visible"
+        && sheet?.getAttribute("data-home-add-visit") === id && mountedTileOrder(mount.frame) === before;
+    }));
   } : undefined;
   const actOnEdit = (event: HomeEditInput) => runtime.runPromise(editHome(event, s.route, alongside));
   const offered = (event: HomeEditInput) => editVisible && can(event) ? () => { void actOnEdit(event); } : undefined;
+  const done = { type: "done" } as const;
+  const onDone = editButtons && can(done) ? (control: HTMLButtonElement) => {
+    const before = mount === undefined ? undefined : mountedTileOrder(mount.frame);
+    const ending = actOnEdit(done);
+    reportScreenPress(control, ending.then((accepted) => !accepted ? false : () => mount !== undefined
+      && mount.current() && mount.frame.ownerDocument.visibilityState === "visible" && !control.isConnected
+      && mount.frame.ownerDocument.querySelector('[data-home-add-visit][data-state="open"]') === null
+      && mountedTileOrder(mount.frame) === before));
+  } : undefined;
+  const onAddToHome = addLayer !== undefined && !saving(h.tiles) ? (id: string, control: HTMLButtonElement) => {
+    const before = mount === undefined ? undefined : mountedTileOrder(mount.frame);
+    const sheet = control.closest('[data-home-add-visit][data-state="open"]');
+    const action = runtime.runPromise(actOnAddHome(addLayer, tileOf(id)));
+    reportScreenPress(control, action.then(async (added) => {
+      if (added?.tag !== "Added") return false;
+      const kept = await runtime.runPromise(addedTileKept(added));
+      if (kept === false) return false;
+      return () => {
+        if (kept !== true || mount === undefined || !added.current() || sheet === null || control.isConnected) return false;
+        const active = mount.frame.ownerDocument.querySelector('[data-home-add-visit][data-state="open"]');
+        const expected = before === "" ? id : `${before}\n${id}`;
+        return (added.sheetStays ? active === sheet : active === null)
+          && mountedTileOrder(mount.frame) === expected;
+      };
+    }));
+  } : undefined;
+  const closeAdding = addLayer === undefined ? undefined : (control?: HTMLButtonElement) => {
+    if (control === undefined) {
+      void runtime.runPromise(actOnAddHome(addLayer));
+      return;
+    }
+    const sheet = control.closest('[data-home-add-visit][data-state="open"]');
+    if (mount === undefined || !mount.current() || sheet === null || sheet.getAttribute("data-home-add-visit") !== addLayer) return false;
+    const before = mountedTileOrder(mount.frame);
+    const closing = runtime.runPromise(actOnAddHome(addLayer));
+    reportScreenPress(control, closing.then((closed) => closed?.tag !== "Closed" ? false : () => {
+      const page = mount.frame.ownerDocument;
+      return mount.current() && page.visibilityState === "visible" && !sheet.isConnected
+        && page.querySelector('[data-home-add-visit][data-state="open"]') === null
+        && mount.frame.querySelector("[data-home-add-trigger]:not(:disabled)") !== null
+        && mountedTileOrder(mount.frame) === before;
+    }));
+    return true;
+  };
   const showingApps = Home.offersDrawer(h) && s.drawer && Home.onPhone(h);
   const paired = showingApps && adjacentAskSheet(s, landscapePhone);
   const drawerActive = showingApps && layers !== undefined && !layers.inert && s.textAsk.tag === "NoTextAsk"
@@ -209,6 +269,7 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
       covered={h.editing && !editVisible}
       held={s.trail.length > 0}
       editing={editing || (h.editing && addLayer !== undefined)}
+      portraitEditBar={portraitEditBar}
       tileGestureScope={h.editing ? `${s.route}:${editVisible}:${editing}:${canvas.width}:${canvas.visible}` : "home"}
       onPressTile={pressTile}
       onOpenTile={openTile}
@@ -219,13 +280,14 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
       onMoveTile={mayEdit ? ({ id, onto, behind }) => offered({ type: "moveTile", tile: tileOf(id), onto: tileOf(onto), behind, shell: s, beside: alongside })?.() : undefined}
       scrollRef={homeScroller}
       onShowHidden={onShowHidden}
-      onDone={offered({ type: "done" })}
+      onDone={onDone}
       notice={notice}
       adding={addLayer !== undefined}
-      addInFrame={alongside ? mount?.frame : undefined}
+      addVisit={addLayer}
+      addInFrame={addBeside === undefined ? undefined : mount?.frame}
       hidden={Home.hiddenApps(h, s).map((view) => tileItem({ tag: "Own", view }, known.apps))}
-      onAddToHome={addLayer !== undefined && !saving(h.tiles) ? (id) => { void runtime.runPromise(actOnAddHome(addLayer, tileOf(id))); } : undefined}
-      onCloseAdding={addLayer === undefined ? undefined : () => { void runtime.runPromise(actOnAddHome(addLayer)); }}
+      onAddToHome={onAddToHome}
+      onCloseAdding={closeAdding}
     />
   );
   return (

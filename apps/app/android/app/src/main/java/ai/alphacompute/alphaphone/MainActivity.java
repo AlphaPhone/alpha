@@ -112,6 +112,49 @@ public class MainActivity extends BridgeActivity {
   });
  }
 
+ static void notifyScreenshotIntake() {
+  MainActivity live = livePage.get();
+  if (live == null || live.isFinishing() || live.isDestroyed()) return;
+  live.runOnUiThread(() -> {
+   if (live.getBridge() == null) return;
+   WebView page = live.getBridge().getWebView();
+   if (page != null) {
+    page.evaluateJavascript("window.dispatchEvent(new Event('alpha-screenshot-intake'))", null);
+   }
+  });
+ }
+
+ /** Launches {@link MainActivity} into a nonce-verified screenshot intake handoff. */
+ public static boolean openScreenshotIntake(Context source, String nonce) {
+  if (source == null || nonce == null || nonce.isEmpty()) return false;
+  MainActivity live = AlphaPage.launcher();
+  Intent target = (live != null && live.isViewTask()
+    ? new Intent().setComponent(live.getComponentName()).setData(live.getIntent().getData()).addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
+    : new Intent(source, MainActivity.class))
+    .setAction(PendingScreenshotHandoff.ACTION_INTERNAL_INTAKE)
+    .putExtra(PendingScreenshotHandoff.EXTRA_INTERNAL_NONCE, nonce)
+    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+  try {
+   source.startActivity(target);
+   return true;
+  } catch (RuntimeException unavailable) {
+   return false;
+  }
+ }
+
+ private boolean receiveScreenshotIntake(Intent intent) {
+  if (intent == null || !PendingScreenshotHandoff.ACTION_INTERNAL_INTAKE.equals(intent.getAction())) return false;
+  try {
+   String nonce = intent.getStringExtra(PendingScreenshotHandoff.EXTRA_INTERNAL_NONCE);
+   if (PendingScreenshotHandoff.verifyNonce(nonce) && AlphaAssistActivity.unlocked(this)) {
+    notifyScreenshotIntake();
+   }
+  } catch (RuntimeException foreignExtras) {
+   return true;
+  }
+  return true;
+ }
+
  /** Launches {@link MainActivity} into a nonce-verified Text Ask Alpha visit. */
  public static boolean openTextAsk(Context source) {
   if (source == null) return false;
@@ -235,7 +278,7 @@ public class MainActivity extends BridgeActivity {
    return;
   }
   AlphaAgentNoticesPlugin.opened(this, incoming);
-  if (receiveTextAsk(incoming) || receiveSmsDraft(incoming)) setIntent(new Intent(this, MainActivity.class));
+  if (receiveTextAsk(incoming) || receiveSmsDraft(incoming) || receiveScreenshotIntake(incoming)) setIntent(new Intent(this, MainActivity.class));
   homeTask = state == null ? isHomeTaskStart(getIntent()) : state.getBoolean(HOME_TASK, isHomeTaskStart(getIntent()));
   if (isHome(getIntent())) SmsNoticeOpenRequest.clear();
   captureNavigationOpen(getIntent());
@@ -283,12 +326,13 @@ public class MainActivity extends BridgeActivity {
   registerPlugin(ai.alphacompute.alphaphone.overlay.AlphaOverlayHostPlugin.class);
   boolean image = AlphaImageCapability.verified(this);
   telephonyAdmitted = image;
-  if (image) {
+  boolean imageHost = AlphaImageCapabilities.IMAGE.canHost(this);
+  if (imageHost) {
    registerPlugin(AlphaTelephonyPlugin.class);
    registerPlugin(AlphaContactsPlugin.class);
-   if (AlphaSenseAdmission.available(this)) registerPlugin(ai.eliza.plugins.system.SensePlugin.class);
+   if (image && AlphaSenseAdmission.available(this)) registerPlugin(ai.eliza.plugins.system.SensePlugin.class);
   }
-  AlphaLauncher.register(this, image);
+  AlphaLauncher.register(this, imageHost);
   pageState = state;
   config = AlphaDevBuild.config(this);
   bridgeBuilder.setServerPath(AlphaDevBuild.page(this));
@@ -300,6 +344,7 @@ public class MainActivity extends BridgeActivity {
   WebView page = getBridge().getWebView();
   if (page == null) return;
   livePage = new WeakReference<>(this);
+  refreshImageAdmission(AlphaImageCapability.verified(this));
   WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
   page.setFilterTouchesWhenObscured(true);
   page.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -317,6 +362,7 @@ public class MainActivity extends BridgeActivity {
     MainActivity shown = AlphaPage.launcher();
     if (shown != null) shown.publishInsets();
     signalNavigationOpen();
+    if (PendingScreenshotHandoff.hasPending()) notifyScreenshotIntake();
    }
   });
   if (page.getParent() instanceof ViewGroup parent) {
@@ -504,7 +550,7 @@ public class MainActivity extends BridgeActivity {
   if (AlphaViewTaskActivity.enabled(this)) borrowablePage();
   WebView page = findViewById(com.getcapacitor.android.R.id.webview);
   if (page != null) page.setFilterTouchesWhenObscured(true);
-  if (telephonyAdmitted) {
+  if (AlphaImageCapabilities.IMAGE.canHost(this)) {
    if (config == null) config = CapConfig.loadDefault(this);
    if (page != null && config.getServerUrl() == null) {
     AlphaMessagesComposerPort.install(this, page);
@@ -543,6 +589,16 @@ public class MainActivity extends BridgeActivity {
   super.onSaveInstanceState(state);
   state.putBoolean(HOME_TASK, homeTask);
   if (bridge != null) AlphaResults.REGISTRY.save(state);
+ }
+
+ void refreshImageAdmission(boolean admitted) {
+  if (telephonyAdmitted == admitted) return;
+  telephonyAdmitted = admitted;
+  if (bridge == null || webViewEnded) return;
+  com.getcapacitor.PluginHandle messages = bridge.getPlugin("ElizaTelephony");
+  if (messages != null && messages.getInstance() instanceof AlphaTelephonyPlugin plugin) plugin.refreshImageAdmission(admitted);
+  AlphaLauncher.refreshImageAdmission(this, admitted);
+  bridge.triggerWindowJSEvent("alpha-image-provisioning");
  }
 
  @Override public void onConfigurationChanged(Configuration newConfig) {
@@ -590,6 +646,7 @@ public class MainActivity extends BridgeActivity {
   if (focused && bridge != null) {
    InboxNoticeDelivery.get(this).changed();
    wakeSmsDraft();
+   if (PendingScreenshotHandoff.hasPending()) notifyScreenshotIntake();
    if (view != null) view.evaluateJavascript("window.dispatchEvent(new Event('focus'))", null);
   }
  }
@@ -637,10 +694,11 @@ public class MainActivity extends BridgeActivity {
   if (isViewTask()) {
    super.onNewIntent(intent);
    receiveTextAsk(intent);
+   receiveScreenshotIntake(intent);
    return;
   }
   AlphaAgentNoticesPlugin.opened(this, intent);
-  if (receiveTextAsk(intent) || receiveSmsDraft(intent)) return;
+  if (receiveTextAsk(intent) || receiveSmsDraft(intent) || receiveScreenshotIntake(intent)) return;
   if (BillingReturn.capture(intent) && getBridge() != null) {
    WebView billingView = getBridge().getWebView();
    if (billingView != null) billingView.evaluateJavascript("window.dispatchEvent(new Event('alpha-billing-return'))", null);

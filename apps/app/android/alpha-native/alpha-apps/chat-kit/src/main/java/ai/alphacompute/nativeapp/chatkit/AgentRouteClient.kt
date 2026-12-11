@@ -1,0 +1,282 @@
+package ai.alphacompute.nativeapp.chatkit
+
+import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.TransportMode
+import android.content.Context
+import java.io.ByteArrayOutputStream
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+sealed interface AgentHttpResult {
+    data class Success(
+        val status: Int,
+        val bodyJson: String,
+        val json: JsonObject?,
+    ) : AgentHttpResult
+
+    data class HttpError(
+        val status: Int,
+        val code: String,
+        val message: String,
+    ) : AgentHttpResult
+
+    data class Unreachable(
+        val reason: String,
+    ) : AgentHttpResult
+}
+
+data class ReplyDraftTurn(
+    val direction: String,
+    val dateEpochMs: Long,
+    val body: String,
+)
+
+sealed interface ReplyDraftResult {
+    data class Drafted(val draft: String) : ReplyDraftResult
+    data object Empty : ReplyDraftResult
+    data class Failed(val reason: String) : ReplyDraftResult
+}
+
+object UrlQueryCodec {
+    fun encodeComponent(raw: String): String {
+        val bytes = raw.toByteArray(StandardCharsets.UTF_8)
+        val out = StringBuilder(bytes.size + 8)
+        for (byte in bytes) {
+            val code = byte.toInt() and 0xFF
+            val isUnreserved = (code in 'A'.code..'Z'.code) ||
+                (code in 'a'.code..'z'.code) ||
+                (code in '0'.code..'9'.code) ||
+                code == '-'.code || code == '_'.code || code == '.'.code || code == '~'.code
+            if (isUnreserved) {
+                out.append(code.toChar())
+            } else {
+                out.append('%')
+                out.append(code.toString(16).uppercase(Locale.ROOT).padStart(2, '0'))
+            }
+        }
+        return out.toString()
+    }
+
+    fun decodeComponent(raw: String, plusAsSpace: Boolean = true): String {
+        val normalized = if (plusAsSpace) raw.replace('+', ' ') else raw
+        if (!normalized.contains('%')) return normalized
+        val out = ByteArrayOutputStream(normalized.length)
+        var i = 0
+        while (i < normalized.length) {
+            val ch = normalized[i]
+            if (ch == '%' && i + 2 < normalized.length) {
+                val hi = normalized[i + 1].digitToIntOrNull(16)
+                val lo = normalized[i + 2].digitToIntOrNull(16)
+                if (hi != null && lo != null) {
+                    out.write((hi shl 4) or lo)
+                    i += 3
+                    continue
+                }
+            }
+            val utf = ch.toString().toByteArray(StandardCharsets.UTF_8)
+            out.write(utf)
+            i += 1
+        }
+        return out.toString(StandardCharsets.UTF_8.name())
+    }
+
+    fun buildPathWithQuery(basePath: String, params: List<Pair<String, String?>>): String {
+        val nonNull = params.filter { !it.second.isNullOrEmpty() }
+        if (nonNull.isEmpty()) return basePath
+        val query = nonNull.joinToString("&") { (k, v) ->
+            "${encodeComponent(k)}=${encodeComponent(v!!)}"
+        }
+        return "$basePath?$query"
+    }
+
+    fun parseQueryParams(rawQuery: String?): Map<String, String> {
+        if (rawQuery.isNullOrBlank()) return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        for (pair in rawQuery.split('&')) {
+            if (pair.isEmpty()) continue
+            val eq = pair.indexOf('=')
+            val key = decodeComponent(if (eq >= 0) pair.substring(0, eq) else pair).trim()
+            if (key.isEmpty()) continue
+            val value = if (eq >= 0) decodeComponent(pair.substring(eq + 1)) else ""
+            result[key] = value
+        }
+        return result
+    }
+}
+
+interface ResidentAgentClient {
+    val connectionState: StateFlow<AgentConnectionState>
+
+    fun connect()
+    fun disconnect()
+
+    suspend fun get(
+        path: String,
+        timeoutMs: Long = AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS,
+    ): AgentHttpResult
+
+    suspend fun post(
+        path: String,
+        bodyJson: String? = "{}",
+        timeoutMs: Long = AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS,
+    ): AgentHttpResult
+
+    suspend fun requestReplyDraft(
+        participant: String?,
+        messages: List<ReplyDraftTurn>,
+        truncated: Boolean = false,
+    ): ReplyDraftResult
+}
+
+class BinderResidentAgentClient(
+    private val probe: BinderBrokerProbe,
+    private val clientTag: String,
+) : ResidentAgentClient {
+    private val _connectionState = MutableStateFlow(
+        AgentConnectionState(
+            mode = TransportMode.LOCAL_FALLBACK,
+            modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
+            detail = "Waiting for Alpha Core",
+        ),
+    )
+    override val connectionState: StateFlow<AgentConnectionState> = _connectionState.asStateFlow()
+
+    override fun connect() {
+        val bound = runCatching {
+            probe.tryBind(
+                onConnected = { statusJson ->
+                    val parsedModel = BinderJsonCodec.extractStringField(statusJson, "model", "localModel")
+                        ?: AlphaBinderContract.DEFAULT_LOCAL_MODEL
+                    _connectionState.value = AgentConnectionState(
+                        mode = TransportMode.BINDER_LIVE,
+                        modelLabel = parsedModel,
+                        detail = "Binder IPC (${AlphaBinderContract.CORE_PACKAGE})",
+                    )
+                },
+                onDisconnected = {
+                    _connectionState.value = AgentConnectionState(
+                        mode = TransportMode.LOCAL_FALLBACK,
+                        modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
+                        detail = "Alpha Core disconnected",
+                    )
+                },
+            )
+        }.getOrDefault(false)
+        if (!bound && !probe.isConnected) {
+            _connectionState.value = AgentConnectionState(
+                mode = TransportMode.LOCAL_FALLBACK,
+                modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
+                detail = "Alpha Core unavailable",
+            )
+        }
+    }
+
+    override fun disconnect() {
+        runCatching { probe.unbind() }
+        _connectionState.value = AgentConnectionState(
+            mode = TransportMode.LOCAL_FALLBACK,
+            modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
+            detail = "Alpha Core disconnected",
+        )
+    }
+
+    override suspend fun get(path: String, timeoutMs: Long): AgentHttpResult =
+        execute(method = "GET", path = path, bodyJson = null, timeoutMs = timeoutMs)
+
+    override suspend fun post(path: String, bodyJson: String?, timeoutMs: Long): AgentHttpResult =
+        execute(method = "POST", path = path, bodyJson = bodyJson, timeoutMs = timeoutMs)
+
+    override suspend fun requestReplyDraft(
+        participant: String?,
+        messages: List<ReplyDraftTurn>,
+        truncated: Boolean,
+    ): ReplyDraftResult {
+        val tail = messages
+            .filter { it.body.isNotBlank() }
+            .sortedBy { it.dateEpochMs }
+            .takeLast(MAX_DRAFT_TAIL)
+        if (tail.isEmpty()) return ReplyDraftResult.Empty
+        val body = JsonWriter.obj {
+            put("participant", participant?.trim()?.takeIf { it.isNotEmpty() })
+            putArray("messages") {
+                for (turn in tail) {
+                    addObject {
+                        put("direction", if (turn.direction == "out") "out" else "in")
+                        put("date", turn.dateEpochMs)
+                        put("body", turn.body)
+                    }
+                }
+            }
+            put("truncated", truncated || messages.size > tail.size)
+        }
+        return when (val response = post(PATH_REPLY_DRAFT, body, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)) {
+            is AgentHttpResult.Success -> {
+                val draft = response.json?.nonBlankStringOrNull("draft")
+                if (draft != null) ReplyDraftResult.Drafted(draft) else ReplyDraftResult.Empty
+            }
+            is AgentHttpResult.HttpError -> ReplyDraftResult.Failed(response.message)
+            is AgentHttpResult.Unreachable -> ReplyDraftResult.Failed(response.reason)
+        }
+    }
+
+    private suspend fun execute(
+        method: String,
+        path: String,
+        bodyJson: String?,
+        timeoutMs: Long,
+    ): AgentHttpResult {
+        if (!probe.isConnected && _connectionState.value.mode != TransportMode.BINDER_LIVE) {
+            return AgentHttpResult.Unreachable("Resident agent is not connected. Open Alpha Core to link.")
+        }
+        val frame = BrokerRequestFrame(
+            callId = "$clientTag-${UUID.randomUUID().toString().take(8)}",
+            method = method,
+            path = path,
+            bodyJson = bodyJson,
+        )
+        val response = runCatching { probe.request(frame, timeoutMs) }.getOrNull()
+            ?: return AgentHttpResult.Unreachable("Resident agent did not respond in time.")
+        if (response.errorCode != null) {
+            val detail = response.errorMessage?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "Agent IPC error (${response.errorCode})"
+            return AgentHttpResult.Unreachable(detail)
+        }
+        val parsed = JsonParser.parseObjectOrNull(response.bodyJson)
+        if (response.status !in 200..299) {
+            val nestedError = parsed?.objectOrNull("error")
+            val code = nestedError?.nonBlankStringOrNull("code")
+                ?: parsed?.nonBlankStringOrNull("code")
+                ?: "HTTP_${response.status}"
+            val message = nestedError?.nonBlankStringOrNull("message")
+                ?: parsed?.nonBlankStringOrNull("message")
+                ?: parsed?.nonBlankStringOrNull("error")
+                ?: "Agent returned HTTP ${response.status}."
+            return AgentHttpResult.HttpError(response.status, code, message)
+        }
+        return AgentHttpResult.Success(
+            status = response.status,
+            bodyJson = response.bodyJson,
+            json = parsed,
+        )
+    }
+
+    companion object {
+        const val PATH_REPLY_DRAFT = "/api/messages/reply-draft"
+        private const val MAX_DRAFT_TAIL = 20
+
+        fun create(context: Context, clientTag: String): ResidentAgentClient =
+            BinderResidentAgentClient(
+                probe = AndroidBinderBrokerProbe(context.applicationContext),
+                clientTag = clientTag,
+            )
+    }
+}

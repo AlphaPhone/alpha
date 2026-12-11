@@ -1,0 +1,774 @@
+/* Domain styles: Calendar, Clock, Reminders, Notes, Workflows & Digests */
+
+/* ============================================================================
+   Shared Productivity Helpers & Home Cards (matching @repo/ui HomeCard*)
+   ============================================================================ */
+.prod-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0 1rem;
+}
+
+.prod-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.prod-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.prod-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.prod-muted {
+  color: var(--muted-foreground);
+  font-size: var(--text-caption);
+  line-height: var(--leading-normal);
+}
+
+.prod-meta {
+  font-size: var(--text-xs);
+  color: var(--muted-foreground);
+}
+
+.prod-danger { color: var(--destructive); }
+.prod-ok { color: var(--ok); }
+.prod-warn { color: var(--warn); }
+.prod-alpha { color: var(--alpha); }
+
+.prod-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.prod-field-label {
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  color: var(--muted-foreground);
+  padding-left: 0.25rem;
+}
+
+.prod-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.1875rem 0.5rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--foreground);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+.prod-pill.ok { background: color-mix(in oklch, var(--status-ok) 18%, transparent); color: var(--ok); }
+.prod-pill.warn { background: color-mix(in oklch, var(--status-warn) 20%, transparent); color: var(--warn); }
+.prod-pill.danger { background: color-mix(in oklch, var(--status-error) 18%, transparent); color: var(--destructive); }
+.prod-pill.alpha { background: color-mix(in oklch, var(--alpha) 15%, transparent); color: var(--alpha); }
+
+.prod-menu-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.375rem;
+  border-radius: var(--radius-lg);
+  background: var(--popover);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-menu);
+}
+
+.prod-inline-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  padding: 0.875rem 1rem;
+  border-radius: var(--radius-group);
+  background: var(--secondary);
+}
+
+/* Home cards now use the unified canonical .home-card primitive in shell-domains.css */
+
+/* ============================================================================
+   1. Calendar (Timeline, Agenda, Month Dialog, EventPage, Form, Availability)
+   ============================================================================ */
+.cal-month-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-family: var(--font-display);
+  font-weight: var(--weight-light);
+  font-size: var(--text-3xl);
+  line-height: var(--leading-tight);
+  letter-spacing: var(--tracking-tight);
+  color: var(--foreground);
+  padding: 0.25rem 0.5rem 0.25rem 0;
+  border-radius: var(--radius-md);
+}
+
+.cal-month-btn:hover { background: var(--accent); }
+
+.cal-week-strip {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 0.125rem;
+  padding: 0.25rem 0.75rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.cal-day-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.1875rem;
+  padding: 0.375rem 0.125rem;
+  border-radius: var(--radius-lg);
+  color: var(--foreground);
+  min-height: 3.5rem;
+}
+
+.cal-day-btn:hover { background: var(--secondary); }
+.cal-day-btn .cal-dow { font-size: var(--text-2xs); color: var(--muted-foreground); font-weight: var(--weight-medium); text-transform: uppercase; }
+.cal-day-btn .cal-num {
+  width: 1.875rem;
+  height: 1.875rem;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+.cal-day-btn.today .cal-num { color: var(--alpha); }
+.cal-day-btn.selected .cal-num { background: var(--foreground); color: var(--background); }
+.cal-day-btn.today.selected .cal-num { background: var(--alpha); color: var(--alpha-foreground); }
+.cal-day-dot {
+  width: 0.3125rem;
+  height: 0.3125rem;
+  border-radius: 999px;
+  background: var(--alpha);
+  opacity: 0;
+}
+.cal-day-dot.has { opacity: 1; }
+
+.cal-allday-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.cal-allday-pill {
+  padding: 0.3125rem 0.625rem;
+  border-radius: var(--radius-md);
+  background: color-mix(in oklch, var(--alpha) 14%, var(--secondary));
+  color: var(--foreground);
+  border-left: 3px solid var(--alpha);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+.cal-timeline {
+  position: relative;
+  display: grid;
+  grid-template-columns: 3.5rem 1fr;
+  padding: 0.5rem 0.75rem 1rem 0.5rem;
+}
+
+.cal-hours-col {
+  display: flex;
+  flex-direction: column;
+}
+
+.cal-hour-label {
+  height: 5rem;
+  font-size: var(--text-2xs);
+  color: var(--muted-foreground);
+  text-align: right;
+  padding-right: 0.5rem;
+  transform: translateY(-0.45rem);
+  font-variant-numeric: tabular-nums;
+}
+
+.cal-grid-col {
+  position: relative;
+  min-height: 80rem; /* 16 hours * 5rem (7 AM - 11 PM) */
+}
+
+.cal-hour-line {
+  height: 5rem;
+  border-top: 1px solid color-mix(in oklch, var(--border) 65%, transparent);
+}
+
+.cal-now-line {
+  position: absolute;
+  left: -0.25rem;
+  right: 0;
+  height: 2px;
+  background: var(--destructive);
+  z-index: 4;
+  pointer-events: none;
+}
+
+.cal-now-line::before {
+  content: "";
+  position: absolute;
+  left: -0.25rem;
+  top: -0.25rem;
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 999px;
+  background: var(--destructive);
+}
+
+.cal-event-block {
+  position: absolute;
+  z-index: 2;
+  padding: 0.3125rem 0.5rem;
+  border-radius: var(--radius-md);
+  background: color-mix(in oklch, var(--alpha) 14%, var(--card));
+  border-left: 3px solid var(--alpha);
+  color: var(--foreground);
+  text-align: left;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 0.0625rem;
+  box-shadow: var(--shadow-sm);
+  transition: transform var(--duration-fast), filter var(--duration-fast);
+}
+
+.cal-event-block:hover { filter: brightness(0.97); }
+.cal-event-block.phone {
+  background: color-mix(in oklch, var(--ok) 14%, var(--card));
+  border-left-color: var(--ok);
+}
+.cal-event-block.google {
+  background: color-mix(in oklch, var(--info) 14%, var(--card));
+  border-left-color: var(--info);
+}
+.cal-event-block.reminder {
+  background: color-mix(in oklch, var(--warn) 16%, var(--card));
+  border-left-color: var(--warn);
+}
+.cal-event-block.overdue {
+  background: color-mix(in oklch, var(--destructive) 16%, var(--card));
+  border-left-color: var(--destructive);
+}
+
+.cal-event-block.compact {
+  padding: 0.1875rem 0.4375rem;
+  justify-content: center;
+  gap: 0.0625rem;
+}
+
+.cal-event-title {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cal-event-sub {
+  font-size: var(--text-2xs);
+  line-height: 1.2;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cal-month-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 0.25rem;
+  text-align: center;
+}
+
+.cal-month-cell {
+  min-height: 2.5rem;
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.125rem;
+  font-size: var(--text-sm);
+  color: var(--foreground);
+}
+
+.cal-month-cell:hover { background: var(--secondary); }
+.cal-month-cell.muted { color: var(--muted-foreground); opacity: 0.55; }
+.cal-month-cell.selected { background: var(--foreground); color: var(--background); font-weight: var(--weight-semibold); }
+.cal-month-cell.today:not(.selected) { color: var(--alpha); font-weight: var(--weight-bold); }
+
+.cal-day-chips {
+  display: flex;
+  gap: 0.375rem;
+  overflow-x: auto;
+  padding: 0.25rem 0;
+  scrollbar-width: none;
+}
+
+.cal-day-chips::-webkit-scrollbar { display: none; }
+
+.cal-invite-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 0.875rem;
+  border-radius: var(--radius-tile);
+  background: var(--secondary);
+}
+
+.cal-person-row {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.375rem 0;
+}
+
+.cal-person-badge {
+  width: 2rem;
+  height: 2rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--foreground);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* ============================================================================
+   2. Clock (World Hero, Alarms, Timers w/ Ring, Stopwatch, Alert Overlay)
+   ============================================================================ */
+.clk-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 1.5rem 1rem;
+  border-radius: var(--radius-group);
+  background: var(--secondary);
+  text-align: center;
+}
+
+.clk-hero-time {
+  font-family: var(--font-display);
+  font-size: var(--text-recorder-clock);
+  font-weight: var(--weight-light);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--tracking-tight);
+}
+
+.clk-alarm-time {
+  font-family: var(--font-display);
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-light);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.clk-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+}
+
+.clk-step-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.clk-step-val {
+  font-family: var(--font-display);
+  font-size: var(--text-3xl);
+  font-weight: var(--weight-light);
+  font-variant-numeric: tabular-nums;
+  min-width: 3rem;
+  text-align: center;
+}
+
+.clk-day-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 0.25rem;
+}
+
+.clk-day-chip {
+  height: 2.5rem;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.clk-day-chip.active {
+  background: var(--alpha);
+  color: var(--alpha-foreground);
+}
+
+.clk-timer-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem;
+  border-radius: var(--radius-group);
+  background: var(--secondary);
+}
+
+.clk-timer-ring-wrap {
+  position: relative;
+  width: 4rem;
+  height: 4rem;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.clk-timer-ring-wrap svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.clk-stopwatch-readout {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 2rem 1rem 1.5rem;
+  border-radius: var(--radius-group);
+  background: var(--secondary);
+}
+
+.clk-stopwatch-time {
+  font-family: var(--font-display);
+  font-size: var(--text-recorder-clock);
+  font-weight: var(--weight-light);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.clk-laps-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.clk-laps-table th {
+  text-align: left;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  color: var(--muted-foreground);
+  padding: 0.375rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.clk-laps-table td {
+  padding: 0.5rem;
+  border-bottom: 1px solid color-mix(in oklch, var(--border) 50%, transparent);
+}
+
+.clk-laps-table th:not(:first-child),
+.clk-laps-table td:not(:first-child) { text-align: right; }
+
+.clk-alert-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-voice);
+  background: color-mix(in oklch, var(--background) 96%, var(--alpha));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: calc(var(--alpha-safe-top) + 2.5rem) 1.5rem max(2rem, var(--alpha-safe-bottom));
+  text-align: center;
+}
+
+.clk-alert-clock {
+  font-family: var(--font-display);
+  font-size: var(--text-recorder-timer);
+  font-weight: var(--weight-light);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+   3. Reminders (Smart Tiles, Custom Lists, Checkboxes, Alert Banner)
+   ============================================================================ */
+.rem-smart-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.625rem;
+}
+
+.rem-smart-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.875rem;
+  border-radius: var(--radius-tile);
+  background: var(--secondary);
+  color: var(--foreground);
+  text-align: left;
+  transition: background var(--duration-fast);
+}
+
+.rem-smart-tile:hover { background: var(--accent); }
+
+.rem-smart-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.rem-smart-count {
+  font-family: var(--font-display);
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-light);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.rem-smart-count.overdue { color: var(--destructive); font-weight: var(--weight-semibold); }
+
+.rem-list-badge {
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--radius-list-icon);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--alpha-foreground);
+  flex-shrink: 0;
+}
+
+.rem-color-accent { background: var(--alpha); }
+.rem-color-blue { background: var(--info); }
+.rem-color-green { background: var(--ok); }
+.rem-color-amber { background: var(--warn); }
+.rem-color-rose { background: var(--destructive); }
+.rem-color-violet { background: var(--voice-paused); }
+
+.rem-check-btn {
+  width: 1.625rem;
+  height: 1.625rem;
+  min-width: 1.625rem;
+  border-radius: 999px;
+  border: 2px solid var(--input);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--alpha-foreground);
+  transition: background var(--duration-fast), border-color var(--duration-fast);
+}
+
+.rem-check-btn.overdue { border-color: var(--destructive); }
+.rem-check-btn.checked { background: var(--alpha); border-color: var(--alpha); }
+
+.rem-row-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.625rem 0.875rem;
+}
+
+.rem-row-main {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1875rem;
+}
+
+.rem-row-done {
+  text-decoration: line-through;
+  color: var(--muted-foreground);
+}
+
+.rem-priority {
+  color: var(--alpha);
+  font-weight: var(--weight-bold);
+  margin-right: 0.25rem;
+}
+
+.rem-priority.high { color: var(--destructive); }
+
+.rem-alert-banner {
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-tile);
+  box-shadow: var(--shadow-lg);
+  padding: 0.875rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+/* ============================================================================
+   4. Notes (Folders, Checklist, Voice Recorder, Diff Review)
+   ============================================================================ */
+.note-check-item {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.375rem 0;
+}
+
+.note-checkbox {
+  width: 1.375rem;
+  height: 1.375rem;
+  min-width: 1.375rem;
+  border-radius: var(--radius-check);
+  border: 2px solid var(--input);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--alpha-foreground);
+}
+
+.note-checkbox.checked {
+  background: var(--alpha);
+  border-color: var(--alpha);
+}
+
+.note-voice-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem;
+  border-radius: var(--radius-group);
+  background: var(--secondary);
+}
+
+.note-wave {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  height: 2.5rem;
+}
+
+.note-wave-bar {
+  width: 0.25rem;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--record);
+  transform-origin: center;
+  animation: pulse-bar 900ms ease-in-out infinite;
+}
+
+.note-wave-bar.paused {
+  animation: none;
+  background: var(--muted-foreground);
+  transform: scaleY(0.25);
+}
+
+.note-diff-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  padding: 0.75rem;
+  border-radius: var(--radius-md);
+  background: var(--background);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+}
+
+.note-diff-del { color: var(--destructive); text-decoration: line-through; }
+.note-diff-add { color: var(--ok); }
+
+/* ============================================================================
+   5. Workflows & Scheduled Digests
+   ============================================================================ */
+.wf-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-left: 0.25rem;
+}
+
+.wf-step-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.625rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--radius-lg);
+  background: var(--secondary);
+}
+
+.wf-step-num {
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 999px;
+  background: var(--alpha);
+  color: var(--alpha-foreground);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-bold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.wf-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--radius-md);
+  background: var(--background);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.wf-log-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.wf-digest-summary {
+  padding: 0.875rem 1rem;
+  border-radius: var(--radius-group);
+  background: var(--secondary);
+  font-size: var(--text-prose);
+  line-height: var(--leading-relaxed);
+  white-space: pre-line;
+}

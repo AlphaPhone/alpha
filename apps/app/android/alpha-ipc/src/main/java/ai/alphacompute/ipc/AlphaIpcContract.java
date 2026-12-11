@@ -4,10 +4,16 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Shared IPC constants, authorities, actions, size limits, and signature verification for the Alpha NEXT app suite. */
 public final class AlphaIpcContract {
     public static final String CORE_PACKAGE = "ai.alphacompute.alphaphone";
+    public static final String CORE_UPDATE_CONFIRMATION_ACTIVITY = CORE_PACKAGE + ".AlphaUpdateConfirmationActivity";
+    public static final String EXTRA_UPDATE_ACTIVATION_ID = "alpha.updateActivationId";
+    public static final String OS_OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
+    public static final String LEGACY_MESSAGES_DRAFT_PLUGIN = "AlphaLegacyMessagesDraft";
+    public static final String LEGACY_MESSAGES_DRAFT_PRESENCE = "presence";
     public static final String PERMISSION_AGENT_IPC = "ai.alphacompute.permission.AGENT_IPC";
 
     public static final String ACTION_AGENT_BROKER = "ai.alphacompute.ipc.ACTION_AGENT_BROKER";
@@ -100,7 +106,18 @@ public final class AlphaIpcContract {
     public static final String SECURE_DENIED = "denied";
     public static final String SECURE_UNAVAILABLE = "unavailable";
 
+    private static final Pattern EXPLICIT_SCREEN_READ = Pattern.compile(
+        "(?i)(?:(?:Please |Can you )?Describe (?:(?:the current|the|this|my) )?screen"
+            + "|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on)"
+            + " (?:(?:the current|the|this|my) )?screen|Look at my screen|What (?:do|can) you see"
+            + "|What controls are (?:visible|available))(?: right now)?[?.!]?"
+    );
+
     private AlphaIpcContract() {}
+
+    public static boolean isExplicitScreenRead(String request) {
+        return request != null && EXPLICIT_SCREEN_READ.matcher(request.trim()).matches();
+    }
 
     /** Whether {@code key} is one of the writable shared cross-app preference keys. */
     public static boolean isSharedPreferenceKey(String key) {

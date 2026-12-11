@@ -136,6 +136,12 @@ pure def edited(pages: List[K::Page], s: Scan): Scan =
 
 ### Opening a scan reads the saved draft, and keeps the pages still to save from before
 
+From the Files tools menu over the top level, Ask Alpha can press Scan
+document through the same action as the owner's tap. It confirms the
+press when the scanner opened for that exact Files visit is visible.
+Opening reads the saved draft locally. The camera, image picker and
+document picker have their own controls.
+
 ```quint
 pure def canStart(s: Scan, by: Actor): bool = by == Owner and s.origin == Document and not(s.open) and not(exporting(s))
 
@@ -231,6 +237,16 @@ Moving asks to swap the two named images at the places the owner saw. A
 pair that moved, was reversed or no longer shows there is refused. Both
 pages keep their image and reviewed text. The draft takes the new order.
 
+In the Launcher and standalone Files, Ask Alpha can ask the owner to
+approve **Move page N earlier** or **Move page N later** for a fully
+visible button in the current saved document draft. The review states the
+two positions and that the draft will save. It shares no image, text,
+filename or page identity. Changing the pages, editing the draft, or
+leaving the scanner retires the approval. The phone confirms only when the
+same open scanner shows the swapped pages and its ordinary autosave has
+stored exactly that order. A move that ran without that evidence remains
+unconfirmed.
+
 ```quint
 pure def canRemove(s: Scan, image: int, by: Actor): bool = by == Owner and editable(s) and has(s, image)
 
@@ -293,6 +309,9 @@ pure def sometimesLoadingOverPagesAwaitsConfirmation(s: Scan): bool = V::canConf
 
 A page taken again, corrected or removed meanwhile gets no text. The
 reading finds text and the links in it, finds none, or fails.
+Ask Alpha can press Read text on page N for an exact visible Files scan
+page and confirms the new reading request shown on that page. The page
+image, the words it finds and the link destinations stay in the scan.
 
 ```quint
 pure def clamp(links: int): int = if (links > K::linkLimit) K::linkLimit else if (links < 0) 0 else links
@@ -340,6 +359,11 @@ pure def copyText(s: Scan, image: int, by: Actor): Moved =
 ```
 
 ### The owner reviews a page's links and opens one, has a poster suggest an event, and makes a note of the text, each of the text as it is shown
+
+Ask Alpha can open Review links on page N for the exact visible Files
+scan page and can close its Scanned links dialog to return to that scanner.
+The link destinations remain in the owner’s dialog. The assistant receives
+the fixed dialog title and Close links control.
 
 ```quint
 pure def canReviewLinks(s: Scan, image: int, by: Actor): bool = by == Owner and s.open and has(s, image) and T::canReviewLinks(s.text, pageOf(s, image))
@@ -510,6 +534,19 @@ review and keeps the pending write's ticket until the phone reports its outcome.
 Keep text is an explicit draft edit. Save PDF starts the ordinary numbered
 save with the reviewed layer. Only a confirmed or unconfirmed write can
 then keep that layer in the draft. A refusal leaves the review available.
+
+Ask Alpha sees the scanner's public title and can press Searchable PDF
+when the owner can. The same owner handler starts the next text review.
+Ask Alpha confirms the press when that review and its Cancel searchable PDF
+button are shown over the same scanner and ordered pages. The same owner
+Cancel handler retires that review. Ask Alpha confirms it when the review
+closes and the same scanner and ordered pages are shown again.
+When a reviewed line is visible, Ask Alpha can fill its exact Page and
+line label with one line of text. It confirms the value only in the same
+rendered line of the same review. Editing or replacing that review retires
+an earlier offer. Page images, recognized and corrected words, and
+storage controls remain in the owner’s view. Only the owner can Keep text
+or save the PDF.
 
 ```quint
 pure def pdfAvailable(s: Scan): bool =
@@ -715,6 +752,12 @@ pure def sometimesTwoPhotosAreKept(s: Scan): bool = s.kept.length() == 2
 
 Closing while the PDF is still being drawn sends nothing, so it can be
 exported again; once the phone was asked, its answer still counts.
+
+Ask Alpha can press Close document in the same empty scanner after its
+draft read settles, including when a saved draft has not been resumed.
+It confirms when that scanner is gone and the same top-level Files view
+returns. A saved draft is unchanged. Its presence, contents and controls
+for resuming or deleting it stay with the owner.
 
 ```quint
 pure def closed(by: Actor, s: Scan): Scan =

@@ -85,6 +85,7 @@ lemma lawTheFollowingItemIsNotOverdue_ensures(items: seq<Item>, now: int)
 lemma TapView(before: Cards, via: string, after: Cards, out: seq<Effect>)
   ensures stepATapOpensOneApp(before, via, after, out) == (((|ProofLib.Filter((e: Effect) => e.Go?, out)| == 1) == isCardTap(via)) && (!(((via == "openCard") && (exists e :: e in out && e.ReadCalendar?))) || failed(before.calendar)))
 {
+  ProofLib.FilterSamePredicate((e: Effect) => (if e.Go? then true else false), (e: Effect) => e.Go?, out);
 }
 
 lemma CandidatesView(c: Cards, o: Others)

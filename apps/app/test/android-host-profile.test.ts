@@ -3,8 +3,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { buildSuiteOutputs, loadSuiteRegistry } from "../android/suite/generate-suite.ts";
 import { production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
-import { carriesTelegramRegistration, environment, hostProfile, telegramRegistrationProblem, telegramRegistrationWarning } from "../scripts/android.ts";
+import { carriesTelegramRegistration, environment, hostProfile, requiredClasses, telegramRegistrationProblem, telegramRegistrationWarning } from "../scripts/android.ts";
 
 const appDir = join(import.meta.dirname, "..");
 
@@ -90,6 +91,15 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
     ]).toEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
   });
 
+  it('Packages the read-only call-state reader with the standalone keypad (spec/app/phone/index.md, "Story: Type a number")', () => {
+    const registryPath = join(appDir, "android/suite/apps.json");
+    const outputs = buildSuiteOutputs(loadSuiteRegistry(registryPath), readFileSync(registryPath, "utf8"));
+    const registration = "activity.registerThinPlugin(ai.alphacompute.alphaphone.AlphaCallStatePlugin.class)";
+    const registered = outputs.filter(({ relativePath, content }) =>
+      relativePath.endsWith("/FlavorPlugins.java") && content.includes(registration));
+    expect(registered.map(({ relativePath }) => relativePath.split("/")[1])).toEqual(["phone"]);
+  });
+
   it("rejects half-configured or malformed Telegram registration variables, refuses a phone build without them, and warns loudly when both are unset", () => {
     const validHash = "0123456789abcdef0123456789abcdef";
     expect(telegramRegistrationProblem({ TELEGRAM_API_ID: "123456", TELEGRAM_API_HASH: validHash })).toBeUndefined();
@@ -115,5 +125,15 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
     expect(warning).toContain("TELEGRAM_API_ID");
     expect(warning).toContain("TELEGRAM_API_HASH");
     expect(warning).toContain("Telegram sign-in disabled");
+  });
+
+  it("verifies flavor-specific DEX classes for launcher and headless core APKs", () => {
+    const launcherClasses = requiredClasses("launcher");
+    const coreClasses = requiredClasses("core");
+    expect(launcherClasses).toContain("Lai/alphacompute/alphaphone/AlphaSlackReturnActivity;");
+    expect(launcherClasses).not.toContain("Lai/alphacompute/alphaphone/AlphaHeadlessNoticeActivity;");
+    expect(coreClasses).toContain("Lai/alphacompute/alphaphone/AlphaHeadlessNoticeActivity;");
+    expect(coreClasses).not.toContain("Lai/alphacompute/alphaphone/AlphaSlackReturnActivity;");
+    expect(coreClasses).toContain("Lai/alphacompute/alphaphone/AlphaAgentService;");
   });
 });

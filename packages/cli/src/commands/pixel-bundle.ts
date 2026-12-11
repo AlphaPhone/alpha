@@ -3,10 +3,11 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
 import { copyFile, link, mkdtemp, readFile, rm, stat, statfs, symlink, truncate, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { isVersionedPixelTag, publishStable, stableOsHosts, stableOsTag as stableTag, stablePublicationReceipts, type PixelPublication } from "./pixel-stable.ts";
+import { formatManifest, isVersionedPixelTag, publishStable, reservedStablePublication, stableOsHosts, stableOsTag as stableTag, stablePublicationReceipts, type PixelPublication } from "./pixel-stable.ts";
 import { defineCommand } from "../runner.ts";
 import { pixelObjectPrefix, pixelOtaAttemptKey } from "./pixel-release.ts";
 
@@ -21,6 +22,7 @@ const sourceName = "alpha-release-source.json";
 const bundleName = "alpha-release-bundle.json";
 const osAssetPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$/;
 const osChannelTagPattern = /^os-[A-Za-z0-9][A-Za-z0-9._-]{0,124}$/;
+const otaAssetUrl = /^https:\/\/github\.com\/AlphaPhone\/alpha\/releases\/download\/([^/]+)\/([A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip)$/;
 const downloadPrefix = "https://github.com/" + repo + "/releases/download/";
 type Json = Record<string, unknown>;
 type Bytes = { bytes: number; sha256: string };
@@ -60,9 +62,12 @@ function api(route: string, data?: Json, method = "POST") {
   return record(JSON.parse(github(["api", "repos/" + repo + "/" + route, ...(data ? ["-X", method, "--input", "-"] : [])],
     data ? Buffer.from(JSON.stringify(data)) : undefined).toString()));
 }
-function rows(route: string, query: string): Json[] {
-  const out = github(["api", "--paginate", "repos/" + repo + "/" + route, "--jq", query]).toString().trim();
+function githubRows(args: string[]): Json[] {
+  const out = github(args).toString().trim();
   return out ? out.split("\n").map(line => record(JSON.parse(line))) : [];
+}
+function rows(route: string, query: string): Json[] {
+  return githubRows(["api", "--paginate", "repos/" + repo + "/" + route, "--jq", query]);
 }
 function releaseFor(root: string, tag: string, target: string): Release | undefined {
   const discovered: unknown = JSON.parse(execFileSync("python3", [path.join(root, "scripts/ci/app_update_producer.py"),
@@ -116,8 +121,8 @@ function pixelSourceCI(source: string, sourceRecord: Json, prior?: Json) {
 }
 
 export function pixelBundleInputs(input: { run: string; attempt: string; signAttempt?: string; source: string; sdk: string; inventory: string; avbSha: string;
-  delivery: Json; build: Json; sign: Json; manifest: Json }) {
-  const { delivery, build, sign, manifest } = input;
+  delivery: Json; build: Json; sign: Json; suite?: Json; manifest: Json }) {
+  const { delivery, build, sign, suite, manifest } = input;
   const id = string(input.run, positive, "Pixel run");
   const attempt = string(input.attempt, positive, "admitted Pixel attempt");
   const expectedSignAttempt = input.signAttempt === undefined ? attempt : string(input.signAttempt, positive, "sign job attempt");
@@ -143,8 +148,26 @@ export function pixelBundleInputs(input: { run: string; attempt: string; signAtt
     }
     signObjectAttempt = expectedSignAttempt;
   }
-  if (build.sourceLockSha256 !== string(input.inventory, sha, "reviewed source inventory") ||
-      build.launcherSha256 !== delivery.sha256 || sign.launcherSha256 !== delivery.sha256 || delivery.public !== false) throw new Error("Different admitted source or launcher");
+  if (build.sourceLockSha256 !== string(input.inventory, sha, "reviewed source inventory") || delivery.public !== false) {
+    throw new Error("Different admitted source or launcher");
+  }
+  if (build.nativeUi === true) {
+    if (suite === undefined || suite.schema !== "alpha-pixel-suite/v1") {
+      throw new Error("Different admitted source or launcher");
+    }
+    const headlessCoreSha = string(suite.headlessCoreSha256, sha, "Headless Core digest");
+    string(suite.sourceSha, commit, "suite source");
+    string(suite.signerSha256, sha, "suite signer");
+    if (build.launcherSha256 !== headlessCoreSha || sign.launcherSha256 !== headlessCoreSha) {
+      throw new Error("Different admitted source or launcher");
+    }
+  } else if (build.nativeUi === undefined) {
+    if (suite !== undefined || build.launcherSha256 !== delivery.sha256 || sign.launcherSha256 !== delivery.sha256) {
+      throw new Error("Different admitted source or launcher");
+    }
+  } else {
+    throw new Error("Different admitted source or launcher");
+  }
   const version = number(delivery.number, "launcher version");
   if (version > 2100000000) throw new Error("Invalid launcher version");
   const apkName = "alpha-phone-" + version + ".apk";
@@ -159,8 +182,8 @@ export function pixelBundleInputs(input: { run: string; attempt: string; signAtt
   if (manifest.schema !== 1 || manifest.device !== "stallion" || manifest.product !== "alpha_stallion_phone" ||
       !fingerprint.endsWith("/" + buildNumber + ":user/release-keys") || manifest.buildFingerprint !== fingerprint ||
       manifest.sizeBytes !== ota.bytes || ota.bytes >= githubLimit) throw new Error("Signed OTA differs from the published manifest");
-  const url = string(manifest.url, /^https:\/\/github\.com\/AlphaPhone\/alpha\/releases\/download\/([^/]+)\/([A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip)$/, "canonical OTA URL");
-  const urlParts = /^https:\/\/github\.com\/AlphaPhone\/alpha\/releases\/download\/([^/]+)\/([A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip)$/.exec(url);
+  const url = string(manifest.url, otaAssetUrl, "canonical OTA URL");
+  const urlParts = otaAssetUrl.exec(url);
   const otaTag = urlParts?.[1];
   const assetName = urlParts?.[2];
   const versionedTags = new Set(["alpha-v" + version, "alpha-os-" + buildNumber]);
@@ -262,16 +285,24 @@ function compareAssets(actual: Asset[], expected: File[], complete: boolean) {
 }
 
 async function readPublication(receipts: string, manifest: Json): Promise<PixelPublication> {
-  return { pins: await json(path.join(receipts, "pins.json")), delivery: await json(path.join(receipts, "private-storage-receipt.json")),
-    build: await json(path.join(receipts, "build-receipt.json")), sign: await json(path.join(receipts, "sign-receipt.json")), manifest };
+  const suitePath = path.join(receipts, "suite-receipt.json");
+  return {
+    pins: await json(path.join(receipts, "pins.json")),
+    delivery: await json(path.join(receipts, "private-storage-receipt.json")),
+    build: await json(path.join(receipts, "build-receipt.json")),
+    sign: await json(path.join(receipts, "sign-receipt.json")),
+    ...(existsSync(suitePath) ? { suite: await json(suitePath) } : {}),
+    manifest,
+  };
 }
 
-function bundleInputs({ pins, delivery, build, sign, manifest }: PixelPublication) {
+function bundleInputs({ pins, delivery, build, sign, suite, manifest }: PixelPublication) {
   return pixelBundleInputs({
     run: string(pins.run, positive, "Pixel run"), attempt: string(pins.attempt, positive, "receipt attempt"),
     signAttempt: string(pins.signAttempt, positive, "sign job attempt"),
     source: string(pins.source, commit, "Pixel source"), sdk: string(pins.sdk, commit, "reviewed SDK"),
-    inventory: string(pins.inventory, sha, "source inventory"), avbSha: string(pins.avb, sha, "reviewed AVB digest"), delivery, build, sign, manifest,
+    inventory: string(pins.inventory, sha, "source inventory"), avbSha: string(pins.avb, sha, "reviewed AVB digest"),
+    delivery, build, sign, ...(suite === undefined ? {} : { suite }), manifest,
   });
 }
 
@@ -318,13 +349,34 @@ async function linkOrCopy(source: string, destination: string) {
   }
 }
 
+async function stageVerifiedPolicyRecord(dir: string, sign: Json, input: ReturnType<typeof pixelBundleInputs>) {
+  if (!input.signedRecord || !sign.finalImagePolicy) throw new Error("Missing final Pixel factory and OTA policy verification");
+  const proof = record(sign.finalImagePolicy);
+  const signedTargets = stored(sign.targetFiles, path.posix.join(path.posix.dirname(input.image.object), "signed-target-files.zip"), "signed-target-files.zip");
+  if (proof.schema !== 1 || proof.targetFilesSha256 !== signedTargets.sha256 || proof.factorySha256 !== input.image.sha256 ||
+      proof.otaSha256 !== input.ota.sha256 || proof.releaseRecordSha256 !== input.signedRecord.sha256) {
+    throw new Error("Final Pixel policy verification names different signed outputs");
+  }
+  await getObject(input.signedRecord, dir);
+  const data = await json(path.join(dir, input.signedRecord.name));
+  const policies = record(data.macPermissions);
+  const names = Object.keys(policies).sort();
+  if (proof.policyCount !== names.length || !names.includes("SYSTEM/etc/selinux/plat_mac_permissions.xml") ||
+      !names.every(name => /^(?:SYSTEM|PRODUCT|SYSTEM_EXT|VENDOR|ODM)\/(?:[a-z_]+\/)*etc\/selinux\/[\w.-]*mac_permissions\.xml$/.test(name))) {
+    throw new Error("Invalid final Pixel policy inventory");
+  }
+  const ordered = Object.fromEntries(names.map(name => [name, string(policies[name], sha, "signed policy digest")]));
+  if (proof.macPermissionsSha256 !== hash(Buffer.from(JSON.stringify(ordered)))) throw new Error("Final Pixel policy digest differs from the signed release record");
+}
+
 async function finalize(dir: string, root: string, publication: PixelPublication, operation: "check" | "publish" | "readback", localOta?: string) {
   const { pins } = publication;
-  const { input, launcher, tag, green, marker, verified, attempt, targetTag, needsOsRelease, source } = await readGreenRelease(dir, root, publication);
+  const { input, launcher, green, marker, verified, attempt, targetTag, needsOsRelease, source } = await readGreenRelease(dir, root, publication);
   const { apk, avb, image, ota, version } = input;
   if (ota.hostedOnVersioned && ota.tag !== targetTag) {
     throw new Error("Signed OTA URL tag does not match its versioned Pixel release");
   }
+  if (operation !== "readback") await stageVerifiedPolicyRecord(dir, publication.sign, input);
   let release = green;
   if (needsOsRelease) {
     const found = releaseFor(root, targetTag, source);
@@ -370,7 +422,7 @@ async function finalize(dir: string, root: string, publication: PixelPublication
   const needed = BigInt(apk.bytes + image.bytes + avb.bytes + (input.signedRecord?.bytes ?? 0) +
     Math.min(image.bytes, partBytes) + (needOtaUpload && localOta === undefined ? ota.bytes : 0));
   if (space.bavail * space.bsize < needed) throw new Error("Insufficient space for the signed downloads");
-  for (const file of [apk, image, avb, ...records]) await getObject(file, dir);
+  for (const file of [apk, image, avb, ...(operation === "readback" ? records : [])]) await getObject(file, dir);
   if (needOtaUpload && otaAsset !== undefined) {
     if (localOta !== undefined) {
       if (await transfer(createReadStream(localOta), ota.bytes) !== ota.sha256) throw new Error("Local signed OTA differs from the signed receipt");
@@ -421,7 +473,7 @@ async function finalize(dir: string, root: string, publication: PixelPublication
     const body = "Signed Alpha launcher v" + version + " and signed Pixel 10a fastboot image " + input.buildNumber + ".\n\n" +
       "Launcher source \x60" + launcher + "\x60. Pixel source \x60" + source + "\x60.\n\n[Signed preserving OTA](" + ota.url + "). " +
       "File sizes, SHA-256 digests and source verification are in \x60" + bundleName + "\x60.\n" + how;
-    api("releases/" + release.id, { draft: false, body, make_latest: release.tag === tag ? "legacy" : "false" }, "PATCH");
+    api("releases/" + release.id, { draft: false, body, make_latest: "false" }, "PATCH");
   }
   const published = releaseFor(root, release.tag, release.target);
   if (!published || published.id !== release.id || published.draft) throw new Error("Expected a published release at the exact target");
@@ -431,7 +483,57 @@ async function finalize(dir: string, root: string, publication: PixelPublication
 }
 
 const pointerName = "alpha-os-update.json";
-const formatManifest = (value: Json) => Buffer.from(JSON.stringify(value, null, 2) + "\n");
+
+function markLatestDownload(root: string) {
+  const query = `query($endCursor: String) {
+    repository(owner: "AlphaPhone", name: "alpha") {
+      releases(first: 100, after: $endCursor) {
+        nodes { databaseId tagName tagCommit { oid } isDraft isPrerelease isLatest }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }`;
+  const selection = `.data.repository.releases.nodes[] | select(.isDraft == false and .isPrerelease == false)
+    | select(.tagName | test("^alpha-v[1-9][0-9]*$")) | . + {version: (.tagName[7:] | tonumber)}`;
+  const numbered = githubRows(["api", "graphql", "--paginate", "-f", "query=" + query, "--jq", selection])
+    .map(release => ({ release, version: number(release.version, "launcher version") }));
+  const item = numbered.sort((a, b) => b.version - a.version)[0]?.release;
+  if (!item) throw new Error("No public numbered release");
+  const tag = string(item.tagName, /^alpha-v[1-9][0-9]*$/, "numbered release");
+  const source = string(record(item.tagCommit).oid, commit, "launcher source");
+  const release = releaseFor(root, tag, source);
+  if (!release || release.draft || release.id !== item.databaseId) throw new Error("Latest numbered release identity changed");
+  const files = assets(release);
+  const { data: index, asset: indexAsset } = smallAsset(files, bundleName);
+  const { data: marker, asset: markerAsset } = smallAsset(files, sourceName);
+  if (index.schema !== "alpha-release-bundle/v1" || marker.schema !== "alpha-release-source/v1" ||
+      tag !== "alpha-v" + number(index.version, "bundle version") || index.version !== marker.version ||
+      index.launcherSource !== source || marker.sourceSha !== source) throw new Error("Latest numbered release has no matching signed bundle index");
+  const indexedFile = (value: unknown): File => {
+    const file = record(value);
+    return { name: string(file.name, /^[A-Za-z0-9][A-Za-z0-9._-]*$/, "indexed asset name"),
+      bytes: number(file.bytes, "indexed asset size"), sha256: string(file.sha256, sha, "indexed asset digest") };
+  };
+  const parts = record(index.fastboot).parts;
+  if (!Array.isArray(parts) || !parts.length) throw new Error("Missing indexed fastboot download");
+  const expected = [indexAsset, markerAsset, indexedFile(index.apk), indexedFile(index.avb), ...parts.map(indexedFile)];
+  if (index.signedRecord !== undefined) expected.push(indexedFile(index.signedRecord));
+  const ota = record(index.ota);
+  const archive = otaAssetUrl.exec(string(ota.url, otaAssetUrl, "indexed OTA URL"));
+  if (!archive || (archive[1] !== tag && !osChannelTagPattern.test(archive[1]))) throw new Error("Unexpected indexed OTA release");
+  const otaFile = indexedFile({ ...ota, name: archive[2] });
+  if (archive[1] === tag) expected.push(otaFile);
+  else {
+    const channel = findChannel(root, archive[1]);
+    if (!channel) throw new Error("Missing indexed OTA channel");
+    compareAssets(assets(channel).filter(file => file.name === otaFile.name), [otaFile], true);
+  }
+  compareAssets(files, expected, true);
+  if (item.isLatest === true && api("releases/latest").id === release.id) return;
+  api("releases/" + release.id, { make_latest: "true" }, "PATCH");
+  const latest = api("releases/latest");
+  if (latest.id !== release.id || latest.tag_name !== tag) throw new Error("GitHub Latest does not identify the newest numbered bundle");
+}
 
 function findChannel(root: string, tag: string): Release | undefined {
   const found: unknown = JSON.parse(execFileSync("python3", [path.join(root, "scripts/ci/app_update_producer.py"), "launcher-versioned-release", tag], { encoding: "utf8" }));
@@ -588,6 +690,7 @@ export async function stableRollout(
     publish: (current, prior) => downloads(current, "publish", prior),
     readback: current => downloads(current, "readback"),
   });
+  markLatestDownload(root);
   if (options.manifestOut !== undefined) {
     await writeFile(options.manifestOut, formatManifest(resolvedIncoming.manifest));
   }
@@ -596,7 +699,8 @@ export async function stableRollout(
 
 export const pixelBundleCommand = defineCommand({
   name: "pixel-bundle", summary: "Verify and publish a signed launcher and Pixel fastboot image",
-  usage: "pixel-bundle --receipts DIRECTORY --manifest FILE [--check | --stable-ota FILE [--ota-asset NAME]] --json", flags: {
+  usage: "pixel-bundle --manifest FILE (--check-stable-claim PREDECESSOR | --receipts DIRECTORY [--check | --stable-ota FILE [--ota-asset NAME]]) --json", flags: {
+    "check-stable-claim": { kind: "string", description: "Verify the protected pending publication before writing the stable pointer" },
     "stable-ota": { kind: "string", description: "Publish the protected Pixel attempt and recover its stable predecessor using this signed OTA" },
     "ota-asset": { kind: "string", description: "Immutable whole-OTA filename to publish on the versioned release and write to --manifest" },
     check: { kind: "boolean", description: "Verify the attributed production receipts before advancing the OTA pointer" },
@@ -604,7 +708,19 @@ export const pixelBundleCommand = defineCommand({
     manifest: { kind: "string", description: "Manifest read back by the protected OS publisher (or output path when --ota-asset is set)" },
   },
   run: async ({ flags, positionals }, ctx) => {
-    if (!flags.receipts || !flags.manifest || positionals.length) throw new Error("Provide the Pixel receipts and published OS manifest");
+    if (!flags.manifest || positionals.length) throw new Error("Provide the published OS manifest");
+    if (flags["check-stable-claim"] !== undefined) {
+      if (flags.check || flags.receipts || flags["stable-ota"] || flags["ota-asset"]) throw new Error("The stable claim uses the protected publication ledger");
+      const manifestFile = path.resolve(ctx.cwd, flags.manifest);
+      const publication = await reservedStablePublication(stablePublicationReceipts(storageToken), await json(manifestFile), flags["check-stable-claim"]);
+      if (!(await readFile(manifestFile)).equals(formatManifest(publication.manifest))) throw new Error("Stable manifest bytes differ from the protected reservation");
+      const work = await mkdtemp(path.join(tmpdir(), "pixel-stable-claim-"));
+      try {
+        await stageVerifiedPolicyRecord(work, publication.sign, bundleInputs(publication));
+        return { ok: true, data: { sha256: publication.manifest.sha256 } };
+      } finally { await rm(work, { recursive: true, force: true }); }
+    }
+    if (!flags.receipts) throw new Error("Provide the Pixel receipts and published OS manifest");
     if (flags["ota-asset"] && (!flags["stable-ota"] || flags.check)) throw new Error("--ota-asset requires --stable-ota without --check");
     const receipts = path.resolve(ctx.cwd, flags.receipts);
     const manifestPath = path.resolve(ctx.cwd, flags.manifest);

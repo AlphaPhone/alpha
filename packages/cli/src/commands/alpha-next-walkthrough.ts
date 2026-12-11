@@ -1,7 +1,7 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import timersPromises from "node:timers/promises";
+import { sleepMs } from "../lib/sleep.ts";
 import { pathToFileURL } from "node:url";
 import type { CliContext, CommandResult } from "../runner.ts";
 import {
@@ -163,10 +163,10 @@ async function waitForHttpReady(url: string, timeoutMs: number): Promise<void> {
       const response = await fetch(url);
       if (response.ok) return;
     } catch {
-      await timersPromises.scheduler.wait(400);
+      await sleepMs(400);
       continue;
     }
-    await timersPromises.scheduler.wait(400);
+    await sleepMs(400);
   }
   throw new Error(`Timed out waiting for Vite server at ${url}`);
 }
@@ -271,7 +271,7 @@ async function captureWebViews(
         { timeout: firstLoad ? 240_000 : 120_000 },
       );
       firstLoad = false;
-      await timersPromises.scheduler.wait(1500);
+      await sleepMs(1500);
       if (options?.omitBackground) {
         await targetPage.addStyleTag({ content: "html, body { background: transparent !important; }" });
       }
@@ -354,7 +354,7 @@ async function captureWebViews(
             } else {
               await page.locator("button").nth(1).click({ timeout: 2000 }).catch(() => undefined);
             }
-            await timersPromises.scheduler.wait(400);
+            await sleepMs(400);
             const input = page.locator("textarea, input[type='text'], [contenteditable='true']").first();
             if (await input.count() > 0) {
               await input.click({ timeout: 2000 }).catch(() => undefined);
@@ -365,24 +365,24 @@ async function captureWebViews(
             if (await openButton.count() > 0) {
               await openButton.click({ timeout: 2000 }).catch(() => undefined);
             }
-            await timersPromises.scheduler.wait(500);
+            await sleepMs(500);
             const input = page.locator("textarea, input[type='text']").first();
             if (await input.count() > 0) {
               await input.fill("What is on my calendar today?").catch(() => undefined);
-              await timersPromises.scheduler.wait(300);
+              await sleepMs(300);
               const sendButton = page.getByRole("button", { name: /send/i }).first();
               if (await sendButton.count() > 0) {
                 await sendButton.click({ timeout: 2000 }).catch(() => undefined);
               } else {
                 await input.press("Enter").catch(() => undefined);
               }
-              await timersPromises.scheduler.wait(2000);
+              await sleepMs(2000);
             }
             if (scene.detent === "full") {
               const expandButton = page.getByRole("button", { name: /full|expand|maximize|bigger/i }).first();
               if (await expandButton.count() > 0) {
                 await expandButton.click({ timeout: 2000 }).catch(() => undefined);
-                await timersPromises.scheduler.wait(600);
+                await sleepMs(600);
               }
             }
           } else if (scene.detent === "voice") {
@@ -390,11 +390,11 @@ async function captureWebViews(
             if (await talkButton.count() > 0) {
               await talkButton.click({ timeout: 2000 }).catch(() => undefined);
             }
-            await timersPromises.scheduler.wait(700);
+            await sleepMs(700);
           } else if (scene.detent === "control") {
-            await timersPromises.scheduler.wait(2200);
+            await sleepMs(2200);
           }
-          await timersPromises.scheduler.wait(400);
+          await sleepMs(400);
         },
       });
       if (scene.detent === "control") {
@@ -419,9 +419,9 @@ async function captureWebViews(
           const skipButton = monolithPage.getByRole("button", { name: /^skip$/i }).first();
           if (await skipButton.count() === 0) break;
           await skipButton.click({ timeout: 1500 }).catch(() => undefined);
-          await timersPromises.scheduler.wait(350);
+          await sleepMs(350);
         }
-        await timersPromises.scheduler.wait(1200);
+        await sleepMs(1200);
         await monolithPage.evaluate(() => {
           if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         });
@@ -485,8 +485,10 @@ async function captureAndroidSuite(
   try {
     const booted = await ensureAndBootEmulator(emulatorPlan, timeoutSeconds, flags.serial);
     bootedProcess = booted.bootedProcess;
-    activeSerial = booted.serial;
-    const shell = (cmd: readonly string[]) => adbShell(emulatorPlan.adbPath!, activeSerial!, cmd, allowExplicitNonEmulator);
+    const adbPath = emulatorPlan.adbPath;
+    const serial = booted.serial;
+    activeSerial = serial;
+    const shell = (cmd: readonly string[]) => adbShell(adbPath, serial, cmd, allowExplicitNonEmulator);
 
     for (const relApk of emulatorPlan.discoveredApks) {
       adbWithSerial(emulatorPlan.adbPath, activeSerial, ["install", "-r", "-g", path.join(rootDir, relApk)], allowExplicitNonEmulator);
@@ -494,11 +496,11 @@ async function captureAndroidSuite(
 
     shell(["wm", "dismiss-keyguard"]);
     shell(["input", "keyevent", "KEYCODE_HOME"]);
-    await timersPromises.scheduler.wait(1500);
+    await sleepMs(1500);
     captures.push(captureEmulatorPng(emulatorPlan.adbPath, activeSerial, path.join(androidDir, "launcher3-home.png"), allowExplicitNonEmulator));
 
     shell(["input", "swipe", "540", "1900", "540", "400", "300"]);
-    await timersPromises.scheduler.wait(1200);
+    await sleepMs(1200);
     captures.push(captureEmulatorPng(emulatorPlan.adbPath, activeSerial, path.join(androidDir, "launcher3-drawer.png"), allowExplicitNonEmulator));
     shell(["input", "keyevent", "KEYCODE_HOME"]);
 
@@ -517,7 +519,7 @@ async function captureAndroidSuite(
       const pkg = activity.split("/")[0] ?? "";
       const appId = pkg.replace(/^ai\.alphacompute\./, "");
       shell(["am", "start", "-W", "-n", activity]);
-      await timersPromises.scheduler.wait(3000);
+      await sleepMs(3000);
       captures.push(
         captureEmulatorPng(emulatorPlan.adbPath, activeSerial, path.join(androidDir, `app-${appId}.png`), allowExplicitNonEmulator),
       );
@@ -525,7 +527,7 @@ async function captureAndroidSuite(
 
     shell(["settings", "put", "secure", "enabled_accessibility_services", ACCESSIBILITY_COMPONENT]);
     shell(["settings", "put", "secure", "accessibility_enabled", "1"]);
-    await timersPromises.scheduler.wait(1000);
+    await sleepMs(1000);
 
     const recordRemote = "/sdcard/alpha-next-control.mp4";
     const safeSerial = assertSafeEmulatorSerial(activeSerial, allowExplicitNonEmulator);
@@ -542,11 +544,11 @@ async function captureAndroidSuite(
     ], { stdio: "ignore" });
 
     shell(["am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", "https://example.com"]);
-    await timersPromises.scheduler.wait(2500);
+    await sleepMs(2500);
     captures.push(captureEmulatorPng(emulatorPlan.adbPath, activeSerial, path.join(androidDir, "third-party-browser.png"), allowExplicitNonEmulator));
 
     shell(["am", "start", "-W", "-a", "android.settings.SETTINGS"]);
-    await timersPromises.scheduler.wait(2000);
+    await sleepMs(2000);
     captures.push(captureEmulatorPng(emulatorPlan.adbPath, activeSerial, path.join(androidDir, "blocked-settings.png"), allowExplicitNonEmulator));
 
     await new Promise<void>((resolve) => {

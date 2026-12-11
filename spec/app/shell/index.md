@@ -27,7 +27,7 @@ to its end or stopped early. The shell also holds which window Android last
 put in front: Home's own, or an app's task.
 
 ```quint
-type View = Phone | Messages | Inbox | Telegram | Slack | Calendar | Clock | Reminders | Browser | Camera | Photos | Maps | Notes | Contacts | Files | Workflows | Wallet | Settings
+type View = Phone | Messages | Inbox | Telegram | Slack | Signal | Calendar | Clock | Reminders | Browser | Camera | Photos | Maps | Notes | Contacts | Files | Workflows | Wallet | Settings
 type Detent = Bar | Typing | Sheet | Full
 type TextAsk = NoTextAsk | TextAskVisit({ ticket: int, prior: Detent, closing: bool })
 type Front = HomeFront | AppFront({ view: View })
@@ -150,6 +150,14 @@ These apps draw one bar that addresses the person on screen or Alpha, so
 Ask Alpha's bar is not drawn over them; raised, Ask Alpha is drawn above
 the app again. On Home and every other app Ask Alpha's bar is always drawn.
 
+The signed standalone Phone, Messages and Contacts apps also keep their
+own bottom controls when Ask Alpha rests. Opening Ask Alpha raises it over
+the app, and an active voice session or action keeps its controls.
+The full-screen app on the phone's main display reports when Android gives
+it or takes away the foreground. Core accepts the report only from these
+signed apps and releases the space when that activity leaves or its process
+ends. The bar works with Accessibility off.
+
 ```quint
 pure def barApp(view: View): bool = view == Phone or view == Messages or view == Contacts
 
@@ -193,6 +201,11 @@ of them keeps its Back, and
 away from the launcher the first page keeps it too.
 The control is only how Back is drawn: Android's own Back gesture still
 closes the app as the rule above says.
+
+In a standalone Android app, the header Back lets the current detail,
+sheet or assistant visit take its step first. At the app root it asks
+Android to leave that task while the app is still the active view. When
+the owner opens the app again, its rendered view and session agree.
 
 Phone, Messages and Contacts draw their first page the same way, as v119's
 telephony headers did: the Phone tabs (on Recents, Keypad, Voicemail and

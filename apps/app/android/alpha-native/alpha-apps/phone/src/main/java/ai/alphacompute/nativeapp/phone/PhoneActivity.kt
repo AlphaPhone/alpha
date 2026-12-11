@@ -1,23 +1,39 @@
 package ai.alphacompute.nativeapp.phone
 
+import ai.alphacompute.ipc.ForegroundAppBar
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.Manifest
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-class PhoneActivity : ComponentActivity() {
+class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
+    private val foregroundAppBar by lazy(LazyThreadSafetyMode.NONE) { ForegroundAppBar(this) }
     private lateinit var transport: AlphaAgentTransport
+    private lateinit var contextPublisher: AlphaContextPublisher
+    private lateinit var voicemailPlayer: VoicemailAudioPlayer
     private lateinit var store: PhoneStore
+    private var renderedState: PhoneUiState? = null
+    private val mounts = PhoneScreenMounts { state, source -> store.canOpenContactDraft(state, source) }
+    private var isActivityResumed by mutableStateOf(false)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -30,43 +46,102 @@ class PhoneActivity : ComponentActivity() {
         enableAlphaEdgeToEdge()
 
         transport = AlphaAgentTransportFactory.create(applicationContext)
+        contextPublisher = AlphaContextPublisher.create(applicationContext, "phone")
+        voicemailPlayer = VoicemailAudioPlayer(applicationContext)
         store = PhoneStore(
             transport = transport,
             systemProvider = AndroidPhoneSystemProvider(applicationContext),
+            blockedNumbersStore = AndroidBlockedNumbersStore(applicationContext),
         )
         store.refreshFromSystemProviders()
         handleIntent(intent)
 
         setContent {
             AlphaAppTheme {
-                val uiState by store.uiState.collectAsState()
-                val liveTelecomCall by TelecomCallBridge.liveCall.collectAsState()
+                val uiState = store.uiState.collectAsState().value
+                val liveTelecomCall = TelecomCallBridge.liveCall.collectAsState().value
                 val mergedState = if (liveTelecomCall != null) {
                     uiState.copy(activeCall = liveTelecomCall)
                 } else {
                     uiState
+                }
+                val contextSnapshot = remember(mergedState) { PhoneContextBuilder.fromState(mergedState) }
+
+                LaunchedEffect(isActivityResumed, contextSnapshot) {
+                    if (isActivityResumed) {
+                        contextPublisher.publish(contextSnapshot)
+                    }
+                }
+
+                LaunchedEffect(uiState.voicemailPlayback.voicemailId, uiState.voicemailPlayback.isPlaying) {
+                    while (isActive && uiState.voicemailPlayback.isPlaying) {
+                        val polled = voicemailPlayer.pollState()
+                        store.updateVoicemailPlayback(polled)
+                        if (!polled.isPlaying) break
+                        delay(150L)
+                    }
                 }
 
                 PhoneScreen(
                     uiState = mergedState,
                     onSelectTab = store::selectTab,
                     onSearchChange = store::updateSearch,
+                    onSearchPillPlaced = { pill, visible ->
+                        mounts.searchPills.placed(pill, visible)
+                        currentScreen()
+                    },
                     onToggleExpandRecent = store::toggleExpandedRecent,
+                    onRecentRowDrawn = { mount, row ->
+                        mounts.recentRow(mount, row)
+                        currentScreen()
+                    },
                     onEnrichRecent = { entryId ->
                         lifecycleScope.launch { store.enrichRecentInsight(entryId) }
                     },
                     onSelectContact = store::openContactDetail,
+                    onContactRowDrawn = { mounted, visible ->
+                        mounts.contactRow(mounted, visible)
+                        currentScreen()
+                    },
+                    onOpenRecentContact = { target -> store.openRecentContactDetail(target) },
+                    onRecentContactDrawn = { mounted, drawn ->
+                        mounts.recentContact(mounted, drawn)
+                        currentScreen()
+                    },
+                    onCloseContactDetail = { store.closeContactDetail(it) },
+                    onContactDetailDrawn = { visit, drawn ->
+                        if (drawn == null || store.uiState.value.contactDetail?.visit == visit) mounts.contactDetail(visit, drawn)
+                        currentScreen()
+                    },
                     onToggleFavorite = store::toggleFavorite,
-                    onAddContactDialogChange = store::setAddContactDialogOpen,
-                    onAddContact = { name, number, role ->
-                        store.addContact(name = name, phoneNumber = number, role = role)
+                    onNewContact = { store.openNewContactDraft() },
+                    onAddToContacts = { source -> store.startAddContactFromNumber(source) },
+                    onContactDraftSourceDrawn = { mounted, drawn ->
+                        mounts.contactDraftSource(mounted, drawn)
+                        currentScreen()
+                    },
+                    onNewContactDraftChange = { visit, field, value -> store.updateNewContactDraft(visit, field, value) },
+                    onCloseContactDraft = { store.closeNewContactDraft(it) },
+                    onSaveContactDraft = store::saveNewContactDraft,
+                    onContactDraftDrawn = { drawn ->
+                        if (store.uiState.value.newContactDraft === drawn.draft) mounts.contactDraft(drawn)
+                        currentScreen()
+                    },
+                    onContactDraftRemoved = { mount ->
+                        mounts.retireContactDraft(mount)
+                        currentScreen()
                     },
                     onDialChar = store::appendDialChar,
                     onDialBackspace = store::backspaceDial,
                     onDialClear = store::clearDial,
-                    onStartCall = store::startCall,
+                    onStartCall = { phoneNumber, displayName ->
+                        voicemailPlayer.stop()
+                        store.updateVoicemailPlayback(voicemailPlayer.pollState())
+                        store.startCall(phoneNumber, displayName)
+                    },
                     onToggleMute = store::toggleMute,
                     onToggleSpeaker = store::toggleSpeaker,
+                    onAnswerCall = store::answerCall,
                     onEndCall = store::endCall,
                     onRequestPermissions = {
                         permissionLauncher.launch(
@@ -78,7 +153,43 @@ class PhoneActivity : ComponentActivity() {
                             ),
                         )
                     },
+                    onTogglePlayVoicemail = { vm ->
+                        if (!vm.isRead) {
+                            store.markVoicemailRead(vm.id)
+                        }
+                        val nextPlayback = voicemailPlayer.togglePlay(
+                            voicemailId = vm.id,
+                            contentUri = vm.contentUri,
+                            fallbackDurationSec = vm.durationSec,
+                        )
+                        store.updateVoicemailPlayback(nextPlayback)
+                    },
+                    onSeekVoicemail = { vmId, positionMs ->
+                        val nextPlayback = voicemailPlayer.seekTo(vmId, positionMs)
+                        if (nextPlayback.voicemailId == vmId) {
+                            store.updateVoicemailPlayback(nextPlayback)
+                        }
+                    },
+                    onToggleVoicemailSpeaker = {
+                        store.updateVoicemailPlayback(voicemailPlayer.toggleSpeaker())
+                    },
+                    onDeleteVoicemail = { vmId ->
+                        if (store.uiState.value.voicemailPlayback.voicemailId == vmId) {
+                            voicemailPlayer.stop()
+                        }
+                        store.deleteVoicemail(vmId)
+                    },
+                    onOpenBlockedNumbers = store::openBlockedNumbersSheet,
+                    onCloseBlockedNumbers = store::closeBlockedNumbersSheet,
+                    onBlockedInputChange = store::updateBlockedInput,
+                    onBlockNumber = { number, label -> store.blockNumber(number, label) },
+                    onUnblockNumber = { number -> store.unblockNumber(number) },
+                    onDismissStatusMessage = store::clearStatusMessage,
                 )
+                SideEffect {
+                    renderedState = uiState
+                    currentScreen()
+                }
             }
         }
     }
@@ -92,23 +203,74 @@ class PhoneActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         transport.connect()
+        contextPublisher.connect()
     }
 
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
         store.refreshFromSystemProviders()
     }
 
+    override fun onPause() {
+        isActivityResumed = false
+        if (store.uiState.value.voicemailPlayback.isPlaying) {
+            voicemailPlayer.stop()
+            store.updateVoicemailPlayback(voicemailPlayer.pollState())
+        }
+        contextPublisher.clear()
+        super.onPause()
+    }
+
     override fun onStop() {
+        contextPublisher.disconnect()
         transport.disconnect()
         super.onStop()
     }
 
+    override fun onDestroy() {
+        voicemailPlayer.release()
+        contextPublisher.close()
+        super.onDestroy()
+    }
+
+    override fun currentScreen(): PhoneScreenFrame? {
+        val state = store.uiState.value.takeIf {
+            it === renderedState && TelecomCallBridge.liveCall.value == null
+        }
+        return mounts.frame(
+            state,
+            allowsRecentRows = state != null && store.canUseRecentRows(state),
+            allowsContactRows = state != null && store.canReadContactRows(state),
+        ).also(::screenRendered)
+    }
+
+    protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        mounts.foregroundChanged(topResumed)
+        foregroundAppBar.setTopResumed(topResumed)
+    }
+
+    override fun describeScreen(state: PhoneScreenFrame) = store.phoneScreenSurface(state, mounts)
+
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+            PhoneAgentOpenHandler.apply(store, verified)
+            return
+        }
         intent.getStringExtra(EXTRA_TAB)?.let { store.selectTabByName(it) }
         if (intent.action == Intent.ACTION_DIAL || intent.action == Intent.ACTION_VIEW) {
-            intent.data?.schemeSpecificPart?.let { store.prefillDialFromIntent(it) }
+            val rawNumber = intent.data?.encodedSchemeSpecificPart ?: intent.data?.schemeSpecificPart
+            val dialable = PhoneDialUriParser.extractDialableFromIntent(
+                action = intent.action,
+                scheme = intent.data?.scheme,
+                rawSchemeSpecificPart = rawNumber,
+            )
+            if (dialable.isNotEmpty()) {
+                store.prefillDialFromIntent(dialable)
+            } else if (intent.action == Intent.ACTION_DIAL) {
+                store.selectTab(PhoneTab.KEYPAD)
+            }
         }
     }
 

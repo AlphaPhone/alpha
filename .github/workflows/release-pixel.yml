@@ -30,6 +30,20 @@ on:
         description: Exact successful attempt of os_ci_run
         required: false
         type: string
+      native_ui:
+        description: Opt-in normal-AOSP Alpha NEXT build (Launcher3 + Headless Core + 21 pure-native APKs)
+        required: false
+        type: boolean
+        default: false
+      suite_run:
+        description: Successful main release-suite-apks.yml workflow_dispatch run ID (required when native_ui is true)
+        required: false
+        type: string
+      suite_attempt:
+        description: Successful attempt of suite_run
+        required: false
+        type: string
+        default: '1'
 
 permissions: {}
 
@@ -187,6 +201,107 @@ jobs:
               (.buildFingerprint | endswith(":user/release-keys")) and
               (.buildTimestamp > $baseline[0].buildTimestamp or
               (.buildTimestamp == $baseline[0].buildTimestamp and .sha256 == $baseline[0].sha256))'
+      - name: Refuse suite_run unless native_ui is enabled
+        if: (!inputs.native_ui) && inputs.suite_run != ''
+        run: |
+          echo "suite_run requires native_ui=true." >&2
+          exit 1
+      - name: Verify the successful main suite APK build and its ancestry
+        id: suite
+        if: inputs.native_ui
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUITE_RUN: ${{ inputs.suite_run }}
+          SUITE_ATTEMPT: ${{ inputs.suite_attempt }}
+        run: |
+          set -euo pipefail
+          [[ "$SUITE_RUN" =~ ^[1-9][0-9]*$ && "$SUITE_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || {
+            echo "native_ui=true requires positive integer suite_run and suite_attempt." >&2
+            exit 1
+          }
+          base="repos/$GITHUB_REPOSITORY/actions/runs/$SUITE_RUN/attempts/$SUITE_ATTEMPT"
+          suite_sha=$(gh api "$base" | jq -er '
+            select(.head_branch == "main" and .event == "workflow_dispatch" and
+              .path == ".github/workflows/release-suite-apks.yml" and .head_repository.id == 1396333361 and
+              .conclusion == "success")
+            | .head_sha | select(test("^[0-9a-f]{40}$"))')
+          gh api "repos/$GITHUB_REPOSITORY/compare/$suite_sha...$GITHUB_SHA" |
+            jq -e --arg sha "$suite_sha" '.merge_base_commit.sha == $sha and (.status == "ahead" or .status == "identical")'
+          gh api "$base/jobs" | jq -e '[.jobs[] | select(.name == "sign" and .conclusion == "success")] | length == 1'
+          echo "sha=$suite_sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        if: inputs.native_ui
+        with:
+          name: suite-apks-signed-${{ inputs.suite_run }}-${{ inputs.suite_attempt }}
+          run-id: ${{ inputs.suite_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/suite-apks
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        if: inputs.native_ui
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        if: inputs.native_ui
+        with:
+          packages: build-tools;36.0.0
+          log-accepted-android-sdk-licenses: false
+      - name: Verify signed Headless Core and Alpha NEXT suite APKs
+        if: inputs.native_ui
+        env:
+          SUITE_RUN: ${{ inputs.suite_run }}
+          SUITE_ATTEMPT: ${{ inputs.suite_attempt }}
+          SUITE_SHA: ${{ steps.suite.outputs.sha }}
+        run: |
+          set -euo pipefail
+          suite_dir="$RUNNER_TEMP/suite-apks"
+          test -s "$suite_dir/SHA256SUMS.txt"
+          (cd "$suite_dir" && sha256sum -c SHA256SUMS.txt)
+          test -s "$suite_dir/build-manifest.json"
+          jq -e '.includeHeadlessCore == true and ((.apkCount | type) == "number") and .apkCount >= 22' "$suite_dir/build-manifest.json"
+          headless_apk="$suite_dir/alpha-core-headless-release.apk"
+          test -s "$headless_apk"
+          expected_signer=$(jq -er '.signerSha256' apps/app/aosp/signing/release-signer.json | tr '[:upper:]' '[:lower:]')
+          [[ "$expected_signer" =~ ^[0-9a-f]{64}$ ]]
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          mapfile -t apks < <(cd "$suite_dir" && LC_ALL=C ls -1 *.apk)
+          (( ${#apks[@]} >= 22 )) || { echo "Expected Headless Core plus 21 pure-native suite APKs (>= 22), found ${#apks[@]}" >&2; exit 1; }
+          for name in "${apks[@]}"; do
+            cert_output=$("$apksigner" verify --print-certs "$suite_dir/$name")
+            signer_count=$(printf '%s\n' "$cert_output" | grep -Ec '^Signer #[0-9]+ certificate SHA-256 digest:' || true)
+            actual_signer=$(printf '%s\n' "$cert_output" | sed -n 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*//p' | tr '[:upper:]' '[:lower:]')
+            if [[ "$signer_count" -ne 1 || "$actual_signer" != "$expected_signer" ]]; then
+              echo "Suite APK signer verification failed for $name" >&2
+              exit 1
+            fi
+          done
+          manifest_tree=$("$aapt2" dump xmltree "$headless_apk" --file AndroidManifest.xml)
+          grep -Fq '"ai.alphacompute.alphaphone"' <<< "$manifest_tree"
+          grep -Fq '"android.permission.BIND_AUTOFILL_SERVICE"' <<< "$manifest_tree"
+          if grep -Fq 'android.intent.category.HOME' <<< "$manifest_tree"; then
+            echo "Refusing alpha-core-headless-release.apk: manifest declares CATEGORY_HOME" >&2
+            exit 1
+          fi
+          headless_sha=$(sha256sum "$headless_apk" | cut -d ' ' -f 1)
+          jq -n \
+            --arg schema "alpha-pixel-suite/v1" \
+            --arg run "$SUITE_RUN" \
+            --arg attempt "$SUITE_ATTEMPT" \
+            --arg sourceSha "$SUITE_SHA" \
+            --arg signerSha256 "$expected_signer" \
+            --arg headlessCoreApk "alpha-core-headless-release.apk" \
+            --arg headlessCoreSha256 "$headless_sha" \
+            --argjson apkCount "${#apks[@]}" \
+            '{$schema,$run,$attempt,$sourceSha,$signerSha256,$headlessCoreApk,$headlessCoreSha256,$apkCount}' \
+            > "$suite_dir/suite-receipt.json"
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        if: inputs.native_ui
+        with:
+          name: pixel-suite-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/suite-apks
+          if-no-files-found: error
+          retention-days: 90
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:
           name: pixel-delivery-${{ github.run_attempt }}
@@ -209,9 +324,19 @@ jobs:
       contents: read
       id-token: write
     uses: ./.github/workflows/pixel-compute.yml
+    secrets:
+      ALPHA_APP_RELEASE_KEYSTORE_B64: ${{ secrets.ALPHA_APP_RELEASE_KEYSTORE_B64 }}
+      ALPHA_APP_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ALPHA_APP_RELEASE_KEYSTORE_PASSWORD }}
+      ALPHA_OS_RELEASE_KEYS_PART1_B64: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PART1_B64 }}
+      ALPHA_OS_RELEASE_KEYS_PART2_B64: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PART2_B64 }}
+      ALPHA_OS_RELEASE_KEYS_PASSPHRASE: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PASSPHRASE }}
+      ALPHA_OS_MODULE_KEYS_PART1_B64: ${{ secrets.ALPHA_OS_MODULE_KEYS_PART1_B64 }}
+      ALPHA_OS_MODULE_KEYS_PART2_B64: ${{ secrets.ALPHA_OS_MODULE_KEYS_PART2_B64 }}
+      ALPHA_OS_MODULE_KEYS_PASSPHRASE: ${{ secrets.ALPHA_OS_MODULE_KEYS_PASSPHRASE }}
     with:
       source: ${{ needs.admit.outputs.source }}
       attempt: ${{ needs.admit.outputs.attempt }}
       purpose: ${{ inputs.purpose || 'release' }}
       os_ci_run: ${{ inputs.os_ci_run }}
       os_ci_attempt: ${{ inputs.os_ci_attempt }}
+      native_ui: ${{ inputs.native_ui }}

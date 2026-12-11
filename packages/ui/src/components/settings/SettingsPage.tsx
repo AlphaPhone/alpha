@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, RefCallback } from "react";
 import { ChevronLeft } from "lucide-react";
 import { cn } from "../../lib/cn.ts";
 import { Button } from "../Button.tsx";
@@ -17,6 +17,14 @@ export type SettingsPageProps = {
   onBack?: () => void;
   /** The parent page Back returns to. */
   backLabel?: string;
+  /** The standalone screen scope Back returns to. */
+  backLayer?: string;
+  /** Binds the mounted Back button to the owning page's destination. */
+  backRef?: RefCallback<HTMLButtonElement>;
+  /** The scope of this page when the installed app describes its screen. */
+  thinLayer?: string;
+  /** The page has rendered the settled state its navigation reports. */
+  settled?: boolean;
   /** What Alpha tells about the last start of an Android page, above the rows. */
   told?: AndroidTold;
   /** The page's own actions, at the end of its header. */
@@ -48,14 +56,20 @@ const pages = {
  * opened from a row gives focus to its Back control.
  * @model spec/app/settings/index.md
  */
-export function SettingsPage({ title, top = false, leading, onBack, backLabel = "Back", told, actions, children }: SettingsPageProps) {
+export function SettingsPage({ title, top = false, leading, onBack, backLabel = "Back", backLayer, backRef, thinLayer, settled, told, actions, children }: SettingsPageProps) {
   const depth = top ? "top" : "below";
+  const bindBack: RefCallback<HTMLButtonElement> = backRef ? (element) => {
+    focusOnEntry(element);
+    return backRef(element);
+  } : focusOnEntry;
   return (
     <Screen
       data-settings-page={title}
+      data-alpha-thin-layer={thinLayer}
+      data-settings-settled={settled ? "" : undefined}
       title={title}
       detail={!top}
-      leading={leading ?? (onBack ? <Button ref={focusOnEntry} variant="ghost" size="icon" aria-label={backLabel} className="rounded-tile in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11! in-data-[alpha-launcher]:rounded-full" onClick={onBack}><ChevronLeft aria-hidden /></Button> : undefined)}
+      leading={leading ?? (onBack ? <Button ref={bindBack} variant="ghost" size="icon" aria-label={backLabel} data-alpha-thin-control={backLayer} className="rounded-tile in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11! in-data-[alpha-launcher]:rounded-full" onClick={onBack}><ChevronLeft aria-hidden /></Button> : undefined)}
       actions={actions}
       className={pages[depth]}
     >

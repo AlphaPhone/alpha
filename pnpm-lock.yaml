@@ -190,8 +190,8 @@ importers:
         specifier: 4.1.1
         version: 4.1.1
       lemmascript:
-        specifier: 0.6.9
-        version: 0.6.9(zod@4.6.7)
+        specifier: 0.6.18
+        version: 0.6.18(zod@4.6.7)
       playwright:
         specifier: 'catalog:'
         version: 1.65.0
@@ -307,6 +307,9 @@ importers:
       '@elizaos/plugin-notes-client':
         specifier: link:../../.eliza/packages/plugin-notes-client
         version: link:../../.eliza/packages/plugin-notes-client
+      '@elizaos/plugin-workflow-worker':
+        specifier: link:../../.eliza/packages/plugin-workflow-worker
+        version: link:../../.eliza/packages/plugin-workflow-worker
       '@repo/deployment':
         specifier: workspace:*
         version: link:../../packages/deployment
@@ -450,6 +453,9 @@ importers:
       '@effect/vitest':
         specifier: 4.1.1
         version: 4.1.1(effect@4.1.1)(vitest@5.1.0)
+      '@repo/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
       '@repo/cloud':
         specifier: workspace:*
         version: link:../cloud
@@ -632,6 +638,9 @@ importers:
       '@repo/design-system':
         specifier: workspace:*
         version: link:../design-system
+      effect:
+        specifier: 4.1.1
+        version: 4.1.1
       vibestack:
         specifier: workspace:*
         version: link:../..
@@ -4865,8 +4874,8 @@ packages:
     peerDependencies:
       lemmascript: '>=0.6.0 <0.7.0'
 
-  lemmascript@0.6.9:
-    resolution: {integrity: sha512-xllecETK8UjRV7Y9gyI/WFMUixOSTlcChkYwbj9EYGntzb4qOddOM8CFBaYp7HVgibyGJt9E93zHKyYsBYDo8Q==}
+  lemmascript@0.6.18:
+    resolution: {integrity: sha512-OlL8C4C2QopO5QJssQBW2aDdhuHfHtGCu2rpvc81R3FlnbkkGn6verLBlooSrZ8kEpN3D9aRLdMrwhhyyR4dGA==}
     engines: {node: '>=18'}
     hasBin: true
 
@@ -10307,26 +10316,26 @@ snapshots:
       unbash: 6.0.4
       yaml: 2.9.1
 
-  lemmascript-claimcheck@0.2.1(lemmascript@0.6.9(zod@4.6.7))(zod@4.6.7):
+  lemmascript-claimcheck@0.2.1(lemmascript@0.6.18(zod@4.6.7))(zod@4.6.7):
     dependencies:
       claimcheck: 0.6.1(zod@4.6.7)
-      lemmascript: 0.6.9(zod@4.6.7)
+      lemmascript: 0.6.18(zod@4.6.7)
     transitivePeerDependencies:
       - supports-color
       - zod
 
-  lemmascript-guard@0.1.0(lemmascript@0.6.9(zod@4.6.7)):
+  lemmascript-guard@0.1.0(lemmascript@0.6.18(zod@4.6.7)):
     dependencies:
-      lemmascript: 0.6.9(zod@4.6.7)
+      lemmascript: 0.6.18(zod@4.6.7)
       ts-morph: 25.0.1
     optional: true
 
-  lemmascript@0.6.9(zod@4.6.7):
+  lemmascript@0.6.18(zod@4.6.7):
     dependencies:
-      lemmascript-claimcheck: 0.2.1(lemmascript@0.6.9(zod@4.6.7))(zod@4.6.7)
+      lemmascript-claimcheck: 0.2.1(lemmascript@0.6.18(zod@4.6.7))(zod@4.6.7)
       ts-morph: 25.0.1
     optionalDependencies:
-      lemmascript-guard: 0.1.0(lemmascript@0.6.9(zod@4.6.7))
+      lemmascript-guard: 0.1.0(lemmascript@0.6.18(zod@4.6.7))
     transitivePeerDependencies:
       - supports-color
       - zod

@@ -62,6 +62,10 @@ pure val statusValues = Set(U::Running, U::Done, U::Interrupted, U::NoRun)
 ### The history is read for the owner signed in, one page of at most 20 runs at a time, from the start or after the runs shown
 
 A next page that could not be read can be asked for again.
+In a loaded standalone routine's Run history, Ask Alpha can press More
+history to reveal the next page the app already holds. The press confirms
+the added rows in the same history, and the offer shares only the fixed
+control label alongside the public heading.
 
 ```quint
 pure def canReadHistory(s: Sheet, removed: bool): bool = s.owner >= 1 and s.history.status != R::Loading
@@ -118,6 +122,12 @@ pure def sometimesARemovedWorkflowKeepsItsHistory(s: Sheet): bool = s.removed an
 
 ### Opening a run reads its output, and notes the workflow's newest version
 
+In Launcher and standalone Workflows, Ask Alpha can open a fully visible
+finished run by its position in a routine's Run history. The app checks that the same
+run still occupies that position and confirms when its output or empty
+result appears in Run details. Opening the sheet reads the existing run.
+The offer shares the position without the run's identity, date or output.
+
 ```quint
 pure def canOpenRun(s: Sheet, runId: U::RunId, status: U::Status, version: int, newest: int): bool =
   runId >= 1 and status != U::NoRun and version >= 1 and newest >= version and s.owner >= 1
@@ -141,6 +151,12 @@ pure def outputRead(s: Sheet, ticket: int, ok: bool, text: Output, status: U::St
 While Alpha is visible, reopening the reading of a running run can show
 its newly pending approval or final output. A failed read can be retried.
 The last output stays visible during a refresh.
+
+In standalone Workflows, Ask Alpha can press Retry in Run details when
+the first output read for a finished routine run failed and no review or
+speech is active. It confirms only when that same pane shows the new
+read or its empty result. Retry reads the existing run and starts no
+execution. Its screen offer carries no run identity or output.
 
 ```quint
 pure def canRefreshRun(s: Sheet): bool =
@@ -194,6 +210,11 @@ pure def askAbout(s: Sheet): Moved = { state: s, out: List(AskAlpha({ runId: s.r
 ```
 
 ### Closing the run stops its speech
+
+In standalone Workflows, a finished routine run with its output read can
+offer Done to Ask Alpha while speech and reviews are closed. Done returns
+to the same workflow's Run history. The screen offer uses the fixed Run
+details and Run history labels and withholds run identities and output.
 
 ```quint
 pure def canCloseRun(s: Sheet): bool = s.runId >= 1

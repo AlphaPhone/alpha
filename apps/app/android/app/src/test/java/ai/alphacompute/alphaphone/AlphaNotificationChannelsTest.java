@@ -139,7 +139,7 @@ public class AlphaNotificationChannelsTest {
   Notification base = new Notification.Builder(context, AlphaNotificationChannels.AGENT_STATUS_CHANNEL)
    .setSmallIcon(android.R.drawable.ic_dialog_info)
    .setContentTitle("Alpha")
-   .setContentText("Alpha is running on this phone.")
+   .setContentText("Running on this phone")
    .setOngoing(true)
    .build();
 
@@ -150,6 +150,22 @@ public class AlphaNotificationChannelsTest {
   assertTrue((quiet.flags & Notification.FLAG_LOCAL_ONLY) != 0);
   assertTrue((quiet.flags & Notification.FLAG_ONGOING_EVENT) != 0);
   assertEquals("Alpha", quiet.extras.getString(Notification.EXTRA_TITLE));
-  assertEquals("Alpha is running on this phone.", quiet.extras.getString(Notification.EXTRA_TEXT));
+  assertEquals("Running on this phone", quiet.extras.getString(Notification.EXTRA_TEXT));
+ }
+
+ @Test public void statusNotificationStripsDuplicatedTitlePrefixFromContentText() {
+  Context context = RuntimeEnvironment.getApplication();
+  Notification base = new Notification.Builder(context, AlphaNotificationChannels.AGENT_STATUS_CHANNEL)
+   .setSmallIcon(android.R.drawable.ic_dialog_info)
+   .setContentTitle("Alpha")
+   .setContentText("Alpha is running on this phone.")
+   .setOngoing(true)
+   .build();
+
+  Notification quiet = AlphaNotificationChannels.configureAgentStatusNotification(context, base);
+  assertEquals("Alpha", quiet.extras.getString(Notification.EXTRA_TITLE));
+  assertEquals("Running on this phone", quiet.extras.getString(Notification.EXTRA_TEXT));
+  assertEquals("Ready on screen", AlphaNotificationChannels.deduplicateTitlePrefix("Ask Alpha", "Ready on screen"));
+  assertEquals("Running locally", AlphaNotificationChannels.deduplicateTitlePrefix("Alpha", "Alpha running locally."));
  }
 }

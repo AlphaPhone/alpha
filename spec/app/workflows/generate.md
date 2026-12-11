@@ -18,6 +18,16 @@ is what the agent offers ([Steps](./steps.md)).
 > steps, and to cancel, discard or ask again, without the draft I was
 > writing changing under me.
 
+In Launcher and standalone Workflows, Ask Alpha can describe the generated suggestion
+by its fixed title and press Discard. It returns to the same description
+field with its words intact and leaves the kept workflow draft unchanged.
+The description and suggested steps stay private. On standalone Workflows,
+the owner can approve Ask Alpha's Use draft on a kept, named manual draft
+when both versions use only supplied and composed text and fit in the
+review. Only the on-phone approval shows the exact old and new contents.
+The same builder displays the replacement, keeping its name and trigger.
+It is still a draft. The owner can use any other offered suggestion directly.
+
 ### Generate holds the description, the generation and its ticket, the steps drafted, the draft's edit count when it was asked for, and how the last generation ended
 
 ```quint
@@ -164,6 +174,16 @@ pure def sometimesADraftDoesNotArrive(g: Generate): bool = g.ending == Unreachab
 
 > As the owner, I want the prompt to close with the builder, after a
 > restart, or when another owner signs in, and never a late draft to land.
+
+In Launcher and standalone Workflows, Describe to Alpha can open the
+description prompt for the current draft. While the prompt is ready for
+the owner to type, Ask Alpha can fill What should it do? without sharing
+its value and press Cancel to return to the same unchanged builder. The
+open builder keeps the entered prompt when the owner opens it again.
+The owner starts generation. While it is in flight, Ask Alpha sees
+Drafting workflow and can press Cancel to close that request and return
+to the same builder. Its late answer cannot become a suggestion when
+the prompt is opened again. The owner decides whether to use a result.
 
 ### Closing, a restart or another owner signing in closes the prompt and refuses any late draft
 

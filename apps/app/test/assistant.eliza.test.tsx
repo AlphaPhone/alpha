@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { readTurnContext } from "@elizaos/agent";
-import { owned } from "@repo/eliza-harness";
+import type { CalendarMutationReceipt } from "@elizaos/plugin-calendar-client";
+import { owned, said } from "@repo/eliza-harness";
 import { Effect } from "effect";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
@@ -74,6 +75,7 @@ const initialObservation = {
   Inbox: { role: "button", label: "Search email" },
   Telegram: "sensitive",
   Slack: "sensitive",
+  Signal: "sensitive",
   Calendar: { role: "button", label: "New event" },
   Clock: { role: "tab", label: "Alarms" },
   Reminders: { role: "button", label: "New list" },
@@ -85,14 +87,34 @@ const initialObservation = {
   Contacts: { role: "button", label: "New contact" },
   Files: { role: "button", label: "All files" },
   Workflows: { role: "button", label: "Filter workflows" },
-  Wallet: "withheld",
+  Wallet: { role: "tab", label: "Crypto" },
   Settings: { role: "button", label: "Privacy" },
-} as const satisfies Record<View | "Home", { readonly role: "button" | "field" | "tab"; readonly label: string } | "sensitive" | "withheld">;
+} as const satisfies Record<View | "Home", { readonly role: "button" | "field" | "tab"; readonly label: string } | "sensitive">;
 
-it('Sends the initial launcher screens as observations (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+it('Sends the initial launcher screens as observations (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async ({ onTestFinished }) => {
   layOutNativePage(new DOMRect(0, 64, 412, 700));
   const mine = elizaHandle;
   const world = seededWorld();
+  const now = world.now;
+  const eventTitle = `Calendar observation meeting ${now}`;
+  const key = `launcher-observation-${now}`;
+  const { receipt } = await mine.agentSays<{ receipt: CalendarMutationReceipt }>("/api/lifeops/calendar/events", {
+    title: eventTitle,
+    startAt: new Date(now).toISOString(),
+    endAt: new Date(now + 3_600_000).toISOString(),
+    idempotencyKey: key,
+  });
+  onTestFinished(async () => {
+    const query = new URLSearchParams({
+      calendarId: receipt.source.calendarId,
+      grantId: receipt.source.grantId,
+      expectedProviderVersion: receipt.providerVersion,
+      idempotencyKey: `${key}-remove`,
+      cancellationMode: "remove_private_copy",
+    });
+    const url = `${mine.agent.origin}/api/lifeops/calendar/events/${encodeURIComponent(receipt.eventId)}?${query}`;
+    expect(await said<unknown>(url, { method: "DELETE", headers: { authorization: `Bearer ${mine.agent.token}` } })).toMatchObject({ deleted: true });
+  });
   world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
   const exchanges: Exchange[] = [];
   const { alpha } = await openOver(phoneWorld(world, {
@@ -114,6 +136,7 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
       await onScreen(() => {
         const page = document.querySelector(`[data-alpha-view="${view}"]`);
         expect(page, view).not.toBeNull();
+        if (view === "Calendar") expect(page?.textContent, view).toContain(eventTitle);
         if (typeof expected === "object") {
           const controls = [...page?.querySelectorAll("button,input,[role=tab]") ?? []];
           expect(controls.some((control) => heard(control) === expected.label), view).toBe(true);
@@ -172,16 +195,17 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
     const metadata = request !== null && typeof request === "object" && "metadata" in request ? request.metadata : undefined;
     const { observation, screen } = readTurnContext({ content: { metadata } });
     expect.soft(request, view).toMatchObject({ text: prompt });
-    expect.soft(observation, view).toMatchObject({ view: view.toLowerCase(), sensitive: expected === "withheld" });
+    expect.soft(observation, view).toMatchObject({ view: view.toLowerCase(), sensitive: false });
     expect.soft(observation?.revision, view).toBeTypeOf("number");
     if (view === "Calendar") expect.soft(observation?.calendarDay?.date, view).toBe(dateOfDay(shownDay()));
-    if (expected === "withheld") {
-      expect.soft(metadata, view).not.toHaveProperty("screen");
-    } else {
-      expect.soft(screen, view).toMatchObject({ view: view.toLowerCase(), revision: observation?.revision });
-      expect.soft(screen?.controls.map(({ role, label }) => ({ role, label })), view).toContainEqual(expected);
-      expect.soft(screen?.controls.map(({ label }) => label), view).not.toContain("Message Alpha");
-    }
+    expect.soft(screen, view).toMatchObject({ view: view.toLowerCase(), revision: observation?.revision });
+    expect.soft(screen?.controls.map(({ role, label }) => ({ role, label })), view).toContainEqual(expected);
+    expect.soft(screen?.controls.map(({ label }) => label), view).not.toContain("Message Alpha");
+    if (view === "Wallet") expect.soft(screen, view).toMatchObject({
+      layer: "wallet-sections",
+      text: "Wallet sections",
+      controls: [{ role: "tab", label: "Crypto", value: "selected" }, { role: "tab", label: "Passes & Cards" }],
+    });
     await finishTurn(alpha, chat, before);
   }
 }, 300_000);

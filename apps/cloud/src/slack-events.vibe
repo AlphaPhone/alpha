@@ -139,7 +139,9 @@ effect function ownerOf(send: typeof fetch, access: string) {
 effect function exchange(request: Request, env: SlackBindings, send: typeof fetch, now: number) {
   const db = try mailbox
   const bytes = try Effect.tryPromise({ try: () => bodyOf(request, 16384), catch: asyncFailure })
-  const fields = try Effect.try({ try: () => oauthFields(bytes, env.SLACK_CLIENT_ID!, env.WEB_ORIGIN), catch: parseFailure })
+  const clientId = env.SLACK_CLIENT_ID
+  if (clientId === undefined) throw new SlackRefusal(503, "not_configured")
+  const fields = try Effect.try({ try: () => oauthFields(bytes, clientId, env.WEB_ORIGIN), catch: parseFailure })
   const old = fields.get("refresh_token")
   const oldHash = old ? try Effect.tryPromise({ try: () => digest(old), catch: asyncFailure }) : ""
   const previous = oldHash ? try db.ownerFor(oldHash, true, now) : undefined
@@ -158,7 +160,9 @@ effect function exchange(request: Request, env: SlackBindings, send: typeof fetc
 }
 
 effect function receive(request: Request, env: SlackBindings, now: number) {
-  const raw = try Effect.tryPromise({ try: () => signed(request, env.SLACK_SIGNING_SECRET!, now), catch: asyncFailure })
+  const signingSecret = env.SLACK_SIGNING_SECRET
+  if (signingSecret === undefined) throw new SlackRefusal(503, "not_configured")
+  const raw = try Effect.tryPromise({ try: () => signed(request, signingSecret, now), catch: asyncFailure })
   const probe = Schema.decodeUnknownOption(challenge)(raw)
   if (Option.isSome(probe)) return respond({ challenge: probe.value.challenge })
   const envelope = try Effect.try({ try: () => decode(callback, raw), catch: parseFailure })

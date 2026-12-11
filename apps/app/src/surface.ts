@@ -1,4 +1,5 @@
 // spec/app/shell/index.md, "Story: Move between Home and the apps"
+import { createContext } from "react";
 import type { Shell, View } from "../gen/app__shell.ts";
 import { viewOrder } from "./shell/order.ts";
 
@@ -12,6 +13,9 @@ export type AlphaSurface =
   | { readonly mode: "overlay" }
   | { readonly mode: "app"; readonly view: View };
 
+/** The view mounted in a standalone app surface. */
+export const StandaloneView = createContext<View | undefined>(undefined);
+
 /** Every built-in view name in canonical casing. */
 export const SURFACE_VIEWS: readonly View[] = viewOrder;
 
@@ -20,7 +24,7 @@ const VIEW_BY_LOWER = new Map<string, View>(
 );
 
 const COMMS_VIEWS: ReadonlySet<View> = new Set<View>(["Phone", "Messages", "Contacts"]);
-const OCR_VIEWS: ReadonlySet<View> = new Set<View>(["Camera", "Files"]);
+const OCR_VIEWS: ReadonlySet<View> = new Set<View>(["Camera", "Files", "Photos"]);
 
 /** Parse an untrusted view name into a validated `View`, matching canonical or lowercase spelling. @throws {never} */
 export function parseView(raw: string | null | undefined): View | undefined {
@@ -74,6 +78,16 @@ export function currentSurface(): AlphaSurface {
   return observedSurface(typeof location !== "undefined" ? location.search : undefined);
 }
 
+/** Whether `surface` is a standalone single-view app (`surface=app`). @throws {never} */
+export function isStandaloneAppSurface(surface: AlphaSurface = currentSurface()): boolean {
+  return surface.mode === "app";
+}
+
+/** Whether `surface` may write shared account and AI preferences (`AlphaSuitePolicy` privileged writers: Core and standalone Settings). @throws {never} */
+export function canWriteSharedAccountPreferences(surface: AlphaSurface = currentSurface()): boolean {
+  return surface.mode !== "app" || surface.view === "Settings";
+}
+
 /** Lock key scoped to `surface` so multi-surface tabs do not contend with one another. @throws {never} */
 export function lockNameFor(surface: AlphaSurface): string {
   switch (surface.mode) {
@@ -87,7 +101,7 @@ export function lockNameFor(surface: AlphaSurface): string {
   }
 }
 
-/** Whether `surface` requires offline OCR assets (`monolith`, `Camera`, and `Files` only). @throws {never} */
+/** Whether `surface` requires offline OCR assets. @throws {never} */
 export function needsLocalOcr(surface: AlphaSurface): boolean {
   switch (surface.mode) {
     case "monolith":

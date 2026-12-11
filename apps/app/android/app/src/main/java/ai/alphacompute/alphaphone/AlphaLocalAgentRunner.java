@@ -1,6 +1,9 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.alphaphone.contacts.AlphaContactsBridge;
+import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
+import ai.alphacompute.alphaphone.signal.AlphaSignalBridge;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.os.agent.AgentDirectories;
@@ -45,11 +48,14 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -230,21 +236,47 @@ public final class AlphaLocalAgentRunner {
     }
   }
 
-  /** Stops the local Node 26 agent, retiring its channel epoch before returning so a Cloud launch started next can open the channel. */
-  public void stop() {
+  private Future<?> submitStop() {
     long serving;
+    Future<?> teardown;
     synchronized (lifecycleLock) {
       serving = childEpoch;
       handoffEpoch = 0L;
       status = STOPPED;
       notifyObservers();
-      serial.execute(() -> {
+      teardown = serial.submit(() -> {
         restartAttempt = 0;
         cancelRestartLocked();
         teardownChildLocked();
       });
     }
     if (serving > 0L) AgentService.channel().retire(serving);
+    return teardown;
+  }
+
+  /** Stops the local Node 26 agent, retiring its channel epoch before returning so a Cloud launch started next can open the channel. */
+  public void stop() {
+    submitStop();
+  }
+
+  /** Stops the local Node 26 agent if instantiated and waits until child teardown completes before an OTA commit. */
+  public static boolean stopIfCreatedAndAwait(long timeoutMs) {
+    AlphaLocalAgentRunner current = instance;
+    return current == null || current.stopAndAwait(timeoutMs);
+  }
+
+  /** Stops the local Node 26 agent and waits until child teardown completes or {@code timeoutMs} elapses. */
+  public boolean stopAndAwait(long timeoutMs) {
+    Future<?> teardown = submitStop();
+    try {
+      teardown.get(Math.max(1L, timeoutMs), TimeUnit.MILLISECONDS);
+      return true;
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return false;
+    } catch (ExecutionException | TimeoutException failed) {
+      return false;
+    }
   }
 
   /** Blocks until the local runner reaches {@code RUNNING} or {@code timeoutMs} elapses. */
@@ -268,6 +300,19 @@ public final class AlphaLocalAgentRunner {
 
   private void launchLocked(long epoch, Map<String, String> environment, AgentConfig.GoogleConsent consent) {
     if (status.epoch() != epoch) return;
+    try {
+      RuntimeUpdatePause.beforeStart();
+    } catch (IllegalStateException paused) {
+      synchronized (lifecycleLock) {
+        if (status.epoch() == epoch) {
+          cancelWatchdogLocked();
+          cancelRestartLocked();
+          status = STOPPED;
+          notifyObservers();
+        }
+      }
+      return;
+    }
 
     AgentConfig config;
     try {
@@ -342,6 +387,14 @@ public final class AlphaLocalAgentRunner {
         if (entry.getKey() != null && entry.getValue() != null) {
           procEnv.put(entry.getKey(), entry.getValue());
         }
+      }
+      if (!procEnv.containsKey(AlphaSignalBridge.ENV_BRIDGE_URL)
+          || !procEnv.containsKey(AlphaSignalBridge.ENV_BRIDGE_TOKEN)) {
+        AlphaSignalBridge.injectEnvironment(appContext, procEnv);
+      }
+      if (!procEnv.containsKey(AlphaContactsBridge.ENV_BRIDGE_URL)
+          || !procEnv.containsKey(AlphaContactsBridge.ENV_BRIDGE_TOKEN)) {
+        AlphaContactsBridge.injectEnvironment(appContext, procEnv);
       }
       builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
 

@@ -1,6 +1,8 @@
 // spec/app/control/index.md, "Story: Enforce formal safety guarantees over external app control"
 package ai.alphacompute.control;
 
+import android.text.InputType;
+import android.view.Display;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -24,6 +26,9 @@ public final class AlphaControlPolicyTest {
         check(AlphaControlPolicy.isBlockedTarget("com.android.permissioncontroller", null), "permissioncontroller must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("com.android.packageinstaller", null), "packageinstaller must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("com.android.settings", null), "settings must be blocked");
+        for (String target : List.of("ai.alphacompute.native.assistant", "ai.alphacompute.os.overlay", "ai.alphacompute.os.settings")) {
+            check(AlphaControlPolicy.isBlockedTarget(target, null), target + " must be blocked");
+        }
         check(AlphaControlPolicy.isBlockedTarget("proton.android.pass", null), "password managers must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("ai.alphacompute.alphaphone", null), "Alpha approval host must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("ai.alphacompute.wallet", null), "Alpha wallet must be blocked");
@@ -81,16 +86,21 @@ public final class AlphaControlPolicyTest {
             "explicit class name updates activeActivity"
         );
         check(
-            AlphaAccessibilityService.shouldEmitNode(false, false, true, false),
+            AlphaAccessibilityService.shouldEmitNode(false, false, true, false, false),
             "interactive descendants must emit even if visibility lags during window transition"
         );
         check(
-            AlphaAccessibilityService.shouldEmitNode(false, false, false, true),
+            AlphaAccessibilityService.shouldEmitNode(false, false, false, true, false),
             "text descendants must emit even if visibility lags during window transition"
         );
         check(
-            !AlphaAccessibilityService.shouldEmitNode(false, true, false, false),
+            !AlphaAccessibilityService.shouldEmitNode(false, true, false, false, false),
             "invisible empty containers must not emit noise while remaining traversable"
+        );
+        check(
+            !AlphaAccessibilityService.shouldEmitNode(false, false, true, true, true)
+                && AlphaAccessibilityService.shouldEmitNode(true, false, true, true, true),
+            "a prepared owner screen publishes its visible labeled controls only"
         );
         check(
             AlphaAccessibilityService.shouldRetryEmptyObservation("com.android.chrome", "FirstRunActivity", "com.android.chrome", 0, 1_000L, 1_450L),
@@ -122,18 +132,15 @@ public final class AlphaControlPolicyTest {
         check(!AlphaControlPolicy.requiresSnapshot("app_open_url"), "app_open_url needs no prior snapshot");
         check(AlphaControlPolicy.requiresSnapshot("ui_click"), "ui_click requires live snapshot");
 
-        check(AlphaAccessibilityService.didDirectSetTextApply(true, "hello", "hello"), "matching refreshed text accepts direct ACTION_SET_TEXT");
-        check(!AlphaAccessibilityService.didDirectSetTextApply(true, "hello", "stale"), "mismatched refreshed text triggers clipboard fallback on all packages");
-        check(!AlphaAccessibilityService.didDirectSetTextApply(true, "hello", null), "null refreshed text triggers clipboard fallback");
-        check(!AlphaAccessibilityService.didDirectSetTextApply(false, "hello", "hello"), "failed direct ACTION_SET_TEXT triggers clipboard fallback");
-
-        check(AlphaUiControlExecutor.shouldUseTier1ImeEnter(true, false, 35), "Tier-1 submit uses ACTION_IME_ENTER on API 30+");
-        check(!AlphaUiControlExecutor.shouldUseTier1ImeEnter(true, true, 35), "Tier-2 privileged inject bypasses Tier-1 IME enter");
-        check(!AlphaUiControlExecutor.shouldUseTier1ImeEnter(false, false, 35), "non-submit does not invoke IME enter");
-        check(!AlphaUiControlExecutor.shouldUseTier1ImeEnter(true, false, 29), "pre-API-30 skips ACTION_IME_ENTER");
+        check(AlphaAccessibilityService.matchesEditedText("hello", "hello", false), "exact field readback confirms the write");
+        check(!AlphaAccessibilityService.matchesEditedText("hello", "stale", false), "mismatched readback does not confirm the write");
+        check(!AlphaAccessibilityService.matchesEditedText("hello", "hello", true), "a matching hint is not the edited value");
+        check(AlphaAccessibilityService.matchesEditedText("", "Enter a name", true), "a displayed hint confirms the field was cleared");
+        check(AlphaAccessibilityService.matchesEditedText("", "", false), "literal empty text confirms the field was cleared");
+        check(!AlphaAccessibilityService.matchesEditedText("", null, false), "an unreadable field does not confirm the clear");
 
         check(AlphaUiControlExecutor.shouldRefreshPostActuation("ui_click"), "ui_click triggers post-actuation observation");
-        check(AlphaUiControlExecutor.shouldRefreshPostActuation("ui_set_text"), "ui_set_text triggers post-actuation observation");
+        check(!AlphaUiControlExecutor.shouldRefreshPostActuation("ui_set_text"), "a general observation cannot confirm a text entry");
         check(AlphaUiControlExecutor.shouldRefreshPostActuation("app_open_url"), "app_open_url triggers post-actuation observation");
         check(AlphaUiControlExecutor.shouldRefreshPostActuation("app_launch_package"), "app_launch_package triggers post-actuation observation");
         check(!AlphaUiControlExecutor.shouldRefreshPostActuation("ui_read_tree"), "ui_read_tree already observes and skips duplicate refresh");
@@ -315,7 +322,7 @@ public final class AlphaControlPolicyTest {
         AtomicInteger nextSnap = new AtomicInteger(10);
         AlphaUiControlExecutor.NativeAgentTransport clickTransport = (method, path, body) -> {
             if ("GET".equals(method) && "/api/alpha-control/next".equals(path)) {
-                String json = "{\"op\":{\"opId\":201,\"boundSnapId\":10,\"expectedPackage\":\"org.mozilla.firefox\",\"op\":{\"type\":\"ui_click\",\"snapshotId\":10,\"expectedPackage\":\"org.mozilla.firefox\",\"nodeId\":\"w1_n0\"}}}";
+                String json = "{\"op\":{\"opId\":201,\"boundSnapId\":10,\"expectedPackage\":\"org.mozilla.firefox\",\"op\":{\"type\":\"ui_click\",\"snapshotId\":10,\"expectedPackage\":\"org.mozilla.firefox\",\"x\":120,\"y\":240}}}";
                 return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, json.getBytes(StandardCharsets.UTF_8)));
             }
             if ("POST".equals(method) && "/api/alpha-control/receipt".equals(path)) {
@@ -339,8 +346,8 @@ public final class AlphaControlPolicyTest {
             0L
         );
         postSnapExecutor.pollOnce();
-        check(pushCount.get() == 1, "completed ui_click must trigger one post-actuation observation");
-        check(postSnapReceipts.size() == 1, "completed ui_click must post receipt");
+        check(pushCount.get() == 1, "completed coordinate click must trigger one post-actuation observation");
+        check(postSnapReceipts.size() == 1, "completed coordinate click must post receipt");
         check(postSnapReceipts.get(0).getInt("postSnapshotId") == 11, "receipt must include refreshed postSnapshotId");
 
         List<JSONObject> refusedReceipts = new ArrayList<>();
@@ -372,6 +379,75 @@ public final class AlphaControlPolicyTest {
         refusedExecutor.pollOnce();
         check(refusedPushCount.get() == 0, "refused ui_click must not run post-actuation observation");
         check(refusedReceipts.size() == 1 && !refusedReceipts.get(0).has("postSnapshotId"), "refused receipt omits postSnapshotId");
+
+        List<JSONObject> targetReceipts = new ArrayList<>();
+        AtomicInteger targetDispatches = new AtomicInteger();
+        AtomicInteger offeredTargetId = new AtomicInteger(301);
+        AlphaUiControlExecutor targetExecutor = new AlphaUiControlExecutor(
+            null,
+            (method, path, body) -> {
+                try {
+                    if ("/api/alpha-control/next".equals(path)) {
+                        boolean text = offeredTargetId.get() <= 302;
+                        JSONObject operation = new JSONObject()
+                            .put("type", text ? "ui_set_text" : "ui_click").put("nodeId", "w1_n4");
+                        if (text) operation.put("text", "private fixture input");
+                        JSONObject next = new JSONObject().put("opId", offeredTargetId.get())
+                            .put("boundSnapId", 10).put("expectedPackage", "org.mozilla.firefox").put("op", operation);
+                        byte[] envelope = new JSONObject().put("op", next).toString().getBytes(StandardCharsets.UTF_8);
+                        return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, envelope));
+                    }
+                    if ("/api/alpha-control/receipt".equals(path)) {
+                        targetReceipts.add(new JSONObject(new String(body, StandardCharsets.UTF_8)));
+                    }
+                    return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, null));
+                } catch (Exception failed) {
+                    throw new IllegalStateException(failed);
+                }
+            },
+            (op, snapId, expectedPkg) -> {
+                targetDispatches.incrementAndGet();
+                return switch (offeredTargetId.get()) {
+                    case 302 -> new AlphaUiControlExecutor.StepOutcome(
+                        "done", null, null, 12, AlphaUiControlExecutor.ReadbackEvidence.TEXT_VERIFIED
+                    );
+                    case 304 -> new AlphaUiControlExecutor.StepOutcome(
+                        "done", null, null, 14, AlphaUiControlExecutor.ReadbackEvidence.NAMED_PRESS_ACCEPTED
+                    );
+                    default -> new AlphaUiControlExecutor.StepOutcome("done", null, null, 11);
+                };
+            },
+            (includeNonInteractive, maxNodes, shot) -> {
+                throw new AssertionError("a named target must not fall back to an unrelated screen observation");
+            },
+            () -> true,
+            0L
+        );
+        targetExecutor.pollOnce();
+        targetExecutor.pollOnce();
+        offeredTargetId.incrementAndGet();
+        targetExecutor.pollOnce();
+        offeredTargetId.incrementAndGet();
+        targetExecutor.pollOnce();
+        offeredTargetId.incrementAndGet();
+        targetExecutor.pollOnce();
+        check(targetDispatches.get() == 4, "each named action runs only once even if its receipt is requested again");
+        check(targetReceipts.size() == 5, "all named operations and the repeated receipt get an answer");
+        check("TEXT_FILL_UNCONFIRMED".equals(targetReceipts.get(0).getString("refusalCode"))
+            && !targetReceipts.get(0).has("postSnapshotId") && !targetReceipts.get(0).has("textVerified"),
+            "a newer observation alone cannot report a successful fill");
+        check(targetReceipts.get(0).toString().equals(targetReceipts.get(1).toString()), "repeated offers resend the same outcome");
+        JSONObject verifiedFill = targetReceipts.get(2);
+        check(verifiedFill.length() == 4 && verifiedFill.getInt("opId") == 302
+            && "done".equals(verifiedFill.getString("outcome")) && verifiedFill.getInt("postSnapshotId") == 12
+            && verifiedFill.getBoolean("textVerified"), "only operation, outcome, snapshot, and exact readback attestation are sent");
+        check("NAMED_PRESS_UNCONFIRMED".equals(targetReceipts.get(3).getString("refusalCode"))
+            && !targetReceipts.get(3).has("postSnapshotId") && !targetReceipts.get(3).has("pressAccepted"),
+            "a newer observation alone cannot report a successful named press");
+        JSONObject acceptedPress = targetReceipts.get(4);
+        check(acceptedPress.length() == 4 && acceptedPress.getInt("opId") == 304
+            && "done".equals(acceptedPress.getString("outcome")) && acceptedPress.getInt("postSnapshotId") == 14
+            && acceptedPress.getBoolean("pressAccepted"), "named press reports Android acceptance and current screen");
 
         CountDownLatch workerBlocked = new CountDownLatch(1);
         CountDownLatch releaseWorker = new CountDownLatch(1);
@@ -462,11 +538,366 @@ public final class AlphaControlPolicyTest {
         }
     }
 
+    @Test
+    public void testSensitiveFieldRedactionPrivateBrowsersAndActivityRetention() {
+        for (String securityPkg : List.of(
+            "com.android.credentialmanager",
+            "com.android.vpndialogs",
+            "com.android.certinstaller",
+            "com.android.keychain",
+            "com.android.managedprovisioning",
+            "com.azure.authenticator",
+            "com.yubico.yubioath",
+            "com.beemdevelopment.aegis",
+            "com.lastpass.lpandroid",
+            "com.dashlane",
+            "com.nordpass.android.app.password.manager",
+            "org.keepassxc.android"
+        )) {
+            check(AlphaControlPolicy.isBlockedTarget(securityPkg, null), securityPkg + " must be hard-blocked");
+        }
+        check(
+            AlphaControlPolicy.isSystemSecurityOverlayPackage("com.android.credentialmanager"),
+            "credentialmanager must register as a system security overlay"
+        );
+        check(
+            AlphaControlPolicy.isBlockedTarget("com.android.vending", "com.google.android.finsky.billing.purchaseactivity"),
+            "Play billing activity check must be case-insensitive"
+        );
+        check(
+            AlphaControlPolicy.isBlockedTarget("com.google.android.gms", "com.google.android.gms.auth.uiflows.ConsentActivity"),
+            "GMS auth activity check must be case-insensitive"
+        );
+
+        check(AlphaControlPolicy.isPrivateBrowserWindow("com.android.chrome", "New Incognito tab", false), "Chrome Incognito detected");
+        check(AlphaControlPolicy.isPrivateBrowserWindow("com.android.chrome", "Chrome", true), "Chrome FLAG_SECURE detected");
+        check(AlphaControlPolicy.isPrivateBrowserWindow("com.microsoft.emmx", "InPrivate browsing", false), "Edge InPrivate detected");
+        check(AlphaControlPolicy.isPrivateBrowserWindow("com.sec.android.app.sbrowser", "Secret mode", false), "Samsung Secret mode detected");
+        check(AlphaControlPolicy.isPrivateBrowserWindow("com.brave.browser", "Private tab", false), "Brave Private tab detected");
+        check(!AlphaControlPolicy.isPrivateBrowserWindow("com.android.chrome", "Example Domain", false), "Regular Chrome tab remains clear");
+        check(!AlphaControlPolicy.isPrivateBrowserWindow("com.example.reader", "Incognito novel", false), "Non-browser title does not trigger private browser");
+
+        int visiblePassword = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
+        int webPassword = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD;
+        int numericPin = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+        int plainText = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_NORMAL;
+        check(AlphaControlPolicy.isSensitiveInputType(visiblePassword), "visible password inputType is sensitive");
+        check(AlphaControlPolicy.isSensitiveInputType(webPassword), "web password inputType is sensitive");
+        check(AlphaControlPolicy.isSensitiveInputType(numericPin), "numeric PIN inputType is sensitive");
+        check(!AlphaControlPolicy.isSensitiveInputType(plainText), "plain text inputType is not sensitive");
+
+        check(AlphaControlPolicy.isSensitiveField(false, false, visiblePassword, true, null, null, null), "revealed password redacted");
+        check(AlphaControlPolicy.isSensitiveField(false, false, plainText, true, "com.bank:id/otpInput", null, null), "camelCase OTP resourceId redacted");
+        check(AlphaControlPolicy.isSensitiveField(false, false, plainText, true, "com.shop:id/card_cvv", null, null), "CVV resourceId redacted");
+        check(AlphaControlPolicy.isSensitiveField(false, false, plainText, true, "com.bank:id/pin", null, null), "PIN resourceId redacted");
+        check(AlphaControlPolicy.isSensitiveField(false, false, plainText, true, null, "Enter 6-digit verification code", null), "OTP hint redacted");
+        check(AlphaControlPolicy.isSensitiveField(false, false, plainText, true, null, "Card number", null), "card number hint redacted");
+        check(AlphaControlPolicy.isSensitiveField(false, false, plainText, true, null, null, "Recovery phrase"), "recovery phrase description redacted");
+        check(AlphaControlPolicy.isSensitiveField(false, false, plainText, true, null, "Enter 2FA code", null), "uppercase 2FA hint redacted");
+        check(AlphaControlPolicy.isSensitiveField(false, false, plainText, true, null, null, "2FA token"), "uppercase 2FA description redacted");
+        check(AlphaControlPolicy.isSensitiveField(false, false, plainText, true, "com.auth:id/2FA_code", null, null), "uppercase 2FA resourceId redacted");
+        check(AlphaControlPolicy.isSensitiveField(false, false, plainText, false, "com.auth:id/2FA_code", null, null), "read-only uppercase 2FA resourceId redacted");
+        check(AlphaControlPolicy.isSensitiveField(false, false, plainText, true, "com.auth:id/2FAInput", null, null), "2FAInput camelCase resourceId redacted");
+        check(AlphaControlPolicy.isSensitiveField(false, false, plainText, true, "com.auth:id/user2FAInput", null, null), "user2FAInput camelCase resourceId redacted");
+        check(AlphaControlPolicy.isSensitiveField(false, false, plainText, true, "com.bank:id/userOTPField", null, null), "userOTPField acronym camelCase resourceId redacted");
+        check(AlphaControlPolicy.isSensitiveField(false, false, plainText, true, "com.shop:id/cardCVVInput", null, null), "cardCVVInput acronym camelCase resourceId redacted");
+        check(AlphaControlPolicy.isSensitiveField(false, false, plainText, true, "com.bank:id/enterPINCode", null, null), "enterPINCode acronym camelCase resourceId redacted");
+        check(AlphaControlPolicy.isSensitiveField(false, false, plainText, false, "com.wallet:id/seed_phrase_value", null, null), "read-only seed phrase resourceId redacted");
+        check(AlphaControlPolicy.isSensitiveField(false, false, plainText, false, "com.auth:id/totp_code", null, null), "read-only TOTP resourceId redacted");
+
+        check(!AlphaControlPolicy.isSensitiveField(false, false, plainText, true, "com.shop:id/shipping_address", "Shipping address", null), "shipping must not match pin");
+        check(!AlphaControlPolicy.isSensitiveField(false, false, plainText, true, "com.app:id/pinned_search", "Search pinned notes", null), "pinned must not match pin");
+        check(!AlphaControlPolicy.isSensitiveField(false, false, plainText, true, "com.app:id/footprint_note", "Carbon footprint", null), "footprint must not match otp");
+        check(!AlphaControlPolicy.isSensitiveField(false, false, plainText, false, "com.app:id/forgot_link", null, "Forgot password?"), "non-editable auth prompt label stays readable for takeover detection");
+
+        check(
+            "com.google.android.finsky.billing.PurchaseActivity".equals(
+                AlphaAccessibilityService.resolveNextActivity(
+                    "com.android.vending",
+                    "com.android.vending",
+                    "com.google.android.finsky.billing.PurchaseActivity",
+                    "android.widget.FrameLayout"
+                )
+            ),
+            "transient FrameLayout window event must not clear blocked billing activity"
+        );
+        check(
+            "com.google.android.gms.auth.AuthActivity".equals(
+                AlphaAccessibilityService.resolveNextActivity(
+                    "com.google.android.gms",
+                    "com.google.android.gms",
+                    "com.google.android.gms.auth.AuthActivity",
+                    "android.view.View"
+                )
+            ),
+            "transient View window event must not clear blocked auth activity"
+        );
+        check(
+            "com.google.android.finsky.activities.MainActivity".equals(
+                AlphaAccessibilityService.resolveNextActivity(
+                    "com.android.vending",
+                    "com.android.vending",
+                    "com.google.android.finsky.billing.PurchaseActivity",
+                    "com.google.android.finsky.activities.MainActivity"
+                )
+            ),
+            "real same-package activity transition still updates activeActivity"
+        );
+
+        AlphaAccessibilityService.ForegroundTarget recoveredFromSystemUi = AlphaAccessibilityService.resolveLiveForegroundTarget(
+            null,
+            "org.mozilla.firefox",
+            "com.android.systemui",
+            "com.android.systemui.clipboardoverlay.ClipboardOverlay"
+        );
+        check(
+            "org.mozilla.firefox".equals(recoveredFromSystemUi.packageName) && recoveredFromSystemUi.activityName.isEmpty(),
+            "primary app window overrides stale SystemUI clipboard activePackage"
+        );
+        AlphaAccessibilityService.ForegroundTarget recoveredFromIme = AlphaAccessibilityService.resolveLiveForegroundTarget(
+            null,
+            "org.mozilla.firefox",
+            "com.google.android.inputmethod.latin",
+            "android.inputmethodservice.SoftInputWindow"
+        );
+        check(
+            "org.mozilla.firefox".equals(recoveredFromIme.packageName) && recoveredFromIme.activityName.isEmpty(),
+            "primary app window overrides stale IME activePackage"
+        );
+        AlphaAccessibilityService.ForegroundTarget securityOverlayWins = AlphaAccessibilityService.resolveLiveForegroundTarget(
+            "com.android.credentialmanager",
+            "org.mozilla.firefox",
+            "org.mozilla.firefox",
+            ".HomeActivity"
+        );
+        check(
+            "com.android.credentialmanager".equals(securityOverlayWins.packageName),
+            "live security overlay window overrides primary app window"
+        );
+        AlphaAccessibilityService.ForegroundTarget samePkgKeepsActivity = AlphaAccessibilityService.resolveLiveForegroundTarget(
+            null,
+            "com.android.vending",
+            "com.android.vending",
+            "com.google.android.finsky.billing.PurchaseActivity"
+        );
+        check(
+            "com.android.vending".equals(samePkgKeepsActivity.packageName)
+                && "com.google.android.finsky.billing.PurchaseActivity".equals(samePkgKeepsActivity.activityName),
+            "same-package primary window preserves tracked activity"
+        );
+        AlphaAccessibilityService.ForegroundTarget fallbackTracked = AlphaAccessibilityService.resolveLiveForegroundTarget(
+            null,
+            null,
+            "org.mozilla.firefox",
+            ".HomeActivity"
+        );
+        check(
+            "org.mozilla.firefox".equals(fallbackTracked.packageName) && ".HomeActivity".equals(fallbackTracked.activityName),
+            "missing window list falls back to tracked foreground package and activity"
+        );
+    }
+
+    @Test
+    public void testExecutorHardeningGuards() throws Exception {
+        check(
+            "BLOCKED_PACKAGE".equals(
+                AlphaUiControlExecutor.checkLiveForegroundForOp(
+                    "ui_click",
+                    Display.DEFAULT_DISPLAY,
+                    "com.android.vending",
+                    "com.android.vending",
+                    "com.google.android.finsky.billing.PurchaseActivity",
+                    false
+                )
+            ),
+            "live Play Store billing transition must refuse click even before observe round-trip completes"
+        );
+        check(
+            "STALE_SNAPSHOT".equals(
+                AlphaUiControlExecutor.checkLiveForegroundForOp(
+                    "ui_click",
+                    Display.DEFAULT_DISPLAY,
+                    "org.mozilla.firefox",
+                    "com.example.other",
+                    ".MainActivity",
+                    false
+                )
+            ),
+            "live foreground package drift must refuse click with STALE_SNAPSHOT"
+        );
+        check(
+            "SCREEN_PROTECTED".equals(
+                AlphaUiControlExecutor.checkLiveForegroundForOp(
+                    "ui_click",
+                    Display.DEFAULT_DISPLAY,
+                    "org.mozilla.firefox",
+                    "org.mozilla.firefox",
+                    ".HomeActivity",
+                    true
+                )
+            ),
+            "protected foreground screen must refuse click with SCREEN_PROTECTED"
+        );
+        check(
+            "SCREEN_PROTECTED".equals(
+                AlphaUiControlExecutor.checkLiveForegroundForOp(
+                    "ui_capture_screen",
+                    Display.DEFAULT_DISPLAY,
+                    "org.mozilla.firefox",
+                    "org.mozilla.firefox",
+                    ".HomeActivity",
+                    true
+                )
+            ),
+            "protected foreground screen must refuse capture with SCREEN_PROTECTED"
+        );
+        check(
+            AlphaUiControlExecutor.checkLiveForegroundForOp(
+                "ui_read_tree",
+                Display.DEFAULT_DISPLAY,
+                "org.mozilla.firefox",
+                "org.mozilla.firefox",
+                ".HomeActivity",
+                true
+            ) == null,
+            "ui_read_tree stays allowed on protected screens so observation reconciles protection state"
+        );
+        check(
+            AlphaUiControlExecutor.checkLiveForegroundForOp(
+                "ui_click",
+                Display.DEFAULT_DISPLAY,
+                "org.mozilla.firefox",
+                "org.mozilla.firefox",
+                ".HomeActivity",
+                false
+            ) == null,
+            "matching allowed live foreground passes guard"
+        );
+
+        check(AlphaUiControlExecutor.isValidCoordinate(0f), "zero coordinate valid");
+        check(AlphaUiControlExecutor.isValidCoordinate(412.5f), "positive finite coordinate valid");
+        check(!AlphaUiControlExecutor.isValidCoordinate(-1f), "negative coordinate refused");
+        check(!AlphaUiControlExecutor.isValidCoordinate(Float.NaN), "NaN coordinate refused");
+        check(!AlphaUiControlExecutor.isValidCoordinate(Float.POSITIVE_INFINITY), "Infinity coordinate refused");
+
+        check(
+            "INVALID_GESTURE".equals(AlphaUiControlExecutor.validateGestureOp(new JSONObject().put("kind", "pinch"), Display.DEFAULT_DISPLAY)),
+            "unknown gesture kind refused"
+        );
+        check(
+            "INVALID_COORDINATES".equals(
+                AlphaUiControlExecutor.validateGestureOp(
+                    new JSONObject().put("kind", "tap").put("startX", -5.0).put("startY", 10.0),
+                    Display.DEFAULT_DISPLAY
+                )
+            ),
+            "negative tap coordinates refused"
+        );
+        check(
+            "INVALID_COORDINATES".equals(
+                AlphaUiControlExecutor.validateGestureOp(
+                    new JSONObject().put("kind", "swipe").put("startX", 10.0).put("startY", 20.0),
+                    Display.DEFAULT_DISPLAY
+                )
+            ),
+            "missing swipe end coordinates refused"
+        );
+        check(
+            "VIRTUAL_DISPLAY_GESTURE_UNSUPPORTED".equals(
+                AlphaUiControlExecutor.validateGestureOp(
+                    new JSONObject().put("kind", "swipe").put("startX", 10.0).put("startY", 20.0).put("endX", 10.0).put("endY", 200.0),
+                    10
+                )
+            ),
+            "swipe targeting virtual display refused instead of gesturing default display"
+        );
+        check(
+            AlphaUiControlExecutor.validateGestureOp(
+                new JSONObject().put("kind", "swipe").put("startX", 10.0).put("startY", 20.0).put("endX", 10.0).put("endY", 200.0),
+                Display.DEFAULT_DISPLAY
+            ) == null,
+            "valid swipe passes validation"
+        );
+
+        check(
+            AlphaUiControlExecutor.isBlockedByTakeoverPause("ui_click", VirtualDisplaySessionManager.SessionState.PAUSED_FOR_TAKEOVER),
+            "ui_click blocked while paused for takeover"
+        );
+        check(
+            AlphaUiControlExecutor.isBlockedByTakeoverPause("app_function_execute", VirtualDisplaySessionManager.SessionState.PAUSED_FOR_TAKEOVER),
+            "app_function_execute blocked while paused for takeover"
+        );
+        check(
+            !AlphaUiControlExecutor.isBlockedByTakeoverPause("ui_read_tree", VirtualDisplaySessionManager.SessionState.PAUSED_FOR_TAKEOVER),
+            "ui_read_tree remains allowed while paused for takeover"
+        );
+        check(
+            !AlphaUiControlExecutor.isBlockedByTakeoverPause("virtual_display_release", VirtualDisplaySessionManager.SessionState.PAUSED_FOR_TAKEOVER),
+            "virtual_display_release remains allowed while paused for takeover"
+        );
+
+        AlphaUiControlExecutor executor = new AlphaUiControlExecutor(null, null);
+        AlphaUiControlExecutor.StepOutcome unownedDisplayLaunch = executor.executeOperation(
+            new JSONObject().put("type", "virtual_display_launch").put("packageName", "org.mozilla.firefox").put("displayId", 99),
+            0,
+            "org.mozilla.firefox"
+        );
+        check(
+            "refused".equals(unownedDisplayLaunch.outcome) && "INVALID_DISPLAY_ID".equals(unownedDisplayLaunch.refusalCode),
+            "launching onto unowned virtual display refused"
+        );
+
+        AlphaUiControlExecutor.StepOutcome vdPkgMismatch = executor.executeOperation(
+            new JSONObject().put("type", "virtual_display_create").put("packageName", "com.android.chrome"),
+            0,
+            "org.mozilla.firefox"
+        );
+        check(
+            "refused".equals(vdPkgMismatch.outcome) && "PACKAGE_MISMATCH".equals(vdPkgMismatch.refusalCode),
+            "virtual_display_create mismatched package refused"
+        );
+
+        AlphaUiControlExecutor.StepOutcome discoverMismatch = executor.executeOperation(
+            new JSONObject().put("type", "app_functions_discover").put("packageName", "com.android.chrome"),
+            0,
+            "org.mozilla.firefox"
+        );
+        check(
+            "refused".equals(discoverMismatch.outcome) && "PACKAGE_MISMATCH".equals(discoverMismatch.refusalCode),
+            "app_functions_discover mismatched package refused"
+        );
+
+        AlphaUiControlExecutor.StepOutcome unownedRelease = executor.executeOperation(
+            new JSONObject().put("type", "virtual_display_release").put("displayId", 99),
+            0,
+            "org.mozilla.firefox"
+        );
+        check(
+            "refused".equals(unownedRelease.outcome) && "INVALID_DISPLAY_ID".equals(unownedRelease.refusalCode),
+            "releasing unowned virtual display refused"
+        );
+
+        check(
+            "org.mozilla.firefox".equals(AlphaUiControlExecutor.resolveLeasedPackage("", "org.mozilla.firefox")),
+            "empty explicit package falls back to leased package"
+        );
+        check(
+            "org.mozilla.firefox".equals(AlphaUiControlExecutor.resolveLeasedPackage("org.mozilla.firefox", "org.mozilla.firefox")),
+            "matching explicit and leased packages resolve cleanly"
+        );
+        check(
+            AlphaUiControlExecutor.resolveLeasedPackage("com.android.chrome", "org.mozilla.firefox") == null,
+            "mismatched explicit package returns null"
+        );
+    }
+
     /** Standalone JVM entry point for fast verification without Gradle overhead. */
     public static void main(String[] args) throws Exception {
         AlphaControlPolicyTest suite = new AlphaControlPolicyTest();
         suite.testPolicyRules();
+        suite.testSensitiveFieldRedactionPrivateBrowsersAndActivityRetention();
         suite.testExecutorRefusals();
+        suite.testExecutorHardeningGuards();
         suite.testExecutorExceptionReceiptDeduplicationAndLifecycle();
         suite.testStartupPushPostActuationSnapshotAndDedicatedInterruptWorker();
         suite.testIdleTierNoneSkipsPollingUntilConnected();

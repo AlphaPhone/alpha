@@ -398,7 +398,7 @@ describe("startup", () => {
       const guarded = opening === "uncommitted" || opening === "damaged";
       await until(alpha, alpha.runtime, Preferences, (state) => state.document.read.status === (guarded ? "Failed" : "Loaded"));
       const prefs = await alpha.runtime.runPromise(Effect.flatMap(Preferences, (service) => service.get()));
-      const shares = opening === "split" ? ["BrowserPage", "TelegramContext", "SlackContext"] : choices.shares;
+      const shares = opening === "split" ? ["BrowserPage", "TelegramContext", "SlackContext", "SignalContext"] : choices.shares;
       expect([prefs.document.read.status, prefs.askFirst, prefs.images, prefs.shares], opening)
         .toEqual([guarded ? "Failed" : "Loaded", true, false, guarded ? [] : shares]);
       if (opening === "split") expect(localStorage.getItem("alpha.browser.device.v1")).toBeNull();

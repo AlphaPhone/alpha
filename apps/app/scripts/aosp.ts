@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Keep the phone and messages on Alpha's phone"; spec/app/image/index.md, "Story: Let a handed-over phone update its launcher on its own"; spec/app/image/index.md, "Story: Update an Alpha Pixel by cable, and get back"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"; spec/release/os.md, "Story: Enrol the image's updater"; spec/release/os.md, "Story: Update an image by hand"; spec/release/os.md, "Story: Recover an image"; spec/release/os.md, "Story: Run the drills"; spec/release/os.md, "Enrolment is staged only with exactly the pinned profile, and staged disabled"; spec/release/os.md, "A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release"; spec/release/os.md, "A drill's result is recorded by the release owner only once that drill has been run, and a failed drill takes back physical recovery and turns the updater off"
 // spec/release/os.md, "A private Pixel qualification image requires every disabled-device drill and an applied published release"
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,14 +9,16 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
 import {
-  aaptManifestTree, appliedResources, builtLauncher, composeProduct, createDevelopmentLauncherDescriptor, decrypt, enrollUpdater, generate, launcherHoldings, loadCandidate, loadUpdate, manifestFacts, otaMain, parseArgs,
+  aaptManifestTree, appliedResources, builtLauncher, composeProduct, createDevelopmentLauncherDescriptor, decrypt, enrollUpdater, generate, launcherHoldings, loadCandidate, loadUpdate, manifestFacts, otaMain, parseAaptAttributeValue, parseArgs, parseXmlTree,
   prepareProductContribution, readNativeLibraries, renderOverlay, requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
   verifySource, writeImageCapability, writeImageProvisioningOverlay, writeLauncherAccess, writeReleaseRecord, writeSecureCameraOverlay,
 } from "@elizaos/os";
+import { NATIVE_CAMERA_PACKAGE, checkPlatformModule, renderNativeSecureCameraOverlay, type CheckedPlatformModule } from "@repo/cli";
 import { Data, Effect, Schema } from "effect";
+import keyManifest from "../aosp/signing/alpha-key-manifest.json" with { type: "json" };
 import {
-  alphaChannel, alphaPrivileged, channelIsAlphas, coreAccess, coreAdmitted, firstBootGrants, grantsAdmitted, launcherProblems, listenerImage, ownersChoices, privilegedAdmitted, readsChannel,
-  readsSourceLock, signerRecordAdmitted, stageProblems, type CoreShape, type OtaCommand, type Patch, type Stage, type Target,
+  alphaChannel, alphaPrivileged, channelIsAlphas, coreAccess, coreAdmitted, expectedHome, firstBootGrants, grantsAdmitted, homeAfterSetup, homeFallsTo, launcherProblems, listenerImage, ownersChoices, privilegedAdmitted, readsChannel,
+  readsSourceLock, signerRecordAdmitted, stageProblems, type CoreShape, type HomeCandidate, type OtaCommand, type Patch, type Stage, type Target,
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
 import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, soongNativePatch } from "./pixel-source.ts";
@@ -48,6 +51,7 @@ const SUITE_CONTROL_BRIDGE_DIR = "aosp/control-bridge";
 const SUITE_SANDBOXED_PLAY_DIR = "aosp/sandboxed-play";
 const SUITE_LAUNCHER3_DIR = "aosp/launcher3";
 const SUITE_THEMES_DIR = "aosp/themes";
+const SUITE_NATIVE_DIR = "aosp/native-suite";
 const SUITE_BRANDING_DIR = "aosp/branding";
 const SUITE_BRANDING_MAKEFILE = "aosp/branding/branding.mk";
 const SUITE_BRANDING_LAUNCHER_POLICY_DIR = "aosp/branding/launcher-policy";
@@ -59,9 +63,308 @@ const ALPHA_NEXT_DEFAULT_ROLES: Readonly<Record<string, string>> = {
   BROWSER: "ai.alphacompute.browser",
   NOTES: "ai.alphacompute.notes",
 };
+const ALPHA_NEXT_NATIVE_DEFAULT_ROLES: Readonly<Record<string, string>> = {
+  BROWSER: "ai.alphacompute.native.browser",
+  NOTES: "ai.alphacompute.native.notes",
+};
+const NATIVE_SUITE_REPLACED_THIN_IDS = new Set([
+  "phone",
+  "messages",
+  "contacts",
+  "browser",
+  "inbox",
+  "telegram",
+  "slack",
+  "calendar",
+  "clock",
+  "reminders",
+  "camera",
+  "photos",
+  "maps",
+  "notes",
+  "files",
+  "workflows",
+  "wallet",
+  "settings",
+]);
+const NATIVE_SUITE_FORBIDDEN_PRIVAPP = new Set([
+  "android.permission.INSTALL_PACKAGES",
+  "android.permission.DELETE_PACKAGES",
+  "android.permission.INJECT_EVENTS",
+  "android.permission.READ_FRAME_BUFFER",
+  "android.permission.WRITE_SECURE_SETTINGS",
+]);
+
+export interface NativeSuiteApkSpec {
+  readonly moduleName: string;
+  readonly apkName: string;
+  readonly applicationId: string;
+  readonly partition: "system_ext" | "product";
+  readonly privileged: boolean;
+  readonly overrides: readonly string[];
+  readonly gradleAliases: readonly string[];
+  readonly isolatedAliases: readonly string[];
+  readonly launcherActivity: string | null;
+  readonly replacesThinPackage: string | null;
+}
+
+export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
+  {
+    moduleName: "AlphaOsSettings",
+    apkName: "AlphaOsSettings.apk",
+    applicationId: "ai.alphacompute.os.settings",
+    partition: "system_ext",
+    privileged: true,
+    overrides: [],
+    gradleAliases: ["alpha-os-settings-release.apk", "alpha-os-settings-debug.apk"],
+    isolatedAliases: [],
+    launcherActivity: "ai.alphacompute.os.settings.AlphaSettingsHubActivity",
+    replacesThinPackage: "ai.alphacompute.settings",
+  },
+  {
+    moduleName: "AlphaOverlay",
+    apkName: "AlphaOverlay.apk",
+    applicationId: "ai.alphacompute.os.overlay",
+    partition: "system_ext",
+    privileged: true,
+    overrides: [],
+    gradleAliases: ["alpha-overlay-release.apk", "alpha-overlay-debug.apk"],
+    isolatedAliases: [],
+    launcherActivity: null,
+    replacesThinPackage: null,
+  },
+  {
+    moduleName: "AlphaAssistant",
+    apkName: "AlphaAssistant.apk",
+    applicationId: "ai.alphacompute.native.assistant",
+    partition: "product",
+    privileged: false,
+    overrides: ["QuickSearchBox"],
+    gradleAliases: ["alpha-native-assistant-release.apk", "alpha-native-assistant-debug.apk", "alpha-assistant-release.apk", "alpha-assistant-debug.apk", "assistant-release.apk", "assistant-debug.apk"],
+    isolatedAliases: [],
+    launcherActivity: "ai.alphacompute.nativeapp.assistant.AssistantActivity",
+    replacesThinPackage: null,
+  },
+  {
+    moduleName: "AlphaNativePhone",
+    apkName: "AlphaNativePhone.apk",
+    applicationId: "ai.alphacompute.native.phone",
+    partition: "product",
+    privileged: false,
+    overrides: ["Dialer"],
+    gradleAliases: ["alpha-native-phone-release.apk", "alpha-native-phone-debug.apk"],
+    isolatedAliases: ["phone-release.apk", "phone-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.phone.PhoneActivity",
+    replacesThinPackage: "ai.alphacompute.phone",
+  },
+  {
+    moduleName: "AlphaMessages",
+    apkName: "AlphaMessages.apk",
+    applicationId: "ai.alphacompute.native.messages",
+    partition: "product",
+    privileged: false,
+    overrides: ["messaging"],
+    gradleAliases: ["alpha-native-messages-release.apk", "alpha-native-messages-debug.apk", "alpha-messages-release.apk", "alpha-messages-debug.apk"],
+    isolatedAliases: ["messages-release.apk", "messages-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.messages.MessagesActivity",
+    replacesThinPackage: "ai.alphacompute.messages",
+  },
+  {
+    moduleName: "AlphaNotes",
+    apkName: "AlphaNotes.apk",
+    applicationId: "ai.alphacompute.native.notes",
+    partition: "product",
+    privileged: false,
+    overrides: [],
+    gradleAliases: ["alpha-native-notes-release.apk", "alpha-native-notes-debug.apk", "alpha-notes-release.apk", "alpha-notes-debug.apk"],
+    isolatedAliases: ["notes-release.apk", "notes-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.notes.NotesActivity",
+    replacesThinPackage: "ai.alphacompute.notes",
+  },
+  {
+    moduleName: "AlphaContacts",
+    apkName: "AlphaContacts.apk",
+    applicationId: "ai.alphacompute.native.contacts",
+    partition: "product",
+    privileged: false,
+    overrides: ["Contacts"],
+    gradleAliases: ["alpha-native-contacts-release.apk", "alpha-native-contacts-debug.apk"],
+    isolatedAliases: ["contacts-release.apk", "contacts-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.contacts.ContactsActivity",
+    replacesThinPackage: "ai.alphacompute.contacts",
+  },
+  {
+    moduleName: "AlphaBrowser",
+    apkName: "AlphaBrowser.apk",
+    applicationId: "ai.alphacompute.native.browser",
+    partition: "product",
+    privileged: false,
+    overrides: ["Browser2"],
+    gradleAliases: ["alpha-native-browser-release.apk", "alpha-native-browser-debug.apk"],
+    isolatedAliases: ["browser-release.apk", "browser-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.browser.BrowserActivity",
+    replacesThinPackage: "ai.alphacompute.browser",
+  },
+  {
+    moduleName: "AlphaInbox",
+    apkName: "AlphaInbox.apk",
+    applicationId: "ai.alphacompute.native.inbox",
+    partition: "product",
+    privileged: false,
+    overrides: [],
+    gradleAliases: ["alpha-native-inbox-release.apk", "alpha-native-inbox-debug.apk"],
+    isolatedAliases: ["inbox-release.apk", "inbox-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.inbox.InboxActivity",
+    replacesThinPackage: "ai.alphacompute.inbox",
+  },
+  {
+    moduleName: "AlphaTelegram",
+    apkName: "AlphaTelegram.apk",
+    applicationId: "ai.alphacompute.native.telegram",
+    partition: "product",
+    privileged: false,
+    overrides: [],
+    gradleAliases: ["alpha-native-telegram-release.apk", "alpha-native-telegram-debug.apk"],
+    isolatedAliases: ["telegram-release.apk", "telegram-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.telegram.TelegramActivity",
+    replacesThinPackage: "ai.alphacompute.telegram",
+  },
+  {
+    moduleName: "AlphaSlack",
+    apkName: "AlphaSlack.apk",
+    applicationId: "ai.alphacompute.native.slack",
+    partition: "product",
+    privileged: false,
+    overrides: [],
+    gradleAliases: ["alpha-native-slack-release.apk", "alpha-native-slack-debug.apk"],
+    isolatedAliases: ["slack-release.apk", "slack-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.slack.SlackActivity",
+    replacesThinPackage: "ai.alphacompute.slack",
+  },
+  {
+    moduleName: "AlphaSignal",
+    apkName: "AlphaSignal.apk",
+    applicationId: "ai.alphacompute.native.signal",
+    partition: "product",
+    privileged: false,
+    overrides: [],
+    gradleAliases: ["alpha-native-signal-release.apk", "alpha-native-signal-debug.apk"],
+    isolatedAliases: ["signal-release.apk", "signal-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.signal.SignalActivity",
+    replacesThinPackage: null,
+  },
+  {
+    moduleName: "AlphaCalendar",
+    apkName: "AlphaCalendar.apk",
+    applicationId: "ai.alphacompute.native.calendar",
+    partition: "product",
+    privileged: false,
+    overrides: ["Calendar"],
+    gradleAliases: ["alpha-native-calendar-release.apk", "alpha-native-calendar-debug.apk"],
+    isolatedAliases: ["calendar-release.apk", "calendar-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.calendar.CalendarActivity",
+    replacesThinPackage: "ai.alphacompute.calendar",
+  },
+  {
+    moduleName: "AlphaClock",
+    apkName: "AlphaClock.apk",
+    applicationId: "ai.alphacompute.native.clock",
+    partition: "product",
+    privileged: false,
+    overrides: ["DeskClock"],
+    gradleAliases: ["alpha-native-clock-release.apk", "alpha-native-clock-debug.apk"],
+    isolatedAliases: ["clock-release.apk", "clock-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.clock.ClockActivity",
+    replacesThinPackage: "ai.alphacompute.clock",
+  },
+  {
+    moduleName: "AlphaReminders",
+    apkName: "AlphaReminders.apk",
+    applicationId: "ai.alphacompute.native.reminders",
+    partition: "product",
+    privileged: false,
+    overrides: [],
+    gradleAliases: ["alpha-native-reminders-release.apk", "alpha-native-reminders-debug.apk"],
+    isolatedAliases: ["reminders-release.apk", "reminders-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.reminders.RemindersActivity",
+    replacesThinPackage: "ai.alphacompute.reminders",
+  },
+  {
+    moduleName: "AlphaCamera",
+    apkName: "AlphaCamera.apk",
+    applicationId: NATIVE_CAMERA_PACKAGE,
+    partition: "product",
+    privileged: false,
+    overrides: ["Camera2"],
+    gradleAliases: ["alpha-native-camera-release.apk", "alpha-native-camera-debug.apk"],
+    isolatedAliases: ["camera-release.apk", "camera-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.camera.CameraActivity",
+    replacesThinPackage: "ai.alphacompute.camera",
+  },
+  {
+    moduleName: "AlphaPhotos",
+    apkName: "AlphaPhotos.apk",
+    applicationId: "ai.alphacompute.native.photos",
+    partition: "product",
+    privileged: false,
+    overrides: ["Gallery2"],
+    gradleAliases: ["alpha-native-photos-release.apk", "alpha-native-photos-debug.apk"],
+    isolatedAliases: ["photos-release.apk", "photos-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.photos.PhotosActivity",
+    replacesThinPackage: "ai.alphacompute.photos",
+  },
+  {
+    moduleName: "AlphaMaps",
+    apkName: "AlphaMaps.apk",
+    applicationId: "ai.alphacompute.native.maps",
+    partition: "product",
+    privileged: false,
+    overrides: [],
+    gradleAliases: ["alpha-native-maps-release.apk", "alpha-native-maps-debug.apk"],
+    isolatedAliases: ["maps-release.apk", "maps-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.maps.MapsActivity",
+    replacesThinPackage: "ai.alphacompute.maps",
+  },
+  {
+    moduleName: "AlphaFiles",
+    apkName: "AlphaFiles.apk",
+    applicationId: "ai.alphacompute.native.files",
+    partition: "product",
+    privileged: false,
+    overrides: [],
+    gradleAliases: ["alpha-native-files-release.apk", "alpha-native-files-debug.apk"],
+    isolatedAliases: ["files-release.apk", "files-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.files.FilesActivity",
+    replacesThinPackage: "ai.alphacompute.files",
+  },
+  {
+    moduleName: "AlphaWorkflows",
+    apkName: "AlphaWorkflows.apk",
+    applicationId: "ai.alphacompute.native.workflows",
+    partition: "product",
+    privileged: false,
+    overrides: [],
+    gradleAliases: ["alpha-native-workflows-release.apk", "alpha-native-workflows-debug.apk"],
+    isolatedAliases: ["workflows-release.apk", "workflows-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.workflows.WorkflowsActivity",
+    replacesThinPackage: "ai.alphacompute.workflows",
+  },
+  {
+    moduleName: "AlphaWallet",
+    apkName: "AlphaWallet.apk",
+    applicationId: "ai.alphacompute.native.wallet",
+    partition: "product",
+    privileged: false,
+    overrides: [],
+    gradleAliases: ["alpha-native-wallet-release.apk", "alpha-native-wallet-debug.apk"],
+    isolatedAliases: ["wallet-release.apk", "wallet-debug.apk"],
+    launcherActivity: "ai.alphacompute.nativeapp.wallet.WalletActivity",
+    replacesThinPackage: "ai.alphacompute.wallet",
+  },
+];
+const NATIVE_SUITE_STOCK_OVERRIDES = new Set(NATIVE_SUITE_APKS.flatMap((spec) => spec.overrides));
 const FORBIDDEN_BINARY_EXTENSIONS = new Set([".apk", ".apex", ".jar", ".dex", ".so", ".vdex", ".odex"]);
 const ANDROID_PACKAGE_ID = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
-const HEX_40 = /^[0-9a-f]{40}$/;
 const HEX_64 = /^[0-9a-f]{64}$/;
 const PRIVILEGED_SUITE_PERMISSIONS = new Set([
   "android.permission.INSTALL_SELF_UPDATES",
@@ -118,8 +421,8 @@ const USAGE = [
   "pnpm aosp qualification-check",
   "pnpm aosp publication-check --candidate SIGNED_RECORD [--prior PREVIOUS_SIGNED_RECORD]",
   "pnpm aosp os --ledger FILE stage | pass --gate GATE | enable | check --from RECORD|stock --to RECORD | start | interrupt | resume | finish | retain-known-good | fallback --to stock --image FILE | fallback --to known-good | drill --drill DRILL --passed|--failed",
-  "pnpm aosp suite validate [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-themes]",
-  "pnpm aosp suite stage --target cuttlefish|pixel10a --output NEW_DIR --apks-dir DIR --aosp-source DIR [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-themes] [--aapt PATH] [--apksigner PATH]",
+  "pnpm aosp suite validate [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-themes] [--with-native-ui]",
+  "pnpm aosp suite stage --target cuttlefish|pixel10a --output NEW_DIR --apks-dir DIR --aosp-source DIR [--registry FILE] [--native-apks-dir DIR] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-themes] [--with-native-ui] [--require-release-signer] [--aapt PATH] [--apksigner PATH]",
   "pnpm aosp launcher-check --staged DIR --apk FILE --aosp-source DIR [--out PRODUCT_OUT] [--aapt PATH] [--aapt2 PATH]",
 ].join("\n");
 
@@ -299,11 +602,12 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
     const contribution = yield* prepareProductContribution((features) => Effect.gen(function* () {
       if (stage.target === "Pixel10a") yield* attempt(() => stageStallionVerifiedBoot(source, features));
       yield* writeLauncherPolicy(features, launcher.packageName, tree);
+      yield* attempt(() => stageKeyboardAndNavigationDefaults(features));
       yield* requireClockProduct(features);
       yield* writeSecureCameraOverlay(features, camera.source);
       if (production) {
         const hostValues = yield* attempt(() => readFileSync(place(CAPABILITY_VALUES), "utf8"));
-        yield* writeImageProvisioningOverlay(features, launcher.packageName, { mode: "StageProduction", hostValues, ...IMAGE_PROVISIONING });
+        yield* writeProductionImageProvisioning(features, launcher.packageName, hostValues);
       }
       const listenerApk = found.values["listener-apk"];
       const listenerDescriptor = found.values["listener-descriptor"];
@@ -358,6 +662,50 @@ export function stageStallionVerifiedBoot(sourceRoot: string, features: string) 
   }
 }
 
+const productionImageFeature = (target: string) => `${target}.image_provisioning`;
+const productionImageFeatureXml = (target: string) => `<?xml version="1.0" encoding="utf-8"?>\n<permissions>\n    <feature name="${productionImageFeature(target)}" version="1" />\n</permissions>\n`;
+
+/** Installs the image provisioning feature beside the package overlay after the SDK admits the release host. */
+export const writeProductionImageProvisioning = (features: string, target: string, hostValues: string) => Effect.gen(function* () {
+  yield* writeImageProvisioningOverlay(features, target, { mode: "StageProduction", hostValues, ...IMAGE_PROVISIONING });
+  yield* attempt(() => {
+    const name = `${productionImageFeature(target)}.xml`;
+    writeFileSync(join(features, "image-capabilities", name), productionImageFeatureXml(target), { flag: "wx" });
+    appendFileSync(join(features, "product.mk"),
+      `\nalpha_image_provisioning_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/image-capabilities\nPRODUCT_COPY_FILES += $(alpha_image_provisioning_dir)/${name}:$(TARGET_COPY_OUT_PRODUCT)/etc/permissions/${name}\n`);
+  });
+});
+
+const GESTURE_NAV_OVERLAY = "com.android.internal.systemui.navbar.gestural";
+const THREE_BUTTON_NAV_OVERLAY = "com.android.internal.systemui.navbar.threebutton";
+/** Android's optional default (`?=`), which `post_process_props.py` renders as `=` on monolith images and deduplicates against `branding.mk`'s explicit `=` on `native_ui=true` suite images. */
+const GESTURE_NAV_OVERLAY_PROP = `ro.boot.vendor.overlay.theme?=${GESTURE_NAV_OVERLAY}`;
+const KEYBOARD_OVERLAY_DIR = "aosp/branding/keyboard-overlay";
+const LATIN_IME_PACKAGE = "com.android.inputmethod.latin";
+const LATIN_IME_APKS = ["product/app/LatinIME/LatinIME.apk", "system/app/LatinIME/LatinIME.apk", "system_ext/app/LatinIME/LatinIME.apk"] as const;
+const KEYBOARD_DEFAULT_THEME_RES = "integer/config_default_keyboard_theme";
+const LATIN_IME_THEME_SOURCE = "packages/inputmethods/LatinIME/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java";
+const KEYBOARD_DARK_BG_RES = "color/key_background_lxx_dark";
+const KEYBOARD_CONTACTS_NOTICE_RES = "string/important_notice_suggest_contact_names";
+const KEYBOARD_DARK_THEME_ID = "4";
+const KEYBOARD_DARK_BG_COLOR = "#ff101010";
+
+/** Stages Alpha's minimalist dark LatinIME overlay and modern gesture-navigation boot default (keeping 3-button available in Settings). */
+export function stageKeyboardAndNavigationDefaults(features: string): void {
+  copyDirectoryTreeClean(place(KEYBOARD_OVERLAY_DIR), join(features, "keyboard-overlay"));
+  appendFileSync(
+    join(features, "product.mk"),
+    [
+      "",
+      "alpha_keyboard_overlay_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/keyboard-overlay",
+      "PRODUCT_PACKAGE_OVERLAYS += $(alpha_keyboard_overlay_dir)",
+      "PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS += $(alpha_keyboard_overlay_dir)",
+      `PRODUCT_PRODUCT_PROPERTIES += ${GESTURE_NAV_OVERLAY_PROP}`,
+      "",
+    ].join("\n"),
+  );
+}
+
 /** Names the launcher Android's default dialer and SMS app, which Android gives a role only while no app holds it, as on a freshly flashed phone. */
 export function writeTelephonyDefaults(output: string, packageName: string): string {
   const config = "telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml";
@@ -392,7 +740,13 @@ function writeHeadlessCoreProvisioning(output: string, packageName: string, auto
     "\nalpha_core_provisioning_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/core-provisioning\nPRODUCT_PACKAGE_OVERLAYS += $(alpha_core_provisioning_dir)/overlay\n");
 }
 
-const coreShapeOf = (manifestTree: string): CoreShape => manifestTree.includes("android.intent.category.HOME") ? "HomeCore" : "HeadlessCore";
+const coreShapeOf = (manifestTree: string): CoreShape => {
+  const manifest = parseXmlTree(manifestTree, { decodeAttribute: parseAaptAttributeValue }).children.find((node) => node.name === "manifest");
+  const app = manifest?.children.find((node) => node.name === "application");
+  const declaresHome = app?.children.some((node) => (node.name === "activity" || node.name === "activity-alias")
+    && node.children.some((filter) => filter.name === "intent-filter" && named(filter, "category", HOME)));
+  return declaresHome ? "HomeCore" : "HeadlessCore";
+};
 
 /** What every stage provisions for Alpha's launcher: Home, the assistant (the Sense listener's entry on a listener image, Alpha's voice interaction otherwise), Autofill, all-files access, the phone and messages handlers, and a lock screen left to the system. */
 const launcherProvisioning = (listener: boolean) => ({
@@ -422,8 +776,8 @@ const alphaLauncherHoldings = (options: { readonly staged: string; readonly apk:
 });
 
 /** What the built product gives Alpha: eliza's check of the launcher's install and framework defaults after every overlay, and location on by default. */
-const builtLauncherProblems = (options: { readonly out: string; readonly apk: string; readonly aapt2: string; readonly launcher: Launcher; readonly core: CoreShape }) => Effect.gen(function* () {
-  const { out, apk, aapt2, launcher, core } = options;
+const builtLauncherProblems = (options: { readonly staged: string; readonly out: string; readonly apk: string; readonly aospSource: string; readonly aapt2: string; readonly launcher: Launcher; readonly core: CoreShape }) => Effect.gen(function* () {
+  const { staged, out, apk, aospSource, aapt2, launcher, core } = options;
   const built = yield* builtLauncher({ out, apk, aapt2, moduleName: launcher.moduleName, packageName: launcher.packageName, required: [...coreAccess(core)] });
   const settings = yield* appliedResources({ out, aapt2, target: "com.android.providers.settings", base: SETTINGS_PROVIDER, resources: [LOCATION_MODE] });
   const location = settings.applied[LOCATION_MODE];
@@ -438,7 +792,194 @@ const builtLauncherProblems = (options: { readonly out: string; readonly apk: st
       }
     }
   };
-  return [...built.problems.map(said), ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`])];
+  const name = `${productionImageFeature(launcher.packageName)}.xml`;
+  const features = join(staged, "brand/image-features");
+  const makefile = join(features, "product.mk");
+  const provisioned = existsSync(makefile) && readFileSync(makefile, "utf8").split("\n").includes(`PRODUCT_PACKAGES += ${IMAGE_PROVISIONING.module}`);
+  const declaration = join(features, "image-capabilities/AndroidManifest.xml");
+  const overlay = join(out, "product/overlay", `${IMAGE_PROVISIONING.module}.apk`);
+  const markers = [join(features, "image-capabilities", name), join(out, "product/etc/permissions", name)];
+  const policyMatches = [declaration, overlay].every((file) => existsSync(file) === provisioned)
+    && markers.every((file) => existsSync(file) === provisioned && (!provisioned || readFileSync(file, "utf8") === productionImageFeatureXml(launcher.packageName)));
+  const home = yield* builtHomeProblems(out, aapt2, launcher.packageName, core);
+  const uxDefaults = yield* builtKeyboardAndNavigationProblems(out, aapt2, yield* attempt(() => readsDefaultKeyboardTheme(aospSource)));
+  return [...built.problems.map(said), ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`]), ...(policyMatches ? [] : ["the built product's image provisioning feature differs from the staged policy"]), ...home, ...uxDefaults];
+});
+
+/** Whether the source's LatinIME selects its theme from `config_default_keyboard_theme`, which only `alpha-latinime-default-theme.patch` makes it do. */
+const readsDefaultKeyboardTheme = (aospSource: string) => {
+  const file = join(aospSource, LATIN_IME_THEME_SOURCE);
+  return existsSync(file) && readFileSync(file, "utf8").includes("R.integer.config_default_keyboard_theme");
+};
+
+/** Verifies the built product boots into gesture navigation (not 3-button) and ships Alpha's minimalist dark keyboard, by default where its LatinIME reads the default theme. */
+const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultThemeRead: boolean) => Effect.gen(function* () {
+  const problems: string[] = [];
+  const propFile = ["product/etc/build.prop", "product/build.prop"].map((rel) => join(out, rel)).find((file) => existsSync(file));
+  if (propFile === undefined) {
+    problems.push("the built product has no product/etc/build.prop declaring ro.boot.vendor.overlay.theme");
+  } else {
+    const entries = (yield* attempt(() => readFileSync(propFile, "utf8")))
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("ro.boot.vendor.overlay.theme="))
+      .map((line) => line.slice("ro.boot.vendor.overlay.theme=".length).split(";").map((item) => item.trim()).filter(Boolean));
+    const effective = entries.at(-1) ?? [];
+    if (entries.length !== 1 || !effective.includes(GESTURE_NAV_OVERLAY) || effective.includes(THREE_BUTTON_NAV_OVERLAY)) {
+      problems.push(`product build.prop ro.boot.vendor.overlay.theme is ${entries.length === 0 ? "missing" : JSON.stringify(entries.map((row) => row.join(";")))}, expected ${GESTURE_NAV_OVERLAY}`);
+    }
+  }
+  const latinIme = LATIN_IME_APKS.find((rel) => existsSync(join(out, rel)));
+  if (latinIme === undefined) {
+    problems.push(`the built product has no LatinIME.apk at ${LATIN_IME_APKS.join(" or ")}`);
+  } else {
+    const keyboard = yield* appliedResources({
+      out, aapt2, target: LATIN_IME_PACKAGE, base: latinIme,
+      resources: [KEYBOARD_DEFAULT_THEME_RES, KEYBOARD_DARK_BG_RES, KEYBOARD_CONTACTS_NOTICE_RES],
+    });
+    const themeEntry = keyboard.applied[KEYBOARD_DEFAULT_THEME_RES];
+    const theme = themeEntry?.layers.at(-1)?.value ?? themeEntry?.base;
+    if (defaultThemeRead && theme !== KEYBOARD_DARK_THEME_ID) {
+      problems.push(`LatinIME ${KEYBOARD_DEFAULT_THEME_RES} is ${theme ?? "unread"}, not ${KEYBOARD_DARK_THEME_ID} (Alpha dark)`);
+    }
+    const bgEntry = keyboard.applied[KEYBOARD_DARK_BG_RES];
+    const bg = bgEntry?.layers.at(-1)?.value ?? bgEntry?.base;
+    if (bg?.toLowerCase() !== KEYBOARD_DARK_BG_COLOR) {
+      problems.push(`LatinIME ${KEYBOARD_DARK_BG_RES} is ${bg ?? "unread"}, not ${KEYBOARD_DARK_BG_COLOR} (Alpha minimalist dark keyboard)`);
+    }
+    const noticeEntry = keyboard.applied[KEYBOARD_CONTACTS_NOTICE_RES];
+    const notice = noticeEntry?.layers.at(-1)?.value ?? noticeEntry?.base;
+    if (notice !== "") {
+      problems.push(`LatinIME ${KEYBOARD_CONTACTS_NOTICE_RES} is ${JSON.stringify(notice ?? "unread")}, not "" (suppressed first-boot banner)`);
+    }
+  }
+  return problems;
+});
+
+const APP_PARTITIONS = ["system", "system_ext", "product", "vendor", "odm"];
+const STOCK_LAUNCHER3 = "com.android.launcher3";
+const PROVISION_HOME = "com.android.provision/com.android.provision.DefaultActivity";
+const MAIN = "android.intent.action.MAIN";
+const HOME = "android.intent.category.HOME";
+const DEFAULT = "android.intent.category.DEFAULT";
+const SETUP = "android.intent.category.SETUP_WIZARD";
+const SETTINGS = "android.settings.SETTINGS";
+type ManifestElement = ReturnType<typeof parseXmlTree>;
+
+const named = (filter: ManifestElement, tag: string, name: string) =>
+  filter.children.some((child) => child.name === tag && child.attrs.name === name);
+
+const homeFilter = (filter: ManifestElement) =>
+  filter.name === "intent-filter" && named(filter, "action", MAIN) && named(filter, "category", HOME) && named(filter, "category", DEFAULT);
+
+const componentName = (pkg: string, name: string) =>
+  `${pkg}/${name.startsWith(".") ? pkg + name : name.includes(".") ? name : `${pkg}.${name}`}`;
+
+function* partitionApps(root: string) {
+  for (const kind of ["app", "priv-app"]) {
+    const directory = join(root, kind);
+    if (!existsSync(directory)) continue;
+    for (const module of readdirSync(directory, { withFileTypes: true })) {
+      const location = join(directory, module.name);
+      const apks = module.isDirectory() ? readdirSync(location).filter((file) => file.endsWith(".apk")).map((file) => join(location, file))
+        : module.name.endsWith(".apk") ? [location] : [];
+      for (const apk of apks) yield { apk, privileged: kind === "priv-app" };
+    }
+  }
+}
+
+function* productApps(out: string, aapt2: string) {
+  const partitions = APP_PARTITIONS.filter((name) => existsSync(join(out, name)));
+  let packaged = false;
+  for (const partition of partitions) {
+    const root = join(out, partition);
+    yield* partitionApps(root);
+    const modules = join(root, "apex");
+    if (!existsSync(modules)) continue;
+    for (const entry of readdirSync(modules, { withFileTypes: true })) {
+      if (entry.isDirectory()) yield* partitionApps(join(modules, entry.name));
+      else if (/\.c?apex$/.test(entry.name)) packaged = true;
+    }
+  }
+  if (!packaged) return;
+  const activated = mkdtempSync(join(tmpdir(), "alpha-home-apex-"));
+  try {
+    const activator = aapt2.includes("/") ? join(dirname(aapt2), "apexd_host") : "apexd_host";
+    execFileSync(activator, ["--apex_path", activated, ...partitions.flatMap((name) => [`--${name}_path`, resolve(out, name)])]);
+    for (const module of readdirSync(activated, { withFileTypes: true })) {
+      if (module.isDirectory()) yield* partitionApps(join(activated, module.name));
+    }
+  } finally {
+    rmSync(activated, { recursive: true, force: true });
+  }
+}
+
+/** Reads the two empty-data intents used by Android's Home role from the installed manifests. */
+const builtHomeProblems = (out: string, aapt2: string, packageName: string, core: CoreShape) => attempt(() => {
+  const homes = new Map<string, { pkg: string; candidate: HomeCandidate }>();
+  const settings = new Map<string, { pkg: string; exported: boolean }>();
+  const problems: string[] = [];
+  for (const { apk, privileged } of productApps(out, aapt2)) {
+    const tree = parseXmlTree(execFileSync(aapt2, ["dump", "xmltree", "--file", "AndroidManifest.xml", apk], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }), { decodeAttribute: parseAaptAttributeValue });
+    const manifest = tree.children.find((node) => node.name === "manifest");
+    const pkg = manifest?.attrs.package;
+    const app = manifest?.children.find((node) => node.name === "application");
+    if (!pkg) {
+      problems.push(`cannot read the installed package name in ${apk}`);
+      continue;
+    }
+    if (!app || app.attrs.enabled === "false") continue;
+    for (const activity of app.children.filter((node) => node.name === "activity" || node.name === "activity-alias")) {
+      if (activity.attrs.enabled === "false") continue;
+      const component = componentName(pkg, activity.attrs.name ?? "");
+      const unsupported = (field: string) => problems.push(`cannot resolve ${component} for Home: ${field}`);
+      for (const filter of activity.children.filter((node) => node.name === "intent-filter")) {
+        const isHome = homeFilter(filter);
+        const isSettings = named(filter, "action", SETTINGS) && named(filter, "category", DEFAULT);
+        if (!isHome && !isSettings) continue;
+        const data = filter.children.filter((child) => child.name === "data");
+        if (data.some((child) => child.attrs.scheme || child.attrs.mimeType)) continue;
+        if (data.some((child) => child.attrs.mimeGroup) || filter.children.some((child) => child.name === "uri-relative-filter-group")) {
+          unsupported("conditional intent data");
+          continue;
+        }
+        if (manifest?.attrs.split || !activity.attrs.name || [app, activity, filter].some((node) => node.attrs.featureFlag !== undefined)
+          || [app, activity].some((node) => node.attrs.enabled !== undefined && node.attrs.enabled !== "true")
+          || (activity.attrs.exported !== "true" && activity.attrs.exported !== "false")) {
+          unsupported("split component or unresolved activity name, enabled state, feature flag or exported state");
+          continue;
+        }
+        const exported = activity.attrs.exported === "true";
+        if (isSettings) settings.set(component, { pkg, exported });
+        if (!isHome) continue;
+        const raw = filter.attrs.priority ?? "0";
+        const priority = Number(raw);
+        if (!/^-?\d+$/.test(raw) || !Number.isInteger(priority) || priority <= -2147483648 || priority > 2147483647
+          || (priority > 0 && component !== PROVISION_HOME && filter.children.some((child) => child.name === "action" && ["android.intent.action.SEND", "android.intent.action.SENDTO", "android.intent.action.SEND_MULTIPLE", "android.intent.action.VIEW"].includes(child.attrs.name ?? "")))) {
+          unsupported(`unsupported Home filter priority ${raw}`);
+          continue;
+        }
+        const effective = privileged ? priority : Math.min(priority, 0);
+        if (component === PROVISION_HOME && (!named(filter, "category", SETUP) || activity.name !== "activity")) {
+          unsupported("Provision's Home is not its setup activity");
+          continue;
+        }
+        const owner = component === PROVISION_HOME ? "ProvisionHome" : pkg === packageName ? "CoreHome" : pkg === STOCK_LAUNCHER3 ? "StockLauncher3" : "OtherHome";
+        const prior = homes.get(component);
+        if (prior !== undefined && prior.candidate.priority !== effective) unsupported("matching filters have different effective priorities");
+        homes.set(component, { pkg, candidate: { owner, exported, priority: effective } });
+      }
+    }
+  }
+  const [handler] = settings.values();
+  if (settings.size !== 1 || !handler?.exported) problems.push(`cannot identify the unique exported Settings handler: ${[...settings.keys()].join(", ") || "none"}`);
+  if (problems.length) return problems;
+  const eligible = [...homes].filter(([, { pkg }]) => pkg !== handler?.pkg);
+  const candidates = eligible.map(([, { candidate }]) => candidate);
+  const observed = eligible.map(([component, { candidate }]) => `${component} priority ${candidate.priority}`).join(", ") || "no Home activity";
+  if (!homeFallsTo(candidates, "ProvisionHome")) problems.push(`before setup the built product's Home would not fall to Provision alone: ${observed}`);
+  if (!homeFallsTo(homeAfterSetup(candidates), expectedHome(core))) problems.push(`after setup the built product's Home would not fall to ${expectedHome(core)} alone: ${observed}`);
+  return problems;
 });
 
 /** Refuses a stage whose launcher would not be a privileged product app holding everything it asks for. */
@@ -456,7 +997,7 @@ const launcherCheck = (argv: readonly string[]) => Effect.gen(function* () {
   const core = existsSync(join(staged, SUITE_LAUNCHER_POLICY_DIR, CORE_PROVISIONING_CONFIG)) ? coreShapeOf(yield* aaptManifestTree(apk, { aapt })) : "HomeCore";
   const report = yield* alphaLauncherHoldings({ staged, apk, aospSource, aapt, packageName: launcher.packageName, core });
   const out = found.values.out;
-  const built = out === undefined ? [] : yield* builtLauncherProblems({ out, apk, aapt2: found.values.aapt2 ?? "aapt2", launcher, core });
+  const built = out === undefined ? [] : yield* builtLauncherProblems({ staged, out, apk, aospSource, aapt2: found.values.aapt2 ?? "aapt2", launcher, core });
   const problems = [...report.problems, ...built];
   if (problems.length) return yield* new StageRefused({ problems, message: `The launcher would not hold everything it asks for: ${problems.join("; ")}` });
   return { ...report, built: out !== undefined, claims: "staging and build-tree evidence only: not a boot, roles granted on a device or acceptance" };
@@ -512,9 +1053,14 @@ const sign = (argv: readonly string[]) => Effect.gen(function* () {
   const signer = yield* attempt(() => json(RELEASE_SIGNER));
   if (!signerRecordAdmitted({ rotation: typeof signer === "object" && signer !== null && Object.hasOwn(signer, "apkSigningRotation") }))
     return yield* new UsageError({ message: `${RELEASE_SIGNER} still has apkSigningRotation; Alpha signs with one key. Delete the apkSigningRotation object.` });
-  const alpha = { descriptor: place(RELEASE), product: place(PRODUCTS.Pixel10a), channel: place(CHANNEL), keyManifest: place(KEY_MANIFEST) };
+  const sources = keyManifest.keys.flatMap((key) => (key.apkSources ?? []).map((source) => ({ ...source, role: key.name })));
+  const apkSourceCertificateSha256 = Object.fromEntries(sources.map((entry) => [entry.source, entry.certificateSha256]));
+  const alpha = { descriptor: place(RELEASE), product: place(PRODUCTS.Pixel10a), channel: place(CHANNEL), keyManifest: place(KEY_MANIFEST), apkSourceCertificateSha256 };
   const { request, switches } = yield* attempt(() => requestOf(argv, ["dry-run"], Object.keys(alpha)));
-  return yield* signRelease(yield* signReleaseRequest({ ...request, ...alpha }, switches.has("dry-run")));
+  const options = yield* signReleaseRequest({ ...request, ...alpha }, switches.has("dry-run"));
+  const remapped = sources.find(({ source, role }) => Object.hasOwn(options.keyMap, source) && options.keyMap[source] !== role);
+  if (remapped) return yield* new UsageError({ message: `Pixel APK source ${remapped.source} must use its enrolled ${remapped.role} identity` });
+  return yield* signRelease(options);
 });
 
 const record = (argv: readonly string[]) => Effect.gen(function* () {
@@ -823,6 +1369,7 @@ export interface SuiteModuleSelection {
   readonly controlBridge: boolean;
   readonly sandboxedPlay: boolean;
   readonly themes: boolean;
+  readonly nativeSuite?: boolean;
 }
 
 interface SuiteModuleStatus {
@@ -919,11 +1466,6 @@ export function parseSuiteRegistry(raw: unknown): { readonly registry?: SuiteReg
   return { registry: { schemaVersion: 1, corePackage, ipcPermission, apps: parsedApps }, problems };
 }
 
-function signerBytesInSource(source: string, expectedHex: string): boolean {
-  const bytes = [...source.matchAll(/\(byte\)\s*0x([0-9a-fA-F]{2})/g)].map((match) => (match[1] ?? "").toLowerCase());
-  return bytes.length === 32 && bytes.join("") === expectedHex.toLowerCase();
-}
-
 function checkModuleFiles(
   label: string,
   requiredFiles: readonly string[],
@@ -951,85 +1493,10 @@ function moduleCheck(enabled: boolean, present: boolean, makefile: string, bluep
   };
 }
 
-function validateControlBridgeModule(enabled: boolean, signerHex: string): ModuleCheck {
-  const makefile = `${SUITE_CONTROL_BRIDGE_DIR}/control-bridge.mk`;
-  const blueprint = `${SUITE_CONTROL_BRIDGE_DIR}/Android.bp`;
-  const requiredFiles = [
-    blueprint,
-    makefile,
-    `${SUITE_CONTROL_BRIDGE_DIR}/AndroidManifest.xml`,
-    `${SUITE_CONTROL_BRIDGE_DIR}/privapp-permissions-alpha-control.xml`,
-    `${SUITE_CONTROL_BRIDGE_DIR}/aidl/ai/alphacompute/control/IAlphaControlBridge.aidl`,
-    `${SUITE_CONTROL_BRIDGE_DIR}/src/ai/alphacompute/control/AlphaControlBridgeService.java`,
-    `${SUITE_CONTROL_BRIDGE_DIR}/sepolicy/alpha_control_bridge.te`,
-    `${SUITE_CONTROL_BRIDGE_DIR}/sepolicy/seapp_contexts`,
-  ];
-  const { present, problems } = checkModuleFiles("control-bridge", requiredFiles, enabled);
-  if (enabled && present) {
-    const manifest = readFileSync(place(`${SUITE_CONTROL_BRIDGE_DIR}/AndroidManifest.xml`), "utf8");
-    if (manifest.includes("android.permission.INTERNET")) problems.push("control-bridge manifest must not request INTERNET");
-    const sepolicy = readFileSync(place(`${SUITE_CONTROL_BRIDGE_DIR}/sepolicy/alpha_control_bridge.te`), "utf8");
-    if (!sepolicy.includes("neverallow alpha_control_bridge") || sepolicy.includes("net_domain(")) {
-      problems.push("control-bridge sepolicy must deny network sockets via neverallow");
-    }
-    const service = readFileSync(place(`${SUITE_CONTROL_BRIDGE_DIR}/src/ai/alphacompute/control/AlphaControlBridgeService.java`), "utf8");
-    if (!service.includes("CAPTURE_SECURE_LAYERS = false")) problems.push("control-bridge must hardcode CAPTURE_SECURE_LAYERS = false");
-    if (!signerBytesInSource(service, signerHex)) problems.push("control-bridge ALPHA_SIGNER_SHA256 does not match release-signer.json");
-  }
-  return moduleCheck(enabled, present, makefile, blueprint, problems);
-}
-
-function validateSandboxedPlayModule(enabled: boolean): ModuleCheck {
-  const makefile = `${SUITE_SANDBOXED_PLAY_DIR}/sandboxed-play.mk`;
-  const blueprint = `${SUITE_SANDBOXED_PLAY_DIR}/Android.bp`;
-  const pinFile = `${SUITE_SANDBOXED_PLAY_DIR}/gmscompat-pin.json`;
-  const requiredFiles = [
-    blueprint,
-    makefile,
-    `${SUITE_SANDBOXED_PLAY_DIR}/privapp-permissions-alpha-play.xml`,
-    pinFile,
-    `${SUITE_SANDBOXED_PLAY_DIR}/manifests/AlphaWebViewConfigOverlay.xml`,
-    `${SUITE_SANDBOXED_PLAY_DIR}/overlay/frameworks/base/core/res/res/xml/config_webview_packages.xml`,
-    `${SUITE_SANDBOXED_PLAY_DIR}/installer/AndroidManifest.xml`,
-    `${SUITE_SANDBOXED_PLAY_DIR}/installer/src/ai/alphacompute/playinstaller/PlayPackageVerifier.java`,
-    `${SUITE_SANDBOXED_PLAY_DIR}/installer/src/ai/alphacompute/playinstaller/AlphaPlayInstallerService.java`,
-  ];
-  const { present, problems } = checkModuleFiles("sandboxed-play", requiredFiles, enabled);
-  if (enabled) {
-    for (const file of walkFiles(place(SUITE_SANDBOXED_PLAY_DIR))) {
-      const lower = file.toLowerCase();
-      if ([...FORBIDDEN_BINARY_EXTENSIONS].some((suffix) => lower.endsWith(suffix))) {
-        problems.push(`sandboxed-play must not contain binary artifact ${file}`);
-      }
-    }
-    if (present) {
-      const privapp = readFileSync(place(`${SUITE_SANDBOXED_PLAY_DIR}/privapp-permissions-alpha-play.xml`), "utf8");
-      if (privapp.includes("com.google.android") || privapp.includes("com.android.vending")) {
-        problems.push("sandboxed-play privapp-permissions must never grant privileges to Google packages");
-      }
-      const pinRaw = json(pinFile);
-      if (placeholders(pinRaw) > 0) problems.push("gmscompat-pin.json contains placeholder values");
-      if (!isRecord(pinRaw) || pinRaw.schemaVersion !== 1 || pinRaw.failClosed !== true || pinRaw.proprietaryBinariesInRepo !== false) {
-        problems.push("gmscompat-pin.json must declare schemaVersion 1, failClosed true, proprietaryBinariesInRepo false");
-      } else if (!isRecord(pinRaw.repositories)) {
-        problems.push("gmscompat-pin.json must declare repositories");
-      } else {
-        for (const key of ["GmsCompat", "GmsCompatConfig", "frameworksBaseGmsCompat"]) {
-          const entry = pinRaw.repositories[key];
-          if (!isRecord(entry) || typeof entry.commit !== "string" || !HEX_40.test(entry.commit) || !Array.isArray(entry.verifiedFiles) || entry.verifiedFiles.length === 0) {
-            problems.push(`gmscompat-pin.json repository ${key} must pin a 40-char commit and verifiedFiles`);
-            continue;
-          }
-          for (const verified of entry.verifiedFiles) {
-            if (!isRecord(verified) || typeof verified.sha256 !== "string" || !HEX_64.test(verified.sha256)) {
-              problems.push(`gmscompat-pin.json repository ${key} has invalid verifiedFiles sha256`);
-            }
-          }
-        }
-      }
-    }
-  }
-  return moduleCheck(enabled, present, makefile, blueprint, problems);
+function validatePlatformModule(enabled: boolean, module: CheckedPlatformModule, signerHex: string): ModuleCheck {
+  const directory = `aosp/${module}`;
+  const { present, problems } = checkPlatformModule(module, place(directory), signerHex);
+  return moduleCheck(enabled, present, `${directory}/${module}.mk`, `${directory}/Android.bp`, enabled ? problems : []);
 }
 
 function validateThemesModule(enabled: boolean): ModuleCheck {
@@ -1040,6 +1507,42 @@ function validateThemesModule(enabled: boolean): ModuleCheck {
     for (const file of walkFiles(place(SUITE_THEMES_DIR))) {
       if ([...FORBIDDEN_BINARY_EXTENSIONS].some((suffix) => file.toLowerCase().endsWith(suffix))) {
         problems.push(`themes must not contain binary artifact ${file}`);
+      }
+    }
+  }
+  return moduleCheck(enabled, present, makefile, blueprint, problems);
+}
+
+function validateNativeSuiteModule(enabled: boolean): ModuleCheck {
+  const makefile = `${SUITE_NATIVE_DIR}/native-suite.mk`;
+  const blueprint = `${SUITE_NATIVE_DIR}/Android.bp`;
+  const privappFile = `${SUITE_NATIVE_DIR}/privapp-permissions-alpha-native-suite.xml`;
+  const { present, problems } = checkModuleFiles("native-suite", [blueprint, makefile, privappFile], enabled);
+  if (enabled) {
+    for (const file of walkFiles(place(SUITE_NATIVE_DIR))) {
+      if ([...FORBIDDEN_BINARY_EXTENSIONS].some((suffix) => file.toLowerCase().endsWith(suffix))) {
+        problems.push(`native-suite must not contain binary artifact ${file}`);
+      }
+    }
+    if (present) {
+      const bp = readFileSync(place(blueprint), "utf8");
+      const mk = readFileSync(place(makefile), "utf8");
+      const privapp = readFileSync(place(privappFile), "utf8");
+      for (const spec of NATIVE_SUITE_APKS) {
+        if (!bp.includes(`name: "${spec.moduleName}"`) || !bp.includes(`apk: "apks/${spec.apkName}"`)) {
+          problems.push(`native-suite Android.bp missing module ${spec.moduleName}`);
+        }
+        if (!mk.includes(spec.moduleName)) {
+          problems.push(`native-suite.mk missing ${spec.moduleName}`);
+        }
+      }
+      if (privapp.includes("com.google.android") || privapp.includes("com.android.vending")) {
+        problems.push("native-suite privapp-permissions must never grant privileges to Google packages");
+      }
+      for (const forbidden of NATIVE_SUITE_FORBIDDEN_PRIVAPP) {
+        if (privapp.includes(forbidden)) {
+          problems.push(`native-suite privapp-permissions must not grant ${forbidden}`);
+        }
       }
     }
   }
@@ -1066,13 +1569,14 @@ function validateLauncher3Module(enabled: boolean): ModuleCheck {
 }
 
 function suiteModuleSelection(switches: ReadonlySet<string>): SuiteModuleSelection {
-  const explicit = ["with-launcher3", "with-control-bridge", "with-sandboxed-play", "with-themes"].some((name) => switches.has(name));
+  const explicit = ["with-launcher3", "with-control-bridge", "with-sandboxed-play", "with-themes", "with-native-ui"].some((name) => switches.has(name));
   if (explicit) {
     return {
       launcher3: switches.has("with-launcher3"),
       controlBridge: switches.has("with-control-bridge"),
       sandboxedPlay: switches.has("with-sandboxed-play"),
       themes: switches.has("with-themes"),
+      nativeSuite: switches.has("with-native-ui"),
     };
   }
   return {
@@ -1080,6 +1584,7 @@ function suiteModuleSelection(switches: ReadonlySet<string>): SuiteModuleSelecti
     controlBridge: true,
     sandboxedPlay: true,
     themes: existsSync(place(`${SUITE_THEMES_DIR}/Android.bp`)),
+    nativeSuite: false,
   };
 }
 
@@ -1283,7 +1788,7 @@ function writeSuiteOverlayConfig(
 function renderSuiteMakefile(
   target: Target,
   apps: readonly SuiteAppEntry[],
-  modules: { readonly launcher3: SuiteModuleStatus; readonly controlBridge: SuiteModuleStatus; readonly sandboxedPlay: SuiteModuleStatus; readonly themes: SuiteModuleStatus },
+  modules: { readonly launcher3: SuiteModuleStatus; readonly controlBridge: SuiteModuleStatus; readonly sandboxedPlay: SuiteModuleStatus; readonly themes: SuiteModuleStatus; readonly nativeSuite: SuiteModuleStatus },
   hasNatives: boolean,
 ): string {
   const own = suiteOwnApps(apps);
@@ -1326,10 +1831,17 @@ function renderSuiteMakefile(
   if (modules.themes.enabled && modules.themes.makefile !== null) {
     lines.push("$(call inherit-product, $(alpha_suite_dir)/themes/themes.mk)");
   }
+  if (modules.nativeSuite.enabled && modules.nativeSuite.makefile !== null) {
+    lines.push("$(call inherit-product, $(alpha_suite_dir)/native-suite/native-suite.mk)");
+  }
   return `${lines.join("\n")}\n`;
 }
 
-function renderSuiteBlueprint(apps: readonly SuiteAppEntry[], stagedLibraries: readonly StagedNativeLibrary[]): string {
+function renderSuiteBlueprint(
+  apps: readonly SuiteAppEntry[],
+  stagedLibraries: readonly StagedNativeLibrary[],
+  withNativeUi = false,
+): string {
   const nativeByApp = new Map<string, StagedNativeLibrary[]>();
   for (const library of stagedLibraries) {
     const existing = nativeByApp.get(library.appId) ?? [];
@@ -1344,7 +1856,10 @@ function renderSuiteBlueprint(apps: readonly SuiteAppEntry[], stagedLibraries: r
       ...(privileged ? [ALPHA_SUITE_PRIVAPP_PERMISSIONS_MODULE] : []),
       ...appNative.map((library) => library.nativeModuleName),
     ];
-    const overrides = SUITE_STOCK_OVERRIDES[entry.id] ?? [];
+    const baseOverrides = SUITE_STOCK_OVERRIDES[entry.id] ?? [];
+    const overrides = withNativeUi
+      ? baseOverrides.filter((name) => !NATIVE_SUITE_STOCK_OVERRIDES.has(name))
+      : baseOverrides;
     return [
       "android_app_import {",
       `    name: "${suiteModuleName(entry)}",`,
@@ -1402,7 +1917,11 @@ function renderSuiteBlueprint(apps: readonly SuiteAppEntry[], stagedLibraries: r
   return `${blocks.join("\n\n")}\n`;
 }
 
-function writeAlphaNextRolesOverlay(outputDir: string): { readonly files: readonly string[]; readonly roles: Readonly<Record<string, string>> } {
+function writeAlphaNextRolesOverlay(
+  outputDir: string,
+  withNativeUi = false,
+): { readonly files: readonly string[]; readonly roles: Readonly<Record<string, string>> } {
+  const effectiveRoles = withNativeUi ? ALPHA_NEXT_NATIVE_DEFAULT_ROLES : ALPHA_NEXT_DEFAULT_ROLES;
   const rolesDir = join(outputDir, "roles");
   const valuesDir = join(rolesDir, "res", "values");
   mkdirSync(valuesDir, { recursive: true });
@@ -1436,8 +1955,8 @@ function writeAlphaNextRolesOverlay(outputDir: string): { readonly files: readon
   const configXml = [
     '<?xml version="1.0" encoding="utf-8"?>',
     "<resources>",
-    `    <string name="config_defaultBrowser" translatable="false">${ALPHA_NEXT_DEFAULT_ROLES.BROWSER}</string>`,
-    `    <string name="config_defaultNotes" translatable="false">${ALPHA_NEXT_DEFAULT_ROLES.NOTES}</string>`,
+    `    <string name="config_defaultBrowser" translatable="false">${effectiveRoles.BROWSER}</string>`,
+    `    <string name="config_defaultNotes" translatable="false">${effectiveRoles.NOTES}</string>`,
     "</resources>",
     "",
   ].join("\n");
@@ -1448,7 +1967,7 @@ function writeAlphaNextRolesOverlay(outputDir: string): { readonly files: readon
   writeFileSync(bpPath, bp, { flag: "wx" });
   writeFileSync(manifestPath, manifestXml, { flag: "wx" });
   writeFileSync(configPath, configXml, { flag: "wx" });
-  writeFileSync(jsonPath, `${JSON.stringify({ schemaVersion: 1, roles: ALPHA_NEXT_DEFAULT_ROLES }, null, 2)}\n`, { flag: "wx" });
+  writeFileSync(jsonPath, `${JSON.stringify({ schemaVersion: 1, roles: effectiveRoles }, null, 2)}\n`, { flag: "wx" });
   return {
     files: [
       "roles/Android.bp",
@@ -1456,8 +1975,91 @@ function writeAlphaNextRolesOverlay(outputDir: string): { readonly files: readon
       "roles/res/values/config.xml",
       "roles/roles-overrides.json",
     ],
-    roles: ALPHA_NEXT_DEFAULT_ROLES,
+    roles: effectiveRoles,
   };
+}
+
+/** Rewrites Launcher3 partner_default_layout.xml in place for native-suite images, replacing skipped thin icons and pinning AlphaAssistant. */
+export function renderNativePartnerDefaultLayout(baseXml: string): string {
+  let updated = baseXml;
+  for (const spec of NATIVE_SUITE_APKS) {
+    if (spec.replacesThinPackage === null || spec.launcherActivity === null) continue;
+    const escapedThinPkg = spec.replacesThinPackage.replaceAll(".", "\\.");
+    const pattern = new RegExp(
+      `(<favorite\\s+className=")ai\\.alphacompute\\.thinapp\\.ThinAppActivity("\\s+packageName=")${escapedThinPkg}(")`,
+      "g",
+    );
+    updated = updated.replace(pattern, `$1${spec.launcherActivity}$2${spec.applicationId}$3`);
+  }
+  const assistant = NATIVE_SUITE_APKS.find((spec) => spec.moduleName === "AlphaAssistant");
+  if (assistant !== undefined && assistant.launcherActivity !== null && !updated.includes(`packageName="${assistant.applicationId}"`)) {
+    const pinnedHotseat = [
+      "    <favorite",
+      `        className="${assistant.launcherActivity}"`,
+      `        packageName="${assistant.applicationId}"`,
+      '        container="-101"',
+      '        screen="2"',
+      '        x="2"',
+      '        y="0" />',
+    ].join("\n");
+    const messagesDockTag = /(<favorite\b[^>]*packageName="ai\.alphacompute\.native\.messages"[^>]*container="-101"[^>]*\/>)/;
+    updated = messagesDockTag.test(updated)
+      ? updated.replace(messagesDockTag, `$1\n${pinnedHotseat}`)
+      : updated.replace("</favorites>", `${pinnedHotseat}\n</favorites>`);
+  }
+  return updated;
+}
+
+function stageBrandingDirectory(output: string, withNativeUi: boolean): boolean {
+  if (!existsSync(place(SUITE_BRANDING_DIR))) return false;
+  copyDirectoryTreeClean(place(SUITE_BRANDING_DIR), join(output, "branding"));
+  if (withNativeUi) {
+    const secureCameraOverlay = join(
+      output,
+      "branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-secure-camera.xml",
+    );
+    if (!existsSync(secureCameraOverlay)) throw new Error(`Missing staged secure-camera overlay: ${secureCameraOverlay}`);
+    writeFileSync(secureCameraOverlay, renderNativeSecureCameraOverlay(readFileSync(secureCameraOverlay, "utf8")));
+  }
+  return true;
+}
+
+function resolveNativeApkSource(nativeApksDir: string, spec: NativeSuiteApkSpec, sharedWithThinDir: boolean): string | undefined {
+  const candidates = [
+    spec.apkName,
+    `${spec.applicationId}.apk`,
+    ...spec.gradleAliases,
+    ...(sharedWithThinDir ? [] : spec.isolatedAliases),
+  ];
+  for (const name of candidates) {
+    const candidate = join(nativeApksDir, name);
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+function readApkSignerSha256(apkFile: string, apksigner: string, label: string): string {
+  let stdout: string;
+  try {
+    stdout = execFileSync(apksigner, ["verify", "--print-certs", apkFile], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new StageRefused({
+      problems: [`${label} failed apksigner verification: ${detail}`],
+      message: `Refusing suite stage: ${label} failed apksigner verification`,
+    });
+  }
+  const matches = [...stdout.matchAll(/Signer #\d+ certificate SHA-256 digest:\s*([0-9a-fA-F]{64})/gi)].map((m) => (m[1] ?? "").toLowerCase());
+  if (matches.length !== 1 || matches[0] === undefined) {
+    throw new StageRefused({
+      problems: [`${label} must carry exactly one verified APK signer certificate (found ${matches.length})`],
+      message: `Refusing suite stage: ${label} does not carry a single verified APK signer certificate`,
+    });
+  }
+  return matches[0];
 }
 
 function copyDirectoryTreeClean(sourceDir: string, destinationDir: string): void {
@@ -1487,7 +2089,7 @@ function resolveStagedApkSource(apksDir: string, appId: string): string | undefi
       "alpha-core-debug.apk",
       "ai.alphacompute.alphaphone.apk",
     ]
-    : [`${appId}.apk`, `${appId}-debug.apk`, `${appId}-release.apk`, `ai.alphacompute.${appId}.apk`];
+    : [`${appId}.apk`, `${appId}-debug.apk`, `${appId}-release.apk`, `alpha-thin-${appId}-release.apk`, `alpha-thin-${appId}-debug.apk`, `ai.alphacompute.${appId}.apk`];
   for (const name of candidates) {
     const candidate = join(apksDir, name);
     if (existsSync(candidate)) return candidate;
@@ -1512,10 +2114,11 @@ export function validateSuiteState(options: { readonly registryFile?: string; re
   const parsed = parseSuiteRegistry(JSON.parse(readFileSync(registryPath, "utf8")) as unknown);
   const signerHex = readReleaseSignerSha256();
   const launcher3 = validateLauncher3Module(options.selection.launcher3);
-  const controlBridge = validateControlBridgeModule(options.selection.controlBridge, signerHex);
-  const sandboxedPlay = validateSandboxedPlayModule(options.selection.sandboxedPlay);
+  const controlBridge = validatePlatformModule(options.selection.controlBridge, "control-bridge", signerHex);
+  const sandboxedPlay = validatePlatformModule(options.selection.sandboxedPlay, "sandboxed-play", signerHex);
   const themes = validateThemesModule(options.selection.themes);
-  const problems = [...parsed.problems, ...launcher3.problems, ...controlBridge.problems, ...sandboxedPlay.problems, ...themes.problems];
+  const nativeSuite = validateNativeSuiteModule(options.selection.nativeSuite === true);
+  const problems = [...parsed.problems, ...launcher3.problems, ...controlBridge.problems, ...sandboxedPlay.problems, ...themes.problems, ...nativeSuite.problems];
   if (problems.length > 0 || parsed.registry === undefined) {
     throw new StageRefused({ problems, message: `Refusing Alpha suite: ${problems.join("; ")}` });
   }
@@ -1524,7 +2127,7 @@ export function validateSuiteState(options: { readonly registryFile?: string; re
     registrySha256: sha256File(registryPath),
     signerSha256: signerHex,
     registry: parsed.registry,
-    modules: { launcher3: launcher3.status, controlBridge: controlBridge.status, sandboxedPlay: sandboxedPlay.status, themes: themes.status },
+    modules: { launcher3: launcher3.status, controlBridge: controlBridge.status, sandboxedPlay: sandboxedPlay.status, themes: themes.status, nativeSuite: nativeSuite.status },
   };
 }
 
@@ -1659,15 +2262,97 @@ const stageSuiteLauncher = (options: {
   }), Effect.sync(() => rmSync(scratch, { recursive: true, force: true })));
 });
 
+function resolveAndVerifyNativeApks(options: {
+  readonly withNativeUi: boolean;
+  readonly nativeApksDir: string;
+  readonly sharedNativeDir: boolean;
+  readonly coreApk: string;
+  readonly apksigner: string;
+  readonly requireReleaseSigner: boolean;
+  readonly expectedReleaseSignerSha256: string;
+}) {
+  if (!options.withNativeUi) {
+    if (options.requireReleaseSigner) {
+      const coreSignerSha256 = readApkSignerSha256(options.coreApk, options.apksigner, "core APK");
+      if (coreSignerSha256 !== options.expectedReleaseSignerSha256) {
+        throw new StageRefused({
+          problems: [`core APK signer ${coreSignerSha256} does not match release-signer.json ${options.expectedReleaseSignerSha256}`],
+          message: `Refusing suite stage: core APK signer ${coreSignerSha256} does not match release-signer.json`,
+        });
+      }
+    }
+    return [];
+  }
+  const missing: string[] = [];
+  const rows = NATIVE_SUITE_APKS.map((spec) => {
+    const apkFile = resolveNativeApkSource(options.nativeApksDir, spec, options.sharedNativeDir);
+    if (apkFile === undefined) missing.push(`missing native APK ${spec.apkName} in ${options.nativeApksDir}`);
+    return {
+      spec,
+      apkFile: apkFile ?? "",
+      apkSha256: apkFile !== undefined ? sha256File(apkFile) : "",
+    };
+  });
+  if (missing.length > 0) {
+    throw new StageRefused({ problems: missing, message: `Refusing suite stage: ${missing.join("; ")}` });
+  }
+  const coreSignerSha256 = readApkSignerSha256(options.coreApk, options.apksigner, "core APK");
+  if (options.requireReleaseSigner && coreSignerSha256 !== options.expectedReleaseSignerSha256) {
+    throw new StageRefused({
+      problems: [`core APK signer ${coreSignerSha256} does not match release-signer.json ${options.expectedReleaseSignerSha256}`],
+      message: `Refusing suite stage: core APK signer ${coreSignerSha256} does not match release-signer.json`,
+    });
+  }
+  const signerProblems: string[] = [];
+  const verified = rows.map((row) => {
+    const certificateSha256 = readApkSignerSha256(row.apkFile, options.apksigner, `native APK ${row.spec.apkName}`);
+    const matchesCoreSigner = certificateSha256 === coreSignerSha256;
+    if (!matchesCoreSigner) {
+      signerProblems.push(`native APK ${row.spec.apkName} signer ${certificateSha256} does not match Core signer ${coreSignerSha256}`);
+    }
+    return {
+      ...row,
+      certificateSha256,
+      matchesCoreSigner,
+      matchesReleaseSigner: certificateSha256 === options.expectedReleaseSignerSha256,
+    };
+  });
+  if (signerProblems.length > 0) {
+    throw new StageRefused({ problems: signerProblems, message: `Refusing suite stage: ${signerProblems.join("; ")}` });
+  }
+  return verified;
+}
+
+function stageNativeSuiteDirectory(
+  output: string,
+  resolvedNativeApks: readonly { readonly spec: NativeSuiteApkSpec; readonly apkFile: string }[],
+): boolean {
+  if (!existsSync(place(SUITE_NATIVE_DIR))) return false;
+  const nativeOut = join(output, "native-suite");
+  const nativeApksOut = join(nativeOut, "apks");
+  mkdirSync(nativeApksOut, { recursive: true });
+  for (const filename of ["Android.bp", "native-suite.mk", "privapp-permissions-alpha-native-suite.xml"]) {
+    copyFileSync(place(`${SUITE_NATIVE_DIR}/${filename}`), join(nativeOut, filename));
+  }
+  for (const row of resolvedNativeApks) {
+    copyFileSync(row.apkFile, join(nativeApksOut, row.spec.apkName));
+  }
+  return true;
+}
+
 const suite = (argv: readonly string[]) => Effect.gen(function* () {
   const [subcommand, ...rest] = argv;
   switch (subcommand) {
     case "validate": {
       const found = yield* attempt(() => flags(rest, {
         valued: ["registry"],
-        switches: ["with-launcher3", "with-control-bridge", "with-sandboxed-play", "with-themes"],
+        switches: ["with-launcher3", "with-control-bridge", "with-sandboxed-play", "with-themes", "with-native-ui"],
       }));
       const checked = yield* attempt(() => validateSuiteFor(found.switches, found.values.registry));
+      const withNativeUi = checked.modules.nativeSuite.enabled;
+      const activeApps = withNativeUi
+        ? checked.registry.apps.filter((entry) => !NATIVE_SUITE_REPLACED_THIN_IDS.has(entry.id))
+        : checked.registry.apps;
       return {
         valid: true,
         schemaVersion: checked.registry.schemaVersion,
@@ -1675,18 +2360,25 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         signerSha256: checked.signerSha256,
         corePackage: checked.registry.corePackage,
         ipcPermission: checked.registry.ipcPermission,
-        appCount: checked.registry.apps.length,
-        thinAppCount: checked.registry.apps.filter((entry) => entry.surface === "app").length,
-        imageOnlyIds: checked.registry.apps.filter((entry) => entry.imageOnly).map((entry) => entry.id),
+        appCount: activeApps.length,
+        thinAppCount: activeApps.filter((entry) => entry.surface === "app").length,
+        nativeAppCount: withNativeUi ? NATIVE_SUITE_APKS.length : 0,
+        skippedThinAppIds: withNativeUi
+          ? checked.registry.apps.filter((entry) => NATIVE_SUITE_REPLACED_THIN_IDS.has(entry.id)).map((entry) => entry.id)
+          : [],
+        imageOnlyIds: activeApps.filter((entry) => entry.imageOnly).map((entry) => entry.id),
         modules: checked.modules,
       };
     }
     case "stage": {
       const found = yield* attempt(() => flags(rest, {
-        valued: ["target", "output", "registry", "apks-dir", "aosp-source", "aapt", "apksigner"],
-        switches: ["with-launcher3", "with-control-bridge", "with-sandboxed-play", "with-themes"],
+        valued: ["target", "output", "registry", "apks-dir", "native-apks-dir", "aosp-source", "aapt", "apksigner"],
+        switches: ["with-launcher3", "with-control-bridge", "with-sandboxed-play", "with-themes", "with-native-ui", "require-release-signer"],
       }));
       const [targetName = "", output = "", apksDir = "", aospSource = ""] = yield* attempt(() => required(found, "target", "output", "apks-dir", "aosp-source"));
+      const nativeApksDir = found.values["native-apks-dir"] ?? apksDir;
+      const sharedNativeDir = resolve(nativeApksDir) === resolve(apksDir);
+      const requireReleaseSigner = found.switches.has("require-release-signer");
       const aapt = found.values.aapt ?? "aapt";
       const apksigner = found.values.apksigner ?? "apksigner";
       if (targetName !== "cuttlefish" && targetName !== "pixel10a") {
@@ -1694,12 +2386,19 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
       }
       const target: Target = targetName === "pixel10a" ? "Pixel10a" : "Cuttlefish";
       const checked = yield* attempt(() => validateSuiteFor(found.switches, found.values.registry));
+      const withNativeUi = checked.modules.nativeSuite.enabled;
       if (existsSync(output)) {
         return yield* new UsageError({ message: `--output ${output} already exists; provide a new directory` });
       }
+      const activeRegistryApps = withNativeUi
+        ? checked.registry.apps.filter((entry) => !NATIVE_SUITE_REPLACED_THIN_IDS.has(entry.id))
+        : checked.registry.apps;
+      const skippedThinAppIds = withNativeUi
+        ? checked.registry.apps.filter((entry) => NATIVE_SUITE_REPLACED_THIN_IDS.has(entry.id)).map((entry) => entry.id)
+        : [];
       const resolvedApks = yield* attempt(() => {
         const missing: string[] = [];
-        const rows = checked.registry.apps.map((entry) => {
+        const rows = activeRegistryApps.map((entry) => {
           const apkFile = resolveStagedApkSource(apksDir, entry.id);
           if (apkFile === undefined) missing.push(entry.id === "core" ? `missing Alpha's launcher or core APK (launcher-debug.apk / core-debug.apk) in ${apksDir}` : `missing APK for ${entry.id} in ${apksDir}`);
           return {
@@ -1713,6 +2412,16 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         }
         return rows;
       });
+      const coreApk = resolvedApks.find((row) => row.entry.id === "core")?.apkFile ?? "";
+      const resolvedNativeApks = yield* attempt(() => resolveAndVerifyNativeApks({
+        withNativeUi,
+        nativeApksDir,
+        sharedNativeDir,
+        coreApk,
+        apksigner,
+        requireReleaseSigner,
+        expectedReleaseSignerSha256: checked.signerSha256,
+      }));
       const abi = NATIVE_ABI[target];
       const arch = NATIVE_ARCH[target];
       const extractedNative = yield* attempt(() => {
@@ -1755,19 +2464,36 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         defaultRoles: entry.defaultRoles,
         apkSha256,
       }));
-      const makefileContent = renderSuiteMakefile(target, checked.registry.apps, checked.modules, stagedNativeLibraries.length > 0);
-      const blueprintContent = renderSuiteBlueprint(checked.registry.apps, stagedNativeLibraries);
+      const stagedNativeApps = resolvedNativeApks.map(({ spec, apkSha256, certificateSha256, matchesCoreSigner, matchesReleaseSigner }) => ({
+        moduleName: spec.moduleName,
+        apkName: spec.apkName,
+        applicationId: spec.applicationId,
+        partition: spec.partition,
+        privileged: spec.privileged,
+        overrides: spec.overrides,
+        apkSha256,
+        certificateSha256,
+        matchesCoreSigner,
+        matchesReleaseSigner,
+      }));
+      const makefileContent = renderSuiteMakefile(target, activeRegistryApps, checked.modules, stagedNativeLibraries.length > 0);
+      const blueprintContent = renderSuiteBlueprint(activeRegistryApps, stagedNativeLibraries, withNativeUi);
       const configFsContent = renderSuiteConfigFs(stagedNativeLibraries);
-      const coreApk = resolvedApks.find((row) => row.entry.id === "core")?.apkFile ?? "";
       const stagedDirs: string[] = [];
       const stageOutputs = yield* attempt(() => {
         mkdirSync(output, { recursive: true });
-        if (existsSync(place(SUITE_BRANDING_DIR))) {
-          copyDirectoryTreeClean(place(SUITE_BRANDING_DIR), join(output, "branding"));
+        if (stageBrandingDirectory(output, withNativeUi)) {
           stagedDirs.push("branding");
         }
         if (checked.modules.launcher3.enabled && existsSync(place(SUITE_LAUNCHER3_DIR))) {
           copyDirectoryTreeClean(place(SUITE_LAUNCHER3_DIR), join(output, "launcher3"));
+          if (withNativeUi) {
+            const partnerLayoutPath = join(output, "launcher3/partner/res/xml/partner_default_layout.xml");
+            if (existsSync(partnerLayoutPath)) {
+              const baseLayout = readFileSync(partnerLayoutPath, "utf8");
+              writeFileSync(partnerLayoutPath, renderNativePartnerDefaultLayout(baseLayout));
+            }
+          }
           stagedDirs.push("launcher3");
         }
         if (checked.modules.controlBridge.enabled && existsSync(place(SUITE_CONTROL_BRIDGE_DIR))) {
@@ -1781,6 +2507,9 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         if (checked.modules.themes.enabled && existsSync(place(SUITE_THEMES_DIR))) {
           copyDirectoryTreeClean(place(SUITE_THEMES_DIR), join(output, "themes"));
           stagedDirs.push("themes");
+        }
+        if (withNativeUi && stageNativeSuiteDirectory(output, resolvedNativeApks)) {
+          stagedDirs.push("native-suite");
         }
         const apksOut = join(output, "apks");
         mkdirSync(apksOut, { recursive: true });
@@ -1796,11 +2525,11 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
           }
           stagedDirs.push(`native-${arch}`);
         }
-        const permissionFiles = writeSuitePrivappPermissions(output, suiteOwnApps(checked.registry.apps));
+        const permissionFiles = writeSuitePrivappPermissions(output, suiteOwnApps(activeRegistryApps));
         if (permissionFiles.length > 0) stagedDirs.push("permissions");
         const overlayConfigFile = writeSuiteOverlayConfig(output, checked.modules);
         stagedDirs.push("overlay-config");
-        const roles = writeAlphaNextRolesOverlay(output);
+        const roles = writeAlphaNextRolesOverlay(output, withNativeUi);
         stagedDirs.push("roles");
         const productFiles = target === "Cuttlefish" ? writeCuttlefishProductFiles(output) : null;
         return { roles, permissionFiles, overlayConfigFile, productFiles };
@@ -1824,6 +2553,8 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         roleOverrides: stageOutputs.roles.roles,
         launcher,
         nativeLibraries: stagedNativeLibraries,
+        skippedThinAppIds,
+        nativeApps: stagedNativeApps,
         apps: effectiveStagedApps,
         claims: "suite staging only: not an image build, a boot, an update or acceptance",
       };

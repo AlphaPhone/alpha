@@ -38,6 +38,14 @@ provisioning and default Home selection; its wallpaper action uses the normal pl
 Existing user theme preferences are preserved during first-run completion. Applying Alpha
 wallpaper/colors is an explicit user action.
 
+Release Pixel images do not stage that provisioner yet: stock Provision runs setup, and Android's
+Home role then falls to the one highest-priority Home activity left. `launcher-home-priority/`
+lowers stock Quickstep's Home filter to -1, below Alpha's 0, so that activity is Alpha's and no
+chooser appears; Quickstep stays installed for recents and as a Home the owner can pick. It is
+one of `pixel-image-patches.json`, applied fail-closed by the Pixel builder bake and verified by
+every Pixel stage, and `pnpm aosp launcher-check --out` refuses a built product whose Home would
+fall to another app.
+
 Component compile, packaged image verification and physical screen checks are separate gates.
 Current source/assets are preparation, not evidence that every branded screen is installed
 or accepted. Verify light/dark contrast, 200% text, RTL, lock/AOD, shade/Quick Settings,
@@ -64,15 +72,24 @@ hides only the Launcher3 taskbar gesture handle. Standard Alpha image staging in
 render-only change.
 
 LatinIME's default-theme resource applies only without a saved theme choice. Input engines,
-languages, predictions, correction, emoji, dictation affordances and permission behavior remain
-the existing implementation. Both light and dark themes retain their existing style items.
+languages, predictions, correction, emoji, dictation affordances, the Contacts dictionary setting
+and permission behavior remain the existing implementation; `alpha-keyboard.xml` clears only
+`important_notice_suggest_contact_names` so fresh boots do not show the 23-hour contacts-notice
+banner over the suggestion strip. Both light and dark themes retain their existing style items.
 LatinIME's overlay is compiled into its APK through the scoped
 `PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS` entry: its private style attributes cannot be
 resolved from a separately generated runtime-overlay package. Other packages retain
 their normal overlay behavior.
 
 `home-back-keyboard-inputs.json` records each edited file's base and patched SHA-256.
-Note that `apps/app/scripts/aosp.ts` does not yet apply `home-back-keyboard.patch` automatically.
+The LatinIME default-theme portion is split out as `keyboard-default-theme/` in
+`pixel-image-patches.json` (applied fail-closed by the Pixel builder bake and verified by every
+Pixel stage), and `apps/app/scripts/aosp.ts` alone stages `keyboard-overlay` together with the
+optional default `ro.boot.vendor.overlay.theme?=com.android.internal.systemui.navbar.gestural` into
+every image (deduplicating cleanly when `branding.mk` also sets `=`) and checks both in
+`pnpm aosp launcher-check --out`, the Alpha dark default only where the source's LatinIME carries
+that patch: Cuttlefish's does not, so it keeps the upstream default theme. The Launcher3 Home/Back-only portion of
+`home-back-keyboard.patch` is not applied automatically.
 
 ## Power and assistant defaults
 

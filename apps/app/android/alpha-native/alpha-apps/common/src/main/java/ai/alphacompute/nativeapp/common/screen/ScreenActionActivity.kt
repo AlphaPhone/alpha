@@ -1,0 +1,164 @@
+package ai.alphacompute.nativeapp.common.screen
+
+import android.app.DirectAction
+import android.app.KeyguardManager
+import android.app.VoiceInteractor
+import android.content.LocusId
+import android.content.res.Configuration
+import android.content.pm.PackageManager
+import android.os.BadParcelableException
+import android.os.Build
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.function.Consumer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+// spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
+    private val screenActions = ScreenActions<VoiceInteractor, State>(::describeScreen)
+    private var topResumed = false
+    private var rendered: State? = null
+
+    protected abstract fun currentScreen(): State?
+    protected abstract fun describeScreen(state: State): ScreenSurface?
+    protected open fun screenDescription(state: State): Bundle? = null
+    protected open fun onAppBarForegroundChanged(topResumed: Boolean) = Unit
+
+    protected fun screenRendered(state: State?) {
+        if (rendered !== state) screenActions.invalidate()
+        rendered = state
+    }
+
+    final override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        topResumed = isTopResumedActivity
+        if (!isTopResumedActivity) screenActions.invalidate()
+        onAppBarForegroundChanged(topResumed)
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        onAppBarForegroundChanged(topResumed)
+    }
+
+    override fun onStop() {
+        topResumed = false
+        screenActions.invalidate()
+        onAppBarForegroundChanged(false)
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        onAppBarForegroundChanged(false)
+        super.onDestroy()
+    }
+
+    final override fun onGetDirectActions(cancellationSignal: CancellationSignal, callback: Consumer<List<DirectAction>>) {
+        val caller = screenActionCaller(cancellationSignal)
+        val state = if (caller == null) null else currentScreen()?.takeIf { it === rendered }
+        val offer = if (caller == null || cancellationSignal.isCanceled) null else screenActions.offer(caller, state)
+        val description = if (offer == null) null else state?.let(::screenDescription)
+        callback.accept(offer?.targets?.map { target -> screenDirectAction(offer, target, description) }.orEmpty())
+    }
+
+    final override fun onPerformDirectAction(
+        actionId: String,
+        arguments: Bundle,
+        cancellationSignal: CancellationSignal,
+        resultListener: Consumer<Bundle>,
+    ) {
+        val delivered = AtomicBoolean(false)
+        fun reply(status: String) {
+            if (delivered.compareAndSet(false, true)) {
+                resultListener.accept(Bundle().apply { putString("status", status) })
+            }
+        }
+        val job = lifecycleScope.launch {
+            val caller = screenActionCaller(cancellationSignal)
+            val state = if (caller == null) null else currentScreen()?.takeIf { it === rendered }
+            val input = if (state == null) null else readScreenInput(arguments)
+            val status = resolveDirectActionStatus(
+                canExecute = caller != null && state != null && input != null && !cancellationSignal.isCanceled,
+                stillAuthorized = { screenActionCaller(cancellationSignal) === caller },
+                execute = { screenActions.perform(caller!!, state!!, actionId, input!!) },
+            )
+            reply(status)
+        }
+        cancellationSignal.setOnCancelListener {
+            job.cancel()
+            reply("unconfirmed")
+        }
+        job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                reply(if (cause is CancellationException) "unconfirmed" else "refused")
+            }
+        }
+    }
+
+    private fun screenActionCaller(cancellationSignal: CancellationSignal): VoiceInteractor? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !topResumed ||
+            isFinishing || isDestroyed || cancellationSignal.isCanceled ||
+            (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        ) return null
+        val keyguard = getSystemService(KeyguardManager::class.java) ?: return null
+        if (keyguard.isKeyguardLocked || keyguard.isDeviceLocked) return null
+        val caller = voiceInteractor ?: return null
+        val callerPackage = if (caller.isDestroyed) null else runCatching { caller.packageName }.getOrNull()
+        if (callerPackage != ALPHA_ASSISTANT_PACKAGE ||
+            packageManager.checkSignatures(packageName, ALPHA_ASSISTANT_PACKAGE) != PackageManager.SIGNATURE_MATCH
+        ) return null
+        return caller
+    }
+
+    private fun screenDirectAction(offer: ScreenActions.Offer, target: ScreenActions.Target, description: Bundle?): DirectAction =
+        DirectAction.Builder(target.id).setLocusId(LocusId(offer.layer)).setExtras(Bundle().apply {
+            if (description != null) putAll(description)
+            putString("protocol", "ai.alphacompute.screen.v1")
+            putString("view", offer.view)
+            putString("layer", offer.layer)
+            putLong("revision", offer.revision)
+            putString("role", target.role)
+            putString("label", target.label)
+        }).build()
+
+    private fun readScreenInput(arguments: Bundle): ScreenInput? = try {
+        when {
+            arguments.isEmpty -> ScreenInput.Press
+            arguments.size() == 1 -> arguments.getString("value")?.let { ScreenInput.Fill(it) }
+            else -> null
+        }
+    } catch (_: BadParcelableException) {
+        null
+    }
+
+    private companion object {
+        const val ALPHA_ASSISTANT_PACKAGE = "ai.alphacompute.alphaphone"
+    }
+}
+
+internal suspend fun resolveDirectActionStatus(
+    canExecute: Boolean,
+    stillAuthorized: () -> Boolean,
+    timeoutMs: Long = 3_000L,
+    execute: suspend () -> Boolean?,
+): String {
+    if (!canExecute) return "refused"
+    val applied = try {
+        withTimeoutOrNull(timeoutMs) { execute() }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        return "refused"
+    }
+    return when {
+        applied == false -> "refused"
+        applied == true && stillAuthorized() -> "applied"
+        else -> "unconfirmed"
+    }
+}

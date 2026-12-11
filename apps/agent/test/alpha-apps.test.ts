@@ -5,11 +5,14 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { defineRoutes } from "@elizaos/agent";
-import { turnNotes } from "@elizaos/agent-host";
-import { validateToolArgs } from "@elizaos/core";
+import { capabilitiesHeader, defineRoutes, type ScreenControl } from "@elizaos/agent";
+import { deviceOwner, deviceTurnPort, turnNotes } from "@elizaos/agent-host";
+import {
+  attestDeliveryAudienceFromCanonicalRoom, beginTrustedDeliveryAudienceTurn, ChannelType, OWNER_EXCLUSIVE_DISCLOSURE_GATE,
+  runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, type AgentRuntime, type Memory,
+} from "@elizaos/core";
 import { Effect } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { pageQueries } from "../gen/agent.ts";
 import {
   AlphaAppsStore, AlphaControlCoordinator, AlphaMemoryGraphCoordinator, CONTROL_ACTION_NAME, MAX_LEASE_OPS,
@@ -19,7 +22,7 @@ import {
 import { BLOCKED_PACKAGES } from "../src/plugins/control.ts";
 import {
   AlphaLocalLlmController, DEFAULT_LOCAL_MAX_TOKENS, MAX_LOCAL_PROMPT_CHARS,
-  compactLocalPromptText, compactLocalUdsMessages,
+  compactLocalPromptText, compactLocalUdsMessages, type LocalToolCall,
 } from "../src/plugins/local-llm.ts";
 import { advanceDueDate, civilToEpochMs } from "../src/plugins/store.ts";
 import type { AgentAction, AgentRoute, AgentRuntimeLike } from "../src/plugins/types.ts";
@@ -1140,6 +1143,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
   // spec/app/control/index.md, "Story: Enforce formal safety guarantees over external app control"
   // spec/agent/index.md, "Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts"
   it("validates all twelve closed control operations and rejects unsafe inputs", () => {
+    const fill = { type: "ui_set_text", snapshotId: 1, expectedPackage: "org.mozilla.firefox", nodeId: "url_bar", text: "alpha phone" };
     const validOps = [
       { type: "app_launch_package", packageName: "org.mozilla.firefox" },
       { type: "app_open_url", url: "https://example.org/docs", packageName: "org.mozilla.firefox" },
@@ -1147,7 +1151,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
       { type: "ui_capture_screen", maxWidth: 720, quality: 70 },
       { type: "ui_click", snapshotId: 1, expectedPackage: "org.mozilla.firefox", nodeId: "n1" },
       { type: "ui_click", snapshotId: 1, expectedPackage: "org.mozilla.firefox", x: 120, y: 240, longClick: true },
-      { type: "ui_set_text", snapshotId: 1, expectedPackage: "org.mozilla.firefox", nodeId: "url_bar", text: "alpha phone", submit: true },
+      fill,
       { type: "ui_scroll", snapshotId: 1, expectedPackage: "org.mozilla.firefox", direction: "down", distanceRatio: 0.6 },
       { type: "ui_key_event", snapshotId: 1, expectedPackage: "org.mozilla.firefox", keyCode: "ENTER" },
       { type: "ui_gesture", snapshotId: 1, expectedPackage: "org.mozilla.firefox", kind: "swipe", startX: 200, startY: 800, endX: 200, endY: 300, durationMs: 250 },
@@ -1158,8 +1162,12 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     for (const op of validOps) {
       expect(parseControlOp(op)).toBeDefined();
     }
+    expect(parseControlOp({ ...fill, submit: false })).toEqual({ ...fill, submit: false });
+    expect(parseControlOp({ ...fill, submit: true })).toBeUndefined();
     expect(parseControlOp({ type: "app_open_url", url: "http://insecure.example.org" })).toBeUndefined();
     expect(parseControlOp({ type: "ui_click", snapshotId: 1, expectedPackage: "org.mozilla.firefox" })).toBeUndefined();
+    expect(parseControlOp({ type: "ui_click", snapshotId: 1, expectedPackage: "org.mozilla.firefox", nodeId: "n1", x: 120, y: 240 })).toBeUndefined();
+    expect(parseControlOp({ type: "ui_click", snapshotId: 1, expectedPackage: "org.mozilla.firefox", x: 120 })).toBeUndefined();
     expect(parseControlOp({ type: "ui_key_event", snapshotId: 1, expectedPackage: "org.mozilla.firefox", keyCode: "POWER" })).toBeUndefined();
     expect(parseControlOp({ type: "ui_gesture", snapshotId: 1, expectedPackage: "org.mozilla.firefox", kind: "swipe", startX: 10, startY: 10, durationMs: 200 })).toBeUndefined();
     expect(parseControlOp({ type: "unknown_op" })).toBeUndefined();
@@ -1170,6 +1178,12 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(isBlockedTarget("com.android.permissioncontroller")).toBe(true);
     expect(isBlockedTarget("com.google.android.packageinstaller")).toBe(true);
     expect(isBlockedTarget("com.android.settings")).toBe(true);
+    const alwaysBlockedNative = new Set([
+      "ai.alphacompute.native.assistant",
+      "ai.alphacompute.os.overlay",
+      "ai.alphacompute.os.settings",
+    ]);
+    expect([...alwaysBlockedNative].every((packageName) => isBlockedTarget(packageName))).toBe(true);
     expect(isBlockedTarget("proton.android.pass")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.billing.PurchaseActivity")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.activities.MainActivity")).toBe(false);
@@ -1181,7 +1195,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     const packages = [...suite.apps, ...suite.native];
     const reachesApprovals = packages.map(({ applicationId, allowedAgentRoutePrefixes }) => ({
       applicationId,
-      blocked: allowedAgentRoutePrefixes.includes("*") || allowedAgentRoutePrefixes.includes("/api/approvals"),
+      blocked: allowedAgentRoutePrefixes.includes("*") || allowedAgentRoutePrefixes.includes("/api/approvals") || alwaysBlockedNative.has(applicationId),
     }));
     expect(packages.map(({ applicationId }) => ({ applicationId, blocked: isBlockedTarget(applicationId) }))).toEqual(reachesApprovals);
 
@@ -1192,14 +1206,48 @@ describe("Bounded external app control in the Alpha product plugin", () => {
 
   // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
   // spec/app/control/index.md, "The kill-switch immediately revokes any active lease, clears any in-flight operation, releases any virtual display, and signals the native bridge and overlay"
+  // spec/app/control/overlay.md, "Approving asks the agent, once at a time, for a lease of six steps over one minute on the app it asked for"
   it("drives a Firefox control lease end-to-end and enforces stale-snapshot, protected-screen, budget, and kill-switch rules", async () => {
     const clock = 10_000;
+    const heldClock = vi.spyOn(Date, "now").mockReturnValue(clock);
+    onTestFinished(() => { heldClock.mockRestore(); });
     const coordinator = new AlphaControlCoordinator();
     const { plugin } = createAlphaAppsPlugin({ control: coordinator, controlWaitTimeoutMs: 0 });
     const routes = plugin.routes!;
     const action = actionOf(plugin, CONTROL_ACTION_NAME);
     const provider = plugin.providers!.find((entry) => entry.name === "alpha_device_control")!;
     const { runtime } = makeFakeRuntime();
+    const firefox = "org.mozilla.firefox";
+    const chrome = "com.android.chrome";
+    const agentId = stringToUuid("Phone Use fixture resident");
+    const ownerId = stringToUuid("Phone Use fixture owner");
+    const roomId = stringToUuid("Phone Use fixture private chat");
+    const ownerRuntime: Pick<AgentRuntimeLike, "agentId" | "getSetting" | "getRoom" | "getParticipantsForRoom"> = {
+      agentId,
+      getSetting: (key) => (key === "ELIZA_ADMIN_ENTITY_ID" ? ownerId : null),
+      getParticipantsForRoom: (id) => Promise.resolve(id === roomId ? [agentId, ownerId] : []),
+      getRoom: (id) => Promise.resolve(id === roomId ? { id: roomId, source: "device", type: ChannelType.DM } : null),
+    };
+    Object.assign(runtime, ownerRuntime);
+    const share = (packageName: string) => ({ overlayContext: { packageName } });
+    const screenMessage = (metadata?: Memory["content"]["metadata"]): Memory => ({
+      agentId, entityId: ownerId, roomId, content: { text: "Use the screen", ...(metadata === undefined ? {} : { metadata }) },
+    });
+    const ownerTurn = async (metadata?: Memory["content"]["metadata"]) => {
+      const message = screenMessage(metadata);
+      await attestDeliveryAudienceFromCanonicalRoom(runtime, message);
+      onTestFinished(beginTrustedDeliveryAudienceTurn(runtime, message));
+      return message;
+    };
+    const sharedFirefox = await ownerTurn(share(firefox));
+    const sharedChrome = await ownerTurn(share(chrome));
+    const rawScreenDetails = /https:\/\/example\.org|private\.example\.org|n_link|More information|n_pass|secret-password|n_field|Project name|browser\.openOwnedTab|snapshotId=|10,200,300,260/u;
+    const expectWithheld = async (message: Memory) => {
+      const { text } = await provider.get(runtime, message, emptyState);
+      expect(text).not.toMatch(rawScreenDetails);
+      return text;
+    };
+    expect(provider.disclosureGate).toEqual(OWNER_EXCLUSIVE_DISCLOSURE_GATE);
 
     const disconnectedContext = await provider.get(runtime, emptyMessage("context"), emptyState);
     expect(disconnectedContext.text).toBe("");
@@ -1261,28 +1309,47 @@ describe("Bounded external app control in the Alpha product plugin", () => {
       requestedOp: "app_open_url",
     });
 
-    const firefoxObs = await callRoute(routes, "POST", "/api/alpha-control/observe", {
-      body: {
-        tier: "TierPrivileged",
-        capabilities: ["ui.observe.v1", "ui.act.v1", "ui.screenshot.v1", "ui.inject.v1"],
-        packageName: "org.mozilla.firefox",
-        activityName: "org.mozilla.fenix.HomeActivity",
-        webUri: "https://example.org",
-        protection: "ScreenClear",
-        windowCount: 1,
-        nodes: [
-          { nodeId: "n_link", role: "Link", text: "More information", bounds: { left: 10, top: 200, right: 300, bottom: 260 }, clickable: true, editable: false, scrollable: false, sensitive: false },
-          { nodeId: "n_pass", role: "EditText", text: "secret-password", bounds: { left: 10, top: 300, right: 300, bottom: 360 }, clickable: true, editable: true, scrollable: false, sensitive: true },
-        ],
-      },
+    const firefoxScreen = {
+      tier: "TierPrivileged",
+      capabilities: ["ui.observe.v1", "ui.act.v1", "ui.screenshot.v1", "ui.inject.v1"],
+      packageName: firefox,
+      activityName: "org.mozilla.fenix.HomeActivity",
+      webUri: "https://example.org",
+      protection: "ScreenClear",
+      windowCount: 1,
+      nodes: [
+        { nodeId: "n_link", role: "Link", text: "More information", bounds: { left: 10, top: 200, right: 300, bottom: 260 }, clickable: true, editable: false, scrollable: false, sensitive: false },
+        { nodeId: "n_pass", role: "EditText", text: "secret-password", bounds: { left: 10, top: 300, right: 300, bottom: 360 }, clickable: true, editable: true, scrollable: false, sensitive: true },
+        { nodeId: "n_field", role: "EditText", hintText: "Project name", bounds: { left: 10, top: 400, right: 300, bottom: 460 }, clickable: true, editable: true, scrollable: false, sensitive: false },
+        { nodeId: "n_text", role: "Text", text: "Reference", bounds: { left: 10, top: 470, right: 300, bottom: 510 }, clickable: false, editable: false, scrollable: false, sensitive: false },
+      ],
+    };
+    for (const packageName of [firefox, chrome]) {
+      coordinator.registerDiscoveredFunctions(packageName, [{ packageName, functionId: "browser.openOwnedTab", parameters: [] }]);
+    }
+    const chromeObs = await callRoute(routes, "POST", "/api/alpha-control/observe", {
+      body: { ...firefoxScreen, packageName: chrome, activityName: "com.google.android.apps.chrome.Main" },
     });
+    expect(chromeObs).toMatchObject({ body: { lease: { packageName: firefox, status: "LeaseActive" } } });
+    expect(await expectWithheld(sharedChrome)).toContain(`package=${chrome}`);
+    expect(await expectWithheld(sharedFirefox)).not.toContain(firefox);
+
+    const firefoxObs = await callRoute(routes, "POST", "/api/alpha-control/observe", { body: firefoxScreen });
     const snapId = firefoxObs.body.snapshotId as number;
     expect(snapId).toBeGreaterThan(1);
 
-    const context = await provider.get(runtime, emptyMessage("context"), emptyState);
+    const context = await provider.get(runtime, sharedFirefox, emptyState);
     expect(context.text).toContain("https://example.org");
     expect(context.text).toContain("n_link");
-    expect(context.text).not.toContain("secret-password");
+    expect(context.text).toContain("Project name");
+    expect(context.text).toContain(`snapshotId=${snapId}`);
+    expect(context.text).toContain("browser.openOwnedTab");
+    expect(context.text).not.toMatch(/n_pass|secret-password/u);
+    for (const unshared of [emptyMessage("context"), await ownerTurn(), screenMessage(share(firefox)),
+      await ownerTurn({ ...share(firefox), observation: { view: "browser", revision: 1, sensitive: true } })]) {
+      expect(await expectWithheld(unshared)).not.toContain(firefox);
+    }
+    expect(turnNotes.get(action)?.(runtime, sharedFirefox)).not.toMatch(rawScreenDetails);
 
     const staleClick = await action.handler(runtime, emptyMessage("Stale click"), emptyState, {
       parameters: { op: { type: "ui_click", snapshotId: snapId - 1, expectedPackage: "org.mozilla.firefox", nodeId: "n_link" } },
@@ -1296,17 +1363,35 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(sensitiveClick?.success).toBe(false);
     expect((sensitiveClick?.data as { code: string }).code).toBe("SENSITIVE_VIEW");
 
-    const liveClick = await action.handler(runtime, emptyMessage("Click link"), emptyState, {
-      parameters: { op: { type: "ui_click", snapshotId: snapId, expectedPackage: "org.mozilla.firefox", nodeId: "n_link" } },
-    });
+    const namedPress = { type: "ui_click", snapshotId: snapId, expectedPackage: firefox, nodeId: "n_link" };
+    for (const [op, code] of [
+      [{ ...namedPress, nodeId: "n_missing" }, "NAMED_PRESS_TARGET_NOT_OBSERVED"],
+      [{ ...namedPress, nodeId: "n_text" }, "NAMED_PRESS_TARGET_NOT_OBSERVED"],
+      [{ ...namedPress, displayId: 42 }, "NAMED_PRESS_REQUIRES_FOREGROUND"],
+    ] as const) {
+      const refused = await action.handler(runtime, emptyMessage("Press a control"), emptyState, { parameters: { op } });
+      expect(refused).toMatchObject({ success: false, data: { code } });
+    }
+    expect((await callRoute(routes, "GET", "/api/alpha/control/state")).body.lease).toMatchObject({ usedOps: 1 });
+    const liveClick = await action.handler(runtime, emptyMessage("Click link"), emptyState, { parameters: { op: { ...namedPress, displayId: 0 } } });
     expect(liveClick?.success).toBe(true);
     const next2 = await callRoute(routes, "GET", "/api/alpha-control/next");
     const op2 = next2.body.op as { opId: number };
+    const postPress = { opId: op2.opId, outcome: "done", postSnapshotId: snapId + 1 };
+    expect(await callRoute(routes, "POST", "/api/alpha-control/receipt", { body: { ...postPress, pressAccepted: true } }))
+      .toMatchObject({ status: 409, body: { error: "READBACK_REQUIRED" } });
+    expect(await callRoute(routes, "POST", "/api/alpha-control/observe", { body: firefoxScreen }))
+      .toMatchObject({ status: 200, body: { snapshotId: postPress.postSnapshotId } });
+    for (const incomplete of [postPress, { ...postPress, pressAccepted: "true" }, { ...postPress, pressAccepted: true, postSnapshotId: snapId }]) {
+      expect(await callRoute(routes, "POST", "/api/alpha-control/receipt", { body: incomplete }))
+        .toMatchObject({ status: 409, body: { error: "READBACK_REQUIRED" } });
+    }
+    expect((await callRoute(routes, "GET", "/api/alpha-control/next")).body.op).toMatchObject({ opId: op2.opId });
     const receipt2 = await callRoute(routes, "POST", "/api/alpha-control/receipt", {
-      body: { opId: op2.opId, outcome: "done", postSnapshotId: snapId + 1 },
+      body: { ...postPress, pressAccepted: true, result: { label: "Private legacy press result" } },
     });
-    expect(receipt2.status).toBe(200);
-    expect((receipt2.body.receipt as { postSnapshotId?: number }).postSnapshotId).toBe(snapId + 1);
+    expect(receipt2).toMatchObject({ status: 200, body: { receipt: { ...postPress, pressAccepted: true } } });
+    expect(receipt2.body.receipt).not.toHaveProperty("result");
 
     const privateObs = await callRoute(routes, "POST", "/api/alpha-control/observe", {
       body: {
@@ -1323,34 +1408,27 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     const privSnap = privateObs.body.snapshotId as number;
     const afterPrivateState = await callRoute(routes, "GET", "/api/alpha/control/state");
     expect(afterPrivateState.body.leaseRequest).toBeNull();
+    expect(await expectWithheld(sharedFirefox)).not.toContain(firefox);
     const privateClick = await action.handler(runtime, emptyMessage("Private click"), emptyState, {
       parameters: { op: { type: "ui_click", snapshotId: privSnap, expectedPackage: "org.mozilla.firefox", nodeId: "priv" } },
     });
     expect(privateClick?.success).toBe(false);
     expect((privateClick?.data as { code: string }).code).toBe("PROTECTED_SCREEN");
 
-    const clearAgain = await callRoute(routes, "POST", "/api/alpha-control/observe", {
-      body: {
-        tier: "TierPrivileged",
-        capabilities: ["ui.observe.v1", "ui.act.v1", "ui.inject.v1"],
-        packageName: "org.mozilla.firefox",
-        activityName: "org.mozilla.fenix.HomeActivity",
-        protection: "ScreenClear",
-        windowCount: 1,
-        nodes: [],
-      },
-    });
+    const clearAgain = await callRoute(routes, "POST", "/api/alpha-control/observe", { body: firefoxScreen });
     const clearSnap = clearAgain.body.snapshotId as number;
     const keyEvent = await action.handler(runtime, emptyMessage("Press Enter"), emptyState, {
       parameters: { op: { type: "ui_key_event", snapshotId: clearSnap, expectedPackage: "org.mozilla.firefox", keyCode: "ENTER" } },
     });
     expect(keyEvent?.success).toBe(true);
+    expect(await expectWithheld(sharedFirefox)).toContain(`package=${firefox}`);
 
     const stopped = await callRoute(routes, "POST", "/api/alpha/control/stop", { body: { reason: "owner_stop" } });
     expect(stopped.status).toBe(200);
     expect(stopped.body.killed).toBe(true);
     expect(stopped.body.pending).toBeNull();
     expect((stopped.body.lease as { status: string }).status).toBe("LeaseRevoked");
+    expect(await expectWithheld(sharedFirefox)).toContain(`package=${firefox}`);
 
     const afterStop = await action.handler(runtime, emptyMessage("Click after stop"), emptyState, {
       parameters: { op: { type: "ui_scroll", snapshotId: clearSnap, expectedPackage: "org.mozilla.firefox", direction: "down" } },
@@ -1365,19 +1443,220 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(expiredCheck.killed).toBe(true);
 
     const requestAt = expiredCheck.leaseRequest!.requestedAt;
-    const request = { packageName: "org.mozilla.firefox", requestedAt: requestAt, maxOps: 2, durationMs: 60_000 };
+    const request = { packageName: "org.mozilla.firefox", requestedAt: requestAt, maxOps: 6, durationMs: 60_000 };
     const staleApproval = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, requestedAt: requestAt - 1 } });
     expect(staleApproval).toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
     const changedApp = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, packageName: "com.android.chrome" } });
     expect(changedApp).toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
-    const approvedAgain = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: request });
-    expect(approvedAgain.status).toBe(200);
+
+    const scrollUp = await action.handler(runtime, emptyMessage("Scroll up instead"), emptyState, {
+      parameters: { op: { type: "ui_scroll", snapshotId: clearSnap, expectedPackage: request.packageName, direction: "up" } },
+    });
+    const replacement = coordinator.snapshot(clock).leaseRequest;
+    expect(scrollUp?.data).toMatchObject({ code: "LEASE_REQUIRED", leaseRequest: { packageName: request.packageName, requestedOp: "ui_scroll" } });
+    if (replacement === null) throw new Error("The resident did not retain the replacement lease request");
+    expect(replacement.requestedAt).toBeGreaterThan(requestAt);
+    expect(await callRoute(routes, "POST", "/api/alpha/control/lease", { body: request }))
+      .toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
+
+    const stopAgain = await callRoute(routes, "POST", "/api/alpha/control/stop", { body: { reason: "owner_stop" } });
+    expect(stopAgain.body.leaseRequest).toBeNull();
+    const pressEnter = await action.handler(runtime, emptyMessage("Press Enter instead"), emptyState, {
+      parameters: { op: { type: "ui_key_event", snapshotId: clearSnap, expectedPackage: request.packageName, keyCode: "ENTER" } },
+    });
+    expect(pressEnter?.data).toMatchObject({ code: "LEASE_REQUIRED", leaseRequest: { packageName: request.packageName, requestedOp: "ui_key_event" } });
+    const current = coordinator.snapshot(clock).leaseRequest;
+    if (current === null) throw new Error("The resident did not retain the new lease request after Stop");
+    expect(current.requestedAt).toBeGreaterThan(replacement.requestedAt);
+    for (const requestedAt of [requestAt, replacement.requestedAt]) {
+      expect(await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, requestedAt } }))
+        .toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
+    }
+
+    const approvedAgain = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, requestedAt: current.requestedAt } });
+    expect(approvedAgain).toMatchObject({ status: 200, body: { lease: {
+      packageName: request.packageName, status: "LeaseActive", maxOps: 6, expiresAtMs: clock + 60_000,
+    } } });
+    const fill = { type: "ui_set_text", snapshotId: clearSnap, expectedPackage: firefox, nodeId: "n_field", text: "Private fixture field value" };
+    const combined = await action.handler(runtime, emptyMessage("Fill Project name and submit"), emptyState, {
+      parameters: { op: { ...fill, submit: true } },
+    });
+    expect(combined).toMatchObject({ success: false, data: { code: "INVALID_OPERATION" } });
+    expect(combined?.text).toContain("separate actions");
+    for (const [nodeId, code] of [["n_missing", "TEXT_FIELD_NOT_OBSERVED"], ["n_link", "TEXT_FIELD_NOT_OBSERVED"], ["n_pass", "SENSITIVE_VIEW"]]) {
+      const rejected = await action.handler(runtime, emptyMessage("Fill another control"), emptyState, {
+        parameters: { op: { ...fill, nodeId } },
+      });
+      expect(rejected).toMatchObject({ success: false, data: { code } });
+    }
+    expect((await callRoute(routes, "GET", "/api/alpha-control/next")).body.op).toBeNull();
+
+    const filling = await action.handler(runtime, emptyMessage("Fill Project name"), emptyState, {
+      parameters: { op: { ...fill, submit: false } },
+    });
+    expect(filling).toMatchObject({ success: true, data: { status: "queued" } });
+    const pendingFill = (await callRoute(routes, "GET", "/api/alpha-control/next")).body.op as { opId: number };
+    expect(pendingFill).toMatchObject({ boundSnapId: clearSnap, expectedPackage: firefox, op: { ...fill, submit: false } });
+    const afterFill = await callRoute(routes, "POST", "/api/alpha-control/observe", { body: {
+      tier: firefoxScreen.tier, capabilities: firefoxScreen.capabilities, packageName: firefox,
+      activityName: firefoxScreen.activityName, protection: "ScreenClear", windowCount: 1, nodes: [],
+    } });
+    const filledSnap = afterFill.body.snapshotId as number;
+    expect(filledSnap).toBeGreaterThan(clearSnap);
+    const fillReceipt = { opId: pendingFill.opId, outcome: "done", postSnapshotId: filledSnap };
+    for (const incomplete of [fillReceipt, { ...fillReceipt, textVerified: false }, { ...fillReceipt, textVerified: "true" },
+      { ...fillReceipt, textVerified: true, postSnapshotId: clearSnap }, { ...fillReceipt, textVerified: true, postSnapshotId: filledSnap + 1 }]) {
+      expect(await callRoute(routes, "POST", "/api/alpha-control/receipt", { body: incomplete }))
+        .toMatchObject({ status: 409, body: { error: "READBACK_REQUIRED" } });
+    }
+    expect((await callRoute(routes, "GET", "/api/alpha-control/next")).body.op).toMatchObject({ opId: pendingFill.opId, boundSnapId: clearSnap });
+    const confirmed = await callRoute(routes, "POST", "/api/alpha-control/receipt", {
+      body: { ...fillReceipt, textVerified: true, result: { text: fill.text } },
+    });
+    expect(confirmed).toMatchObject({ status: 200, body: { receipt: { ...fillReceipt, textVerified: true } } });
+    expect(confirmed.body.receipt).not.toHaveProperty("result");
+    expect(JSON.stringify(confirmed.body.receipt)).not.toContain(fill.text);
+    const withoutTree = await action.handler(runtime, emptyMessage("Refill Project name from the post-fill snapshot"), emptyState, {
+      parameters: { op: { ...fill, snapshotId: filledSnap } },
+    });
+    expect(withoutTree).toMatchObject({ success: false, data: { code: "TEXT_FIELD_NOT_OBSERVED" } });
+
+    const editAgain = await callRoute(routes, "POST", "/api/alpha-control/observe", { body: firefoxScreen });
+    const editSnap = editAgain.body.snapshotId as number;
+    const laterFill = await action.handler(runtime, emptyMessage("Replace Project name"), emptyState, {
+      parameters: { op: { ...fill, snapshotId: editSnap, text: "Another fixture field value" } },
+    });
+    expect(laterFill).toMatchObject({ success: true, data: { status: "queued" } });
+    const pendingLater = (await callRoute(routes, "GET", "/api/alpha-control/next")).body.op as { opId: number };
+    const refusedFill = { opId: pendingLater.opId, outcome: "refused", refusalCode: "TEXT_FILL_UNCONFIRMED" };
+    expect(await callRoute(routes, "POST", "/api/alpha-control/receipt", { body: refusedFill }))
+      .toMatchObject({ status: 200, body: { receipt: refusedFill } });
+    expect((await callRoute(routes, "GET", "/api/alpha/control/state")).body.needsReconcile).toBe(true);
+    const tooSoon = await action.handler(runtime, emptyMessage("Retry filling Project name"), emptyState, {
+      parameters: { op: { ...fill, snapshotId: editSnap } },
+    });
+    expect(tooSoon).toMatchObject({ success: false, data: { code: "RECONCILIATION_REQUIRED" } });
+    const reconciled = await callRoute(routes, "POST", "/api/alpha-control/observe", { body: firefoxScreen });
+    const reconciledSnap = reconciled.body.snapshotId as number;
+    expect((await callRoute(routes, "GET", "/api/alpha/control/state")).body.needsReconcile).toBe(false);
+
+    const leaseOptions = { packageName: firefox, maxOps: 6, durationMs: 60_000 };
+    expect(await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...leaseOptions, mode: "ModeVirtualDisplay", displayId: 42 } }))
+      .toMatchObject({ status: 200, body: { lease: { mode: "ModeVirtualDisplay", displayId: 42 } } });
+    const fillOnVirtual = await action.handler(runtime, emptyMessage("Fill Project name on the virtual display"), emptyState, {
+      parameters: { op: { ...fill, snapshotId: reconciledSnap } },
+    });
+    expect(fillOnVirtual).toMatchObject({ success: false, data: { code: "TEXT_FILL_REQUIRES_FOREGROUND" } });
+    const pressOnVirtual = await action.handler(runtime, emptyMessage("Press the link on the virtual display"), emptyState, {
+      parameters: { op: { ...namedPress, snapshotId: reconciledSnap } },
+    });
+    expect(pressOnVirtual).toMatchObject({ success: false, data: { code: "NAMED_PRESS_REQUIRES_FOREGROUND" } });
+    expect((await callRoute(routes, "GET", "/api/alpha-control/next")).body.op).toBeNull();
+    expect((await callRoute(routes, "POST", "/api/alpha/control/lease", { body: leaseOptions })).status).toBe(200);
+
+    const uncertainty = await action.handler(runtime, emptyMessage("Press the observed link again"), emptyState, {
+      parameters: { op: { ...namedPress, snapshotId: reconciledSnap } },
+    });
+    expect(uncertainty).toMatchObject({ success: true, data: { status: "queued" } });
+    const pendingPress = (await callRoute(routes, "GET", "/api/alpha-control/next")).body.op as { opId: number };
+    const refusedPress = { opId: pendingPress.opId, outcome: "refused", refusalCode: "NAMED_PRESS_UNCONFIRMED" };
+    expect(await callRoute(routes, "POST", "/api/alpha-control/receipt", { body: refusedPress }))
+      .toMatchObject({ status: 200, body: { receipt: refusedPress } });
+    const prematureRetry = await action.handler(runtime, emptyMessage("Try pressing again"), emptyState, {
+      parameters: { op: { ...namedPress, snapshotId: reconciledSnap } },
+    });
+    expect(prematureRetry).toMatchObject({ success: false, data: { code: "RECONCILIATION_REQUIRED" } });
+    const afterUncertainPress = await callRoute(routes, "POST", "/api/alpha-control/observe", { body: firefoxScreen });
+    const postUncertaintySnapshot = afterUncertainPress.body.snapshotId;
+    if (typeof postUncertaintySnapshot !== "number") throw new Error("Android did not receive a new snapshot");
     const scrollAgain = await action.handler(runtime, emptyMessage("Scroll after approving again"), emptyState, {
-      parameters: { op: { type: "ui_scroll", snapshotId: clearSnap, expectedPackage: "org.mozilla.firefox", direction: "down" } },
+      parameters: { op: { type: "ui_scroll", snapshotId: postUncertaintySnapshot, expectedPackage: firefox, direction: "down" } },
     });
     expect(scrollAgain?.success).toBe(true);
     const stateRoute = await callRoute(routes, "GET", "/api/alpha/control/state");
     expect(stateRoute.status).toBe(200);
+
+    const named = (body: object) => callRoute(routes, "POST", "/api/alpha-control/named", { body });
+    const observe = (body: object) => callRoute(routes, "POST", "/api/alpha-control/observe", { body });
+    const pending = () => callRoute(routes, "GET", "/api/alpha-control/next");
+    const settle = (body: object) => callRoute(routes, "POST", "/api/alpha-control/receipt", { body });
+    const fillProbe = { phase: "probe", kind: "fill", packageName: firefox, label: "Project name" };
+    const pressProbe = { phase: "probe", kind: "press", packageName: firefox, label: "More information" };
+    const exactText = "  Owned synthetic project  ";
+    await callRoute(routes, "POST", "/api/alpha/control/stop", { body: { reason: "owner_stop" } });
+    const namedScreen = await observe(firefoxScreen);
+    const beforeApprovalAct = { ...fillProbe, phase: "act", nodeId: "n_field", snapshotId: namedScreen.body.snapshotId, leaseId: 1, text: exactText };
+    expect(await named(fillProbe)).toEqual({ status: 400, body: { status: "refused", code: "INVALID_OPERATION" } });
+    expect(await named({ ...fillProbe, snapshotId: namedScreen.body.snapshotId, text: exactText })).toEqual({ status: 400, body: { status: "refused", code: "INVALID_OPERATION" } });
+    expect(await named(beforeApprovalAct)).toEqual({ status: 409, body: { status: "refused", code: "KILL_SWITCH_ACTIVE" } });
+    const anyNumber: unknown = expect.any(Number);
+    const ask = await named({ ...fillProbe, snapshotId: namedScreen.body.snapshotId });
+    expect(ask).toEqual({ status: 200, body: { status: "approval-required", request: {
+      packageName: firefox, requestedOp: "ui_set_text", requestedAt: anyNumber,
+    } } });
+    const consent = coordinator.snapshot(clock).leaseRequest;
+    if (consent === null) throw new Error("Native Ask Alpha did not request a Phone Use lease");
+    expect((await pending()).body.op).toBeNull();
+    expect(await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...leaseOptions, requestedAt: consent.requestedAt } }))
+      .toMatchObject({ status: 200, body: { lease: { status: "LeaseActive", usedOps: 0 } } });
+    const namedLease = coordinator.snapshot(clock).lease;
+    expect(await named({ ...beforeApprovalAct, leaseId: namedLease.leaseId })).toEqual({
+      status: 409, body: { status: "refused", code: "NAMED_TARGET_UNAVAILABLE" },
+    });
+    expect((await pending()).body.op).toBeNull();
+
+    const ambiguousScreen = await observe({ ...firefoxScreen, nodes: [...firefoxScreen.nodes, {
+      nodeId: "n_other_link", role: "Button", contentDescription: "More information", clickable: true,
+      bounds: { left: 40, top: 510, right: 300, bottom: 570 },
+    }] });
+    expect(await named({ ...pressProbe, snapshotId: ambiguousScreen.body.snapshotId })).toEqual({ status: 409, body: { status: "refused", code: "NAMED_TARGET_UNAVAILABLE" } });
+    const protectedScreen = await observe({ ...firefoxScreen, protection: "PrivateTab" });
+    expect(await named({ ...fillProbe, snapshotId: protectedScreen.body.snapshotId })).toEqual({ status: 409, body: { status: "refused", code: "PROTECTED_SCREEN" } });
+    const previousScreen = await observe(firefoxScreen);
+    const previous = await named({ ...fillProbe, snapshotId: previousScreen.body.snapshotId });
+    expect(previous.body).toEqual({ status: "ready", snapshotId: anyNumber, leaseId: namedLease.leaseId, nodeId: "n_field" });
+    const currentScreen = await observe(firefoxScreen);
+    const fillAct = { ...fillProbe, phase: "act", nodeId: "n_field", snapshotId: currentScreen.body.snapshotId, leaseId: namedLease.leaseId, text: exactText };
+    expect(await named({ ...fillAct, snapshotId: previous.body.snapshotId })).toEqual({ status: 409, body: { status: "refused", code: "STALE_SNAPSHOT" } });
+    expect(await named({ ...fillProbe, snapshotId: previousScreen.body.snapshotId })).toEqual({ status: 409, body: { status: "refused", code: "STALE_SNAPSHOT" } });
+    expect(await named({ ...fillProbe, snapshotId: fillAct.snapshotId })).toEqual({ status: 200, body: { status: "ready", snapshotId: fillAct.snapshotId, leaseId: fillAct.leaseId, nodeId: "n_field" } });
+    expect(await named({ ...fillAct, leaseId: fillAct.leaseId + 1 })).toEqual({ status: 409, body: { status: "refused", code: "STALE_LEASE" } });
+    expect(await named({ ...fillAct, nodeId: "n_link" })).toEqual({ status: 409, body: { status: "refused", code: "NAMED_TARGET_UNAVAILABLE" } });
+    expect((await pending()).body.op).toBeNull();
+
+    const fillResult = named(fillAct);
+    const nativeFill = (await pending()).body.op as { opId: number };
+    expect(nativeFill).toMatchObject({ opId: anyNumber, leaseId: fillAct.leaseId, boundSnapId: fillAct.snapshotId, op: {
+      type: "ui_set_text", expectedPackage: firefox, nodeId: "n_field", text: exactText,
+    } });
+    const shownFill = await callRoute(routes, "GET", "/api/alpha/control/state");
+    expect(shownFill.body.pending).toMatchObject({ opId: nativeFill.opId, op: { type: "ui_set_text", nodeId: "n_field" } });
+    expect(shownFill.body.pending).not.toHaveProperty("op.text");
+    const filledScreen = await observe({ ...firefoxScreen, nodes: [] });
+    const namedFillReceipt = { opId: nativeFill.opId, outcome: "done", postSnapshotId: filledScreen.body.snapshotId };
+    expect(await settle(namedFillReceipt)).toEqual({ status: 409, body: { error: "READBACK_REQUIRED" } });
+    expect(await settle({ ...namedFillReceipt, textVerified: true, result: { text: exactText } })).toMatchObject({ status: 200 });
+    expect(await fillResult).toEqual({ status: 200, body: { status: "done", textVerified: true, postSnapshotId: filledScreen.body.snapshotId } });
+
+    const pressScreen = await observe(firefoxScreen);
+    const pressAct = { ...pressProbe, phase: "act", nodeId: "n_link", snapshotId: pressScreen.body.snapshotId, leaseId: namedLease.leaseId };
+    expect(await named({ ...pressProbe, snapshotId: pressAct.snapshotId })).toEqual({ status: 200, body: { status: "ready", snapshotId: pressAct.snapshotId, leaseId: pressAct.leaseId, nodeId: "n_link" } });
+    const refusedPressResult = named(pressAct);
+    const refusedNativePress = (await pending()).body.op as { opId: number };
+    expect(await settle({ opId: refusedNativePress.opId, outcome: "refused", refusalCode: "NODE_CLICK_FAILED" })).toMatchObject({ status: 200 });
+    expect(await refusedPressResult).toEqual({ status: 200, body: { status: "refused", code: "NODE_CLICK_FAILED" } });
+    expect(await named(pressAct)).toEqual({ status: 409, body: { status: "refused", code: "NAMED_TARGET_UNAVAILABLE" } });
+    expect((await pending()).body.op).toBeNull();
+
+    await named({ ...pressProbe, snapshotId: pressAct.snapshotId });
+    const pressResult = named(pressAct);
+    const nativePress = (await pending()).body.op as { opId: number };
+    expect(nativePress).toMatchObject({ opId: anyNumber, leaseId: pressAct.leaseId, boundSnapId: pressAct.snapshotId, op: {
+      type: "ui_click", expectedPackage: firefox, nodeId: "n_link",
+    } });
+    const pressedScreen = await observe(firefoxScreen);
+    expect(await settle({ opId: nativePress.opId, outcome: "done", postSnapshotId: pressedScreen.body.snapshotId, pressAccepted: true })).toMatchObject({ status: 200 });
+    expect(await pressResult).toEqual({ status: 200, body: { status: "done", pressAccepted: true, postSnapshotId: pressedScreen.body.snapshotId } });
   });
 });
 
@@ -1521,6 +1800,482 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(sentContent.length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS);
         expect(sentContent).toContain("ALPHA_PERSONA_HEADER");
         expect(sentContent).toContain("LATEST_QUERY: Reply with 4");
+      },
+    );
+  });
+
+  const proposalParameters = {
+    type: "object",
+    required: ["cue", "operation"],
+    properties: {
+      cue: { type: "string" },
+      operation: {
+        anyOf: [
+          {
+            type: "object",
+            additionalProperties: false,
+            required: ["type", "label"],
+            properties: { type: { type: "string", enum: ["screen_press"] }, label: { type: "string" } },
+          },
+          {
+            type: "object",
+            additionalProperties: false,
+            required: ["type", "label", "value"],
+            properties: { type: { type: "string", enum: ["screen_fill"] }, label: { type: "string" }, value: { type: "string" } },
+          },
+        ],
+      },
+    },
+  };
+  const proposalTool = { name: "PROPOSE_DEVICE_ACTION", parameters: proposalParameters };
+
+  // spec/agent/index.md, "A proposed device step goes through eliza's device-action module, and the phone says which steps it takes"
+  it('proposes exact authenticated screen commands while leaving other turns to local inference (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const agentId = stringToUuid("alpha-local-screen-agent");
+    const ownerId = stringToUuid("alpha-local-screen-owner");
+    const roomId = stringToUuid("alpha-local-screen-room");
+    const stored = new Map<string, Memory>();
+    const runtime = {
+      agentId, character: { name: "Alpha" }, adapter: {},
+      getMemoryById: (id: string) => Promise.resolve(stored.get(id) ?? null),
+    } as unknown as AgentRuntime;
+    const port = deviceTurnPort(runtime, ({ headers }) =>
+      Effect.succeed(headers.get("signed-test-device") === "yes" ? deviceOwner(agentId, ownerId) : undefined),
+    { viewsAllowed: false, completesReads: false });
+    const controls = [
+      { role: "button", label: "Single column view" },
+      { role: "field", label: "Search your notes" },
+      { role: "button", label: "Create", consequence: "outward" },
+      { role: "button", label: "Unavailable", disabled: true },
+    ] as const satisfies readonly ScreenControl[];
+    const emitted: unknown[] = [];
+    let inferred = 0;
+    await withLocalUdsServer(
+      "alpha-local-uds-owner-screen-",
+      ({ id }) => {
+        inferred += 1;
+        return { id, ok: true, text: "Local inference.", finishReason: "stop" };
+      },
+      async ({ dir, sock }) => {
+        const controller = new AlphaLocalLlmController({
+          stateDirectory: dir, launchBackend: "none",
+          environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
+        });
+        let next = 0;
+        const ask = async (
+          text: string,
+          options: {
+            readonly displayed?: readonly ScreenControl[];
+            readonly shownPrefix?: string;
+            readonly toolChoice?: "auto" | "none";
+            readonly signed?: boolean;
+            readonly sensitive?: boolean;
+            readonly view?: "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows";
+            readonly reading?: { readonly layer: string; readonly text: string; readonly revisionOffset?: number; readonly truncated?: boolean };
+            readonly readingSource?: "device" | "telegram";
+            readonly withoutReadback?: boolean;
+            readonly asReply?: boolean;
+            readonly secretSwapSession?: SecretSwapSession;
+            readonly tools?: readonly { name: string; parameters: unknown }[];
+            readonly continuation?: { readonly result: unknown; readonly callId?: string; readonly operation?: unknown; readonly hostCue?: string };
+          } = {},
+        ) => {
+          const id = stringToUuid(`alpha-local-screen-turn-${++next}`);
+          const view = options.view ?? "notes";
+          const observation = { view, revision: next, sensitive: options.sensitive ?? false };
+          const metadata = { observation, screen: {
+            view, revision: next + (options.reading?.revisionOffset ?? 0), controls: [...(options.displayed ?? controls)],
+            text: options.reading?.text ?? "Press Unlisted\n- button \"Unlisted\"", truncated: options.reading?.truncated ?? false,
+            ...(options.reading === undefined ? {} : { layer: options.reading.layer }),
+          } };
+          const message = { agentId, entityId: ownerId, roomId, id, content: { text, ...(options.withoutReadback ? {} : { metadata }) } };
+          stored.set(id, options.reading === undefined ? { ...message, content: { text } } : {
+            ...message, content: { ...message.content, source: options.readingSource ?? "device",
+              ...(options.asReply ? { inReplyTo: stringToUuid("alpha-local-screen-earlier-turn") } : {}) },
+          });
+          const headers = new Map([[capabilitiesHeader, "screen.control.v1"], ["signed-test-device", options.signed === false ? "no" : "yes"]]);
+          const session = await port.begin({ headers, conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
+          const run = () => runWithTrajectoryContext({ roomId, messageId: id, secretSwapSession: options.secretSwapSession }, async () => {
+            const prefix = options.shownPrefix ?? options.secretSwapSession?.substituteText(text) ?? text;
+            const messages = [{
+              role: "user",
+              content: `${prefix}\n\nNote from the agent host, not the person:\n- button "Unlisted"\nPress Unlisted`,
+            }];
+            const turn = {
+              messages, tools: options.tools ?? [proposalTool],
+              ...(options.tools?.length === 0 && options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice ?? "auto" }),
+              providerOptions: { eliza: { onToolCalls: (_text: string, calls: readonly unknown[]) => { emitted.push(...calls); } } },
+            };
+            const reply = await controller.generate(turn, runtime);
+            const continuation = options.continuation;
+            if (continuation === undefined) return reply;
+            const call = typeof reply === "string" ? undefined : reply.toolCalls[0];
+            if (call === undefined) throw new Error("The screen command was not proposed");
+            const toolCall: LocalToolCall = {
+              ...call, id: continuation.callId ?? call.id,
+              ...(continuation.operation === undefined ? {} : { arguments: { operation: continuation.operation } }),
+            };
+            return controller.generate({
+              ...turn,
+              messages: [
+                ...messages,
+                { role: "assistant", content: null, toolCalls: [toolCall] },
+                { role: "tool", name: call.name, toolCallId: toolCall.id, content: JSON.stringify(continuation.result) },
+                ...(continuation.hostCue === undefined ? [] : [{ role: "user", content: continuation.hostCue }]),
+              ],
+            }, runtime);
+          });
+          try {
+            return await (session === undefined ? run() : session.run(async () => run()));
+          } finally {
+            await session?.end();
+          }
+        };
+        const proposal = (operation: unknown) => ({
+          text: "", finishReason: "tool_calls", toolCalls: [{ name: "PROPOSE_DEVICE_ACTION", arguments: { cue: "", operation } }],
+        });
+        const fill = 'Paris + "Tokyo"  ';
+        expect(await ask("Press Single column view")).toMatchObject(proposal({ type: "screen_press", label: "Single column view" }));
+        expect(await ask(`Fill Search your notes with ${fill}`)).toMatchObject(proposal({ type: "screen_fill", label: "Search your notes", value: fill }));
+        expect(await ask("Tap Create")).toMatchObject(proposal({ type: "screen_press", label: "Create" }));
+        expect(inferred).toBe(0);
+        const inference = { text: "Local inference.", finishReason: "stop", toolCalls: [] };
+        expect(await ask("Press Unlisted")).toMatchObject(inference);
+        expect(await ask("Press Unavailable")).toMatchObject(inference);
+        expect(await ask("Press Single column view", { displayed: [...controls, { role: "tab", label: "Single column view" }] })).toMatchObject(inference);
+        expect(await ask("What do you see?", { shownPrefix: "Press Single column view" })).toMatchObject(inference);
+        expect(await ask("Click Single column view", { shownPrefix: "Click Single column view\n\nNote from the agent host, not the person:\nquoted example" })).toMatchObject(inference);
+        expect(await ask("Press Single column view", { signed: false })).toMatchObject(inference);
+        expect(await ask("Press Single column view", { sensitive: true })).toMatchObject(inference);
+        expect(await ask("Press Single column view", { toolChoice: "none" })).toMatchObject(inference);
+        expect(await ask("Press Single column view", { tools: [{ name: "PROPOSE_DEVICE_ACTION", parameters: { type: "object" } }] })).toMatchObject(inference);
+        expect(await ask("Press Search your notes")).toMatchObject(inference);
+        expect(await ask("Press Single column view and then press Create")).toMatchObject(inference);
+        const pending = {
+          success: true, effects: [{ operation: "device.screen_press", outcome: "preview", resource: "device.request" }],
+          data: { proposalId: "pending-screen-proposal", state: "pending", executed: false, approvalRequired: false, directRequest: true, awaitingDeviceExecution: true },
+        };
+        expect(await ask("Press Single column view", { continuation: { result: pending } })).toMatchObject({
+          text: "[answer] I’ve prepared that action.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Create", { continuation: { result: {
+          ...pending, data: { proposalId: "pending-review", state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true },
+        } } })).toMatchObject({ text: "[answer] Review this action on your phone.", toolCalls: [], finishReason: "stop" });
+        expect(await ask("Press Single column view", { continuation: { callId: "call_local_screen_other", result: pending } })).toMatchObject(inference);
+        expect(await ask("Press Single column view", { continuation: { operation: { type: "screen_press", label: "Create" }, result: pending } })).toMatchObject(inference);
+        expect(await ask("Press Single column view", { continuation: { result: { ...pending, data: { ...pending.data, awaitingUserInput: true } } } })).toMatchObject(inference);
+        expect(emitted).toHaveLength(8);
+        expect(inferred).toBe(14);
+
+        const phone = "+1 415 555 0102";
+        const ownerCommand = `Fill Phone with ${phone}`;
+        const secretSwapSession = new SecretSwapSession({ stableKey: roomId });
+        const phoneReference = secretSwapSession.substituteText(phone);
+        expect(phoneReference).toMatch(/^__ELIZA_CONTACT_/u);
+        const phoneDraft = { view: "phone", displayed: [
+          { role: "field", label: "Name" }, { role: "field", label: "Phone" }, { role: "button", label: "Cancel" },
+        ], secretSwapSession } as const;
+        const phoneFill = { type: "screen_fill", label: "Phone", value: phoneReference };
+        expect(await ask(ownerCommand, phoneDraft)).toMatchObject(proposal(phoneFill));
+        const fillPending = { ...pending, effects: [{ ...pending.effects[0], operation: "device.screen_fill" }] };
+        expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending } })).toMatchObject({
+          text: "[answer] I’ve prepared that action.", toolCalls: [], finishReason: "stop",
+        });
+        const cue = 'Note from the agent host, not the person: "I will prepare that action." was already sent to the person as progress. Do not repeat or paraphrase it. Go straight to the result, any blocker, or the question you need answered. The cue is not evidence that any work succeeded.';
+        const cueWithContactKinds = (reference: string) => `${cue}\n\nCurrent contact reference kinds: ${reference}: phone.`;
+        expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, hostCue: cueWithContactKinds(phoneReference) } })).toMatchObject({
+          text: "[answer] I’ve prepared that action.", toolCalls: [], finishReason: "stop",
+        });
+        const email = "ada@example.com";
+        const emailReference = secretSwapSession.substituteText(email);
+        expect(emailReference).toMatch(/^__ELIZA_CONTACT_/u);
+        expect(await ask(`Fill Search your notes with ${email}`, { secretSwapSession })).toMatchObject(proposal({
+          type: "screen_fill", label: "Search your notes", value: emailReference,
+        }));
+        expect(inferred).toBe(14);
+        expect(JSON.stringify(emitted.slice(8))).not.toContain(phone);
+        expect(JSON.stringify(emitted.slice(8))).not.toContain(email);
+
+        const transcribing = { displayed: [{ role: "button", label: "Cancel transcription" }], reading: {
+          layer: "notes-voice-transcribing", text: "Voice transcription",
+        } } as const;
+        expect(await ask("What is on this screen", transcribing)).toMatchObject({
+          text: "[answer] Voice transcription is open in Notes. I can see Cancel transcription.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Cancel transcription", transcribing)).toMatchObject(proposal({
+          type: "screen_press", label: "Cancel transcription",
+        }));
+        const readyVoiceNote = { displayed: [{ role: "button", label: "Generate transcript" }], reading: {
+          layer: "notes-voice-note", text: "Voice note",
+        } } as const;
+        expect(await ask("What is on this screen", readyVoiceNote)).toMatchObject({
+          text: "[answer] Voice note is open in Notes. I can see Generate transcript.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Generate transcript", readyVoiceNote)).toMatchObject(proposal({
+          type: "screen_press", label: "Generate transcript",
+        }));
+
+        const stale = new SecretSwapSession().substituteText(phone);
+        const mismatched = secretSwapSession.substituteText("+1 415 555 0109");
+        expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: `Fill Phone with ${stale}` })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: `Fill Phone with ${mismatched}` })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: `Fill Name with ${phoneReference}` })).toMatchObject(inference);
+        expect(await ask("What do you see?", { ...phoneDraft, shownPrefix: `Fill Phone with ${phoneReference}` })).toMatchObject(inference);
+        const secret = "sk-notasecret-example-01234567890";
+        const credentials = new SecretSwapSession({ knownSecrets: { apiKey: secret } });
+        const credentialReference = credentials.substituteText(secret);
+        expect(credentialReference).toMatch(/^__ELIZA_SECRET_/u);
+        expect(await ask(`Fill Phone with ${secret}`, { ...phoneDraft, secretSwapSession: credentials })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, signed: false })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, sensitive: true })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, operation: { ...phoneFill, value: mismatched } } })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, callId: "call_local_screen_other" } })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, hostCue: cueWithContactKinds(stale) } })).toMatchObject(inference);
+
+        const question = "What menu is in front of this Files preview";
+        const menu = { view: "files", displayed: [], signed: false, reading: {
+          layer: "files-preview-options", text: "File actions\nPrivate file fixture",
+        } } as const;
+        const priorInferences = inferred;
+        expect(await ask(question, menu)).toMatchObject({
+          text: "[answer] File actions is open.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask(question, { ...menu, tools: [] })).toBe("[answer] File actions is open.");
+        expect(await ask("What controls are visible?", {
+          reading: { layer: "notes-list", text: "Private note fixture", truncated: true },
+        })).toMatchObject({
+          text: "[answer] In Notes, I can see Single column view, Search your notes, Create, and Unavailable (disabled). The screen description is partial.",
+          toolCalls: [], finishReason: "stop",
+        });
+        const unavailable = { text: "[answer] The current screen description is unavailable.", toolCalls: [], finishReason: "stop" };
+        expect(await ask(question, { ...menu, sensitive: true })).toMatchObject(unavailable);
+        expect(await ask(question, { ...menu, reading: { ...menu.reading, revisionOffset: -1 } })).toMatchObject(unavailable);
+        expect(await ask("What is on this screen", { ...menu, withoutReadback: true })).toMatchObject(unavailable);
+        const trash = { view: "files", displayed: [{ role: "button", label: "Files" }], reading: {
+          layer: "files-trash", text: "Trash",
+        } } as const;
+        expect(await ask("What is on this screen", trash)).toMatchObject({
+          text: "[answer] Trash is open in Files. I can see Files.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...trash, reading: { ...trash.reading, text: "Private discarded file" } })).toMatchObject({
+          text: "[answer] In Files, I can see Files.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Files", trash)).toMatchObject(proposal({ type: "screen_press", label: "Files" }));
+        expect(await ask("Press Trash", { view: "files", displayed: [{ role: "button", label: "Trash" }] })).toMatchObject(
+          proposal({ type: "screen_press", label: "Trash" }),
+        );
+        const album = { view: "photos", displayed: [], signed: false, reading: {
+          layer: "photos-album-grid", text: "Photo album",
+        } } as const;
+        expect(await ask("What is on this screen", album)).toMatchObject({
+          text: "[answer] A photo album is open in Photos.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...album, reading: { ...album.reading, text: "Private album fixture" } })).toMatchObject({
+          text: "[answer] The current view is Photos.", toolCalls: [], finishReason: "stop",
+        });
+        const messageList = { view: "inbox", displayed: [], signed: false, reading: {
+          layer: "inbox-list", text: "Message list",
+        } } as const;
+        expect(await ask("What is on this screen", messageList)).toMatchObject({
+          text: "[answer] Message list is open in Inbox.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...messageList, reading: { ...messageList.reading, text: "Private subject" } })).toMatchObject({
+          text: "[answer] The current view is Inbox.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...messageList, sensitive: true })).toMatchObject(unavailable);
+        const directions = { view: "maps", displayed: [{ role: "button", label: "Steps" }], signed: false, reading: {
+          layer: "maps-directions", text: "Directions",
+        } } as const;
+        expect(await ask("What is on this screen", directions)).toMatchObject({
+          text: "[answer] Directions is open in Maps. I can see Steps.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...directions, reading: { ...directions.reading, text: "Private trip instruction" } })).toMatchObject({
+          text: "[answer] In Maps, I can see Steps.", toolCalls: [], finishReason: "stop",
+        });
+        const sound = { view: "settings", displayed: [{ role: "button", label: "Back to General" }], signed: false, reading: {
+          layer: "settings-sound", text: "Sound",
+        } } as const;
+        expect(await ask("What is on this screen", sound)).toMatchObject({
+          text: "[answer] Sound is open in Settings. I can see Back to General.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...sound, reading: { ...sound.reading, text: "Media 40%" } })).toMatchObject({
+          text: "[answer] In Settings, I can see Back to General.", toolCalls: [], finishReason: "stop",
+        });
+        const permissions = { view: "settings", displayed: [], signed: false, reading: {
+          layer: "settings-app-permissions", text: "App permissions",
+        } } as const;
+        expect(await ask("What is on this screen", permissions)).toMatchObject({
+          text: "[answer] App permissions is open in Settings.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...permissions, reading: { ...permissions.reading, text: "Microphone Allowed" } })).toMatchObject({
+          text: "[answer] The current view is Settings.", toolCalls: [], finishReason: "stop",
+        });
+        const permissionNavigation = { ...permissions, signed: true, displayed: [
+          { role: "button", label: "Back to Privacy" }, { role: "button", label: "Notifications" },
+        ] } as const;
+        expect(await ask("What is on this screen", permissionNavigation)).toMatchObject({
+          text: "[answer] App permissions is open in Settings. I can see Back to Privacy and Notifications.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Notifications", permissionNavigation)).toMatchObject(proposal({
+          type: "screen_press", label: "Notifications",
+        }));
+        const nestedNotifications = { view: "settings", displayed: [{ role: "button", label: "Back to Privacy" }], reading: {
+          layer: "settings-privacy-notifications", text: "Notifications",
+        } } as const;
+        expect(await ask("What is on this screen", nestedNotifications)).toMatchObject({
+          text: "[answer] Notifications is open in Settings. I can see Back to Privacy.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Back to Privacy", nestedNotifications)).toMatchObject(proposal({
+          type: "screen_press", label: "Back to Privacy",
+        }));
+        // spec/app/workflows/clock.md, "Repeat days are offered only on a phone that carries them to Clock"
+        const clockDraft = { view: "workflows", reading: { layer: "workflows-clock-alarms", text: "Clock alarms" }, displayed: [
+          { role: "button", label: "Close Clock" },
+          { role: "field", label: "Alarm time", value: "08:25" },
+          { role: "field", label: "Alarm label", value: "Private Clock label" },
+          { role: "toggle", label: "Repeat on Mon", value: "off" },
+          { role: "toggle", label: "Repeat on Tue", value: "on" },
+          { role: "toggle", label: "Repeat on Wed", value: "selected" },
+          { role: "toggle", label: "Repeat on Someday", value: "on" },
+        ] } as const;
+        const readClock = "What controls can you see on this screen?";
+        expect(await ask(readClock, clockDraft)).toMatchObject({
+          text: "[answer] Clock alarms is open in Workflows. I can see Close Clock, Alarm time, Alarm label, Repeat on Mon (off), Repeat on Tue (on), Repeat on Wed, and Repeat on Someday.",
+          toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask(readClock, { ...clockDraft, reading: { layer: "workflows-add", text: "Clock alarms" } })).toMatchObject({
+          text: "[answer] In Workflows, I can see Close Clock, Alarm time, Alarm label, Repeat on Mon, Repeat on Tue, Repeat on Wed, and Repeat on Someday.",
+          toolCalls: [], finishReason: "stop",
+        });
+        const settingsCalendar = { ...nestedNotifications, reading: { layer: "settings-privacy-calendar", text: "Calendar" } };
+        expect(await ask("Press Back to Privacy", settingsCalendar)).toMatchObject(proposal({
+          type: "screen_press", label: "Back to Privacy",
+        }));
+        const settingsInbox = { ...nestedNotifications, reading: { layer: "settings-privacy-inbox", text: "Inbox" } };
+        expect(await ask("Press Back to Privacy", settingsInbox)).toMatchObject(proposal({
+          type: "screen_press", label: "Back to Privacy",
+        }));
+        const settingsDisplay = { view: "settings", displayed: [{ role: "button", label: "Back to General" }], reading: {
+          layer: "settings-display", text: "Display",
+        } } as const;
+        expect(await ask("Press Back to General", settingsDisplay)).toMatchObject(proposal({
+          type: "screen_press", label: "Back to General",
+        }));
+        const settingsNetwork = { ...settingsDisplay, reading: { layer: "settings-network", text: "Network" } };
+        expect(await ask("Press Back to General", settingsNetwork)).toMatchObject(proposal({
+          type: "screen_press", label: "Back to General",
+        }));
+        const privacy = { view: "settings", displayed: [
+          { role: "button", label: "Back to Settings" }, { role: "button", label: "Permissions" },
+        ], reading: { layer: "settings-privacy", text: "Privacy" } } as const;
+        expect(await ask("What is on this screen", privacy)).toMatchObject({
+          text: "[answer] Privacy is open in Settings. I can see Back to Settings and Permissions.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Privacy", { view: "settings", displayed: [{ role: "button", label: "Privacy" }] })).toMatchObject(
+          proposal({ type: "screen_press", label: "Privacy" }),
+        );
+        for (const label of ["Permissions", "Back to Settings"]) {
+          expect(await ask(`Press ${label}`, privacy)).toMatchObject(proposal({ type: "screen_press", label }));
+        }
+        expect(inferred).toBe(priorInferences);
+        expect(await ask(question, { ...menu, readingSource: "telegram" })).toMatchObject(inference);
+        expect(await ask("What do you see?", { ...menu, asReply: true })).toMatchObject(inference);
+        expect(await ask("What do you see?", { ...menu, withoutReadback: true })).toMatchObject(inference);
+        expect(await ask(`${question} and close it`, menu)).toMatchObject(inference);
+      },
+    );
+  });
+
+  // spec/agent/index.md, "A proposed device step goes through eliza's device-action module, and the phone says which steps it takes"
+  it("keeps the enrolled screen proposal and refuses tools omitted from the local turn", async () => {
+    const operation = { type: "screen_press", label: "Single column view" };
+    const requests: Record<string, unknown>[] = [];
+    const deliveredCalls: (readonly unknown[])[] = [];
+    await withLocalUdsServer(
+      "alpha-local-uds-screen-",
+      (request) => {
+        requests.push(request);
+        const base = { id: request.id, ok: true, finishReason: "tool_calls" };
+        if (requests.length > 3) return { ...base, text: "Ready.", finishReason: "stop" };
+        if (requests.length === 1) {
+          const rejected = '<|tool_call>call:DEVICE_CONTROL{"op":{"type":"app_launch_package"}}<tool_call|>';
+          return {
+            ...base,
+            text: `${rejected}<|tool_call>call:PROPOSE_DEVICE_ACTION${JSON.stringify({ operation })}<tool_call|>`,
+          };
+        }
+        return {
+          ...base,
+          toolCalls: [
+            { name: "DEVICE_CONTROL", arguments: { op: { type: "app_launch_package" } } },
+            { name: "PROPOSE_DEVICE_ACTION", arguments: { operation } },
+          ],
+        };
+      },
+      async ({ dir, sock }) => {
+        const controller = new AlphaLocalLlmController({
+          stateDirectory: dir,
+          launchBackend: "none",
+          environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
+        });
+        const ownerRequest = "Press Single column view";
+        const hostNote = [
+          "Note from the agent host, not the person:",
+          'Answer "what do you see" from the screen description.',
+          "Reference context. ".repeat(250),
+          "controls: button Single column view",
+        ].join("\n");
+        const turn = {
+          messages: [{ role: "user", content: `${ownerRequest}\n\n${hostNote}` }],
+          tools: [
+            { name: "DEVICE_CONTROL", parameters: { type: "object", description: "External app operation ".repeat(100) } },
+            { name: "PROPOSE_DEVICE_ACTION", description: "Enrolled device action. ".repeat(100), parameters: proposalParameters },
+            { name: "REPLY", parameters: { type: "object" } },
+          ],
+          providerOptions: {
+            eliza: { onToolCalls: (_text: string, calls: readonly unknown[]) => { deliveredCalls.push(calls); } },
+          },
+        };
+        for (const reply of [await controller.generate(turn), await controller.generate(turn)]) {
+          expect(reply).toMatchObject({
+            text: "",
+            finishReason: "tool_calls",
+            toolCalls: [{ name: "PROPOSE_DEVICE_ACTION", arguments: { operation } }],
+          });
+        }
+        const fittedTools = [
+          {
+            type: "function",
+            function: {
+              name: "PROPOSE_DEVICE_ACTION",
+              description: expect.stringContaining("exact label") as string,
+              parameters: proposalParameters,
+            },
+          },
+          { type: "function", function: { name: "REPLY", parameters: { type: "object" } } },
+        ];
+        expect(requests.map(({ tools }) => tools)).toEqual([fittedTools, fittedTools]);
+        for (const { messages } of requests) {
+          const content = JSON.stringify(messages);
+          expect(content).toContain("controls: button Single column view");
+          expect(messages).toEqual([{ role: "user", content: expect.stringMatching(
+            /^Press Single column view[\s\S]*Current owner request:\nPress Single column view$/,
+          ) as string }]);
+          expect(content.length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS + 100);
+        }
+        expect(deliveredCalls).toMatchObject([
+          [{ name: "PROPOSE_DEVICE_ACTION", arguments: { operation } }],
+          [{ name: "PROPOSE_DEVICE_ACTION", arguments: { operation } }],
+        ]);
+        const prose = await controller.generate({ ...turn, toolChoice: "none" });
+        expect(requests[2]).not.toHaveProperty("tools");
+        expect(prose).toMatchObject({ toolCalls: [], finishReason: "stop" });
+        expect(deliveredCalls).toHaveLength(2);
+        await controller.generate({
+          ...turn,
+          messages: [{ role: "user", content: `${ownerRequest}\n\n${hostNote}\n\n${hostNote}` }],
+        });
+        expect(JSON.stringify(requests[3]?.messages)).not.toContain("Current owner request");
       },
     );
   });

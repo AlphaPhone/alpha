@@ -3,6 +3,8 @@ package ai.alphacompute.nativeapp.phone
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ContentProviderOperation
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,10 +13,12 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.CallLog
 import android.provider.ContactsContract
+import android.provider.VoicemailContract
 import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.InCallService
 import android.telecom.TelecomManager
+import android.telecom.VideoProfile
 import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -173,6 +177,63 @@ object PhoneProviderMappers {
             }
     }
 
+    fun formatVoicemailDuration(durationSec: Long): String {
+        val safeSec = durationSec.coerceAtLeast(0L)
+        val mins = safeSec / 60L
+        val secs = safeSec % 60L
+        return String.format(Locale.US, "%d:%02d", mins, secs)
+    }
+
+    fun mapVoicemails(
+        rows: List<RawVoicemailRow>,
+        contacts: List<ContactEntry>,
+        nowEpochMs: Long,
+    ): List<VoicemailEntry> {
+        val todayStart = startOfDayEpochMs(nowEpochMs)
+        val yesterdayStart = todayStart - 86_400_000L
+        val timeFmt = SimpleDateFormat("h:mm a", Locale.US)
+        val dateFmt = SimpleDateFormat("MMM d", Locale.US)
+
+        return rows
+            .sortedByDescending { it.dateEpochMs }
+            .map { row ->
+                val resolved = ContactsOrganizer.resolveContactByNumber(row.number, contacts)
+                val formattedNumber = T9DialMatcher.formatDialNumber(row.number.trim())
+                val groupLabel = when {
+                    row.dateEpochMs >= todayStart -> "Today"
+                    row.dateEpochMs >= yesterdayStart -> "Yesterday"
+                    else -> "Earlier"
+                }
+                val timeLabel = when {
+                    row.dateEpochMs >= todayStart -> {
+                        val deltaMin = ((nowEpochMs - row.dateEpochMs) / 60_000L).coerceAtLeast(0L)
+                        when {
+                            deltaMin < 1L -> "Just now"
+                            deltaMin < 60L -> "$deltaMin min ago"
+                            else -> timeFmt.format(Date(row.dateEpochMs))
+                        }
+                    }
+                    row.dateEpochMs >= yesterdayStart -> timeFmt.format(Date(row.dateEpochMs))
+                    else -> dateFmt.format(Date(row.dateEpochMs))
+                }
+                VoicemailEntry(
+                    id = "vm-${row.id}",
+                    contactId = resolved?.id,
+                    displayName = resolved?.name,
+                    phoneNumber = formattedNumber.ifEmpty { row.number },
+                    groupLabel = groupLabel,
+                    timeLabel = timeLabel,
+                    durationSec = row.durationSec.coerceAtLeast(0L),
+                    durationLabel = formatVoicemailDuration(row.durationSec),
+                    transcript = row.transcription?.trim()?.takeIf { it.isNotEmpty() },
+                    contentUri = row.contentUri?.trim()?.takeIf { it.isNotEmpty() },
+                    hasAudioContent = row.hasContent && !row.contentUri.isNullOrBlank(),
+                    isRead = row.isRead,
+                    sourcePackage = row.sourcePackage?.trim()?.takeIf { it.isNotEmpty() },
+                )
+            }
+    }
+
     private fun startOfDayEpochMs(epochMs: Long): Long {
         val cal = Calendar.getInstance()
         cal.timeInMillis = epochMs
@@ -190,8 +251,13 @@ object PhoneProviderMappers {
 interface PhoneSystemProvider {
     fun permissionsSnapshot(): PhonePermissionsSnapshot
     fun readSystemContacts(): List<ContactEntry>?
+    fun lookupContactByNumber(phoneNumber: String): ContactEntry? = null
     fun readSystemCallLogs(contacts: List<ContactEntry>): List<CallLogEntry>?
     fun insertSystemContact(name: String, phoneNumber: String, role: String?, isFavorite: Boolean): Boolean
+    fun setContactStarred(contactId: String, starred: Boolean): Boolean = false
+    fun readSystemVoicemails(contacts: List<ContactEntry>): List<VoicemailEntry>? = emptyList()
+    fun markVoicemailRead(voicemailId: String): Boolean = false
+    fun deleteSystemVoicemail(voicemailId: String): Boolean = false
     fun placeSystemCall(phoneNumber: String): CallPlaceOutcome
 }
 
@@ -199,6 +265,7 @@ class NoOpPhoneSystemProvider : PhoneSystemProvider {
     override fun permissionsSnapshot(): PhonePermissionsSnapshot = PhonePermissionsSnapshot()
     override fun readSystemContacts(): List<ContactEntry>? = null
     override fun readSystemCallLogs(contacts: List<ContactEntry>): List<CallLogEntry>? = null
+    override fun readSystemVoicemails(contacts: List<ContactEntry>): List<VoicemailEntry>? = null
     override fun insertSystemContact(name: String, phoneNumber: String, role: String?, isFavorite: Boolean): Boolean = false
     override fun placeSystemCall(phoneNumber: String): CallPlaceOutcome = CallPlaceOutcome.IN_APP_FALLBACK
 }
@@ -222,6 +289,7 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
         if (!isGranted(Manifest.permission.READ_CONTACTS)) return null
         val resolver = appContext.contentResolver
         val emailsByContact = readEmailsByContactId()
+        val orgsByContact = readOrganizationsByContactId()
         val rows = mutableListOf<RawContactPhoneRow>()
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
@@ -260,11 +328,140 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
                         customLabel = customLabel,
                         starred = starred,
                         email = emailsByContact[contactId],
+                        organization = orgsByContact[contactId],
                     )
                 }
             }
         }
         return PhoneProviderMappers.mapContacts(rows)
+    }
+
+    override fun lookupContactByNumber(phoneNumber: String): ContactEntry? {
+        if (!isGranted(Manifest.permission.READ_CONTACTS)) return null
+        val cleaned = phoneNumber.trim()
+        if (T9DialMatcher.digitsOnly(cleaned).length < 3) return null
+        val lookupUri = Uri.withAppendedPath(
+            ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+            Uri.encode(cleaned),
+        )
+        val projection = arrayOf(
+            ContactsContract.PhoneLookup.CONTACT_ID,
+            ContactsContract.PhoneLookup.DISPLAY_NAME,
+            ContactsContract.PhoneLookup.NUMBER,
+            ContactsContract.PhoneLookup.TYPE,
+            ContactsContract.PhoneLookup.LABEL,
+            ContactsContract.PhoneLookup.STARRED,
+        )
+        var row: RawContactPhoneRow? = null
+        runCatching {
+            appContext.contentResolver.query(lookupUri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.CONTACT_ID)
+                    val nameIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.DISPLAY_NAME)
+                    val numIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.NUMBER)
+                    val typeIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.TYPE)
+                    val labelIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.LABEL)
+                    val starredIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.STARRED)
+                    val contactId = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else ""
+                    val displayName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                    val number = if (numIdx >= 0) cursor.getString(numIdx).orEmpty() else cleaned
+                    val phoneType = if (typeIdx >= 0) cursor.getInt(typeIdx) else ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
+                    val customLabel = if (labelIdx >= 0) cursor.getString(labelIdx) else null
+                    val starred = starredIdx >= 0 && cursor.getInt(starredIdx) == 1
+                    row = RawContactPhoneRow(
+                        contactId = contactId,
+                        displayName = displayName,
+                        number = number.ifBlank { cleaned },
+                        phoneType = phoneType,
+                        customLabel = customLabel,
+                        starred = starred,
+                        email = readEmailForContact(contactId),
+                        organization = readOrganizationForContact(contactId),
+                    )
+                }
+            }
+        }
+        return row?.let { PhoneProviderMappers.mapContacts(listOf(it)).firstOrNull() }
+    }
+
+    private fun readOrganizationForContact(contactId: String): String? {
+        if (contactId.isBlank()) return null
+        var label: String? = null
+        runCatching {
+            appContext.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Organization.TITLE,
+                    ContactsContract.CommonDataKinds.Organization.COMPANY,
+                ),
+                "${ContactsContract.Data.CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
+                arrayOf(contactId, ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE),
+                null,
+            )?.use { cursor ->
+                val titleIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Organization.TITLE)
+                val companyIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Organization.COMPANY)
+                while (cursor.moveToNext() && label == null) {
+                    val title = if (titleIdx >= 0) cursor.getString(titleIdx)?.trim() else null
+                    val company = if (companyIdx >= 0) cursor.getString(companyIdx)?.trim() else null
+                    label = title?.takeIf { it.isNotEmpty() } ?: company?.takeIf { it.isNotEmpty() }
+                }
+            }
+        }
+        return label
+    }
+
+    private fun readEmailForContact(contactId: String): String? {
+        if (contactId.isBlank()) return null
+        var address: String? = null
+        runCatching {
+            appContext.contentResolver.query(
+                ContactsContract.CommonDataKinds.Email.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Email.ADDRESS),
+                "${ContactsContract.CommonDataKinds.Email.CONTACT_ID} = ?",
+                arrayOf(contactId),
+                null,
+            )?.use { cursor ->
+                val emailIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.ADDRESS)
+                while (cursor.moveToNext() && address == null) {
+                    val addr = if (emailIdx >= 0) cursor.getString(emailIdx)?.trim() else null
+                    if (!addr.isNullOrEmpty()) {
+                        address = addr
+                    }
+                }
+            }
+        }
+        return address
+    }
+
+    private fun readOrganizationsByContactId(): Map<String, String> {
+        val result = HashMap<String, String>()
+        runCatching {
+            appContext.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.Data.CONTACT_ID,
+                    ContactsContract.CommonDataKinds.Organization.TITLE,
+                    ContactsContract.CommonDataKinds.Organization.COMPANY,
+                ),
+                "${ContactsContract.Data.MIMETYPE} = ?",
+                arrayOf(ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE),
+                null,
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(ContactsContract.Data.CONTACT_ID)
+                val titleIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Organization.TITLE)
+                val companyIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Organization.COMPANY)
+                while (cursor.moveToNext()) {
+                    val id = if (idIdx >= 0) cursor.getString(idIdx) else null
+                    val title = if (titleIdx >= 0) cursor.getString(titleIdx)?.trim() else null
+                    val company = if (companyIdx >= 0) cursor.getString(companyIdx)?.trim() else null
+                    val label = title?.takeIf { it.isNotEmpty() } ?: company?.takeIf { it.isNotEmpty() }
+                    if (!id.isNullOrBlank() && label != null && !result.containsKey(id)) {
+                        result[id] = label
+                    }
+                }
+            }
+        }
+        return result
     }
 
     private fun readEmailsByContactId(): Map<String, String> {
@@ -394,6 +591,96 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
         }.getOrDefault(false)
     }
 
+    override fun setContactStarred(contactId: String, starred: Boolean): Boolean {
+        if (!isGranted(Manifest.permission.WRITE_CONTACTS)) return false
+        val numericId = contactId.removePrefix("sys-").toLongOrNull() ?: return false
+        val contactUri = ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, numericId)
+        val values = ContentValues().apply {
+            put(ContactsContract.Contacts.STARRED, if (starred) 1 else 0)
+        }
+        return runCatching {
+            appContext.contentResolver.update(contactUri, values, null, null) > 0
+        }.getOrDefault(false)
+    }
+
+    @SuppressLint("MissingPermission")
+    override fun readSystemVoicemails(contacts: List<ContactEntry>): List<VoicemailEntry>? {
+        val rows = mutableListOf<RawVoicemailRow>()
+        val projection = arrayOf(
+            VoicemailContract.Voicemails._ID,
+            VoicemailContract.Voicemails.NUMBER,
+            VoicemailContract.Voicemails.DATE,
+            VoicemailContract.Voicemails.DURATION,
+            VoicemailContract.Voicemails.TRANSCRIPTION,
+            VoicemailContract.Voicemails.HAS_CONTENT,
+            VoicemailContract.Voicemails.IS_READ,
+            VoicemailContract.Voicemails.SOURCE_PACKAGE,
+        )
+        val queried = runCatching {
+            appContext.contentResolver.query(
+                VoicemailContract.Voicemails.CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${VoicemailContract.Voicemails.DATE} DESC",
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(VoicemailContract.Voicemails._ID)
+                val numIdx = cursor.getColumnIndex(VoicemailContract.Voicemails.NUMBER)
+                val dateIdx = cursor.getColumnIndex(VoicemailContract.Voicemails.DATE)
+                val durIdx = cursor.getColumnIndex(VoicemailContract.Voicemails.DURATION)
+                val transIdx = cursor.getColumnIndex(VoicemailContract.Voicemails.TRANSCRIPTION)
+                val hasContentIdx = cursor.getColumnIndex(VoicemailContract.Voicemails.HAS_CONTENT)
+                val readIdx = cursor.getColumnIndex(VoicemailContract.Voicemails.IS_READ)
+                val srcIdx = cursor.getColumnIndex(VoicemailContract.Voicemails.SOURCE_PACKAGE)
+                var count = 0
+                while (cursor.moveToNext() && count < 60) {
+                    count += 1
+                    val rawId = if (idIdx >= 0) cursor.getLong(idIdx) else -1L
+                    val contentUri = if (rawId >= 0L) {
+                        ContentUris.withAppendedId(VoicemailContract.Voicemails.CONTENT_URI, rawId).toString()
+                    } else {
+                        null
+                    }
+                    rows += RawVoicemailRow(
+                        id = if (rawId >= 0L) rawId.toString() else count.toString(),
+                        number = if (numIdx >= 0) cursor.getString(numIdx).orEmpty() else "",
+                        dateEpochMs = if (dateIdx >= 0) cursor.getLong(dateIdx) else System.currentTimeMillis(),
+                        durationSec = if (durIdx >= 0) cursor.getLong(durIdx) else 0L,
+                        transcription = if (transIdx >= 0) cursor.getString(transIdx) else null,
+                        contentUri = contentUri,
+                        hasContent = hasContentIdx >= 0 && cursor.getInt(hasContentIdx) == 1,
+                        isRead = readIdx >= 0 && cursor.getInt(readIdx) == 1,
+                        sourcePackage = if (srcIdx >= 0) cursor.getString(srcIdx) else null,
+                    )
+                }
+            }
+            true
+        }.getOrDefault(false)
+        if (!queried) return null
+        return PhoneProviderMappers.mapVoicemails(rows, contacts, System.currentTimeMillis())
+    }
+
+    @SuppressLint("MissingPermission")
+    override fun markVoicemailRead(voicemailId: String): Boolean {
+        val numericId = voicemailId.removePrefix("vm-").toLongOrNull() ?: return false
+        val uri = ContentUris.withAppendedId(VoicemailContract.Voicemails.CONTENT_URI, numericId)
+        val values = ContentValues().apply {
+            put(VoicemailContract.Voicemails.IS_READ, 1)
+        }
+        return runCatching {
+            appContext.contentResolver.update(uri, values, null, null) > 0
+        }.getOrDefault(false)
+    }
+
+    @SuppressLint("MissingPermission")
+    override fun deleteSystemVoicemail(voicemailId: String): Boolean {
+        val numericId = voicemailId.removePrefix("vm-").toLongOrNull() ?: return false
+        val uri = ContentUris.withAppendedId(VoicemailContract.Voicemails.CONTENT_URI, numericId)
+        return runCatching {
+            appContext.contentResolver.delete(uri, null, null) > 0
+        }.getOrDefault(false)
+    }
+
     @SuppressLint("MissingPermission")
     override fun placeSystemCall(phoneNumber: String): CallPlaceOutcome {
         val dialable = phoneNumber.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
@@ -432,44 +719,109 @@ object TelecomCallBridge {
     private var currentCall: Call? = null
 
     @Volatile
+    private var currentCallback: Call.Callback? = null
+
+    @Volatile
     private var serviceRef: AlphaInCallService? = null
+
+    internal fun isRingingCallState(state: Int): Boolean = state == Call.STATE_RINGING
 
     internal fun attachService(service: AlphaInCallService?) {
         serviceRef = service
     }
 
     internal fun onCallAdded(call: Call) {
+        unregisterCurrentCallback()
         currentCall = call
         val handle = call.details?.handle?.schemeSpecificPart.orEmpty()
         val display = call.details?.callerDisplayName?.takeIf { it.isNotBlank() }
             ?: T9DialMatcher.formatDialNumber(handle).ifBlank { "Active call" }
+        val ringing = isRingingCallState(readCallState(call))
         _liveCall.value = ActiveCallState(
             displayName = display,
             phoneNumber = T9DialMatcher.formatDialNumber(handle),
+            isIncomingRinging = ringing,
         )
+        val callback = object : Call.Callback() {
+            override fun onStateChanged(updatedCall: Call, state: Int) {
+                if (currentCall !== updatedCall) return
+                if (state == Call.STATE_DISCONNECTED) {
+                    _liveCall.value = null
+                    return
+                }
+                _liveCall.value = _liveCall.value?.copy(
+                    isIncomingRinging = isRingingCallState(state),
+                )
+            }
+        }
+        currentCallback = callback
+        runCatching { call.registerCallback(callback) }
     }
 
     internal fun onCallRemoved(call: Call) {
         if (currentCall == call) {
+            unregisterCurrentCallback()
             currentCall = null
             _liveCall.value = null
         }
     }
 
-    fun disconnectActiveCall(): Boolean {
+    private fun unregisterCurrentCallback() {
+        val call = currentCall
+        val cb = currentCallback
+        currentCallback = null
+        if (call != null && cb != null) {
+            runCatching { call.unregisterCallback(cb) }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readCallState(call: Call): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            call.details?.state ?: Call.STATE_NEW
+        } else {
+            call.state
+        }
+    }
+
+    fun answerActiveCall(): Boolean {
         val call = currentCall ?: return false
         return runCatching {
-            call.disconnect()
+            call.answer(VideoProfile.STATE_AUDIO_ONLY)
+            _liveCall.value = _liveCall.value?.copy(isIncomingRinging = false)
             true
         }.getOrDefault(false)
     }
 
+    fun endOrRejectActiveCall(): Boolean {
+        val call = currentCall ?: return false
+        val ringing = isRingingCallState(readCallState(call))
+        return runCatching {
+            if (ringing) {
+                call.reject(false, null)
+            } else {
+                call.disconnect()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun disconnectActiveCall(): Boolean = endOrRejectActiveCall()
+
     fun setMuted(muted: Boolean) {
+        _liveCall.value = _liveCall.value?.copy(isMuted = muted)
         runCatching { serviceRef?.setMuted(muted) }
+    }
+
+    fun toggleMuted(): Boolean {
+        val current = _liveCall.value ?: return false
+        setMuted(!current.isMuted)
+        return true
     }
 
     @Suppress("DEPRECATION")
     fun setSpeaker(enabled: Boolean) {
+        _liveCall.value = _liveCall.value?.copy(isSpeakerOn = enabled)
         val service = serviceRef ?: return
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -477,6 +829,12 @@ object TelecomCallBridge {
                 service.setAudioRoute(route)
             }
         }
+    }
+
+    fun toggleSpeaker(): Boolean {
+        val current = _liveCall.value ?: return false
+        setSpeaker(!current.isSpeakerOn)
+        return true
     }
 }
 
@@ -497,6 +855,10 @@ class AlphaInCallService : InCallService() {
     override fun onCallAdded(call: Call) {
         super.onCallAdded(call)
         TelecomCallBridge.onCallAdded(call)
+        val launchIntent = Intent(this, PhoneActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        runCatching { startActivity(launchIntent) }
     }
 
     override fun onCallRemoved(call: Call) {
