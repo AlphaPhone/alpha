@@ -2198,32 +2198,32 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     publishRun: "42", publishAttempt: "1", publishCommit: "a".repeat(40),
   });
   expect(reviewedFieldUpdater(directory)).toBeUndefined();
-  const target = "Alpha/alpha_stallion_phone/stallion:17/cp2a/alpha.42.1:user/release-keys";
+  const fieldTarget = "Alpha/alpha_stallion_phone/stallion:17/cp2a/alpha.42.1:user/release-keys";
   const updater = { packageName: "ai.eliza.systemupdater", versionCode: 123456, certificateSha256: digest("platform"),
     sha256: digest("field installer"), bytes: 102400 };
   write(directory, "aosp/pixel10a-release.json", { sourceLock: { sha256: sourceLockSha256 }, signer: { platformCertificateSha256: updater.certificateSha256 } });
-  const fieldPublication = evidenceFile("field-publication", { schema: "alpha-release-bundle/v1", version: 1400, pixel: { fingerprint: target, buildNumber: "alpha.42.1" },
+  const fieldPublication = evidenceFile("field-publication", { schema: "alpha-release-bundle/v1", version: 1400, pixel: { fingerprint: fieldTarget, buildNumber: "alpha.42.1" },
     ota: { sha256: digest("field target") }, signedRecord: { sha256: digest("signed record") }, systemUpdater: updater });
   const fieldSource = { fingerprint: "Alpha/alpha_stallion_phone/stallion:17/cp2a/alpha.41.1:user/release-keys", versionCode: 37, sha256: digest("original updater") };
-  const physical = { schema: 1, source: fieldSource, previousInput: { keyboard: { theme: 3 }, navigation: "0" }, installedUpdaterSha256: updater.sha256, confirmation: "OwnerConfirmed", osInstall: "NativeUnattended",
-    targetFingerprint: target, appliedOtaSha256: digest("field target"), markerBefore: digest("marker"), markerAfter: digest("marker"),
-    input: { stage: "public-launcher-ask-input", ok: true, fingerprint: target, activeIme: "com.android.inputmethod.latin/.LatinIME",
+  const fieldObservation = { schema: 1, source: fieldSource, previousInput: { keyboard: { theme: 3 }, navigation: "0" }, installedUpdaterSha256: updater.sha256, confirmation: "OwnerConfirmed", osInstall: "NativeUnattended",
+    targetFingerprint: fieldTarget, appliedOtaSha256: digest("field target"), markerBefore: digest("marker"), markerAfter: digest("marker"),
+    input: { stage: "public-launcher-ask-input", ok: true, fingerprint: fieldTarget, activeIme: "com.android.inputmethod.latin/.LatinIME",
       keyboard: { theme: 4 }, navigation: "2", promptSubmitted: true, buttonAboveKeyboard: true } };
-  const stageField = (result: typeof physical) => write(directory, "aosp/pixel10a-field-update.json",
+  const stageField = (result: typeof fieldObservation) => write(directory, "aosp/pixel10a-field-update.json",
     { schema: 1, tag: "alpha-v1400", publication: fieldPublication, evidence: [evidenceFile("physical-input", result)] });
-  stageField(physical);
+  stageField(fieldObservation);
   expect(reviewedFieldUpdater(directory)?.offer).toEqual({ schema: 1, ...updater, sources: [fieldSource] });
-  for (const previousInput of [{ ...physical.previousInput, keyboard: { theme: 4 } }, { ...physical.previousInput, navigation: "2" }]) {
-    stageField({ ...physical, previousInput });
+  for (const previousInput of [{ ...fieldObservation.previousInput, keyboard: { theme: 4 } }, { ...fieldObservation.previousInput, navigation: "2" }]) {
+    stageField({ ...fieldObservation, previousInput });
     expect(() => reviewedFieldUpdater(directory)).toThrow();
   }
-  stageField({ ...physical, input: { ...physical.input, fingerprint: fieldSource.fingerprint } });
+  stageField({ ...fieldObservation, input: { ...fieldObservation.input, fingerprint: fieldSource.fingerprint } });
   expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
-  stageField({ ...physical, input: { ...physical.input, ok: false } });
+  stageField({ ...fieldObservation, input: { ...fieldObservation.input, ok: false } });
   expect(() => reviewedFieldUpdater(directory)).toThrow();
-  stageField({ ...physical, installedUpdaterSha256: digest("another installer") });
+  stageField({ ...fieldObservation, installedUpdaterSha256: digest("another installer") });
   expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
-  stageField({ ...physical, markerAfter: digest("new data") });
+  stageField({ ...fieldObservation, markerAfter: digest("new data") });
   expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
   const versionedManifest = evidenceFile("published-versioned", {
     schema: 1, product, device, url: osArchiveUrl("alpha-os-v2.zip", undefined, "alpha-v1400"), buildFingerprint: fingerprint(2),
