@@ -118,9 +118,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
         super.onStart()
         transport.connect()
         contextPublisher.connect()
-        if (transport.connectionState.value.mode == TransportMode.BINDER_LIVE || binderProbe.isConnected) {
-            lifecycleScope.launch { store.refresh() }
-        }
+        lifecycleScope.launch { store.refresh() }
     }
 
     override fun onResume() {
