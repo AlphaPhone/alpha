@@ -78,10 +78,28 @@ node --input-type=module <<'JS'
 import { applyVerifiedSourcePatch } from "./packages/cli/src/commands/pixel-native-suite.ts";
 applyVerifiedSourcePatch(process.cwd(), "/srv/aosp", "apps/app/aosp/build-host/manifest.json");
 applyVerifiedSourcePatch(process.cwd(), "/srv/aosp", "apps/app/aosp/sandboxed-play/appsearch.json");
+applyVerifiedSourcePatch(process.cwd(), "/srv/aosp", "apps/app/aosp/sandboxed-play/generic-image.json");
 JS
 python3 apps/app/aosp/sandboxed-play/fetch-gmscompat.py --aosp-root "$AOSP_ROOT"
 python3 apps/app/aosp/seedvault/fetch-seedvault.py --aosp-root "$AOSP_ROOT"
 cd "$AOSP_ROOT"
+gms_key=build/make/target/product/security/gmscompat_lib
+if [[ "$DEVELOPMENT" = true && "$TARGET" = cuttlefish && ! -e "$gms_key.pk8" && ! -e "$gms_key.x509.pem" ]]; then
+  test "$LUNCH_TARGET" = alpha_cf_x86_64_phone-trunk_staging-userdebug
+  openssl req -new -newkey rsa:2048 -nodes -x509 -sha256 -days 3650 \
+    -subj "/CN=Alpha Cuttlefish development GmsCompatLib" -out "$gms_key.x509.pem" -keyout /dev/stdout | \
+    openssl pkcs8 -topk8 -outform DER -nocrypt -out "$gms_key.pk8"
+fi
+if [[ ! -s "$gms_key.pk8" || ! -s "$gms_key.x509.pem" ]]; then
+  echo 'Missing GmsCompatLib key pair in the prepared AOSP source.' >&2
+  exit 1
+fi
+gms_cert_pub=$(openssl x509 -in "$gms_key.x509.pem" -pubkey -noout)
+gms_key_pub=$(openssl pkey -inform DER -in "$gms_key.pk8" -pubout -passin pass:)
+if [[ -z "$gms_cert_pub" || "$gms_cert_pub" != "$gms_key_pub" ]]; then
+  echo 'GmsCompatLib certificate and private key do not match.' >&2
+  exit 1
+fi
 export GOGC=100 GOMEMLIMIT
 export DIST_DIR="$AOSP_ROOT/out/dist"
 set +u

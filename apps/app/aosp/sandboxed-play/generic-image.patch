@@ -1,0 +1,12 @@
+diff --git a/target/product/generic/Android.bp b/target/product/generic/Android.bp
+index 1eac04397c..69936f2318 100644
+--- a/target/product/generic/Android.bp
++++ b/target/product/generic/Android.bp
+@@ -850,6 +850,7 @@ system_image_defaults {
+                 "ExtShared", // base_system
+                 "ExternalStorageProvider", // handheld_system
+                 "FusedLocation", // handheld_system
++                "GmsCompat", // handheld_system
+                 "HTMLViewer", // media_system
+                 "InputDevices", // handheld_system
+                 "IntentResolver", // base_system

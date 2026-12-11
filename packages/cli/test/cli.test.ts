@@ -1888,6 +1888,10 @@ sys.exit(2)
     const script = renderGcpBootstrapScript(planPayload.data.plan);
     expect(script).toContain("fetch-gmscompat.py");
     expect(script).toContain("apps/app/aosp/sandboxed-play/appsearch.json");
+    expect(script).toContain("apps/app/aosp/sandboxed-play/generic-image.json");
+    expect(script).toContain('if [[ "$DEVELOPMENT" = true && "$TARGET" = cuttlefish && ! -e "$gms_key.pk8" && ! -e "$gms_key.x509.pem" ]]');
+    expect(script).toContain('openssl pkcs8 -topk8 -outform DER -nocrypt -out "$gms_key.pk8"');
+    expect(script).toContain('if [[ -z "$gms_cert_pub" || "$gms_cert_pub" != "$gms_key_pub" ]]');
     expect(script).toContain("fetch-heliboard.py");
     expect(script).toContain("fetch-seedvault.py");
     expect(script).toContain("--with-heliboard");
