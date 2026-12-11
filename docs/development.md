@@ -1173,6 +1173,17 @@ feed. Record the build identities, feed, actual engine decisions and boot outcom
 The production workflow uses Alpha's public OS feed. Keep fleet enrollment pending
 while the private qualification setup or device evidence is outstanding.
 
+To qualify the historical v1508 to v1532 update on the spare, dispatch
+`release-pixel.yml` from a green main revision with
+`legacy_ota=original-v1508-v1532` and `purpose=release`. Leave the launcher
+publication and alternate OS source empty. The protected signer reads the
+versioned original archives from the reviewed bridge registry. Its
+`alpha-pixel-historical-signing/v1` receipt identifies the private incremental
+ZIP, compatibility record and partition verification by generation and digest.
+Use that receipt for the historical installation. Record the observed full
+sideload failure and the later corrected-recovery and unattended full updates
+separately.
+
 Once the owner has performed the four physical drills and verified the public production OTA,
 record the results and each of the [OS gates](../spec/release/os.md) with
 `pnpm --filter @repo/app aosp os --ledger FILE`. Record each observed result and end the ledger

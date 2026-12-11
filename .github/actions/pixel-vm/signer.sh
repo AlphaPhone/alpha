@@ -4,8 +4,14 @@ umask 077
 [[ "$TOOL_COMMIT" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$PIXEL_SOURCE" =~ ^[0-9a-f]{40}$ ]]
 test "$(git rev-parse HEAD)" = "$TOOL_COMMIT"
 test "$PIXEL_RELEASE_IMAGE" = "https://www.googleapis.com/compute/v1/projects/alpha-aosp-lab-20261024/global/images/alpha-pixel-signer-$TOOL_COMMIT"
-[[ "$PIXEL_RELEASE_IMAGE_ID" =~ ^[1-9][0-9]*$ && "$BUILDER_IMAGE_ID" =~ ^[1-9][0-9]*$ ]]
-[[ "$BUILDER_IMAGE_ID" == "$RESOLVED_IMAGE_ID" && "$BUILDER_IMAGE_ID" != "$PIXEL_RELEASE_IMAGE_ID" ]]
+[[ "$PIXEL_RELEASE_IMAGE_ID" =~ ^[1-9][0-9]*$ ]]
+if [[ "${PIXEL_LEGACY_OTA:-none}" == original-v1508-v1532 ]]; then
+  [[ "$PIXEL_SOURCE" == "$GITHUB_SHA" && -z "$BUILDER_IMAGE_ID" && -z "$RESOLVED_IMAGE_ID" ]]
+  gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" -f branch=main -f event=push -f status=success -f head_sha="$GITHUB_SHA" |
+    jq -e --arg sha "$GITHUB_SHA" 'any(.workflow_runs[]; .head_sha == $sha and .head_repository.id == 1396333361 and .head_branch == "main" and .event == "push" and .conclusion == "success")' >/dev/null
+else
+  [[ "$BUILDER_IMAGE_ID" =~ ^[1-9][0-9]*$ && "$BUILDER_IMAGE_ID" == "$RESOLVED_IMAGE_ID" && "$BUILDER_IMAGE_ID" != "$PIXEL_RELEASE_IMAGE_ID" ]]
+fi
 for commit in "$PIXEL_SOURCE" "$GITHUB_SHA"; do
   if ! git cat-file -e "$commit^{commit}" 2>/dev/null; then
     git -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch --no-tags --depth=1 origin "$commit"
@@ -61,5 +67,5 @@ test "$(cert "$PIXEL_SOURCE")" = "$(cert "$TOOL_COMMIT")"
 sdk=$(git show "$PIXEL_SOURCE:eliza.lock.json" | jq -er '.commit | select(test("^[0-9a-f]{40}$"))')
 jq -n --arg toolCommit "$TOOL_COMMIT" --arg productSdk "$sdk" --arg builderImageId "$BUILDER_IMAGE_ID" \
   --arg signerImageId "$PIXEL_RELEASE_IMAGE_ID" --arg selection "$selection" \
-  '{$toolCommit,$productSdk,$builderImageId,$signerImageId} + (if $selection == "none" then {} else {privateBridgeSelection:$selection} end)' > "$RUNNER_TEMP/pixel-signer.json"
+  '{$toolCommit,$productSdk,$signerImageId} + (if $builderImageId == "" then {} else {$builderImageId} end) + (if $selection == "none" then {} else {privateBridgeSelection:$selection} end)' > "$RUNNER_TEMP/pixel-signer.json"
 printf 'PIXEL_RELEASE_IMAGE=%s\nPIXEL_RELEASE_IMAGE_ID=%s\n' "$PIXEL_RELEASE_IMAGE" "$PIXEL_RELEASE_IMAGE_ID" >> "$GITHUB_ENV"

@@ -2287,12 +2287,15 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     avbPublicKeySha256:avb,otaCertificateSha256:certificate,minorVersion:9,blockSize:4096,partitions };
   const proof = evidenceFile("bridge-proof", verified);
   const prefix = `private/pixel-bridges/${source.signedTargetsSha256}/${target.signedTargetsSha256}/${digest("100:1").slice(0, 32)}/`;
-  const owner = { run: "100", attempt: "1", buildAttempt: "1", signAttempt: "1", controllerCommit: "a".repeat(40) };
-  const signed = { schema: "alpha-pixel-signing/v1", ...owner, commit: "b".repeat(40), signerCommit: "c".repeat(40), signerImageId: "33", sdkCommit: "d".repeat(40), builderImageId: "34",
-    ota: sourceObject("ota.zip", target.otaSha256), record: sourceObject("release-record.json", target.recordSha256),
-    targetFiles: sourceObject("signed-target-files.zip", target.signedTargetsSha256), image: sourceObject("fastboot-image.zip", digest("factory")),
-    privateBridgeSelection: "original-v1508-v1532", privateBridges: [{ sourceRecord: sourceObject("record", source.recordSha256), sourceTargets: sourceObject("target", source.signedTargetsSha256),
-      sourceOta: sourceObject("ota", source.otaSha256), targetFilesSha256: target.signedTargetsSha256, canonicalOtaSha256: target.otaSha256,
+  const owner = { run: "100", attempt: "1", signAttempt: "1", controllerCommit: "a".repeat(40) };
+  const registry = JSON.parse(readFileSync(new URL("../aosp/pixel10a-bridge-sources.json", import.meta.url), "utf8")) as {
+    sources: { targetFiles: ReturnType<typeof immutable>; record: ReturnType<typeof immutable>; ota: ReturnType<typeof immutable> }[];
+  };
+  const [originalSource, originalTarget] = registry.sources;
+  if (!originalSource || !originalTarget) throw new Error("Missing original signed releases");
+  const signed = { schema: "alpha-pixel-historical-signing/v1", ...owner, commit: owner.controllerCommit, signerCommit: "c".repeat(40), signerImageId: "33", sdkCommit: "d".repeat(40),
+    privateBridgeSelection: "original-v1508-v1532", privateBridges: [{ sourceRecord: originalSource.record, sourceTargets: originalSource.targetFiles,
+      sourceOta: originalSource.ota, targetRecord: originalTarget.record, targetFiles: originalTarget.targetFiles, targetOta: originalTarget.ota,
       ota: immutable(prefix + "incremental.zip", incremental.otaSha256, 1100), record: immutable(prefix + "incremental.json", bridge.ref.sha256),
       verification: immutable(prefix + "verification.json", proof.sha256) }] };
   const signer = evidenceFile("retained-signer", signed);
@@ -2350,6 +2353,14 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const privateGate = () => reviewedPixelQualification(directory);
   write(directory, "aosp/pixel10a-qualification.json", config);
   expect(privateGate().historical?.objects).toHaveLength(4);
+  const crossedSigner = evidenceFile("crossed-historical-target", { ...signed, privateBridges: signed.privateBridges.map(item => ({
+    ...item, targetFiles: { ...item.targetFiles, generation: (BigInt(item.targetFiles.generation) + 1n).toString() },
+  })) });
+  const crossedPacket = evidenceFile("crossed-historical-packet", { ...packet, signer: { ...packet.signer,
+    receipt: { review: crossedSigner, stored: sourceObject("receipt.json", crossedSigner.sha256) } } });
+  write(directory, "aosp/pixel10a-qualification.json", { ...config, historicalApply: crossedPacket });
+  expect(privateGate).toThrow(/exact private incremental/);
+  write(directory, "aosp/pixel10a-qualification.json", config);
   const floors = Object.fromEntries(["0","1","2","3","4"].map(k => [k,1791158400]));
   const factoryRecovery = {mechanism:"signed-known-good-factory",before:post,restored:{at:"12000",deviceSha256:hardware,boot:pre.boot,priorMarkerAbsent:true},
     flash:{at:"8000",finishedAt:"10000",ledgerSha256:digest("wipe"),verificationLedgerSha256:digest("known good boot"),stage:"known-good",
@@ -2393,7 +2404,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
       payload:{ sha256:digest("payload" + runId),metadata:{"ota-type":"AB","post-build":fp,"post-timestamp":timestamp} },
       artifacts:{ signedTargetFiles:{sizeBytes:1024,sha256:digest("targets"+runId)},
         ota:{type:"full",incrementalFrom:null,sizeBytes:100,sha256:digest("full"+runId)} } });
-    const receipt = { ...signed, run:runId, privateBridges:[], enrollment:{qualificationSha256:digest("qualification"+runId),receipt:immutable(root+"build/enrollment.json",written.sha256)}, record:immutable(root+"sign/release-record.json",pkg.ref.sha256),
+    const receipt = { ...signed, schema:"alpha-pixel-signing/v1", run:runId, buildAttempt:"1", builderImageId:"34", privateBridgeSelection:undefined, privateBridges:[], enrollment:{qualificationSha256:digest("qualification"+runId),receipt:immutable(root+"build/enrollment.json",written.sha256)}, record:immutable(root+"sign/release-record.json",pkg.ref.sha256),
       ota:immutable(`signed/os-ota/${pkg.data.artifacts.signedTargetFiles.sha256}/${digest(runId+":1").slice(0,32)}/ota.zip`,pkg.data.artifacts.ota.sha256),
       targetFiles:immutable(root+"sign/signed-target-files.zip",pkg.data.artifacts.signedTargetFiles.sha256),
       image:immutable(root+"sign/fastboot-image.zip",digest("factory"+runId)) };

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // spec/release/os.md, "A private bridge qualifies only the retained v1508 to public v1532 installation"; spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Keep the phone and messages on Alpha's phone"; spec/app/image/index.md, "Story: Let a handed-over phone update its launcher on its own"; spec/app/image/index.md, "Story: Update an Alpha Pixel by cable, and get back"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"; spec/release/os.md, "Story: Enrol the image's updater"; spec/release/os.md, "Story: Update an image by hand"; spec/release/os.md, "Story: Recover an image"; spec/release/os.md, "Story: Run the drills"; spec/release/os.md, "Enrolment is staged only with exactly the pinned profile, and staged disabled"; spec/release/os.md, "A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release"; spec/release/os.md, "A drill's result is recorded by the release owner only once that drill has been run, and a failed drill takes back physical recovery and turns the updater off"
 // spec/release/os.md, "A private Pixel qualification image requires every disabled-device drill and an applied published release"
+import reviewedBridgeSources from "../aosp/pixel10a-bridge-sources.json" with { type: "json" };
+import { isDeepStrictEqual } from "node:util";
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -1268,13 +1270,19 @@ function requireHistorical(ok: unknown, label: string): asserts ok {
   if (!ok) throw new UsageError({ message: `Historical Pixel qualification: ${label}` });
 }
 
-function protectedPixelSigner(raw: typeof protectedSigning.Type, read: ReadReviewed) {
-  const receipt = Schema.decodeUnknownSync(Schema.Struct({
-    schema: Schema.Literal("alpha-pixel-signing/v1"), ...attemptOwner.fields, commit: sha1, signerCommit: sha1, signerImageId: executionId,
-    sdkCommit: sha1, buildAttempt: executionId, builderImageId: executionId, privateBridges: Schema.optionalKey(Schema.Array(Schema.Unknown)),
-    privateBridgeSelection: Schema.optionalKey(Schema.String), enrollment: Schema.optionalKey(Schema.Struct({ qualificationSha256: reviewDigest, receipt: objectRef })),
-    record: objectRef, ota: objectRef, targetFiles: objectRef, image: objectRef,
-  }))(read(raw.receipt.review));
+const signerIdentity = { ...attemptOwner.fields, commit: sha1, signerCommit: sha1, signerImageId: executionId, sdkCommit: sha1 };
+const fullSigningReceipt = Schema.Struct({
+  schema: Schema.Literal("alpha-pixel-signing/v1"), ...signerIdentity, buildAttempt: executionId, builderImageId: executionId, privateBridges: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  privateBridgeSelection: Schema.optionalKey(Schema.String), enrollment: Schema.optionalKey(Schema.Struct({ qualificationSha256: reviewDigest, receipt: objectRef })),
+  record: objectRef, ota: objectRef, targetFiles: objectRef, image: objectRef,
+});
+const historicalSigningReceipt = Schema.Struct({ schema: Schema.Literal("alpha-pixel-historical-signing/v1"), ...signerIdentity,
+  privateBridgeSelection: Schema.Literal("original-v1508-v1532"), privateBridges: Schema.Tuple([Schema.Unknown]),
+});
+
+function protectedSignerBody(raw: typeof protectedSigning.Type, read: ReadReviewed) {
+  const body = read(raw.receipt.review);
+  const receipt = Schema.decodeUnknownSync(attemptOwner)(body);
   const ref = raw.receipt.stored;
   const retry = raw.signAttempt === raw.attempt ? "" : `/${raw.signAttempt}`;
   const bucket = ref.bucket === "alpha-aosp-lab-20261024-private-apks" ? "pixel-builds" :
@@ -1282,7 +1290,10 @@ function protectedPixelSigner(raw: typeof protectedSigning.Type, read: ReadRevie
   requireHistorical(bucket !== "" && ref.object === `${bucket}/${raw.run}/${raw.attempt}${retry}/sign/receipt.json` &&
     ref.sha256 === raw.receipt.review.sha256 && receipt.run === raw.run && receipt.attempt === raw.attempt &&
     receipt.signAttempt === raw.signAttempt && receipt.controllerCommit === raw.controllerCommit, "protected signer receipt differs");
-  return receipt;
+  return body;
+}
+function protectedPixelSigner(raw: typeof protectedSigning.Type, read: ReadReviewed) {
+  return Schema.decodeUnknownSync(fullSigningReceipt)(protectedSignerBody(raw, read));
 }
 
 function preservedDevice(reading: typeof preservingRead.Type, source: string, target: string, device: string) {
@@ -1393,7 +1404,13 @@ function historicalQualification(purpose: "fleet" | "qualification", approval: {
     approval.publication.run === "48788653797" && approval.publication.attempt === "1" &&
     approval.publication.commit === "ec4b6ef2ebd4099dd1add969220b5e7264d752f3", "original public v1532 publisher and full manifest are required");
   const packet = Schema.decodeUnknownSync(historicalPacket)(read(packetRef));
-  const signer = protectedPixelSigner(packet.signer, read);
+  const body = protectedSignerBody(packet.signer, read);
+  const schema = Schema.decodeUnknownSync(Schema.Struct({ schema: Schema.String }))(body).schema;
+  const signer = schema === "alpha-pixel-historical-signing/v1"
+    ? Schema.decodeUnknownSync(historicalSigningReceipt, { onExcessProperty: "error" })(body)
+    : Schema.decodeUnknownSync(fullSigningReceipt)(body);
+  if (signer.schema === "alpha-pixel-historical-signing/v1") requireHistorical(signer.commit === signer.controllerCommit, "the retained pair must be admitted on the protected controller revision");
+  requireHistorical(packet.signer.receipt.stored.bucket === "alpha-aosp-lab-20261024-private-apks", "historical delta requires the protected production signer");
   const source = Schema.decodeUnknownSync(readReleaseSchema)(read(approval.knownGood));
   const target = Schema.decodeUnknownSync(readReleaseSchema)(read(packet.publishedRelease));
   const delta = Schema.decodeUnknownSync(readReleaseSchema)(read(packet.incrementalRecord));
@@ -1419,11 +1436,17 @@ function historicalQualification(purpose: "fleet" | "qualification", approval: {
   requireHistorical(signer.privateBridgeSelection === "original-v1508-v1532" || signer.privateBridgeSelection === "field-and-original",
     "the protected signer did not request the original historical pair");
   const entries = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
-    sourceRecord: objectRef, sourceTargets: objectRef, sourceOta: objectRef, targetFilesSha256: reviewDigest,
-    canonicalOtaSha256: reviewDigest, ota: objectRef, record: objectRef, verification: objectRef,
+    sourceRecord: objectRef, sourceTargets: objectRef, sourceOta: objectRef, targetFiles: objectRef,
+    targetRecord: objectRef, targetOta: objectRef, ota: objectRef, record: objectRef, verification: objectRef,
   })))(signer.privateBridges);
-  const matches = entries.filter(e => e.sourceRecord.sha256 === proof.source.recordSha256 && e.sourceTargets.sha256 === proof.source.signedTargetsSha256 &&
-    e.sourceOta.sha256 === proof.source.otaSha256 && e.targetFilesSha256 === proof.target.signedTargetsSha256 && e.canonicalOtaSha256 === manifest.sha256);
+  const prior = reviewedBridgeSources.sources.find(row => row.targetFiles.sha256 === reviewedBridgeSources.retainedPair.source);
+  const next = reviewedBridgeSources.sources.find(row => row.targetFiles.sha256 === reviewedBridgeSources.retainedPair.target);
+  requireHistorical(prior && next, "original source and target must be registered");
+  const matches = entries.filter(e => isDeepStrictEqual(e.sourceRecord, prior.record) && isDeepStrictEqual(e.sourceTargets, prior.targetFiles) &&
+    isDeepStrictEqual(e.sourceOta, prior.ota) && isDeepStrictEqual(e.targetRecord, next.record) && isDeepStrictEqual(e.targetFiles, next.targetFiles) &&
+    isDeepStrictEqual(e.targetOta, next.ota) && e.sourceRecord.sha256 === proof.source.recordSha256 && e.targetRecord.sha256 === proof.target.recordSha256 &&
+    e.sourceTargets.sha256 === proof.source.signedTargetsSha256 && e.targetFiles.sha256 === proof.target.signedTargetsSha256 &&
+    e.sourceOta.sha256 === proof.source.otaSha256 && e.targetOta.sha256 === manifest.sha256);
   const bridge = matches[0];
   requireHistorical(bridge && matches.length === 1 && bridge.record.sha256 === packet.incrementalRecord.sha256 &&
     bridge.ota.sha256 === proof.bridge.otaSha256 && bridge.ota.bytes === delta.artifacts.ota.sizeBytes &&
