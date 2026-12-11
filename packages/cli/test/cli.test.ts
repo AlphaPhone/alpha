@@ -8,7 +8,7 @@ import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
 import { judged, type Observed } from "../src/commands/qa/evaluate.ts";
-import { pixelBuildMakeCommand, pixelObjectPrefix, pixelOtaAttemptKey, verifyCompiledUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
+import { pixelBuildMakeCommand, pixelObjectPrefix, pixelOtaAttemptKey, verifiedUpdaterPackage, verifyCompiledUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
 import { bundleParts, openStable, stableRollout } from "../src/commands/pixel-bundle.ts";
 import { stableOsHosts, stableOsManifest, type PixelPublication } from "../src/commands/pixel-stable.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources } from "../src/commands/pixel-release-mapping.ts";
@@ -1153,7 +1153,7 @@ sys.exit(2)
     }
   }, 180_000);
 
-  test(`Verifies stable and qualification download hosts in a compiled updater APK (spec/release/os.md, "Story: Enrol the image's updater")`, () => {
+  test(`Verifies the compiled updater and its signed installable copy (spec/release/os.md, "Story: Enrol the image's updater")`, () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-compiled-updater-"));
     const aapt2 = resolveAapt2Path();
     if (!aapt2) throw new Error("Android build tools are required to compile updater resources");
@@ -1181,9 +1181,21 @@ sys.exit(2)
     };
     try {
       fs.mkdirSync(xml, { recursive: true });
-      fs.writeFileSync(manifest, '<manifest package="ai.eliza.systemupdater"><application/></manifest>');
+      const writeManifest = (version: number) => fs.writeFileSync(manifest, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ai.eliza.systemupdater" android:versionCode="${version}"><uses-sdk android:minSdkVersion="30"/><application/></manifest>`);
+      writeManifest(37);
       vi.stubEnv("PATH", tools + path.delimiter + process.env.PATH);
       expect(build(stable, github)).not.toThrow();
+      const apk = path.join(directory, "updater.apk");
+      expect(() => verifiedUpdaterPackage(apk, directory, certificateSha256)).toThrow("newer than the shipped");
+      writeManifest(1509);
+      expect(build(stable, github)).not.toThrow();
+      expect(() => verifiedUpdaterPackage(apk, directory, certificateSha256)).toThrow();
+      const store = path.join(directory, "test-updater.p12");
+      execFileSync("keytool", ["-genkeypair", "-alias", "updater", "-keyalg", "RSA", "-dname", "CN=Test updater", "-keystore", store, "-storetype", "PKCS12", "-storepass", "fixture-only", "-keypass", "fixture-only"], { stdio: "pipe" });
+      execFileSync(path.join(tools, "apksigner"), ["sign", "--ks", store, "--ks-pass", "pass:fixture-only", apk]);
+      const signer = createHash("sha256").update(execFileSync("keytool", ["-exportcert", "-alias", "updater", "-keystore", store, "-storepass", "fixture-only"])).digest("hex");
+      expect(verifiedUpdaterPackage(apk, directory, signer)).toEqual({ packageName: "ai.eliza.systemupdater", versionCode: 1509, signerSha256: signer });
+      expect(() => verifiedUpdaterPackage(apk, directory, certificateSha256)).toThrow("platform certificate");
       expect(build(stable, github.slice(0, 1))).toThrow("different download host list");
       expect(build(stable, [...github, "storage.googleapis.com"])).toThrow("different download host list");
       expect(build(lab, ["pixel-lab.example.test"])).not.toThrow();

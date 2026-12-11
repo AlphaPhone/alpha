@@ -9,7 +9,7 @@ locals {
   ota_path           = "${local.object_path}/signed/os-ota/"
   guest_files = {
     build = ["receipt.json", "target-files.zip", "physical-product.json", "enrollment.json"]
-    sign  = ["receipt.json", "release-record.json", "signed-target-files.zip", "fastboot-image.zip", "avb_pkmd.bin"]
+    sign  = ["receipt.json", "release-record.json", "signed-target-files.zip", "fastboot-image.zip", "avb_pkmd.bin", "system-updater.apk"]
   }
   guest_objects = {
     for lane, files in local.guest_files : lane => format(

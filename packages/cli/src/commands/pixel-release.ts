@@ -3,13 +3,13 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createWriteStream, existsSync, openAsBlob } from "node:fs";
 import { pipeline } from "node:stream/promises";
-import { mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defineCommand } from "../runner.ts";
 import { pixelPolicyImageLimit } from "./pixel-image-policy.ts";
 import { stableOsHosts, stableOsManifest as releaseManifestUrl } from "./pixel-stable.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources, type PixelReleaseMapping, type PixelSigningSources } from "./pixel-release-mapping.ts";
-import { stagePixelNativeSuite } from "./pixel-native-suite.ts";
+import { readSingleApkSignerSha256, stagePixelNativeSuite } from "./pixel-native-suite.ts";
 
 const releaseBucket = "alpha-aosp-lab-20261024-private-apks";
 const qualificationBucket = "alpha-aosp-lab-20261024-pixel-qualification";
@@ -406,6 +406,7 @@ type Guest = {
   readonly sdkCommit: string;
   readonly sourceLockSha256: string;
   readonly signerSha256: string;
+  readonly platformCertificateSha256: string;
   readonly signingSources: PixelSigningSources;
 } & ({ readonly purpose: "release"; readonly enrollment?: UpdaterEnrollment } |
   { readonly purpose: "qualification"; readonly enrollment: UpdaterEnrollment });
@@ -455,10 +456,12 @@ async function readGuest(root: string, run: Run, checkout: string, independentSi
   if (await digest(sourceLock) !== sourceLockSha256) throw new Error("Pixel source lock differs from its release pin");
   const launcher = await readJson(path.join(app, "aosp/signing/release-signer.json"), "launcher signer pin");
   const signerSha256 = stringFrom(launcher.signerSha256, sha256, "launcher signer SHA-256");
-  if (objectFrom(release.signer, "Pixel release signer").applicationCertificateSha256 !== signerSha256) {
+  const releaseSigner = objectFrom(release.signer, "Pixel release signer");
+  const platformCertificateSha256 = stringFrom(releaseSigner.platformCertificateSha256, sha256, "Pixel platform certificate");
+  if (releaseSigner.applicationCertificateSha256 !== signerSha256) {
     throw new Error("Pixel release descriptor does not pin the enrolled launcher certificate");
   }
-  const base = { root, app, factory, sdkCommit, sourceLockSha256, signerSha256, signingSources };
+  const base = { root, app, factory, sdkCommit, sourceLockSha256, signerSha256, platformCertificateSha256, signingSources };
   const purpose = run.purpose;
   if (purpose === "release" && !existsSync(path.join(app, "aosp/pixel10a-enrollment.json"))) return { ...base, purpose };
   const admission = purpose === "qualification" ? "qualification-check" : "enrollment-check";
@@ -511,7 +514,7 @@ export async function verifyPixelInputPackages(archive: string, out: string) {
 }
 
 /** Reads the compiled updater resources in the exact target-files archive. */
-async function verifyUpdaterEnrollment(archive: string, work: string, guest: Guest, run: Run) {
+async function verifyUpdaterEnrollment(archive: string, work: string, guest: Guest, run: Run, signedCopy?: string) {
   if (guest.purpose === "qualification") {
     const props = capture("unzip", ["-p", "-UU", archive, "SYSTEM/build.prop"], work);
     const incrementals = props.split(/\r?\n/).filter((line) => line.startsWith("ro.build.version.incremental="));
@@ -530,9 +533,28 @@ async function verifyUpdaterEnrollment(archive: string, work: string, guest: Gue
   await writeFile(apk, bytes, { flag: "wx", mode: 0o600 });
   try {
     verifyCompiledUpdater(apk, work, approval);
+    if (signedCopy !== undefined) {
+      if (!approval) throw new Error("A disabled updater cannot be offered for installation");
+      const identity = verifiedUpdaterPackage(apk, work, guest.platformCertificateSha256);
+      await link(apk, signedCopy);
+      return { ...identity, entry };
+    }
   } finally {
     await rm(apk, { force: true });
   }
+}
+
+/** Verifies the package Android will replace on a historical production Pixel. */
+export function verifiedUpdaterPackage(apk: string, work: string, platformCertificateSha256: string) {
+  const badging = capture("aapt", ["dump", "badging", apk], work);
+  const version = /^package: name='ai\.eliza\.systemupdater' versionCode='([1-9][0-9]*)'/m.exec(badging);
+  const versionCode = Number(version?.[1]);
+  if (!Number.isSafeInteger(versionCode) || versionCode <= 37 || versionCode > 2147483647) {
+    throw new Error("Expected a system updater newer than the shipped Android 17 package");
+  }
+  const signerSha256 = readSingleApkSignerSha256(apk, "apksigner");
+  if (signerSha256 !== platformCertificateSha256) throw new Error("System updater signer differs from the Pixel platform certificate");
+  return { packageName: "ai.eliza.systemupdater", versionCode, signerSha256 };
 }
 
 /** Reads the updater's actual APK resources on the build and signing hosts. */
@@ -781,7 +803,8 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
 
   const signedFiles = path.join(output, "signed-target_files.zip");
   const launcherSha256 = verifyPixelLauncher(signedFiles, built.launcherSha256, work);
-  await verifyUpdaterEnrollment(signedFiles, work, guest, run);
+  const updaterApk = path.join(work, "signed-system-updater.apk");
+  const updater = await verifyUpdaterEnrollment(signedFiles, work, guest, run, guest.enrollment && updaterApk);
   const signedRecordFile = path.join(output, "release-record.json");
   const release = await readJson(signedRecordFile, "signed Pixel release record");
   const releaseBuild = objectFrom(release.build, "signed Pixel build");
@@ -824,6 +847,8 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
     ...qualificationBinding(guest),
     buildNumber: built.buildNumber, fingerprint, launcherSha256, finalImagePolicy,
     ...(built.enrollment === undefined ? {} : { enrollment: built.enrollment }),
+    ...(updater && { systemUpdater: { ...updater, targetFilesSha256,
+      apk: await upload(updaterApk, run.bucket, `${run.prefix}/sign/system-updater.apk`) } }),
     targetFiles: await upload(signedFiles, run.bucket, `${run.prefix}/sign/signed-target-files.zip`, targetFilesSha256),
     image: await upload(signedImage, run.bucket, `${run.prefix}/sign/fastboot-image.zip`, factorySha256),
     avb: await upload(path.join(output, "avb_pkmd.bin"), run.bucket, `${run.prefix}/sign/avb_pkmd.bin`),
