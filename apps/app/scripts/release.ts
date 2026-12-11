@@ -30,7 +30,7 @@ import {
 import * as Pilot from "../gen/release__pilot.ts";
 import * as Os from "../gen/release__os.ts";
 import {
-  type OsBuild, type OsManifest, type OsPlan, type OsSigned, maxOsBytes, maxOsRedirects, osBuildAdmitted,
+  type OsBuild, type OsManifest, type OsPlan, type OsSigned, maxOsBytes, maxOsRedirects, osImageAdmitted,
   osChannelHealthy, osChannelManifest, osChannelRepository, osChannelRepositoryId, osChannelTag, osEarlierRepositories,
   osManifestValid, osPlanAdmitted, osSignedKept,
 } from "../gen/release__os.ts";
@@ -1331,7 +1331,7 @@ const commands = {
     yield* attempt(() => requirePixelSigningHost(scratch));
     const request = yield* attempt(() => pixelSigningRequest(file));
     yield* admitPixelTargetFiles(request.targetFiles);
-    yield* Effect.tryPromise({ try: async () => (await import("./aosp.ts")).verifyPixelSigningUpdater(request.targetFiles), catch: refused });
+    yield* attempt(() => execFileSync(process.execPath, [join(app, "scripts/aosp.ts"), "sign-input-check", "--target-files", request.targetFiles], { stdio: ["ignore", "ignore", "pipe"] }));
     if (found.on.has("signal-ready")) yield* attempt(() => writeFileSync("/srv/alpha-release/keys-ready", "ready\n", { flag: "wx", mode: 0o600 }));
     return yield* attempt(() => signPixelRelease(request, scratch));
   }),
@@ -2424,7 +2424,6 @@ export async function osBuildOf(zip: string, plan: OsSigningPlan, pin: ToolsPin,
   const product = fieldsOf(unzipText(zip, "PRODUCT/etc/build.prop"));
   const system = binding?.otaPostTimestamp === undefined ? {} : fieldsOf(unzipText(zip, "SYSTEM/build.prop"));
   const build: OsBuild = {
-    updaterOnReviewedChannel: names.some(name => name.endsWith("/ElizaSystemUpdater.apk")) && await checkPilotUpdater(zip),
     signersKept: sha256(Buffer.from(canonical(signers))) === (binding?.apkSignerMappingsSha256 ?? pin.apkSignerMappingsSha256),
     bootKeysKept: sha256(Buffer.from(canonical(avb))) === pin.avbKeyConfigurationSha256,
     abUpdate: misc.ab_update === "true",
@@ -2434,7 +2433,8 @@ export async function osBuildOf(zip: string, plan: OsSigningPlan, pin: ToolsPin,
       && Number(product["ro.build.date.utc"] ?? product["ro.product.build.date.utc"]) === plan.buildTimestamp
       && (binding.otaPostTimestamp === undefined || system["ro.build.date.utc"] === String(binding.otaPostTimestamp)),
   };
-  return { build, postTime: binding?.otaPostTimestamp ?? plan.buildTimestamp };
+  const updaterOnReviewedChannel = names.some(name => name.endsWith("/ElizaSystemUpdater.apk")) && await checkPilotUpdater(zip);
+  return { build, updaterOnReviewedChannel, postTime: binding?.otaPostTimestamp ?? plan.buildTimestamp };
 }
 
 /** Reads the application's actual compiled updater before an installer receives signing keys. */
@@ -2532,8 +2532,8 @@ export async function signOsUpdate({ plan: text, reviewed, target, tools, work, 
   const inputs = digestFile(target) === osPlanOf(text, reviewed, pin).plan.targetFiles.sha256 && digestFile(tools) === pin.sha256;
   const { plan, facts, binding } = osPlanOf(text, reviewed, pin, inputs);
   if (!osPlanAdmitted(facts)) throw new ReleaseRefused({ message: `the OS signing plan is not admitted: ${JSON.stringify(facts)}` });
-  const { build, postTime } = await osBuildOf(target, plan, pin, binding);
-  if (!osBuildAdmitted(build)) throw new ReleaseRefused({ message: `the OS build is not one a preserving update may be signed from: ${JSON.stringify(build)}` });
+  const { build, updaterOnReviewedChannel, postTime } = await osBuildOf(target, plan, pin, binding);
+  if (!osImageAdmitted(build, updaterOnReviewedChannel)) throw new ReleaseRefused({ message: `the OS build is not one a preserving update may be signed from: ${JSON.stringify({ ...build, updaterOnReviewedChannel })}` });
   if (execFileSync("stat", ["-f", "-c", "%T", scratch], { encoding: "utf8" }).trim() !== "tmpfs") throw new ReleaseRefused({ message: `${scratch} is not memory that never reaches a disk` });
   const [part1 = "", part2 = "", passphrase = ""] = CUSTODY_SECRETS.slice(0, 3).map((name) => secrets[name] ?? "");
   const files = keyArchive(Buffer.concat([decoded(part1), decoded(part2)]));

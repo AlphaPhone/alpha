@@ -516,7 +516,8 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       ].join("\n"), out, pilotTargets]);
       return run("pilot-input-check", "--target-files", pilotTargets, "--aapt2", tools.aapt2);
     };
-    expect(await checkPilot()).toMatchObject({ ok: true, value: { verified: true } });
+    const admittedPilot = await checkPilot();
+    expect(admittedPilot, admittedPilot.ok ? undefined : admittedPilot.said).toMatchObject({ ok: true, value: { verified: true } });
     pilotUpdater(false);
     expect(await checkPilot()).toMatchObject({ ok: false, said: expect.stringContaining("must be enabled") });
     pilotUpdater(true);
@@ -2598,7 +2599,10 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
       "META/ab_partitions.txt": partitions, "META/apkcerts.txt": `${signers}\n`,
       "PRODUCT/etc/build.prop": `ro.build.fingerprint=${target.targetFingerprint}\nro.build.date.utc=${target.buildTimestamp}\n`, ...more,
     });
-    const read = async (zip: string) => (await osBuildOf(zip, plan, ours, ours.reviewedTargets[0])).build;
+    const read = async (zip: string) => {
+      const { build, updaterOnReviewedChannel } = await osBuildOf(zip, plan, ours, ours.reviewedTargets[0]);
+      return { ...build, updaterOnReviewedChannel };
+    };
     // spec/release/os.md, "The build keeps its own APK signers and verified-boot keys, replaces no data or trust-state partition, and brings no signing hook of its own"
     expect(await read(build())).toEqual({ updaterOnReviewedChannel: false, signersKept: true, bootKeysKept: true, abUpdate: true, dataPartitions: false, hooks: false, identity: true });
     expect(await read(build({}, "system\nuserdata"))).toMatchObject({ dataPartitions: true });

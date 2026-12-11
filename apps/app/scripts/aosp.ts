@@ -435,6 +435,7 @@ const USAGE = [
   "pnpm aosp enrollment-check",
   "pnpm aosp qualification-check",
   "pnpm aosp review-ota-journal --journal PRIVATE_SDK_JOURNAL --device-salt PRIVATE_LAB_SALT --output NEW_REVIEW_FILE",
+  "pnpm aosp sign-input-check --target-files FILE",
   "pnpm aosp pilot-input-check --target-files FILE [--aapt2 PATH]",
   "pnpm aosp publication-check --candidate SIGNED_RECORD [--prior PREVIOUS_SIGNED_RECORD]",
   "pnpm aosp os --ledger FILE stage | pass --gate GATE | enable | check --from RECORD|stock --to RECORD | start | interrupt | resume | finish | retain-known-good | fallback --to stock --image FILE | fallback --to known-good | drill --drill DRILL --passed|--failed",
@@ -1157,13 +1158,18 @@ function requestOf(argv: readonly string[], switches: readonly string[], reserve
 }
 
 /** Uses the image build identity to select the reviewed fleet or private qualification ledger. */
-export async function verifyPixelSigningUpdater(archive: string) {
+async function verifyPixelSigningUpdater(archive: string) {
   const props = execFileSync("unzip", ["-p", resolve(archive), "SYSTEM/build.prop"], { encoding: "utf8", maxBuffer: 1 << 20 });
   const ids = [...props.matchAll(/^ro\.build\.version\.incremental=([^\s]+)$/gm)];
   if (ids.length !== 1) throw new Error("Missing or ambiguous Pixel build number");
   const reviewed = /^alpha\.qual\.[1-9]\d*\.[1-9]\d*$/.test(ids[0]?.[1] ?? "") ? reviewedPixelQualification(app) : reviewedPixelEnrollment(app);
   return checkImageUpdater(archive, { ...reviewed, product: Os.pinned.product, device: Os.pinned.device });
 }
+
+const signInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
+  const [archive = ""] = yield* attempt(() => required(flags(argv, { valued: ["target-files"] }), "target-files"));
+  return yield* Effect.tryPromise({ try: () => verifyPixelSigningUpdater(archive), catch: cause => new InputUnreadable({ message: String(cause) }) });
+});
 
 const sign = (argv: readonly string[]) => Effect.gen(function* () {
   const signer = yield* attempt(() => json(RELEASE_SIGNER));
@@ -3269,7 +3275,7 @@ const publicationCheck = (argv: readonly string[]) => Effect.gen(function* () {
   return { compatible: true };
 });
 
-const commands = { stage, "pilot-input-check": pilotInputCheck, "publication-check": publicationCheck, "launcher-check": launcherCheck, "source-request": pixelSource, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, "review-ota-journal": reviewOtaJournal, os, suite } as const;
+const commands = { stage, "sign-input-check": signInputCheck, "pilot-input-check": pilotInputCheck, "publication-check": publicationCheck, "launcher-check": launcherCheck, "source-request": pixelSource, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, "review-ota-journal": reviewOtaJournal, os, suite } as const;
 
 /** One `pnpm aosp` command, as an effect over Node's services. */
 export const aosp = (argv: readonly string[]) => dispatch(commands, argv, (message) => new UsageError({ message }));

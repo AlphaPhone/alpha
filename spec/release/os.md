@@ -407,10 +407,10 @@ pure def lawTwoReviewedBuildsAreNoBinding(plan: OsPlan): bool = plan.reviewed !=
 ### The build keeps its own APK signers and verified-boot keys, replaces no data or trust-state partition, and brings no signing hook of its own
 
 ```quint
-type OsBuild = { updaterOnReviewedChannel: bool, signersKept: bool, bootKeysKept: bool, abUpdate: bool, dataPartitions: bool, hooks: bool, identity: bool }
+type OsBuild = { signersKept: bool, bootKeysKept: bool, abUpdate: bool, dataPartitions: bool, hooks: bool, identity: bool }
 
 pure def osBuildAdmitted(unsigned: OsBuild): bool =
-  unsigned.updaterOnReviewedChannel and unsigned.signersKept and unsigned.bootKeysKept and unsigned.abUpdate and not(unsigned.dataPartitions) and not(unsigned.hooks) and unsigned.identity
+  unsigned.signersKept and unsigned.bootKeysKept and unsigned.abUpdate and not(unsigned.dataPartitions) and not(unsigned.hooks) and unsigned.identity
 
 pure def lawABuildThatReplacesDataIsNeverSigned(unsigned: OsBuild): bool = unsigned.dataPartitions implies not(osBuildAdmitted(unsigned))
 ```
@@ -425,8 +425,11 @@ suite images, factory downloads, full updates and private qualification images.
 A preserving update for a pilot uses the channel enrolled on those phones.
 
 ```quint
-pure def lawEveryNewImageHasAWorkingUpdateChannel(unsigned: OsBuild): bool =
-  osBuildAdmitted(unsigned) implies unsigned.updaterOnReviewedChannel
+pure def osImageAdmitted(unsigned: OsBuild, updaterOnReviewedChannel: bool): bool =
+  osBuildAdmitted(unsigned) and updaterOnReviewedChannel
+
+pure def lawEveryNewImageHasAWorkingUpdateChannel(unsigned: OsBuild, updaterOnReviewedChannel: bool): bool =
+  osImageAdmitted(unsigned, updaterOnReviewedChannel) implies updaterOnReviewedChannel
 ```
 
 ### The signed update is kept only when one certificate, the enrolled release key's, signs it whole, for the planned build and time, with no wipe and no downgrade
@@ -678,8 +681,8 @@ pure val goalValues =
 pure val imageValues = Set(stockFactoryImage).union(Set("another archive"))
 pure val reviewedPlan: OsPlan = { reviewed: 1, producer: true, tools: true, product: true, output: true, inputs: true }
 pure val planValues = Set(reviewedPlan, { ...reviewedPlan, reviewed: 2 }, { ...reviewedPlan, tools: false })
-pure val keptBuild: OsBuild = { updaterOnReviewedChannel: true, signersKept: true, bootKeysKept: true, abUpdate: true, dataPartitions: false, hooks: false, identity: true }
-pure val unsignedValues = Set(keptBuild, { ...keptBuild, updaterOnReviewedChannel: false }, { ...keptBuild, dataPartitions: true }, { ...keptBuild, signersKept: false })
+pure val keptBuild: OsBuild = { signersKept: true, bootKeysKept: true, abUpdate: true, dataPartitions: false, hooks: false, identity: true }
+pure val unsignedValues = Set(keptBuild, { ...keptBuild, dataPartitions: true }, { ...keptBuild, signersKept: false })
 pure val signedUpdate: OsSigned = { enrolled: true, oneSigner: true, postBuild: true, postTime: true, wipes: false, downgrades: false }
 pure val signedValues = Set(signedUpdate, { ...signedUpdate, wipes: true }, { ...signedUpdate, enrolled: false })
 pure val goodOsManifest: OsManifest = {
