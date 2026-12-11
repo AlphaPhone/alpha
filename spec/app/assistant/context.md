@@ -921,6 +921,36 @@ the new blank tab when explicitly opened.
 Private and sensitive Browser views withhold their offers. Signed-in Telegram
 and Slack can switch their public filters without sharing account values,
 counts, or message contents.
+On a normal Browser page, a question about its contents can use the
+page the owner allowed Browser to share. A URL alone does not permit an
+image or page text. The same tab, revision and page must still be shared
+when Core sends the request or retries it. Opening a menu or visiting a
+private page retires that context. Native controls never fall back to
+reading the underlying window.
+
+In the native apps, the current rendered view decides which of these
+controls are present. Maps can edit Search, zoom, change map style,
+open a visible result by position and close results, directions, saved
+places or place details. The offer omits queries, places and coordinates.
+Camera can switch lenses or zoom on the live preview without publishing
+a scan or media path. Photos can search, switch tabs, open a visible
+item by position, navigate the viewer, operate playback and inspect or
+close the information panel without disclosing the media or its details.
+Files can move between categories and the library, use the tools and
+filter panels, and navigate a preview. Private paths, filenames and
+drafts stay off the offer. Wallet exposes section changes and the visible
+Receive button only. It withholds account details, balances and transfers.
+
+In a connected Slack workspace, the agent can search, use filters,
+refresh and find a person. A loaded channel or thread can offer a
+reviewed unsent draft. Changing the account, chat or thread invalidates
+the previous controls. Inbox can search and filter, open a new email
+or a reply and review edits to To, Cc, Subject and the message body.
+Workflows can search routines, open the add menu and review Name and
+Instructions edits on a new draft. Sending mail or chat, saving a workflow
+and scheduling it remain with the owner. An interrupted review is
+unavailable. Only a decision on the same visible card counts.
+
 In AlphaCore's floating Ask Alpha sheet, the Android Assistant gesture or
 a tap on the floating Ask Alpha pill or microphone opens the elected
 Assistant's session. It can carry the same Notes list description while See
