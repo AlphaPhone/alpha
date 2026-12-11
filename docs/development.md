@@ -1208,6 +1208,21 @@ Install this first signed, enabled image once on the backed-up, release-key pilo
 physical operator's control. Build, sign and publish a newer compatible OS release through
 the same workflow, then verify its unattended installation on the enrolled pilot before expanding deployment.
 
+Older signed Pixel 10a images shipped with the system updater disabled. For the
+field installation test, use the protected signing receipt’s `systemUpdater` entry.
+It identifies the APK extracted from the signed target files, its Android version,
+platform certificate, archive entry, private object generation and digest. The
+qualification lane’s APK points to the lab feed. The production lane’s APK points
+to the stable public feed.
+
+Before offering the APK to owners of an older release, start a spare on that exact
+release with a data marker and the old input settings. Open the matching production
+APK through Android Files, confirm the update, and collect the unattended OS
+observation below. Verify that the marker survives, gestures are active and a typed
+message can be sent above the dark keyboard. Record the APK digest and the OS
+identities in the field result. Offer owners the tested APK and identify which
+source builds passed. The installer confirmation is a one-time owner action.
+
 ### Observe a production OS update on the Pixel
 
 Use the USB workstation with Android Platform Tools and `jq`. Set `ANDROID_SERIAL` to the
