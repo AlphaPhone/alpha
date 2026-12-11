@@ -12,6 +12,7 @@ import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.Manifest
 import android.content.Intent
 import android.database.ContentObserver
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -59,9 +60,13 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
         val brokerProbe = AndroidBinderBrokerProbe(applicationContext)
         transport = ResilientAlphaAgentTransport(probe = brokerProbe)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "messages")
+        val smsProvider = AndroidSmsSystemProvider(applicationContext)
+        val notifications = AndroidMessagesNotifications.create(applicationContext, smsProvider)
+        notifications.ensureChannel()
         store = MessagesStore(
-            smsProvider = AndroidSmsSystemProvider(applicationContext),
+            smsProvider = smsProvider,
             replyDraftClient = BinderMessagesReplyDraftClient(probe = brokerProbe),
+            notificationController = notifications,
         )
         store.refreshFromSystemTelephony()
         handleIntent(intent)
@@ -109,13 +114,15 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                         )
                     },
                     onRequestPermissions = {
-                        permissionLauncher.launch(
-                            arrayOf(
-                                Manifest.permission.READ_SMS,
-                                Manifest.permission.SEND_SMS,
-                                Manifest.permission.READ_CONTACTS,
-                            ),
-                        )
+                        val permissionsToRequest = buildList {
+                            add(Manifest.permission.READ_SMS)
+                            add(Manifest.permission.SEND_SMS)
+                            add(Manifest.permission.READ_CONTACTS)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                add(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }.toTypedArray()
+                        permissionLauncher.launch(permissionsToRequest)
                     },
                 )
                 SideEffect {
@@ -129,6 +136,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        store.refreshFromSystemTelephony()
         handleIntent(intent)
     }
 
