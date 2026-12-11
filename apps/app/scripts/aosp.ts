@@ -1248,6 +1248,8 @@ const bootReading = Schema.Struct({
   slot: Schema.Literals(["SlotA", "SlotB"]), selinux: Schema.Literal("Enforcing"), flashLocked: Schema.Boolean,
   verifiedBoot: Schema.Struct({ tag: Schema.Literal("BootRead"), booted: Schema.Literals(["Orange", "Yellow", "Green"]) }),
 });
+const fallbackSlots = Schema.Struct({ currentSlot: Schema.Literals(["SlotA", "SlotB"]), updatedUnconfirmed: Schema.Literal(true),
+  originalBootable: Schema.Literal(true), snapshot: Schema.Literal("Snapshotted") });
 const journalReading = Schema.Struct({
   schema: Schema.Literal(1), kind: Schema.Literal("aosp-ota-update-journal"),
   binding: Schema.Struct({ serial: Schema.String, channel: reviewDigest, installedRecord: reviewDigest, candidateRecord: reviewDigest, ota: reviewDigest }),
@@ -1329,7 +1331,8 @@ function reviewOtaJournal(argv: readonly string[]) {
     const rawSha256 = createHash("sha256").update(bytes).digest("hex");
     const events = journal.events.map(event => {
       const observed = Schema.is(bootReading)(event.observed) ? Schema.decodeUnknownSync(bootReading)(event.observed) :
-        Schema.is(Schema.Struct({ tag: Schema.Literal("InSideload") }))(event.observed) ? { tag: "InSideload" } : undefined;
+        Schema.is(Schema.Struct({ tag: Schema.Literal("InSideload") }))(event.observed) ? { tag: "InSideload" } :
+        Schema.is(fallbackSlots)(event.observed) ? Schema.decodeUnknownSync(fallbackSlots)(event.observed) : undefined;
       return { at: event.at, phase: event.phase, ...(observed && { observed }),
         ...(/intentionally interrupted|interrupted by (the )?operator/i.test(event.note ?? "") && { note: "operator interrupted sideload" }) };
     });
@@ -1420,10 +1423,13 @@ function historicalQualification(purpose: "fleet" | "qualification", approval: {
   const rollback = Schema.decodeUnknownSync(Schema.Struct({ drill: Schema.Literal("compatible-rollback"), result: Schema.Literal("passed"),
     journal: reviewFile, returned: deviceRead }))(drill("compatible-rollback"));
   const reverted = reviewedJournal(rollback.journal, read, proof.source, proof.target, proof.bridge.recordSha256, bridge.ota.sha256, originalDrillChannel, signed.device, "RolledBack");
-  requireHistorical(rollback.returned.deviceSha256 === device && rollback.returned.markerSha256 === signed.device.before.markerSha256 &&
+  const reverting = reverted.events.findIndex(e => e.phase === "FallingBack" && Schema.is(fallbackSlots)(e.observed) &&
+    e.observed.currentSlot !== rollback.returned.boot.slot);
+  requireHistorical(reverting >= 0 && reverted.events.slice(0,reverting).some(e => e.phase === "Transferred") &&
+    !reverted.events.some(e => e.phase === "Verified") && rollback.returned.deviceSha256 === device && rollback.returned.markerSha256 === signed.device.before.markerSha256 &&
     rollback.returned.boot.fingerprint === proof.source.fingerprint && rollback.returned.boot.slot === signed.device.before.boot.slot &&
-    reverted.events.some(e => e.phase === "RolledBack" && Schema.is(bootReading)(e.observed) && e.observed.fingerprint === proof.source.fingerprint &&
-      e.observed.slot === rollback.returned.boot.slot), "no observed rollback to the retained slot and data");
+    reverted.events.slice(reverting + 1).some(e => e.phase === "RolledBack" && Schema.is(bootReading)(e.observed) && e.observed.fingerprint === proof.source.fingerprint &&
+      e.observed.slot === rollback.returned.boot.slot && Date.parse(e.at) <= Number(rollback.returned.at)), "no observed rollback to the retained slot and data");
   const stock = Schema.decodeUnknownSync(Schema.Struct({ drill: Schema.Literal("stock-recovery"), result: Schema.Literal("passed"),
     device: Schema.Literal("stallion"), deviceSha256: reviewDigest, sourceRelease: Schema.Literal("alpha-v1508"), reviewedStockReceiptSha256: reviewDigest,
     factory: Schema.Struct({ sha256: reviewDigest, buildId: Schema.Literal("CP3A.261005.005") }),

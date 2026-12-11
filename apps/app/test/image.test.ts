@@ -2321,7 +2321,8 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const journalFile = (name: string, j: typeof journal) => evidenceFile(name, { schema: "alpha-private-ota-journal-review/v1", deviceSha256: hardware, rawSha256: digest(name + "-raw"), journal: j });
   const installed = journalFile("real-signed-journal", journal);
   const back = observe(9000,source.fingerprint,"SlotA");
-  const recovered = journalFile("rollback-journal", { ...journal, state: { ...journal.state, phase: "RolledBack" }, events: [...eventsOnSpare, event(8000, "RolledBack", back.boot)] });
+  const recovered = journalFile("rollback-journal", { ...journal, state: { ...journal.state, phase: "RolledBack" }, events: [...eventsOnSpare.filter(e => e.phase !== "Verified"),
+    event(7500, "FallingBack",{currentSlot:"SlotB",updatedUnconfirmed:true,originalBootable:true,snapshot:"Snapshotted"}),event(8000, "RolledBack", back.boot)] });
   const dig = (drill: string, data: object) => evidenceFile("physical-" + drill, { schema: 1, result: "passed", drill, ...data });
   const physical = { "signed-update": dig("signed-update",{ journal: installed, device: { before: pre, after: post } }),
     "interrupted-update": dig("interrupted-update",{ journal: installed, returned: observe(4000,source.fingerprint,"SlotA") }),
