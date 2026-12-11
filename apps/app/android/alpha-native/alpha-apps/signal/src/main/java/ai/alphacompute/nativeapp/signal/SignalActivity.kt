@@ -38,6 +38,7 @@ import kotlinx.coroutines.withContext
 class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     private lateinit var agentClient: ResidentAgentClient
     private lateinit var contextPublisher: AlphaContextPublisher
+    private lateinit var contactPhotoLoader: SignalContactPhotoLoader
     private lateinit var store: SignalStore
     private val frameCache = SignalScreenFrameCache()
     private var renderedState: SignalUiState? = null
@@ -88,6 +89,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
         agentClient = BinderResidentAgentClient.create(applicationContext, "signal")
         contextPublisher = AlphaContextPublisher.create(applicationContext, "signal")
+        contactPhotoLoader = SignalContactPhotoLoader(applicationContext)
         store = SignalStore(SignalApiClient(agentClient))
         pendingIntent = intent
         if (intent != null) {
@@ -153,6 +155,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
                 SignalScreen(
                     uiState = uiState,
+                    contactPhotoLoader = contactPhotoLoader,
                     onRetryStatus = { lifecycleScope.launch { store.refreshStatusAndData() } },
                     onDeviceNameChange = store::updateDeviceName,
                     onStartLink = { lifecycleScope.launch { store.startDeviceLinking() } },
@@ -240,6 +243,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     }
 
     override fun onDestroy() {
+        contactPhotoLoader.clear()
         contextPublisher.close()
         super.onDestroy()
     }

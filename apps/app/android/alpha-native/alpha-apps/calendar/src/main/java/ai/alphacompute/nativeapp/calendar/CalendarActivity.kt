@@ -11,7 +11,9 @@ import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.provider.CalendarContract
 import androidx.activity.compose.BackHandler
@@ -132,6 +134,7 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
                         )
                     },
                     onDismissStatusBanner = store::clearStatusBanner,
+                    onJoinMeeting = ::openMeetingUrl,
                 )
 
                 SideEffect {
@@ -185,6 +188,17 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
     override fun currentScreen(): CalendarUiState = store.uiState.value
 
     override fun describeScreen(state: CalendarUiState) = store.calendarScreenSurface(state)
+
+    private fun openMeetingUrl(rawUrl: String) {
+        val safeUrl = CalendarMeetingLinkExtractor.sanitizeMeetingUrl(rawUrl) ?: return
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+        }
+    }
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
