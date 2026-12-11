@@ -214,6 +214,31 @@ export {
   SAFARI_COPILOT_ACTION_NAME,
   isSensitiveSafariDomain,
 } from "./memory-graph.ts";
+/** GUI view declaration for returning to the previous screen, registered before `@elizaos/agent/views`. */
+export const ALPHA_BACK_NAVIGATION_VIEW: NonNullable<AgentPlugin["views"]>[number] = {
+  id: "back",
+  label: "Previous screen",
+  path: "/back",
+  modalities: ["gui"],
+  navigationAliases: ["go back", "previous", "previous screen"],
+};
+
+/**
+ * Attach Alpha's GUI `"back"` view to a bundled plugin loaded before `@elizaos/agent/views`
+ * so Eliza's `ViewHost` declares `"back"` alongside launch views without modifying `spec/`.
+ * @public main.vibe imports it by name in the generated host entry.
+ */
+export function withBackNavigationView(plugin: AgentPlugin): AgentPlugin {
+  const existing = plugin.views ?? [];
+  if (existing.some((view) => view.id === ALPHA_BACK_NAVIGATION_VIEW.id)) {
+    return plugin;
+  }
+  return {
+    ...plugin,
+    views: [...existing, ALPHA_BACK_NAVIGATION_VIEW],
+  };
+}
+
 /** @public main.vibe imports it by name in the generated host entry. */
 export { makeNativeNotesCleanup } from "./notes-cleanup.vibe";
 

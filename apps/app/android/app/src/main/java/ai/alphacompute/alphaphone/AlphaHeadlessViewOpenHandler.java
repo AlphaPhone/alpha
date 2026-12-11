@@ -49,6 +49,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -87,6 +88,7 @@ public final class AlphaHeadlessViewOpenHandler {
     private static final long MAPS_ACTION_CALLBACK_TIMEOUT_MS = 8_000L;
     private static final long SAVED_NOTE_CALLBACK_TIMEOUT_MS = 3_000L;
     private static final long HANDOFF_DEDUP_WINDOW_MS = 3_000L;
+    private static final long BACK_TRANSITION_TIMEOUT_MS = 350L;
 
     private static final Pattern CLIENT_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
     private static final Pattern VIEW_ID_PATTERN = Pattern.compile("^[a-z][a-z0-9_-]{0,63}$");
@@ -2051,6 +2053,66 @@ public final class AlphaHeadlessViewOpenHandler {
         return cleaned.length() <= maxChars ? cleaned : cleaned.substring(0, maxChars).trim();
     }
 
+    /** Seam for deterministic JVM testing of back navigation and root-activity Home fallback. */
+    interface BackNavigationProbe {
+        String foregroundPackage();
+        String foregroundActivity();
+        String activeContextSnapshot();
+        boolean isLauncherPackage(String packageName);
+        void prepareTransitionWatch();
+        boolean dispatchBack();
+        boolean awaitTransition(long timeoutMs);
+        void finishTransitionWatch();
+        boolean launchHome();
+    }
+
+    /** Executes Back and falls back cleanly to Home only if the same non-Home root state stayed unchanged. */
+    static boolean performBackWithRootFallback(BackNavigationProbe probe, long transitionWaitMs) {
+        if (probe == null) return false;
+        String beforePkg = normalizeBackToken(probe.foregroundPackage());
+        String beforeAct = normalizeBackToken(probe.foregroundActivity());
+        String beforeCtx = canonicalContextState(probe.activeContextSnapshot());
+        probe.prepareTransitionWatch();
+        try {
+            boolean dispatched = probe.dispatchBack();
+            if (!dispatched) {
+                return probe.launchHome();
+            }
+            if (beforePkg.isEmpty() || probe.isLauncherPackage(beforePkg)) {
+                return true;
+            }
+            probe.awaitTransition(Math.max(0L, transitionWaitMs));
+            String afterPkg = normalizeBackToken(probe.foregroundPackage());
+            String afterAct = normalizeBackToken(probe.foregroundActivity());
+            String afterCtx = canonicalContextState(probe.activeContextSnapshot());
+            boolean unchanged = beforePkg.equals(afterPkg)
+                && beforeAct.equals(afterAct)
+                && beforeCtx.equals(afterCtx);
+            if (unchanged) {
+                return probe.launchHome();
+            }
+            return true;
+        } finally {
+            probe.finishTransitionWatch();
+        }
+    }
+
+    static String canonicalContextState(String activeContextJson) {
+        if (activeContextJson == null || activeContextJson.isBlank()) return "";
+        try {
+            JSONObject root = new JSONObject(activeContextJson);
+            root.remove("updatedAt");
+            root.remove("expiresAt");
+            return root.toString();
+        } catch (JSONException invalid) {
+            return activeContextJson.trim();
+        }
+    }
+
+    private static String normalizeBackToken(String value) {
+        return value == null ? "" : value.trim();
+    }
+
     /** Opens a validated {@code alpha://maps/navigate} or {@code alpha://maps/place} handoff inside native Maps. */
     public static boolean launchMapsHandoff(
         AlphaSuitePolicy policy,
@@ -2076,6 +2138,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 payloadJson,
                 callbackResult == null ? null : callbackResult::complete
             )) {
+                recordLaunchedView("maps");
                 executor.collapseOverlay();
                 if (!awaitCallback) return true;
                 try {
@@ -2794,6 +2857,7 @@ public final class AlphaHeadlessViewOpenHandler {
             }
             boolean awaitCallback = savedNote || (claimId != null && !claimId.isEmpty());
             CompletableFuture<Boolean> callbackResult = awaitCallback ? new CompletableFuture<>() : null;
+            boolean overlayCollapsed = false;
             if (deepUri != null && !deepUri.isEmpty()
                 && executor.launchAgentOpen(
                     pkg,
@@ -2808,6 +2872,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 } else {
                     executor.collapseOverlay();
                 }
+                overlayCollapsed = true;
                 if (!awaitCallback) {
                     return true;
                 }
@@ -2821,17 +2886,21 @@ public final class AlphaHeadlessViewOpenHandler {
                 }
                 try {
                     Boolean confirmed = callbackResult.get(ACTION_CALLBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                    return !Boolean.FALSE.equals(confirmed);
+                    if (!Boolean.FALSE.equals(confirmed)) {
+                        return true;
+                    }
                 } catch (Exception timedOut) {
                     return true;
                 }
             }
             if (!savedNote && executor.launchPackage(pkg)) {
                 recordLaunchedView(route.canonicalViewId());
-                if (shouldForceCollapseOverlayForView(route)) {
-                    executor.collapseOverlayForBrowserPage();
-                } else {
-                    executor.collapseOverlay();
+                if (!overlayCollapsed) {
+                    if (shouldForceCollapseOverlayForView(route)) {
+                        executor.collapseOverlayForBrowserPage();
+                    } else {
+                        executor.collapseOverlay();
+                    }
                 }
                 return true;
             }
@@ -3143,24 +3212,91 @@ public final class AlphaHeadlessViewOpenHandler {
             }
 
             @Override public boolean performBack() {
-                AlphaAccessibilityService a11y = AlphaAccessibilityService.live();
-                if (a11y != null && a11y.runGlobalAction("back")) {
-                    return true;
-                }
-                AlphaControlBridgeClient bridge = new AlphaControlBridgeClient(appContext);
-                try {
-                    if (bridge.connect(500L) && bridge.supportsInjectEvents()) {
-                        boolean down = bridge.injectKeyEvent(KeyEvent.KEYCODE_BACK, 0, KeyEvent.ACTION_DOWN);
-                        boolean up = bridge.injectKeyEvent(KeyEvent.KEYCODE_BACK, 0, KeyEvent.ACTION_UP);
-                        if (down && up) {
+                LaunchExecutor self = this;
+                String defaultHomePackage = resolveDefaultHomePackage(appContext);
+                BackNavigationProbe probe = new BackNavigationProbe() {
+                    private CountDownLatch transitionLatch;
+                    private AlphaAccessibilityService registeredService;
+
+                    @Override public String foregroundPackage() {
+                        AlphaAccessibilityService live = AlphaAccessibilityService.live();
+                        if (live != null) {
+                            String pkg = live.currentForegroundPackage();
+                            if (pkg != null && !pkg.isBlank()) return pkg;
+                        }
+                        return AlphaContextRegistryService.currentActiveContextPackage();
+                    }
+
+                    @Override public String foregroundActivity() {
+                        AlphaAccessibilityService live = AlphaAccessibilityService.live();
+                        return live == null ? "" : live.currentForegroundActivity();
+                    }
+
+                    @Override public String activeContextSnapshot() {
+                        return AlphaContextRegistryService.currentActiveContextJson();
+                    }
+
+                    @Override public boolean isLauncherPackage(String packageName) {
+                        return AlphaHeadlessViewOpenHandler.isLauncherPackage(packageName, defaultHomePackage);
+                    }
+
+                    @Override public void prepareTransitionWatch() {
+                        transitionLatch = new CountDownLatch(1);
+                        registeredService = AlphaAccessibilityService.live();
+                        if (registeredService != null) {
+                            registeredService.registerWindowChangeLatch(transitionLatch);
+                        }
+                        AlphaContextRegistryService.registerContextChangeLatch(transitionLatch);
+                    }
+
+                    @Override public boolean dispatchBack() {
+                        AlphaAccessibilityService a11y = AlphaAccessibilityService.live();
+                        if (a11y != null && a11y.runGlobalAction("back")) {
                             return true;
                         }
+                        AlphaControlBridgeClient bridge = new AlphaControlBridgeClient(appContext);
+                        try {
+                            if (bridge.connect(500L) && bridge.supportsInjectEvents()) {
+                                boolean down = bridge.injectKeyEvent(KeyEvent.KEYCODE_BACK, 0, KeyEvent.ACTION_DOWN);
+                                boolean up = bridge.injectKeyEvent(KeyEvent.KEYCODE_BACK, 0, KeyEvent.ACTION_UP);
+                                if (down && up) {
+                                    return true;
+                                }
+                            }
+                        } catch (RuntimeException ignored) {
+                        } finally {
+                            bridge.disconnect();
+                        }
+                        return false;
                     }
-                } catch (RuntimeException ignored) {
-                } finally {
-                    bridge.disconnect();
-                }
-                return launchHome();
+
+                    @Override public boolean awaitTransition(long timeoutMs) {
+                        CountDownLatch latch = transitionLatch;
+                        if (latch == null || timeoutMs <= 0L) return false;
+                        try {
+                            return latch.await(timeoutMs, TimeUnit.MILLISECONDS);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            return false;
+                        }
+                    }
+
+                    @Override public void finishTransitionWatch() {
+                        CountDownLatch latch = transitionLatch;
+                        transitionLatch = null;
+                        AlphaAccessibilityService service = registeredService;
+                        registeredService = null;
+                        if (service != null) {
+                            service.unregisterWindowChangeLatch(latch);
+                        }
+                        AlphaContextRegistryService.unregisterContextChangeLatch(latch);
+                    }
+
+                    @Override public boolean launchHome() {
+                        return self.launchHome();
+                    }
+                };
+                return performBackWithRootFallback(probe, BACK_TRANSITION_TIMEOUT_MS);
             }
 
             @Override public void collapseOverlay() {

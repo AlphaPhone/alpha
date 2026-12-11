@@ -30,6 +30,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -309,6 +311,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private final AtomicLong foregroundEventEpoch = new AtomicLong(0L);
     private final AtomicLong pendingSystemUiEpoch = new AtomicLong(0L);
     private final AtomicBoolean serviceDestroyed = new AtomicBoolean(false);
+    private final CopyOnWriteArrayList<CountDownLatch> windowChangeWaiters = new CopyOnWriteArrayList<>();
     private final Runnable overlayEnvTrailingCheck = () -> {
         overlayEnvTrailingPending.set(false);
         refreshOverlayEnvironmentIfNeeded(true);
@@ -363,6 +366,28 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     /** Returns the last observed non-overlay foreground activity class name. */
     public String currentForegroundActivity() {
         return activeActivity;
+    }
+
+    /** Registers a one-shot latch released when a non-overlay window transition is observed. */
+    public void registerWindowChangeLatch(CountDownLatch latch) {
+        if (latch != null) {
+            windowChangeWaiters.add(latch);
+        }
+    }
+
+    /** Unregisters a previously registered window-change latch. */
+    public void unregisterWindowChangeLatch(CountDownLatch latch) {
+        if (latch != null) {
+            windowChangeWaiters.remove(latch);
+        }
+    }
+
+    private void notifyWindowChangeWaiters() {
+        if (windowChangeWaiters.isEmpty()) return;
+        for (CountDownLatch latch : windowChangeWaiters) {
+            windowChangeWaiters.remove(latch);
+            latch.countDown();
+        }
     }
 
     ForegroundTarget liveForegroundTarget() {
@@ -469,6 +494,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 return;
             }
             String previousPackage = activePackage;
+            String previousActivity = activeActivity;
             CharSequence pkg = rawEventPkg;
             CharSequence cls = event.getClassName();
             if (pkg != null && pkg.length() > 0 && !SELF_PACKAGE.equals(pkg.toString())) {
@@ -482,10 +508,14 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 cls == null ? null : cls.toString()
             );
             boolean packageChanged = !activePackage.equals(previousPackage);
+            boolean activityChanged = !activeActivity.equals(previousActivity);
             if (packageChanged) {
                 activeWindowFlagSecure = false;
                 lastObservedNodes.set(0);
                 lastRetryObserveElapsedMs.set(0L);
+            }
+            if (packageChanged || activityChanged || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                notifyWindowChangeWaiters();
             }
             notifyOverlayForeground(activePackage, activeActivity);
             ControlListener listener = LISTENER.get();
