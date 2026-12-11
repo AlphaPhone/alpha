@@ -18,7 +18,6 @@ import ai.eliza.plugins.messages.SmsSendJournal;
 import android.app.Activity;
 import android.content.ContentResolver;
 import ai.eliza.plugins.media.VideoCopyEdits;
-import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
@@ -549,10 +548,8 @@ public class AlphaPhotosPlugin extends PermittedPhotosPlugin {
         }
         String mime = OwnedMediaLibrary.shareType(getContext().getContentResolver(), uris);
         Intent send = new Intent(Intent.ACTION_SEND_MULTIPLE).setType(mime)
-            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        ClipData clip = ClipData.newRawUri("Selected media", uris.get(0));
-        for (int i = 1; i < uris.size(); i++) clip.addItem(new ClipData.Item(uris.get(i)));
-        send.setClipData(clip);
+            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+        AlphaIntentUriGrants.attachReadUris(send, uris, "Selected media");
         Activity activity = getActivity();
         if (activity == null) {
           call.reject("Return to Photos and share the selection again");

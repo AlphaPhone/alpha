@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.photos
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
@@ -230,10 +231,10 @@ class PhotosActivity : ScreenActionActivity<PhotosUiState>() {
 
     private fun handleItemClick(item: PhotoItem) {
         if (store.uiState.value.isPickMode) {
-            val result = Intent().apply {
-                data = Uri.parse(item.uriString)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
+            val result = AlphaIntentUriGrants.buildResultUriIntent(
+                uri = Uri.parse(item.uriString),
+                label = item.displayName,
+            )
             setResult(Activity.RESULT_OK, result)
             finish()
         } else {
@@ -251,13 +252,14 @@ class PhotosActivity : ScreenActionActivity<PhotosUiState>() {
 
     private fun shareItem(item: PhotoItem): Boolean {
         val uri = Uri.parse(item.uriString)
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = item.mimeType.ifBlank {
-                if (item.kind == MediaKind.VIDEO) "video/*" else "image/*"
-            }
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val mime = item.mimeType.ifBlank {
+            if (item.kind == MediaKind.VIDEO) "video/*" else "image/*"
         }
+        val send = AlphaIntentUriGrants.buildShareSingleIntent(
+            uri = uri,
+            mimeType = mime,
+            label = item.displayName,
+        )
         return runCatching {
             startActivity(Intent.createChooser(send, "Share ${item.displayName}"))
             true

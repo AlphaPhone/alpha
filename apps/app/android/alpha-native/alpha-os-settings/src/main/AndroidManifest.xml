@@ -31,6 +31,15 @@
             <action android:name="android.settings.NETWORK_OPERATOR_SETTINGS" />
         </intent>
         <intent>
+            <action android:name="android.settings.CELLULAR_NETWORK_SECURITY" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.MOBILE_NETWORK_SECURITY_SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.SIM_LOCK_SETTINGS" />
+        </intent>
+        <intent>
             <action android:name="android.settings.DATA_ROAMING_SETTINGS" />
         </intent>
         <intent>

@@ -1430,7 +1430,6 @@ object AlphaCrossAppIntents {
                     putExtra(AlphaBinderContract.EXTRA_ASSIST_PACKAGE, spec.sourcePackage)
                 }
                 if (attachmentUris.isNotEmpty()) {
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     if (spec.attachmentMimeType != null) {
                         type = spec.attachmentMimeType
                     }
@@ -1439,11 +1438,7 @@ object AlphaCrossAppIntents {
                     } else {
                         putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(attachmentUris))
                     }
-                    val clip = android.content.ClipData.newRawUri("", attachmentUris.first())
-                    for (idx in 1 until attachmentUris.size) {
-                        clip.addItem(android.content.ClipData.Item(attachmentUris[idx]))
-                    }
-                    clipData = clip
+                    AlphaIntentUriGrants.attachReadUris(this, attachmentUris)
                 }
             }
             val started = runCatching {

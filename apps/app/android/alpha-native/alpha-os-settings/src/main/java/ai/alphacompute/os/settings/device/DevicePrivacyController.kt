@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.provider.Settings
+import android.telephony.TelephonyManager
 import android.view.Display
 import androidx.core.content.ContextCompat
 import java.io.File
@@ -65,6 +66,47 @@ enum class HardwareControlCapability {
     SYSTEM_MANAGED,
 }
 
+enum class CellularSimStatus {
+    READY,
+    PIN_LOCKED,
+    PUK_LOCKED,
+    ABSENT,
+    UNKNOWN,
+}
+
+object CellularSecurityPolicy {
+    const val REASON_ENABLE_2G_FALLBACK: Int = 3
+    private const val BITMASK_CDMA: Long = 1L shl 3
+    private const val BITMASK_IDEN: Long = 1L shl 10
+    val NETWORK_TYPE_BITMASK_2G: Long =
+        TelephonyManager.NETWORK_TYPE_BITMASK_GSM or
+            TelephonyManager.NETWORK_TYPE_BITMASK_GPRS or
+            TelephonyManager.NETWORK_TYPE_BITMASK_EDGE or
+            BITMASK_CDMA or
+            TelephonyManager.NETWORK_TYPE_BITMASK_1xRTT or
+            BITMASK_IDEN
+
+    fun is2gDisabledInBitmask(allowedBitmask: Long): Boolean {
+        return (allowedBitmask and NETWORK_TYPE_BITMASK_2G) == 0L
+    }
+
+    fun applyDisable2gBitmask(currentAllowedBitmask: Long, disable2g: Boolean): Long {
+        return if (disable2g) {
+            currentAllowedBitmask and NETWORK_TYPE_BITMASK_2G.inv()
+        } else {
+            currentAllowedBitmask or NETWORK_TYPE_BITMASK_2G
+        }
+    }
+
+    fun mapSimState(simState: Int): CellularSimStatus = when (simState) {
+        TelephonyManager.SIM_STATE_READY -> CellularSimStatus.READY
+        TelephonyManager.SIM_STATE_PIN_REQUIRED -> CellularSimStatus.PIN_LOCKED
+        TelephonyManager.SIM_STATE_PUK_REQUIRED -> CellularSimStatus.PUK_LOCKED
+        TelephonyManager.SIM_STATE_ABSENT -> CellularSimStatus.ABSENT
+        else -> CellularSimStatus.UNKNOWN
+    }
+}
+
 data class DevicePrivacySnapshot(
     val canWriteSystemSettings: Boolean = false,
     val maxRefreshRateHz: Float = 60f,
@@ -77,6 +119,11 @@ data class DevicePrivacySnapshot(
     val isCharging: Boolean = false,
     val batteryLimitCapability: HardwareControlCapability = HardwareControlCapability.SYSTEM_MANAGED,
     val batteryLimitEnabled: Boolean = false,
+    val hasTelephonyHardware: Boolean = false,
+    val disable2gCapability: HardwareControlCapability = HardwareControlCapability.SYSTEM_MANAGED,
+    val disable2gEnabled: Boolean = false,
+    val cellularSecuritySupported: Boolean = false,
+    val simStatus: CellularSimStatus = CellularSimStatus.UNKNOWN,
     val autoRebootEnforceable: Boolean = false,
     val autoRebootInterval: AutoRebootInterval = AutoRebootInterval.OFF,
     val lockedSinceEpochMs: Long? = null,
@@ -96,6 +143,11 @@ data class DevicePrivacyUiState(
     val isCharging: Boolean = false,
     val batteryLimitCapability: HardwareControlCapability = HardwareControlCapability.SYSTEM_MANAGED,
     val batteryLimitEnabled: Boolean = false,
+    val hasTelephonyHardware: Boolean = false,
+    val disable2gCapability: HardwareControlCapability = HardwareControlCapability.SYSTEM_MANAGED,
+    val disable2gEnabled: Boolean = false,
+    val cellularSecuritySupported: Boolean = false,
+    val simStatus: CellularSimStatus = CellularSimStatus.UNKNOWN,
     val autoRebootEnforceable: Boolean = false,
     val autoRebootInterval: AutoRebootInterval = AutoRebootInterval.OFF,
     val lockedSinceEpochMs: Long? = null,
@@ -120,6 +172,8 @@ data class DevicePrivacyUiState(
                 add("80% battery limit")
             } else if (usbProtectionCapability == HardwareControlCapability.ENFORCED && usbProtectionEnabled) {
                 add("USB-C locked")
+            } else if (disable2gCapability == HardwareControlCapability.ENFORCED && disable2gEnabled) {
+                add("2G blocked")
             }
         }.joinToString(" - ")
 
@@ -127,6 +181,7 @@ data class DevicePrivacyUiState(
         get() = when {
             autoRebootInterval != AutoRebootInterval.OFF && autoRebootEnforceable -> autoRebootInterval.shortLabel
             usbProtectionCapability == HardwareControlCapability.ENFORCED && usbProtectionEnabled -> "Protected"
+            disable2gCapability == HardwareControlCapability.ENFORCED && disable2gEnabled -> "Protected"
             else -> null
         }
 
@@ -148,12 +203,16 @@ interface DevicePrivacyAdapter {
     fun setAdaptiveBrightness(enabled: Boolean): Boolean
     fun setLockedUsbProtection(enabled: Boolean): Boolean
     fun setBatteryLimit80(enabled: Boolean): Boolean
+    fun setDisable2g(disabled: Boolean): Boolean
     fun setAutoRebootInterval(interval: AutoRebootInterval): Boolean
     fun recordLockState(locked: Boolean, nowEpochMs: Long)
     fun openWriteSettingsPermission(): Boolean
     fun openDisplaySettings(): Boolean
     fun openUsbSettings(): Boolean
     fun openBatterySettings(): Boolean
+    fun openMobileNetworkSettings(): Boolean
+    fun openCellularNetworkSecuritySettings(): Boolean
+    fun openSimLockSettings(): Boolean
     fun openSecurityLockSettings(): Boolean
 }
 
@@ -236,6 +295,23 @@ class AndroidDevicePrivacyAdapter(
         } else {
             AutoRebootInterval.fromHours(savedHours)
         }
+        val hasTelephony = runCatching {
+            appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+        }.getOrDefault(false)
+        val telephony = if (hasTelephony) {
+            appContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        } else {
+            null
+        }
+        val simStatus = if (telephony != null) {
+            runCatching { CellularSecurityPolicy.mapSimState(telephony.simState) }
+                .getOrDefault(CellularSimStatus.UNKNOWN)
+        } else {
+            CellularSimStatus.ABSENT
+        }
+        val cellularSecuritySupported = hasTelephony && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        val twoGState = read2gDisableState(telephony)
+
         val lockedAt = prefs.getLong(PREF_LOCKED_SINCE_MS, -1L).takeIf { it > 0L }
 
         return DevicePrivacySnapshot(
@@ -258,6 +334,11 @@ class AndroidDevicePrivacyAdapter(
                 HardwareControlCapability.SYSTEM_MANAGED
             },
             batteryLimitEnabled = batteryLimitEnabled,
+            hasTelephonyHardware = hasTelephony,
+            disable2gCapability = twoGState.first,
+            disable2gEnabled = twoGState.second,
+            cellularSecuritySupported = cellularSecuritySupported,
+            simStatus = simStatus,
             autoRebootEnforceable = canReboot,
             autoRebootInterval = interval,
             lockedSinceEpochMs = lockedAt,
@@ -322,6 +403,24 @@ class AndroidDevicePrivacyAdapter(
         return false
     }
 
+    override fun setDisable2g(disabled: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        if (!hasPermission(PERMISSION_MODIFY_PHONE_STATE)) return false
+        val telephony = appContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return false
+        val reason = resolveEnable2gReason()
+        val currentAllowed = readAllowedNetworkTypesForReason(telephony, reason) ?: return false
+        val updatedAllowed = CellularSecurityPolicy.applyDisable2gBitmask(currentAllowed, disabled)
+        return runCatching {
+            val setter = TelephonyManager::class.java.getMethod(
+                "setAllowedNetworkTypesForReason",
+                Int::class.javaPrimitiveType,
+                Long::class.javaPrimitiveType,
+            )
+            setter.invoke(telephony, reason, updatedAllowed)
+            true
+        }.getOrDefault(false)
+    }
+
     override fun setAutoRebootInterval(interval: AutoRebootInterval): Boolean {
         prefs.edit().putInt(PREF_AUTO_REBOOT_HOURS, interval.hours).apply()
         if (hasPermission(Manifest.permission.WRITE_SECURE_SETTINGS)) {
@@ -374,7 +473,43 @@ class AndroidDevicePrivacyAdapter(
             Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS),
             Intent(Settings.ACTION_SETTINGS),
         )
-        return candidates.any { launchIntent(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        return launchFirstResolvable(candidates)
+    }
+
+    override fun openMobileNetworkSettings(): Boolean {
+        val candidates = listOf(
+            Intent(Settings.ACTION_NETWORK_OPERATOR_SETTINGS),
+            Intent(Settings.ACTION_DATA_ROAMING_SETTINGS),
+            Intent(Settings.ACTION_WIRELESS_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        return launchFirstResolvable(candidates)
+    }
+
+    override fun openCellularNetworkSecuritySettings(): Boolean {
+        val candidates = listOf(
+            Intent(ACTION_CELLULAR_NETWORK_SECURITY),
+            Intent(ACTION_MOBILE_NETWORK_SECURITY_SETTINGS),
+            Intent(Settings.ACTION_NETWORK_OPERATOR_SETTINGS),
+            Intent(Settings.ACTION_DATA_ROAMING_SETTINGS),
+            Intent(Settings.ACTION_WIRELESS_SETTINGS),
+            Intent(Settings.ACTION_SECURITY_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        return launchFirstResolvable(candidates)
+    }
+
+    override fun openSimLockSettings(): Boolean {
+        val candidates = listOf(
+            Intent(ACTION_SIM_LOCK_SETTINGS),
+            Intent().setClassName(
+                "com.android.settings",
+                "com.android.settings.Settings\$IccLockSettingsActivity",
+            ),
+            Intent(Settings.ACTION_SECURITY_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        return launchFirstResolvable(candidates)
     }
 
     override fun openSecurityLockSettings(): Boolean {
@@ -382,7 +517,62 @@ class AndroidDevicePrivacyAdapter(
             Intent(Settings.ACTION_SECURITY_SETTINGS),
             Intent(Settings.ACTION_SETTINGS),
         )
-        return candidates.any { launchIntent(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        return launchFirstResolvable(candidates)
+    }
+
+    private fun read2gDisableState(telephony: TelephonyManager?): Pair<HardwareControlCapability, Boolean> {
+        if (telephony == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return HardwareControlCapability.SYSTEM_MANAGED to false
+        }
+        val canModify = hasPermission(PERMISSION_MODIFY_PHONE_STATE)
+        if (!canModify) {
+            return HardwareControlCapability.SYSTEM_MANAGED to false
+        }
+        val reason = resolveEnable2gReason()
+        val allowedMask = readAllowedNetworkTypesForReason(telephony, reason)
+            ?: return HardwareControlCapability.SYSTEM_MANAGED to false
+        val hasSetter = runCatching {
+            TelephonyManager::class.java.getMethod(
+                "setAllowedNetworkTypesForReason",
+                Int::class.javaPrimitiveType,
+                Long::class.javaPrimitiveType,
+            )
+            true
+        }.getOrDefault(false)
+        if (!hasSetter) {
+            return HardwareControlCapability.SYSTEM_MANAGED to false
+        }
+        return HardwareControlCapability.ENFORCED to CellularSecurityPolicy.is2gDisabledInBitmask(allowedMask)
+    }
+
+    private fun resolveEnable2gReason(): Int {
+        return runCatching {
+            TelephonyManager::class.java
+                .getField("ALLOWED_NETWORK_TYPES_REASON_ENABLE_2G")
+                .getInt(null)
+        }.getOrDefault(CellularSecurityPolicy.REASON_ENABLE_2G_FALLBACK)
+    }
+
+    private fun readAllowedNetworkTypesForReason(telephony: TelephonyManager, reason: Int): Long? {
+        return runCatching {
+            val getter = TelephonyManager::class.java.getMethod(
+                "getAllowedNetworkTypesForReason",
+                Int::class.javaPrimitiveType,
+            )
+            (getter.invoke(telephony, reason) as? Number)?.toLong()
+        }.getOrNull()
+    }
+
+    private fun launchFirstResolvable(candidates: List<Intent>): Boolean {
+        val pm = appContext.packageManager
+        for (raw in candidates) {
+            val candidate = Intent(raw).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val resolves = runCatching { pm.resolveActivity(candidate, 0) != null }.getOrDefault(false)
+            if (resolves && launchIntent(candidate)) {
+                return true
+            }
+        }
+        return candidates.any { launchIntent(Intent(it).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
 
     private fun detectMaxDisplayRefreshRateHz(): Float {
@@ -426,6 +616,10 @@ class AndroidDevicePrivacyAdapter(
         private const val KEY_ALPHA_AUTO_REBOOT_MS = "alpha_auto_reboot_timeout_ms"
         private const val KEY_CHARGE_OPTIMIZATION_MODE = "charge_optimization_mode"
         private const val CHARGE_LIMIT_80_MODE = 2
+        private const val PERMISSION_MODIFY_PHONE_STATE = "android.permission.MODIFY_PHONE_STATE"
+        private const val ACTION_CELLULAR_NETWORK_SECURITY = "android.settings.CELLULAR_NETWORK_SECURITY"
+        private const val ACTION_MOBILE_NETWORK_SECURITY_SETTINGS = "android.settings.MOBILE_NETWORK_SECURITY_SETTINGS"
+        private const val ACTION_SIM_LOCK_SETTINGS = "android.settings.SIM_LOCK_SETTINGS"
         private val CHARGE_STOP_SYSFS_PATHS = listOf(
             "/sys/devices/platform/google,charger/charge_stop_level",
             "/sys/class/power_supply/battery/charge_stop_level",
@@ -514,6 +708,21 @@ class DevicePrivacyController(
         return ok
     }
 
+    fun setDisable2g(disabled: Boolean): Boolean {
+        val current = _state.value
+        if (current.disable2gCapability != HardwareControlCapability.ENFORCED) {
+            adapter.openMobileNetworkSettings()
+            return false
+        }
+        val ok = adapter.setDisable2g(disabled)
+        val snap = adapter.readSnapshot()
+        _state.value = applySnapshot(
+            snap = snap,
+            statusNote = if (ok) null else "Could not update 2G connectivity protection.",
+        )
+        return ok
+    }
+
     fun selectAutoRebootInterval(interval: AutoRebootInterval) {
         adapter.setAutoRebootInterval(interval)
         val snap = adapter.readSnapshot()
@@ -539,6 +748,18 @@ class DevicePrivacyController(
 
     fun openBatterySettings() {
         adapter.openBatterySettings()
+    }
+
+    fun openMobileNetworkSettings() {
+        adapter.openMobileNetworkSettings()
+    }
+
+    fun openCellularNetworkSecuritySettings() {
+        adapter.openCellularNetworkSecuritySettings()
+    }
+
+    fun openSimLockSettings() {
+        adapter.openSimLockSettings()
     }
 
     fun openSecurityLockSettings() {
@@ -568,6 +789,11 @@ class DevicePrivacyController(
             isCharging = snap.isCharging,
             batteryLimitCapability = snap.batteryLimitCapability,
             batteryLimitEnabled = snap.batteryLimitEnabled,
+            hasTelephonyHardware = snap.hasTelephonyHardware,
+            disable2gCapability = snap.disable2gCapability,
+            disable2gEnabled = snap.disable2gEnabled,
+            cellularSecuritySupported = snap.cellularSecuritySupported,
+            simStatus = snap.simStatus,
             autoRebootEnforceable = snap.autoRebootEnforceable,
             autoRebootInterval = snap.autoRebootInterval,
             lockedSinceEpochMs = snap.lockedSinceEpochMs,

@@ -6736,7 +6736,12 @@ public final class AlphaFloatingOverlayController implements
     private void showLocalAssistantReply(String text, boolean speakReply) {
         appendMessageBubble(false, text);
         scrollToLatestMessage();
-        if (speakReply) chatClient.speakText(text);
+        if (speakReply) {
+            AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, true);
+            if (!chatClient.speakText(text)) {
+                AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, voiceSpeaking);
+            }
+        }
     }
 
     private boolean handleLocalComposerFill(String request) {
@@ -7394,15 +7399,19 @@ public final class AlphaFloatingOverlayController implements
         if (entry == null || entry.text == null || entry.text.isBlank()) return;
         if (entry.id.equals(readingAloudMessageId)) {
             readingAloudMessageId = "";
+            voiceSpeaking = false;
             chatClient.stopSpeakingOnly();
+            AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, false);
             updateMessageReadAloudUi();
         } else {
             String spoken = AlphaOverlayRichText.toSpokenText(entry.text);
             if (!spoken.isEmpty()) {
                 readingAloudMessageId = entry.id;
+                AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, true);
                 boolean started = chatClient.readMessageAloud(spoken);
                 if (!started && entry.id.equals(readingAloudMessageId)) {
                     readingAloudMessageId = "";
+                    AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, voiceSpeaking);
                 }
                 updateMessageReadAloudUi();
                 updateSheetComposerMode();
