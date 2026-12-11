@@ -665,7 +665,6 @@ object CameraContextBuilder {
             !state.hasCameraPermission -> "Camera permission required"
             state.isRecordingVideo -> "Recording video ${CameraFormatters.formatRecordingDuration(state.recordingElapsedSec)}"
             state.mode == CameraMode.SCAN -> "Document scan (${state.scannedPages.size} pages, ${state.documentFilter.label})"
-            state.detectedCode != null -> "Detected ${state.detectedCode.kind.badgeLabel}: ${state.detectedCode.title}"
             state.countdownRemainingSec != null -> "Timer countdown ${state.countdownRemainingSec}s"
             else -> "${state.mode.label} mode (${state.lens.label} lens, ${CameraFormatters.formatZoomLabel(state.zoomRatio)})"
         }
@@ -673,7 +672,6 @@ object CameraContextBuilder {
             view = "camera",
             route = "/camera/${state.mode.wireId}",
             screen = screen,
-            focusedEntityId = state.lastSavedPdfUri ?: state.lastCapturedMedia?.uriString,
             summary = summary,
             sensitive = state.launchMode.isSecure,
             metadata = buildMap {
@@ -685,9 +683,6 @@ object CameraContextBuilder {
                 put("recording", state.isRecordingVideo.toString())
                 put("scannedPages", state.scannedPages.size.toString())
                 put("permissionGranted", state.hasCameraPermission.toString())
-                state.detectedCode?.let { code ->
-                    put("detectedCodeKind", code.kind.wireId)
-                }
             },
         )
     }

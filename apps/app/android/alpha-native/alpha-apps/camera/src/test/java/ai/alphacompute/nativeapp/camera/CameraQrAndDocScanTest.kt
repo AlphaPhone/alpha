@@ -140,6 +140,7 @@ class CameraQrAndDocScanTest {
         assertFalse(store.uiState.value.isSavingPdf)
         assertTrue(store.uiState.value.scannedPages.isEmpty())
         assertEquals("content://media/external/downloads/42", store.uiState.value.lastSavedPdfUri)
+        assertNull(CameraContextBuilder.fromState(store.uiState.value).focusedEntityId)
 
         val standalone = CameraStore()
         standalone.updatePermissions(hasCamera = true, hasAudio = true)
@@ -172,8 +173,11 @@ class CameraQrAndDocScanTest {
             return actions.offer("caller", frames.current(store.uiState.value))
         }
         assertNotNull(offer())
+        val viewfinder = CameraContextBuilder.fromState(store.uiState.value)
+        store.markPhotoCaptured("content://media/external/images/media/99")
         store.onCodeDetected(QrPayloadParser.parse("https://alphacompute.ai", detectedAtMs = 1_000L)!!)
         assertNotNull(store.uiState.value.detectedCode)
+        assertEquals(viewfinder, CameraContextBuilder.fromState(store.uiState.value))
         assertNull(offer())
         store.clearExpiredDetectedCode(nowMs = 10_000L, ttlMs = 8_000L)
         assertNull(store.uiState.value.detectedCode)
