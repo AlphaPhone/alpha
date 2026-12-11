@@ -12,6 +12,7 @@ import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import android.Manifest
 import android.app.Activity
+import android.app.Application
 import android.content.ClipData
 import android.content.Intent
 import android.database.ContentObserver
@@ -22,6 +23,7 @@ import android.provider.ContactsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,15 +42,23 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal class ContactsTask(application: Application) : AndroidViewModel(application) {
+    val systemProvider = AndroidContactsSystemProvider(application)
+    val store = ContactsStore(systemProvider = systemProvider)
+    val providerDispatcher = Dispatchers.IO.limitedParallelism(1)
+    var writing by mutableStateOf(false)
+    var opened = false
+}
+
 class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
-    private lateinit var systemProvider: AndroidContactsSystemProvider
+    private val task by viewModels<ContactsTask>()
+    private val systemProvider get() = task.systemProvider
     private lateinit var contactPhotoLoader: AlphaContactPhotoLoader
     private lateinit var contextPublisher: AlphaContextPublisher
-    private lateinit var store: ContactsStore
+    private val store get() = task.store
     private var isActivityResumed by mutableStateOf(false)
-    private var writing by mutableStateOf(false)
+    private val writing get() = task.writing
     private var pendingIntent: Intent? = null
-    private val providerDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val refreshes = Channel<Unit>(Channel.CONFLATED)
     private var refreshJob: Job? = null
     private var observing = false
@@ -71,11 +82,10 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        systemProvider = AndroidContactsSystemProvider(applicationContext)
         contactPhotoLoader = AlphaContactPhotoLoader(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "contacts")
-        store = ContactsStore(systemProvider = systemProvider)
-        pendingIntent = intent
+        store.discardRevokedRows()
+        if (!task.opened) pendingIntent = intent
 
         setContent {
             val activeTheme = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
@@ -178,10 +188,11 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
         requestRefresh()
         refreshJob = lifecycleScope.launch {
             for (request in refreshes) {
-                withContext(providerDispatcher) { store.refreshFromSystemProvider() }
+                withContext(task.providerDispatcher) { store.refreshFromSystemProvider() }
                 if (writing) continue
                 val launch = pendingIntent ?: continue
                 pendingIntent = null
+                task.opened = true
                 handleIntent(launch)
             }
         }
@@ -198,11 +209,11 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
 
     private suspend fun performWrite(state: ContactsUiState, action: () -> Boolean): Boolean {
         if (!isActivityResumed || writing || pendingIntent != null) return false
-        writing = true
+        task.writing = true
         return try {
-            withContext(providerDispatcher) { store.uiState.value === state && action() }
+            withContext(task.providerDispatcher) { store.uiState.value === state && action() }
         } finally {
-            writing = false
+            task.writing = false
             contactPhotoLoader.clearAll()
             requestRefresh()
         }
@@ -251,6 +262,7 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
             notesExtra = intent.getStringExtra(ContactsContract.Intents.Insert.NOTES),
         ) ?: return
 
+        if (!store.acceptsExternalNavigation()) return
         when (parsed.mode) {
             ParsedContactsIntent.Mode.PICK_CONTACT -> {
                 store.setPickerMode(true)

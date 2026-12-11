@@ -131,6 +131,13 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
   return { adb, actions, restored: () => original === consent && !attachment && !listening && !expanded };
 }
 
+async function rejectedRun(fixture: ReturnType<typeof lab>) {
+  const result = await exercise(fixture);
+  expect(result.ok).toBe(false);
+  const { stages } = result.data as { stages: unknown[] };
+  return stages;
+}
+
 test("the lab restores both initial consent states after explicit capture, activity switches and voice Stop", async () => {
   for (const initial of [true, false]) {
     const fixture = lab(initial, true);
@@ -153,9 +160,7 @@ test("Back dismisses the keyboard, full-height sheet and detent without sending 
 
 test("a failed screen assertion survives a separate failure to clean up the sheet", async () => {
   const fixture = lab(true, true, true, 4);
-  const result = await exercise(fixture);
-  expect(result.ok).toBe(false);
-  const { stages } = result.data as { stages: unknown[] };
+  const stages = await rejectedRun(fixture);
   expect(stages).toContainEqual(expect.objectContaining({
     stage: "screen-denied", status: "failed", detail: "Screen retained after consent was disabled",
   }));
@@ -181,57 +186,30 @@ test("all hosts cover every native launcher plus three Android activities with r
 
 test("consent violations restore the original preference and cannot continue to voice", async () => {
   const fixture = lab(true, true, true, 3);
-  const result = await exercise(fixture);
-  expect(result.ok).toBe(false);
-  const { stages } = result.data as { stages: unknown[] };
+  const stages = await rejectedRun(fixture);
   expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-denied", status: "failed" }));
   expect(stages).toContainEqual(expect.objectContaining({ stage: "restore-consent", status: "passed" }));
   expect(fixture.actions).not.toContain("50");
   expect(fixture.restored()).toBe(true);
 });
 
-test("a listening indicator cannot substitute for microphone acquisition or confirmed release", async () => {
-  for (const recorder of ["missing", "stuck"]) {
-    const fixture = lab(false, true, false, 1, recorder);
-    const result = await exercise(fixture);
-    expect(result.ok).toBe(false);
-    const { stages } = result.data as { stages: unknown[] };
-    expect(stages).toContainEqual(expect.objectContaining({
-      stage: "voice-cross-app", status: "failed",
-      detail: recorder === "missing" ? "Core did not confirm microphone acquisition" : "Stop did not release microphone",
-    }));
-    expect(fixture.actions.slice(-2)).toEqual(["50", "60"]);
-  }
-});
-
-test("a fresh Core recorder cannot substitute for a missing final recognition callback", async () => {
-  const fixture = lab(false, true, false, 1, "unverified");
-  const result = await exercise(fixture);
-  expect(result.ok).toBe(false);
-  const { stages } = result.data as { stages: unknown[] };
-  expect(stages).toContainEqual(expect.objectContaining({
-    stage: "voice-cross-app", status: "failed", detail: "The previous recognizer did not confirm the handoff",
-  }));
-  expect(fixture.actions.slice(-2)).toEqual(["50", "60"]);
-  expect(fixture.restored()).toBe(true);
-});
-
-test("a spontaneous end between the second activity switch and Stop fails the deliberate Stop check", async () => {
-  const fixture = lab(false, true, false, 1, "ended");
-  const result = await exercise(fixture);
-  expect(result.ok).toBe(false);
-  const { stages } = result.data as { stages: unknown[] };
-  expect(stages).toContainEqual(expect.objectContaining({
-    stage: "voice-cross-app", status: "failed", detail: "Microphone ended before Stop",
-  }));
-  expect(fixture.actions).not.toContain("60");
+test.each([
+  ["missing", "Core did not confirm microphone acquisition"],
+  ["stuck", "Stop did not release microphone"],
+  ["unverified", "The previous recognizer did not confirm the handoff"],
+  ["ended", "Microphone ended before Stop"],
+])("rejects incomplete cross-app voice evidence for %s", async (recorder, detail) => {
+  const fixture = lab(false, true, false, 1, recorder);
+  const stages = await rejectedRun(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "voice-cross-app", status: "failed", detail }));
+  if (recorder === "ended") expect(fixture.actions).not.toContain("60");
+  else expect(fixture.actions.slice(-2)).toEqual(["50", "60"]);
+  if (recorder === "unverified") expect(fixture.restored()).toBe(true);
 });
 
 test("an unconfigured resident blocks microphone input and prevents a false acceptance report", async () => {
   const fixture = lab(false, false);
-  const result = await exercise(fixture);
-  expect(result.ok).toBe(false);
-  const { stages } = result.data as { stages: unknown[] };
+  const stages = await rejectedRun(fixture);
   expect(stages).toContainEqual(expect.objectContaining({ stage: "voice-cross-app", status: "blocked" }));
   expect(fixture.actions).not.toContain("50");
   expect(fixture.restored()).toBe(true);

@@ -520,6 +520,15 @@ class ContactsStore(
         }
     }
 
+    fun acceptsExternalNavigation(): Boolean {
+        val state = _uiState.value
+        if (state.draft != null) {
+            _uiState.update { it.copy(statusBanner = "Finish or discard your current contact before opening a link.") }
+            return false
+        }
+        return !state.isPickerMode && state.pendingDeleteContactId == null
+    }
+
     fun setPickerMode(enabled: Boolean) {
         _uiState.update { it.copy(isPickerMode = enabled) }
     }
@@ -915,7 +924,9 @@ object ContactsContextBuilder {
 object ContactsAgentOpenHandler {
     fun apply(store: ContactsStore, verified: VerifiedAgentOpen): Boolean {
         val target = verified.parseTarget()
-        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "contacts")) {
+        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "contacts") ||
+            !store.acceptsExternalNavigation()
+        ) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }
@@ -924,7 +935,6 @@ object ContactsAgentOpenHandler {
         val handled = when (segment) {
             null, "", "all", "list" -> {
                 store.closeDetail()
-                store.closeDraft()
                 store.dismissDisambiguation()
                 store.selectFilter(ContactsFilter.ALL)
                 if (search != null) store.updateSearch(search)
@@ -932,7 +942,6 @@ object ContactsAgentOpenHandler {
             }
             "favorites", "starred" -> {
                 store.closeDetail()
-                store.closeDraft()
                 store.dismissDisambiguation()
                 store.selectFilter(ContactsFilter.FAVORITES)
                 if (search != null) store.updateSearch(search)
@@ -940,7 +949,6 @@ object ContactsAgentOpenHandler {
             }
             "search" -> {
                 store.closeDetail()
-                store.closeDraft()
                 store.dismissDisambiguation()
                 store.selectFilter(ContactsFilter.ALL)
                 store.updateSearch(search.orEmpty())
@@ -962,7 +970,6 @@ object ContactsAgentOpenHandler {
                 val resolved = requested?.let { store.resolveAndOpenContact(it) }
                 if (resolved == null || resolved is ContactDisambiguationResult.None) {
                     store.closeDetail()
-                    store.closeDraft()
                     false
                 } else {
                     true

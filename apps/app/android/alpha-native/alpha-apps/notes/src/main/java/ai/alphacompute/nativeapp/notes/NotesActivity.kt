@@ -18,6 +18,7 @@ import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -32,6 +33,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -45,7 +47,37 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+internal class NotesTask : ViewModel() {
+    private data class Bookmark(
+        val owner: String?,
+        val epoch: Long?,
+        val noteId: String,
+        val publishesDetails: Boolean,
+    )
+
+    private var bookmark: Bookmark? = null
+    var preferAccount: Boolean? = null
+
+    fun rememberEditor(editor: NotesEditor?, session: ResidentSession?) {
+        if (session == null && editor == null && bookmark?.owner != null) return
+        bookmark = editor?.let { Bookmark(session?.ownerScope, session?.epoch, it.noteId, it.visit.publishesDetails) }
+    }
+
+    fun restoreEditor(store: NotesStore, session: ResidentSession?) {
+        val pending = bookmark ?: return
+        if (session == null && pending.owner != null) return
+        bookmark = null
+        if (pending.owner != session?.ownerScope || pending.epoch != session?.epoch) return
+        store.reopenEditor(pending.noteId, pending.publishesDetails)
+    }
+
+    fun forgetEditor() {
+        bookmark = null
+    }
+}
+
 class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
+    private val task by viewModels<NotesTask>()
     private data class Placement(val visit: NotesEditorVisit?, val coordinates: LayoutCoordinates)
 
     private lateinit var transport: AlphaAgentTransport
@@ -96,8 +128,8 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         transport = ResilientAlphaAgentTransport(probe = brokerProbe)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "notes")
         openStorage(null)
-        preferAccount = store.uiState.value.notes.isEmpty()
-        handleIncomingIntent(intent)
+        preferAccount = task.preferAccount ?: store.uiState.value.notes.isEmpty()
+        if (savedInstanceState == null) handleIncomingIntent(intent)
         lifecycleScope.launch {
             transport.ownerSession.collect { session ->
                 if (activeSession === session) return@collect
@@ -135,6 +167,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             onSyncEvent = if (probe == null) null else ::handleSyncEvent,
         )
         activeSession = session
+        task.restoreEditor(store, session)
         store.setRecordAudioPermission(hasRecordAudioPermission())
         if (session != null && isActivityResumed) sessionScope.launch { store.syncWithAgent() }
     }
@@ -210,6 +243,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 accountSelected = session != null,
                 accountAvailable = available != null,
                 onSwitchStorage = {
+                    task.forgetEditor()
                     preferAccount = session == null
                     if (preferAccount && available == null) transport.connect()
                     else openStorage(if (preferAccount) available else null)
@@ -292,6 +326,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        task.forgetEditor()
         handleIncomingIntent(intent)
     }
 
@@ -326,6 +361,14 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     override fun onDestroy() {
+        if (isChangingConfigurations) {
+            task.preferAccount = preferAccount
+            if (activeSession == null || activeSession === transport.ownerSession.value) {
+                task.rememberEditor(store.uiState.value.editor, activeSession)
+            } else {
+                task.forgetEditor()
+            }
+        }
         closeStorage()
         transport.disconnect()
         contextPublisher.close()

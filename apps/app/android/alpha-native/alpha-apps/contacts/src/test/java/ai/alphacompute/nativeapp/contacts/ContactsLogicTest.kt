@@ -530,6 +530,34 @@ class ContactsLogicTest {
     }
 
     @Test
+    fun externalRoutesKeepAnUnfinishedContactAndCannotChangeAPicker() {
+        val store = ContactsStore(FakeContactsProvider())
+        val visit = store.openNewContactDraft("In progress")
+        store.updateDraftField(visit, ContactDraftField.NOTES, "Keep this")
+        val draft = store.uiState.value.draft
+        store.refreshFromSystemProvider()
+        for (route in listOf("new?name=Other", "search?q=Other", "all", "view?id=other")) {
+            val request = VerifiedAgentOpen(
+                uri = "alpha://contacts/$route",
+                claimId = "attempt",
+                ticket = 1,
+                nonce = "test",
+                payload = null,
+                replySink = AgentOpenReplySink { _, switched, _, err ->
+                    assertFalse(switched)
+                    assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, err)
+                },
+            )
+            assertFalse(ContactsAgentOpenHandler.apply(store, request))
+            assertEquals(draft, store.uiState.value.draft)
+        }
+        store.closeDraft(visit)
+        assertTrue(store.acceptsExternalNavigation())
+        store.setPickerMode(true)
+        assertFalse(store.acceptsExternalNavigation())
+    }
+
+    @Test
     fun agentOpenFailedViewClearsPreviouslyOpenContactDetailAndDraft() {
         val provider = FakeContactsProvider(
             records = mutableListOf(

@@ -627,6 +627,12 @@ class NotesStore(
         openEditor(NotesEditor(noteId))
     }
 
+    internal fun reopenEditor(noteId: String, publishesDetails: Boolean) {
+        val state = _uiState.value
+        if (state.editor != null || state.notes.none { it.id == noteId }) return
+        openEditor(NotesEditor(noteId, visit = NotesEditorVisit(publishesDetails)), expected = state)
+    }
+
     internal fun openSavedNoteFromScreen(expected: NotesUiState, note: NoteEntry): NotesUiState? {
         if (expected.editor != null || expected.recentlyDeletedNote != null || !note.hasContent ||
             expected.notes.none { it === note }) return null
