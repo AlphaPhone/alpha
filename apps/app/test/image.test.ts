@@ -246,6 +246,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
         "java/res/values/config.xml",
         "java/src/com/android/inputmethod/keyboard/KeyboardTheme.java",
         "java/src/com/android/inputmethod/latin/utils/ImportantNoticeUtils.java",
+        "java/src/com/android/inputmethod/latin/LatinIME.java",
       ]);
       const kbPatchText = readFileSync(latinIme.patchFile, "utf8");
       expect(kbPatchText).toContain("config_default_keyboard_theme");

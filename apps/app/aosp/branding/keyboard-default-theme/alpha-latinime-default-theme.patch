@@ -42,7 +42,7 @@ diff --git a/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java b/java
  
      // These should be aligned with Keyboard.themeId and Keyboard.Case.keyboardTheme
      // attributes' values in attrs.xml.
-@@ -163,13 +169,38 @@
+@@ -163,13 +169,39 @@
      static void saveKeyboardThemeId(final int themeId, final SharedPreferences prefs,
              final int sdkVersion) {
          final String prefKey = getPreferenceKey(sdkVersion);
@@ -54,16 +54,18 @@ diff --git a/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java b/java
      public static KeyboardTheme getKeyboardTheme(final Context context) {
          final SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
          final KeyboardTheme[] availableThemeArray = getAvailableThemeArray(context);
+-        return getKeyboardTheme(prefs, BuildCompatUtils.EFFECTIVE_SDK_INT, availableThemeArray);
 +        final KeyboardTheme preferred = searchKeyboardThemeById(
 +                context.getResources().getInteger(R.integer.config_default_keyboard_theme),
 +                availableThemeArray);
-+        if (preferred != null) {
-+            migrateAlphaTheme(context, prefs, preferred);
-+            if (!prefs.contains(LXX_KEYBOARD_THEME_KEY) && !prefs.contains(KLP_KEYBOARD_THEME_KEY)) {
-+                return preferred;
-+            }
++        if (preferred != null) migrateAlphaTheme(context, prefs, preferred);
++        final KeyboardTheme saved = getKeyboardTheme(prefs, BuildCompatUtils.EFFECTIVE_SDK_INT,
++                availableThemeArray);
++        if (preferred != null
++                && !prefs.contains(LXX_KEYBOARD_THEME_KEY) && !prefs.contains(KLP_KEYBOARD_THEME_KEY)) {
++            return preferred;
 +        }
-         return getKeyboardTheme(prefs, BuildCompatUtils.EFFECTIVE_SDK_INT, availableThemeArray);
++        return saved;
 +    }
 +
 +    private static void migrateAlphaTheme(final Context context, final SharedPreferences prefs,
@@ -95,3 +97,18 @@ diff --git a/java/src/com/android/inputmethod/latin/utils/ImportantNoticeUtils.j
              return false;
          }
  
+diff --git a/java/src/com/android/inputmethod/latin/LatinIME.java b/java/src/com/android/inputmethod/latin/LatinIME.java
+--- a/java/src/com/android/inputmethod/latin/LatinIME.java
++++ b/java/src/com/android/inputmethod/latin/LatinIME.java
+@@ -1992,6 +1992,11 @@
+         final Keyboard keyboard = mKeyboardSwitcher.getKeyboard();
+         final int keyboardMode = keyboard != null ? keyboard.mId.mMode : -1;
+         p.println("  Keyboard mode = " + keyboardMode);
++        if (keyboard != null) {
++            p.println("  Keyboard theme = " + keyboard.mThemeId);
++            p.println("  Keyboard width = " + keyboard.mOccupiedWidth);
++            p.println("  Keyboard height = " + keyboard.mOccupiedHeight);
++        }
+         final SettingsValues settingsValues = mSettings.getCurrent();
+         p.println(settingsValues.dump());
+         p.println(mDictionaryFacilitator.dump(this /* context */));
