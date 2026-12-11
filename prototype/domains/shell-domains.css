@@ -1042,6 +1042,10 @@
   justify-content: flex-end;
 }
 
+.phone-main:has(.modal-sheet, .dialog-box, .apps-drawer-layer) > :is(.asst-sheet-scrim, .asst-typing-scrim) {
+  z-index: var(--z-alert);
+}
+
 .asst-sheet-scrim.full {
   background: var(--background);
 }
