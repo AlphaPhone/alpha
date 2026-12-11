@@ -2561,7 +2561,7 @@ public final class AlphaFloatingOverlayController implements
                     suppressedReviewOwnerConversations.remove(reviewId);
                 } else {
                     if (choose != null) {
-                        choose.accept(requireCoreVisit ? Boolean.FALSE : null);
+                        choose.accept(null);
                     }
                     return;
                 }
@@ -2633,7 +2633,7 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
-    /** A review awaiting the owner; a proposal ({@code requireCoreVisit == false}) resolves {@code null} unless the owner chooses. */
+    /** A review resolves {@code null} unless the owner chooses on the current card. */
     private record ReviewRequest(
         String reviewId,
         String title,
@@ -2651,10 +2651,6 @@ public final class AlphaFloatingOverlayController implements
         boolean isUntrackedLocalProposal() {
             return !requireCoreVisit && !isTracked();
         }
-
-        Boolean undecided() {
-            return requireCoreVisit ? Boolean.FALSE : null;
-        }
     }
 
     private void presentReviewCard(ReviewRequest request) {
@@ -2664,7 +2660,7 @@ public final class AlphaFloatingOverlayController implements
         String cancelLabel = request.cancelLabel();
         if (mode != Mode.SHEET || messagesList == null
             || (request.requireCoreVisit() && (coreAssistVisit == null || !seeScreenEnabled))) {
-            request.choose().accept(request.undecided());
+            request.choose().accept(null);
             return;
         }
         presentedReview = request;
@@ -2752,7 +2748,7 @@ public final class AlphaFloatingOverlayController implements
         decline.setFocusable(false);
         decline.setFocusableInTouchMode(false);
         decline.setBackground(roundedRect(activePalette.surface(), activePalette.border(), dp(1), dp(20)));
-        decline.setOnClickListener(view -> finishScreenReview(false));
+        decline.setOnClickListener(view -> finishScreenReview(card, false));
         LinearLayout.LayoutParams declineLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -2773,7 +2769,7 @@ public final class AlphaFloatingOverlayController implements
         approve.setFocusable(false);
         approve.setFocusableInTouchMode(false);
         approve.setBackground(roundedRect(activePalette.alphaBlue(), activePalette.alphaBlue(), 0, dp(20)));
-        approve.setOnClickListener(view -> finishScreenReview(true));
+        approve.setOnClickListener(view -> finishScreenReview(card, true));
         choices.addView(approve);
 
         card.addView(choices, choicesLp);
@@ -2810,7 +2806,7 @@ public final class AlphaFloatingOverlayController implements
             updateReviewQueueBadge();
         }
         for (ReviewRequest request : pruned) {
-            request.choose().accept(request.undecided());
+            request.choose().accept(null);
         }
     }
 
@@ -2822,11 +2818,11 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void finishCoreScreenReview() {
-        List<ReviewRequest> declined = new ArrayList<>();
-        queuedReviews.removeIf(request -> request.requireCoreVisit() && declined.add(request));
-        for (ReviewRequest request : declined) request.choose().accept(false);
+        List<ReviewRequest> interrupted = new ArrayList<>();
+        queuedReviews.removeIf(request -> request.requireCoreVisit() && interrupted.add(request));
+        for (ReviewRequest request : interrupted) request.choose().accept(null);
         if (pendingScreenReviewRequiresCoreVisit) {
-            finishScreenReview(false);
+            finishScreenReview(screenReviewRow, null);
         } else {
             updateReviewQueueBadge();
         }
@@ -2836,10 +2832,9 @@ public final class AlphaFloatingOverlayController implements
         List<ReviewRequest> dropped = new ArrayList<>(queuedReviews);
         queuedReviews.clear();
         Consumer<Boolean> choose = clearReviewCard();
-        boolean requireCore = pendingScreenReviewRequiresCoreVisit;
         pendingScreenReviewRequiresCoreVisit = false;
-        if (choose != null) choose.accept(requireCore ? Boolean.FALSE : null);
-        for (ReviewRequest request : dropped) request.choose().accept(request.undecided());
+        if (choose != null) choose.accept(null);
+        for (ReviewRequest request : dropped) request.choose().accept(null);
     }
 
     private Consumer<Boolean> clearReviewCard() {
@@ -2857,7 +2852,9 @@ public final class AlphaFloatingOverlayController implements
         return choose;
     }
 
-    private void finishScreenReview(boolean approved) {
+    private void finishScreenReview(LinearLayout card, Boolean approved) {
+        if (card != screenReviewRow) return;
+        if (approved != null && (mode != Mode.SHEET || !shownOnSheet(card) || card.getParent() != messagesList)) return;
         boolean requireCore = pendingScreenReviewRequiresCoreVisit;
         String finishedReviewId = pendingReviewId;
         Consumer<Boolean> choose = clearReviewCard();
@@ -2866,7 +2863,7 @@ public final class AlphaFloatingOverlayController implements
             previouslyPresentedReviewIds.remove(finishedReviewId);
         }
         if (choose != null) {
-            choose.accept(approved && (!requireCore || (seeScreenEnabled && coreAssistVisit != null)));
+            choose.accept(requireCore && (!seeScreenEnabled || coreAssistVisit == null) ? null : approved);
         }
         presentNextQueuedReview();
     }

@@ -632,7 +632,8 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", drawer, "field", "New")), 1));
     }
 
-    @Test public void presentsACoreScreenReviewAheadOfAVisibleProposal() {
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void presentsACoreScreenReviewAheadOfAVisibleProposal() throws Exception {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             Activity host = activity.get();
             var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host));
@@ -651,20 +652,41 @@ public final class AlphaFloatingOverlayControllerTest {
             shadowOf(Looper.getMainLooper()).idle();
             assertEquals("Send to Slack?", messageText(messages.getChildAt(messages.getChildCount() - 1)));
 
-            overlay.onScreenReview("Press Done?", "Synthetic", screenChoices::add);
+            View oldSend = reviewButton(messages, "Send");
+            var turn = new AlphaCoreScreenTurn("conversation", "room", "Press Done", () -> true, () -> true,
+                ignored -> {}, overlay::onScreenReview, () -> () -> {});
+            turn.review("Press Done?", "Synthetic", null, screenChoices::add);
             shadowOf(Looper.getMainLooper()).idle();
             assertEquals("Press Done?", messageText(messages.getChildAt(messages.getChildCount() - 1)));
             assertTrue(Boolean.TRUE.equals(getField(overlay, "pendingScreenReviewRequiresCoreVisit")));
             assertTrue(proposalChoices.isEmpty());
 
-            callInstanceMethod(overlay, "finishScreenReview", from(boolean.class, true));
+            View oldDecline = reviewButton(messages, "Decline");
+            oldSend.performClick();
+            assertTrue(screenChoices.isEmpty());
+            assertTrue(reviewButton(messages, "Approve").performClick());
             assertEquals(List.of(true), screenChoices);
             assertEquals("Send to Slack?", messageText(messages.getChildAt(messages.getChildCount() - 1)));
             assertEquals("slack-1", getField(overlay, "pendingReviewId"));
             assertTrue(proposalChoices.isEmpty());
 
-            callInstanceMethod(overlay, "finishScreenReview", from(boolean.class, false));
+            oldDecline.performClick();
+            oldSend.performClick();
+            assertTrue(proposalChoices.isEmpty());
+            assertTrue(reviewButton(messages, "Cancel").performClick());
             assertEquals(List.of(false), proposalChoices);
+
+            turn.review("Press Done?", "Synthetic", null, screenChoices::add);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(reviewButton(messages, "Decline").performClick());
+            assertEquals(List.of(true, false), screenChoices);
+
+            turn.review("Press Done?", "Synthetic", null, screenChoices::add);
+            shadowOf(Looper.getMainLooper()).idle();
+            overlay.setSeeScreenEnabledForTest(false);
+            turn.review("Press Done?", "Synthetic", null, screenChoices::add);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(java.util.Arrays.asList(true, false, null, null), screenChoices);
         }
     }
 
@@ -918,6 +940,12 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
             }
         }
+    }
+
+    private static View reviewButton(LinearLayout messages, String label) {
+        var matches = new ArrayList<View>();
+        messages.getChildAt(messages.getChildCount() - 1).findViewsWithText(matches, label, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+        return matches.stream().filter(view -> label.equals(view.getContentDescription())).findFirst().orElseThrow();
     }
 
     private static String messageText(View view) {
