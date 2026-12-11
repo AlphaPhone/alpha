@@ -9,6 +9,8 @@ import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
+import ai.alphacompute.nativeapp.common.ui.LocalContactPhotoLoader
 import android.Manifest
 import android.content.Intent
 import android.database.ContentObserver
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -48,6 +51,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     private val mounts = MessagesScreenMounts()
     private var renderedState: MessagesUiState? = null
     private lateinit var transport: AlphaAgentTransport
+    private lateinit var contactPhotoLoader: AlphaContactPhotoLoader
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: MessagesStore
     private var isActivityResumed by mutableStateOf(false)
@@ -67,6 +71,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
+        contactPhotoLoader.clearAll()
         requestRefresh()
     }
 
@@ -76,6 +81,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
 
         val brokerProbe = AndroidBinderBrokerProbe(applicationContext)
         transport = ResilientAlphaAgentTransport(probe = brokerProbe)
+        contactPhotoLoader = AlphaContactPhotoLoader(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "messages")
         val smsProvider = AndroidSmsSystemProvider(applicationContext)
         val notifications = AndroidMessagesNotifications.create(applicationContext, smsProvider)
@@ -90,82 +96,84 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
 
         setContent {
             AlphaAppTheme {
-                val uiState by store.uiState.collectAsState()
-                val owner = uiState.draftOwner
-                if (owner == null) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                    return@AlphaAppTheme
-                }
-                val ready = owner == verifiedOwner
-                val contextSnapshot = remember(uiState) { MessagesContextBuilder.fromState(uiState) }
-
-                LaunchedEffect(isActivityResumed, ready, contextSnapshot) {
-                    if (isActivityResumed && ready) {
-                        contextPublisher.publish(contextSnapshot)
+                CompositionLocalProvider(LocalContactPhotoLoader provides contactPhotoLoader) {
+                    val uiState by store.uiState.collectAsState()
+                    val owner = uiState.draftOwner
+                    if (owner == null) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                        return@CompositionLocalProvider
                     }
-                }
+                    val ready = owner == verifiedOwner
+                    val contextSnapshot = remember(uiState) { MessagesContextBuilder.fromState(uiState) }
 
-                BackHandler(enabled = ready && uiState.activeThreadId != null && uiState.attachmentVisit == null) {
-                    store.closeThread()
-                }
-
-                Box(if (ready) Modifier else Modifier.alpha(0f).clearAndSetSemantics {}) {
-                    MessagesScreen(
-                        uiState = uiState,
-                        mounts = mounts,
-                        onSearchChange = store::updateSearch,
-                        onSearchPillPlaced = { pill, visible ->
-                            mounts.searchPills.placed(pill, visible)
-                            currentScreen()
-                        },
-                        onOpenThread = store::openThread,
-                        onCloseThread = store::closeThread,
-                        onComposerChange = store::updateComposer,
-                        canSend = {
-                            isActivityResumed && verifiedOwner == owner &&
-                                (transport.ownerSession.value?.ownerScope ?: DEVICE_DRAFTS) == owner &&
-                                store.currentDraft(uiState)
-                        },
-                        onSubmitted = {
-                            store.submitted(uiState)
-                            requestRefresh()
-                        },
-                        onRequestReplyDraft = { lifecycleScope.launch { store.generateAiReplyDraft() } },
-                        onDismissReplyDraftStatus = store::dismissReplyDraftStatus,
-                        onDismissSendError = store::dismissSendError,
-                        onDismissDigest = store::dismissDigest,
-                        onNewChatDialogChange = store::setNewChatDialogOpen,
-                        onNewChatDraftChange = { field, value -> store.updateNewChatDraft(field, value) },
-                        onAttachSheetChange = store::setAttachSheetOpen,
-                        onStartChat = { name, phone, firstMsg ->
-                            store.startOrOpenChat(
-                                recipientName = name,
-                                phoneNumber = phone,
-                                initialMessage = firstMsg,
-                                userInitiatedSend = false,
-                            )
-                        },
-                        onRequestPermissions = {
-                            val permissionsToRequest = buildList {
-                                add(Manifest.permission.READ_SMS)
-                                add(Manifest.permission.SEND_SMS)
-                                add(Manifest.permission.READ_CONTACTS)
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    add(Manifest.permission.POST_NOTIFICATIONS)
-                                }
-                            }.toTypedArray()
-                            permissionLauncher.launch(permissionsToRequest)
-                        },
-                    )
-                }
-                if (!ready && isActivityResumed) {
-                    Dialog(onDismissRequest = {}) {
-                        Surface { CircularProgressIndicator() }
+                    LaunchedEffect(isActivityResumed, ready, contextSnapshot) {
+                        if (isActivityResumed && ready) {
+                            contextPublisher.publish(contextSnapshot)
+                        }
                     }
-                }
-                SideEffect {
-                    renderedState = uiState
-                    currentScreen()
+
+                    BackHandler(enabled = ready && uiState.activeThreadId != null && uiState.attachmentVisit == null) {
+                        store.closeThread()
+                    }
+
+                    Box(if (ready) Modifier else Modifier.alpha(0f).clearAndSetSemantics {}) {
+                        MessagesScreen(
+                            uiState = uiState,
+                            mounts = mounts,
+                            onSearchChange = store::updateSearch,
+                            onSearchPillPlaced = { pill, visible ->
+                                mounts.searchPills.placed(pill, visible)
+                                currentScreen()
+                            },
+                            onOpenThread = store::openThread,
+                            onCloseThread = store::closeThread,
+                            onComposerChange = store::updateComposer,
+                            canSend = {
+                                isActivityResumed && verifiedOwner == owner &&
+                                    (transport.ownerSession.value?.ownerScope ?: DEVICE_DRAFTS) == owner &&
+                                    store.currentDraft(uiState)
+                            },
+                            onSubmitted = {
+                                store.submitted(uiState)
+                                requestRefresh()
+                            },
+                            onRequestReplyDraft = { lifecycleScope.launch { store.generateAiReplyDraft() } },
+                            onDismissReplyDraftStatus = store::dismissReplyDraftStatus,
+                            onDismissSendError = store::dismissSendError,
+                            onDismissDigest = store::dismissDigest,
+                            onNewChatDialogChange = store::setNewChatDialogOpen,
+                            onNewChatDraftChange = { field, value -> store.updateNewChatDraft(field, value) },
+                            onAttachSheetChange = store::setAttachSheetOpen,
+                            onStartChat = { name, phone, firstMsg ->
+                                store.startOrOpenChat(
+                                    recipientName = name,
+                                    phoneNumber = phone,
+                                    initialMessage = firstMsg,
+                                    userInitiatedSend = false,
+                                )
+                            },
+                            onRequestPermissions = {
+                                val permissionsToRequest = buildList {
+                                    add(Manifest.permission.READ_SMS)
+                                    add(Manifest.permission.SEND_SMS)
+                                    add(Manifest.permission.READ_CONTACTS)
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        add(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                }.toTypedArray()
+                                permissionLauncher.launch(permissionsToRequest)
+                            },
+                        )
+                    }
+                    if (!ready && isActivityResumed) {
+                        Dialog(onDismissRequest = {}) {
+                            Surface { CircularProgressIndicator() }
+                        }
+                    }
+                    SideEffect {
+                        renderedState = uiState
+                        currentScreen()
+                    }
                 }
             }
         }
@@ -225,6 +233,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        contactPhotoLoader.clearMisses()
         registerSmsObserver()
         requestRefresh()
     }
@@ -276,6 +285,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     }
 
     override fun onDestroy() {
+        contactPhotoLoader.clearAll()
         contextPublisher.close()
         super.onDestroy()
     }

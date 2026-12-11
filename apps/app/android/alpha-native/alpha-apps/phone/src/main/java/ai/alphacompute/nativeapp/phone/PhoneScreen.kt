@@ -3,7 +3,7 @@ package ai.alphacompute.nativeapp.phone
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaSectionLabel
-import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
+import ai.alphacompute.nativeapp.common.ui.ContactPhotoAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.Context
@@ -641,7 +641,14 @@ private fun RecentsTab(
                         },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ContactMonogramAvatar(name = title, size = 44.dp)
+                        ContactPhotoAvatar(
+                            name = title,
+                            size = 44.dp,
+                            contactId = matchedContact?.numericContactId,
+                            photoUri = matchedContact?.photoUri,
+                            photoThumbnailUri = matchedContact?.photoThumbnailUri,
+                            phoneNumber = entry.phoneNumber,
+                        )
                         Spacer(modifier = Modifier.width(14.dp))
 
                         Column(modifier = Modifier.weight(1f)) {
@@ -925,7 +932,14 @@ private fun ContactsTab(
                                 .mountedContactRow(entry, onContactRowDrawn)
                                 .padding(vertical = 6.dp),
                         ) {
-                            ContactMonogramAvatar(name = contact.name, size = 54.dp)
+                            ContactPhotoAvatar(
+                                name = contact.name,
+                                size = 54.dp,
+                                contactId = contact.numericContactId,
+                                photoUri = contact.photoUri,
+                                photoThumbnailUri = contact.photoThumbnailUri,
+                                phoneNumber = contact.phoneNumber,
+                            )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = contact.name.substringBefore(" "),
@@ -983,7 +997,14 @@ private fun ContactsTab(
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ContactMonogramAvatar(name = contact.name, size = 42.dp)
+                    ContactPhotoAvatar(
+                        name = contact.name,
+                        size = 42.dp,
+                        contactId = contact.numericContactId,
+                        photoUri = contact.photoUri,
+                        photoThumbnailUri = contact.photoThumbnailUri,
+                        phoneNumber = contact.phoneNumber,
+                    )
                     Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -1110,7 +1131,14 @@ private fun KeypadTab(
                         .padding(horizontal = 8.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ContactMonogramAvatar(name = match.name, size = 40.dp)
+                    ContactPhotoAvatar(
+                        name = match.name,
+                        size = 40.dp,
+                        contactId = match.numericContactId,
+                        photoUri = match.photoUri,
+                        photoThumbnailUri = match.photoThumbnailUri,
+                        phoneNumber = match.phoneNumber,
+                    )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -1347,7 +1375,15 @@ private fun ContactDetailBottomSheet(
                     Icon(Icons.Outlined.Close, contentDescription = CLOSE_CONTACT_DETAILS_LABEL)
                 }
             }
-            ContactMonogramAvatar(name = contact.name, size = 68.dp)
+            ContactPhotoAvatar(
+                name = contact.name,
+                size = 68.dp,
+                contactId = contact.numericContactId,
+                photoUri = contact.photoUri,
+                photoThumbnailUri = contact.photoThumbnailUri,
+                phoneNumber = contact.phoneNumber,
+                preferHighRes = true,
+            )
             Spacer(modifier = Modifier.height(12.dp))
             Text(
                 text = contact.name,
@@ -1572,7 +1608,11 @@ private fun VoicemailTab(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            ContactMonogramAvatar(name = title, size = 42.dp)
+                            ContactPhotoAvatar(
+                                name = title,
+                                size = 42.dp,
+                                phoneNumber = vm.phoneNumber,
+                            )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(
@@ -2080,7 +2120,12 @@ private fun ActiveCallOverlay(
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                ContactMonogramAvatar(name = callState.displayName, size = 84.dp)
+                ContactPhotoAvatar(
+                    name = callState.displayName,
+                    size = 84.dp,
+                    phoneNumber = callState.phoneNumber,
+                    preferHighRes = true,
+                )
                 Spacer(modifier = Modifier.height(20.dp))
                 Text(
                     text = callState.displayName,

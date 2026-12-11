@@ -17,6 +17,8 @@ data class RawContactBaseRow(
     val lookupKey: String?,
     val displayName: String,
     val starred: Boolean,
+    val photoUri: String? = null,
+    val photoThumbnailUri: String? = null,
 )
 
 data class RawContactPhoneRow(
@@ -119,6 +121,8 @@ object ContactsProviderMappers {
                 address = addressesByContactId[id]?.trim().orEmpty(),
                 notes = notesByContactId[id]?.trim().orEmpty(),
                 isFavorite = base.starred,
+                photoUri = base.photoUri?.trim()?.takeIf { it.isNotEmpty() },
+                photoThumbnailUri = base.photoThumbnailUri?.trim()?.takeIf { it.isNotEmpty() },
             )
         }
         return seen.values.sortedBy { it.displayName.lowercase(Locale.ROOT) }
@@ -458,6 +462,8 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
             ContactsContract.Contacts.LOOKUP_KEY,
             ContactsContract.Contacts.DISPLAY_NAME_PRIMARY,
             ContactsContract.Contacts.STARRED,
+            ContactsContract.Contacts.PHOTO_URI,
+            ContactsContract.Contacts.PHOTO_THUMBNAIL_URI,
         )
         runCatching {
             appContext.contentResolver.query(
@@ -471,12 +477,16 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
                 val lookupIdx = cursor.getColumnIndex(ContactsContract.Contacts.LOOKUP_KEY)
                 val nameIdx = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)
                 val starredIdx = cursor.getColumnIndex(ContactsContract.Contacts.STARRED)
+                val photoIdx = cursor.getColumnIndex(ContactsContract.Contacts.PHOTO_URI)
+                val thumbIdx = cursor.getColumnIndex(ContactsContract.Contacts.PHOTO_THUMBNAIL_URI)
                 while (cursor.moveToNext()) {
                     val id = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else ""
                     val lookup = if (lookupIdx >= 0) cursor.getString(lookupIdx) else null
                     val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
                     val starred = starredIdx >= 0 && cursor.getInt(starredIdx) == 1
-                    rows += RawContactBaseRow(id, lookup, name, starred)
+                    val photoUri = if (photoIdx >= 0) cursor.getString(photoIdx) else null
+                    val thumbUri = if (thumbIdx >= 0) cursor.getString(thumbIdx) else null
+                    rows += RawContactBaseRow(id, lookup, name, starred, photoUri, thumbUri)
                 }
             }
         }

@@ -56,7 +56,12 @@ data class ContactEntry(
     val email: String? = null,
     val role: String? = null,
     val isFavorite: Boolean = false,
-)
+    val photoUri: String? = null,
+    val photoThumbnailUri: String? = null,
+) {
+    val numericContactId: Long?
+        get() = id.removePrefix("sys-").toLongOrNull()
+}
 
 data class CallLogEntry(
     val id: String,

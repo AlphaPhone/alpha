@@ -44,6 +44,8 @@ data class RawContactPhoneRow(
     val starred: Boolean = false,
     val email: String? = null,
     val organization: String? = null,
+    val photoUri: String? = null,
+    val photoThumbnailUri: String? = null,
 )
 
 data class RawCallLogRow(
@@ -108,12 +110,17 @@ object PhoneProviderMappers {
                     email = row.email?.trim()?.takeIf { it.isNotEmpty() },
                     role = row.organization?.trim()?.takeIf { it.isNotEmpty() },
                     isFavorite = row.starred,
+                    photoUri = row.photoUri?.trim()?.takeIf { it.isNotEmpty() },
+                    photoThumbnailUri = row.photoThumbnailUri?.trim()?.takeIf { it.isNotEmpty() },
                 )
             } else {
                 deduped[key] = existing.copy(
                     isFavorite = existing.isFavorite || row.starred,
                     email = existing.email ?: row.email?.trim()?.takeIf { it.isNotEmpty() },
                     role = existing.role ?: row.organization?.trim()?.takeIf { it.isNotEmpty() },
+                    photoUri = existing.photoUri ?: row.photoUri?.trim()?.takeIf { it.isNotEmpty() },
+                    photoThumbnailUri = existing.photoThumbnailUri
+                        ?: row.photoThumbnailUri?.trim()?.takeIf { it.isNotEmpty() },
                 )
             }
         }
@@ -301,6 +308,8 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
             ContactsContract.CommonDataKinds.Phone.TYPE,
             ContactsContract.CommonDataKinds.Phone.LABEL,
             ContactsContract.CommonDataKinds.Phone.STARRED,
+            ContactsContract.CommonDataKinds.Phone.PHOTO_URI,
+            ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI,
         )
         runCatching {
             resolver.query(
@@ -316,6 +325,8 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
                 val typeIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.TYPE)
                 val labelIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.LABEL)
                 val starredIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.STARRED)
+                val photoIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.PHOTO_URI)
+                val thumbIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI)
                 while (cursor.moveToNext()) {
                     val contactId = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else ""
                     val displayName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
@@ -323,6 +334,8 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
                     val phoneType = if (typeIdx >= 0) cursor.getInt(typeIdx) else ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
                     val customLabel = if (labelIdx >= 0) cursor.getString(labelIdx) else null
                     val starred = starredIdx >= 0 && cursor.getInt(starredIdx) == 1
+                    val photoUri = if (photoIdx >= 0) cursor.getString(photoIdx) else null
+                    val thumbUri = if (thumbIdx >= 0) cursor.getString(thumbIdx) else null
                     rows += RawContactPhoneRow(
                         contactId = contactId,
                         displayName = displayName,
@@ -332,6 +345,8 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
                         starred = starred,
                         email = emailsByContact[contactId],
                         organization = orgsByContact[contactId],
+                        photoUri = photoUri,
+                        photoThumbnailUri = thumbUri,
                     )
                 }
             }
@@ -354,6 +369,8 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
             ContactsContract.PhoneLookup.TYPE,
             ContactsContract.PhoneLookup.LABEL,
             ContactsContract.PhoneLookup.STARRED,
+            ContactsContract.PhoneLookup.PHOTO_URI,
+            ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI,
         )
         var row: RawContactPhoneRow? = null
         runCatching {
@@ -365,12 +382,16 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
                     val typeIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.TYPE)
                     val labelIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.LABEL)
                     val starredIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.STARRED)
+                    val photoIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.PHOTO_URI)
+                    val thumbIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI)
                     val contactId = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else ""
                     val displayName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
                     val number = if (numIdx >= 0) cursor.getString(numIdx).orEmpty() else cleaned
                     val phoneType = if (typeIdx >= 0) cursor.getInt(typeIdx) else ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
                     val customLabel = if (labelIdx >= 0) cursor.getString(labelIdx) else null
                     val starred = starredIdx >= 0 && cursor.getInt(starredIdx) == 1
+                    val photoUri = if (photoIdx >= 0) cursor.getString(photoIdx) else null
+                    val thumbUri = if (thumbIdx >= 0) cursor.getString(thumbIdx) else null
                     row = RawContactPhoneRow(
                         contactId = contactId,
                         displayName = displayName,
@@ -380,6 +401,8 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
                         starred = starred,
                         email = readEmailForContact(contactId),
                         organization = readOrganizationForContact(contactId),
+                        photoUri = photoUri,
+                        photoThumbnailUri = thumbUri,
                     )
                 }
             }
