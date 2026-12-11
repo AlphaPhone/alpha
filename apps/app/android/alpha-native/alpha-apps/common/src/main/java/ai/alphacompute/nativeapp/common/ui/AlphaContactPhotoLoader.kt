@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -30,17 +29,13 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -60,98 +55,6 @@ data class ContactPhotoQuery(
     val preferHighRes: Boolean = false,
 )
 
-data class ContactAvatarTone(
-    val id: String,
-    val darkContainer: Color,
-    val darkForeground: Color,
-    val lightContainer: Color,
-    val lightForeground: Color,
-)
-
-object ContactAvatarFallbackPalette {
-    val tones: List<ContactAvatarTone> = listOf(
-        ContactAvatarTone(
-            id = "slate-blue",
-            darkContainer = Color(0xFF1A2538),
-            darkForeground = Color(0xFF9AC0FF),
-            lightContainer = Color(0xFFE6EEFA),
-            lightForeground = Color(0xFF1E478A),
-        ),
-        ContactAvatarTone(
-            id = "indigo",
-            darkContainer = Color(0xFF211F3B),
-            darkForeground = Color(0xFFB3B8FF),
-            lightContainer = Color(0xFFECEBFF),
-            lightForeground = Color(0xFF373493),
-        ),
-        ContactAvatarTone(
-            id = "teal",
-            darkContainer = Color(0xFF132A2E),
-            darkForeground = Color(0xFF7FD5DF),
-            lightContainer = Color(0xFFE2F3F5),
-            lightForeground = Color(0xFF115E67),
-        ),
-        ContactAvatarTone(
-            id = "sage",
-            darkContainer = Color(0xFF172B21),
-            darkForeground = Color(0xFF8CD7AE),
-            lightContainer = Color(0xFFE5F4EC),
-            lightForeground = Color(0xFF1A603B),
-        ),
-        ContactAvatarTone(
-            id = "amber",
-            darkContainer = Color(0xFF2F2516),
-            darkForeground = Color(0xFFF2C47A),
-            lightContainer = Color(0xFFFAF0DF),
-            lightForeground = Color(0xFF835512),
-        ),
-        ContactAvatarTone(
-            id = "terracotta",
-            darkContainer = Color(0xFF321E1D),
-            darkForeground = Color(0xFFF3A79C),
-            lightContainer = Color(0xFFFAE8E6),
-            lightForeground = Color(0xFF8D3228),
-        ),
-        ContactAvatarTone(
-            id = "plum",
-            darkContainer = Color(0xFF2B1D31),
-            darkForeground = Color(0xFFDEA9F0),
-            lightContainer = Color(0xFFF4E8F8),
-            lightForeground = Color(0xFF6B2A82),
-        ),
-        ContactAvatarTone(
-            id = "graphite",
-            darkContainer = Color(0xFF22252C),
-            darkForeground = Color(0xFFD5D9E2),
-            lightContainer = Color(0xFFECEEF2),
-            lightForeground = Color(0xFF3B4252),
-        ),
-    )
-
-    fun toneFor(
-        name: String,
-        contactId: Long? = null,
-        phoneNumber: String? = null,
-    ): ContactAvatarTone {
-        val seed = ContactPhotoLookupKeys.fallbackToneSeed(
-            name = name,
-            contactId = contactId,
-            phoneNumber = phoneNumber,
-        )
-        val hash = stableHash(seed)
-        return tones[Math.floorMod(hash, tones.size)]
-    }
-
-    private fun stableHash(input: String): Int {
-        var h = 0x811C9DC5.toInt()
-        for (ch in input) {
-            h = h xor ch.code
-            h *= 0x01000193
-        }
-        return h
-    }
-}
-
 object ContactPhotoLookupKeys {
     fun canonicalPhoneKey(phoneNumber: String?): String? {
         val trimmed = phoneNumber?.trim().orEmpty()
@@ -168,10 +71,10 @@ object ContactPhotoLookupKeys {
     fun canonicalCacheKey(query: ContactPhotoQuery): String? {
         val resTag = if (query.preferHighRes) "hi" else "lo"
         val id = query.contactId?.takeIf { it > 0L }
-        if (id != null) {
-            return "id:$id:$resTag"
-        }
         val preferredUri = orderedDirectUris(query).firstOrNull()
+        if (id != null) {
+            return listOfNotNull("id:$id", preferredUri, resTag).joinToString(":")
+        }
         if (preferredUri != null) {
             return "uri:$preferredUri:$resTag"
         }
@@ -191,18 +94,6 @@ object ContactPhotoLookupKeys {
         if (first != null) result += first
         if (second != null && second != first) result += second
         return result
-    }
-
-    fun fallbackToneSeed(
-        name: String,
-        contactId: Long? = null,
-        phoneNumber: String? = null,
-    ): String {
-        val phoneKey = canonicalPhoneKey(phoneNumber)
-        if (phoneKey != null) return "phone:$phoneKey"
-        val validId = contactId?.takeIf { it > 0L }
-        if (validId != null) return "id:$validId"
-        return name.trim().lowercase(Locale.ROOT).ifEmpty { "unknown" }
     }
 }
 
@@ -365,20 +256,11 @@ class ContactPhotoResolver<T : Any>(
     }
 
     fun clearMisses() {
-        var removedAny = false
         synchronized(lock) {
-            val iterator = cache.entries.iterator()
-            while (iterator.hasNext()) {
-                if (iterator.next().value is CacheEntry.Miss) {
-                    iterator.remove()
-                    removedAny = true
-                }
-            }
+            cache.entries.removeAll { it.value is CacheEntry.Miss }
             generation.incrementAndGet()
         }
-        if (removedAny || !hasReadContactsPermission()) {
-            _cacheEpoch.value = _cacheEpoch.value + 1
-        }
+        _cacheEpoch.value = _cacheEpoch.value + 1
     }
 
     fun clearAll() {
@@ -588,6 +470,7 @@ fun ContactPhotoAvatar(
             loadedBitmap = cachedNow
         }
         val resolved = photoLoader.load(query)
+        if (photoLoader.cacheEpoch.value != epoch) return@LaunchedEffect
         loadedBitmap = if (resolved != null || !query.preferHighRes) {
             resolved
         } else {
@@ -595,61 +478,28 @@ fun ContactPhotoAvatar(
         }
     }
 
-    val tone = remember(name, contactId, phoneNumber) {
-        ContactAvatarFallbackPalette.toneFor(
-            name = name,
-            contactId = contactId,
-            phoneNumber = phoneNumber,
-        )
-    }
-    val container = if (darkTheme) tone.darkContainer else tone.lightContainer
-    val foreground = if (darkTheme) tone.darkForeground else tone.lightForeground
     val activeBitmap = loadedBitmap
-
-    if (activeBitmap != null) {
-        val ringColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (darkTheme) 0.55f else 0.45f)
-        Box(
-            modifier = modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(container)
-                .border(0.75.dp, ringColor, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Image(
-                bitmap = activeBitmap.asImageBitmap(),
-                contentDescription = name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape),
-            )
-        }
+    if (activeBitmap == null) {
+        ContactMonogramAvatar(name = name, modifier = modifier, size = size, darkTheme = darkTheme)
         return
     }
 
-    val initials = computeMonogramInitials(name)
-    val fontSize = when {
-        size >= 68.dp -> 26.sp
-        size >= 56.dp -> 20.sp
-        size >= 44.dp -> 15.sp
-        else -> 13.sp
-    }
-
+    val ringColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (darkTheme) 0.55f else 0.45f)
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(container)
-            .border(0.75.dp, foreground.copy(alpha = if (darkTheme) 0.18f else 0.14f), CircleShape),
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .border(0.75.dp, ringColor, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = initials,
-            color = foreground,
-            fontSize = fontSize,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
+        Image(
+            bitmap = activeBitmap.asImageBitmap(),
+            contentDescription = name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape),
         )
     }
 }

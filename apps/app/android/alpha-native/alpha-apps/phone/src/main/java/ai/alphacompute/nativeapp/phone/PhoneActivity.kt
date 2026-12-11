@@ -131,7 +131,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                     onCloseContactDraft = { store.closeNewContactDraft(it) },
                     onSaveContactDraft = { visit ->
                         store.saveNewContactDraft(visit)
-                        contactPhotoLoader.clearMisses()
+                        contactPhotoLoader.clearAll()
                     },
                     onContactDraftDrawn = { drawn ->
                         if (store.uiState.value.newContactDraft === drawn.draft) mounts.contactDraft(drawn)

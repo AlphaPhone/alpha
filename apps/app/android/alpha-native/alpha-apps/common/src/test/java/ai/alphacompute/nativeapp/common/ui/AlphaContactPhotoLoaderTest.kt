@@ -13,7 +13,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AlphaContactPhotoLoaderTest {
@@ -39,6 +38,12 @@ class AlphaContactPhotoLoaderTest {
         val idQuery = ContactPhotoQuery(contactId = 42L, phoneNumber = "+14155550142")
         assertEquals("id:42:lo", ContactPhotoLookupKeys.canonicalCacheKey(idQuery))
         assertEquals("id:42:hi", ContactPhotoLookupKeys.canonicalCacheKey(idQuery.copy(preferHighRes = true)))
+        assertEquals(
+            "id:42:content://com.android.contacts/display_photo/7:hi",
+            ContactPhotoLookupKeys.canonicalCacheKey(
+                idQuery.copy(photoUri = "content://com.android.contacts/display_photo/7", preferHighRes = true),
+            ),
+        )
         assertNull(ContactPhotoLookupKeys.canonicalCacheKey(ContactPhotoQuery(contactId = 0L, phoneNumber = "")))
 
         val lowResUris = ContactPhotoLookupKeys.orderedDirectUris(
@@ -70,11 +75,6 @@ class AlphaContactPhotoLoaderTest {
             ),
             highResUris,
         )
-
-        val toneA = ContactAvatarFallbackPalette.toneFor("Maya Lin", phoneNumber = "+14155550142")
-        val toneB = ContactAvatarFallbackPalette.toneFor("Maya", phoneNumber = "(415) 555-0142")
-        assertEquals(toneA, toneB)
-        assertTrue(ContactAvatarFallbackPalette.tones.contains(toneA))
     }
 
     @Test
@@ -220,6 +220,10 @@ class AlphaContactPhotoLoaderTest {
         assertNotNull(resolver.peek(ContactPhotoQuery(contactId = 1L)))
         assertNull(resolver.resolve(ContactPhotoQuery(contactId = 2L)))
         assertEquals(4, fetchCalls.get())
+
+        val epochWithNoMisses = resolver.cacheEpoch.value
+        resolver.clearMisses()
+        assertNotEquals(epochWithNoMisses, resolver.cacheEpoch.value)
 
         val epochBeforeClearAll = resolver.cacheEpoch.value
         resolver.clearAll()
