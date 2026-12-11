@@ -214,6 +214,10 @@ class InboxWave2ParityTest {
         )
         assertNotNull(nested)
         assertEquals("note.txt", nested!!.name)
+        assertFalse(store.downloadAttachment("m1", att.copy(sizeBytes = att.sizeBytes + 1)))
+        assertEquals(1, sink.entries.size)
+        assertNull(store.uiState.value.downloadingAttachmentKey)
+
     }
 
     @Test

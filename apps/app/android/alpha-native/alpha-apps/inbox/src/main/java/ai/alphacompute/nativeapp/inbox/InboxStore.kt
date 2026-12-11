@@ -693,6 +693,12 @@ class InboxStore(
                         _uiState.update { it.copy(statusNotice = "Attachment could not be decoded or exceeds 5 MB") }
                         return false
                     }
+                    if (downloaded.sizeBytes != bytes.size.toLong() ||
+                        (attachment.sizeBytes > 0 && attachment.sizeBytes != downloaded.sizeBytes)
+                    ) {
+                        _uiState.update { it.copy(statusNotice = "Attachment changed. Reopen the message.") }
+                        return false
+                    }
                     val rawName = downloaded.name.ifBlank { attachment.name }
                     val rawMime = downloaded.mimeType.ifBlank { attachment.mimeType }
                     val safeName = InboxAttachmentUtils.sanitizeAttachmentFileName(rawName, rawMime)

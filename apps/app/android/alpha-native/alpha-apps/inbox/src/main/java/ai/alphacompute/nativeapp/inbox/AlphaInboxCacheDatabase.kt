@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.inbox
 
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
@@ -105,9 +106,9 @@ class InMemoryInboxCachePersistence : InboxCachePersistence {
     }
 }
 
-class AlphaInboxCacheDatabase(context: Context) : SQLiteOpenHelper(
+class AlphaInboxCacheDatabase(context: Context, session: ResidentSession) : SQLiteOpenHelper(
     context.applicationContext,
-    InboxCacheSchema.DB_NAME,
+    "${session.ownerScope}_${InboxCacheSchema.DB_NAME}",
     null,
     InboxCacheSchema.DB_VERSION,
 ) {

@@ -9,6 +9,7 @@ import java.util.Base64
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 const val MAX_ATTACHMENT_BYTES: Int = 5 * 1024 * 1024
@@ -168,7 +169,8 @@ class MediaStoreAttachmentSink(
                 val finalizeValues = ContentValues().apply {
                     put(MediaStore.MediaColumns.IS_PENDING, 0)
                 }
-                resolver.update(uri, finalizeValues, null, null)
+                ensureActive()
+                check(resolver.update(uri, finalizeValues, null, null) == 1)
                 val finalName = queryDisplayName(uri) ?: safeName
                 AttachmentSaveResult.Saved(finalName)
             } catch (ce: CancellationException) {

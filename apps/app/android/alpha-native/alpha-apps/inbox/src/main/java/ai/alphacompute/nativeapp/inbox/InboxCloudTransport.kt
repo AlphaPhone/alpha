@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.inbox
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -88,6 +89,7 @@ interface InboxCloudProbe {
 
 class AndroidPlatformCloudProbe(
     context: Context,
+    private val isCurrent: () -> Boolean,
 ) : InboxCloudProbe {
     private val appContext = context.applicationContext
     private var connection: ServiceConnection? = null
@@ -97,31 +99,43 @@ class AndroidPlatformCloudProbe(
     private var bound = false
 
     override val isConnected: Boolean
-        get() = bound && remoteBinder?.isBinderAlive == true
+        get() = isCurrent() && bound && remoteBinder?.isBinderAlive == true
 
     override fun connect(onConnected: () -> Unit, onDisconnected: () -> Unit): Boolean {
+        if (!isCurrent() || !AlphaCrossAppIntents.hasTrustedCore(appContext)) return false
         if (isConnected) {
             onConnected()
             return true
         }
+        if (connection != null) return true
         val intent = Intent(AlphaCloudBrokerContract.ACTION_PLATFORM_BROKER).apply {
             setPackage(AlphaCloudBrokerContract.CORE_PACKAGE)
         }
         val serviceConn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                if (connection !== this || !isCurrent()) return
                 remoteBinder = service
+                bound = service != null
                 if (service != null) onConnected()
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
+                if (connection !== this) return
                 remoteBinder = null
                 bound = false
                 onDisconnected()
             }
 
             override fun onBindingDied(name: ComponentName?) {
-                remoteBinder = null
-                bound = false
+                if (connection !== this) return
+                disconnect()
+                onDisconnected()
+                if (isCurrent()) connect(onConnected, onDisconnected)
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                if (connection !== this) return
+                disconnect()
                 onDisconnected()
             }
         }
@@ -139,12 +153,10 @@ class AndroidPlatformCloudProbe(
 
     override fun disconnect() {
         val conn = connection ?: return
-        if (bound) {
-            runCatching { appContext.unbindService(conn) }
-        }
         bound = false
         remoteBinder = null
         connection = null
+        runCatching { appContext.unbindService(conn) }
     }
 
     override suspend fun cloudRequest(frame: CloudRequestFrame, timeoutMs: Long): CloudResponseFrame? {
@@ -239,6 +251,7 @@ class AndroidPlatformCloudProbe(
                 data.writeString(null)
                 data.writeString(null)
                 data.writeStrongBinder(callback)
+                if (remoteBinder !== binder || !isCurrent()) return@withContext false
                 val ok = binder.transact(AlphaCloudBrokerContract.TRANSACTION_CLOUD_REQUEST, data, reply, 0)
                 if (ok) reply.readException()
                 ok
@@ -256,6 +269,7 @@ class AndroidPlatformCloudProbe(
         }
         if (!dispatched) return null
         return withTimeoutOrNull(timeoutMs) { deferred.await() }
+            ?.takeIf { it.callId == frame.callId && remoteBinder === binder && isCurrent() }
     }
 
     private fun readPfd(pfd: ParcelFileDescriptor): ByteArray = pfd.use { descriptor ->

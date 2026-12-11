@@ -7,6 +7,9 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,7 +22,7 @@ class WorkflowsLogicTest {
 
     private class FakeWorkflowsProbe(
         override val isConnected: Boolean = true,
-        private val responder: (BrokerRequestFrame) -> BrokerResponseFrame?,
+        private val responder: suspend (BrokerRequestFrame) -> BrokerResponseFrame?,
     ) : BinderBrokerProbe {
         val requests = mutableListOf<BrokerRequestFrame>()
 
@@ -366,6 +369,32 @@ class WorkflowsLogicTest {
     @Test
     fun workflowsDockClearanceClearsAskAlphaDock() {
         assertTrue(WORKFLOWS_ASK_ALPHA_DOCK_CLEARANCE.value >= 104f)
+    }
+
+    @Test
+    fun closedDetailIgnoresLateExecutionsAndSkipsApprovalLookups() = runTest {
+        val waitForReply = CompletableDeferred<Unit>()
+        val probe = FakeWorkflowsProbe { frame ->
+            waitForReply.await()
+            BrokerResponseFrame(
+                frame.callId,
+                200,
+                """{"executions":[{"id":"old","workflowId":"wf","status":"waiting-approval","finished":false}]}""",
+            )
+        }
+        val cache = InMemoryWorkflowsCachePersistence().apply {
+            saveRoutines(listOf(RoutineItem("wf", AutomationKind.WORKFLOW, "Sync", "Sync mail", enabled = true, status = "active")))
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), cache)
+        val request = async(start = CoroutineStart.UNDISPATCHED) { store.openRoutineDetail("wf") }
+        assertTrue(store.uiState.value.isLoadingDetail)
+        store.closeRoutineDetail()
+        waitForReply.complete(Unit)
+        assertFalse(request.await())
+        assertNull(store.uiState.value.selectedRoutineId)
+        assertTrue(store.uiState.value.selectedRoutineLogs.isEmpty())
+        assertFalse(store.uiState.value.isLoadingDetail)
+        assertEquals(1, probe.requests.size)
     }
 
     @Test
