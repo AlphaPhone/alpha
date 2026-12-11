@@ -55,6 +55,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         store = InboxStore(
             cloudClient = InboxCloudClient(cloudProbe),
             cache = SqliteInboxCachePersistence(cacheDb),
+            attachmentSink = MediaStoreAttachmentSink(applicationContext),
         )
         handleIncomingIntent(intent)
 
@@ -106,9 +107,16 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                     onToggleStar = { id -> lifecycleScope.launch { store.toggleStar(id) } },
                     onArchive = { id -> lifecycleScope.launch { store.archiveMessage(id) } },
                     onTrash = { id -> lifecycleScope.launch { store.trashMessage(id) } },
+                    onRestore = { id -> lifecycleScope.launch { store.restoreMessage(id) } },
+                    onUndoAction = { lifecycleScope.launch { store.undoLastAction() } },
+                    onClearPendingUndo = store::clearPendingUndo,
                     onMarkUnread = { id -> lifecycleScope.launch { store.markReadState(id, unread = true) } },
+                    onDownloadAttachment = { msgId, att ->
+                        lifecycleScope.launch { store.downloadAttachment(msgId, att) }
+                    },
                     onOpenCompose = { store.openCompose() },
                     onOpenReply = { summary, all -> store.openReply(summary, replyAll = all) },
+                    onOpenForward = { summary -> store.openForward(summary) },
                     onUpdateDraft = store::updateComposeDraft,
                     onSendDraft = { lifecycleScope.launch { store.sendCurrentDraft() } },
                     onCloseCompose = store::closeCompose,
