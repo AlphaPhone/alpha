@@ -3,7 +3,7 @@ package ai.alphacompute.nativeapp.messages
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
-import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
+import ai.alphacompute.nativeapp.common.ui.ContactPhotoAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -418,7 +418,11 @@ private fun ConversationRow(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ContactMonogramAvatar(name = thread.senderName, size = 46.dp)
+            ContactPhotoAvatar(
+                name = thread.senderName,
+                size = 46.dp,
+                phoneNumber = thread.phoneNumber,
+            )
             Spacer(modifier = Modifier.width(14.dp))
 
             Column(
@@ -582,7 +586,11 @@ private fun ConversationThreadScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        ContactMonogramAvatar(name = thread.senderName, size = 36.dp)
+                        ContactPhotoAvatar(
+                            name = thread.senderName,
+                            size = 36.dp,
+                            phoneNumber = thread.phoneNumber,
+                        )
                         Column {
                             Text(
                                 text = thread.senderName,

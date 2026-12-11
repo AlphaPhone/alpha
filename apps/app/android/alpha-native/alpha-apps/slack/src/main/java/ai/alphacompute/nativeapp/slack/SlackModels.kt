@@ -32,6 +32,8 @@ data class SlackConversation(
     val name: String,
     val title: String,
     val topic: String? = null,
+    val peer: String? = null,
+    val peerImage: String? = null,
     val latestTs: String = "",
     val lastRead: String = "",
     val unread: Int = 0,
@@ -173,6 +175,7 @@ data class SlackMessage(
     val ts: String,
     val user: String,
     val userName: String,
+    val userImage: String? = null,
     val text: String,
     val threadTs: String? = null,
     val replyCount: Int = 0,
@@ -190,6 +193,7 @@ data class SlackUser(
     val id: String,
     val name: String,
     val realName: String,
+    val image: String? = null,
 ) {
     val displayName: String
         get() = realName.ifBlank { name.ifBlank { id } }

@@ -97,11 +97,15 @@ data class TelegramUser(
     val lastName: String? = null,
     val username: String? = null,
     val phone: String? = null,
+    val photoVersion: String? = null,
 ) {
     val displayName: String
         get() = listOfNotNull(firstName.takeIf { it.isNotBlank() }, lastName?.takeIf { it.isNotBlank() })
             .joinToString(" ")
             .ifBlank { username?.let { "@$it" } ?: "Telegram User" }
+
+    val peerKey: String
+        get() = "user:$id"
 }
 
 data class TelegramCodeHint(
@@ -287,7 +291,110 @@ object TelegramMediaPolicy {
             durationSec = durationSec?.coerceIn(0, 86_400),
         ) to null
     }
+
+    fun validateProfilePhoto(
+        bytes: ByteArray,
+        rawFileName: String?,
+        rawMime: String?,
+    ): Pair<TelegramProfilePhotoUpload?, String?> {
+        if (bytes.isEmpty()) return null to "That image file is empty."
+        if (bytes.size > MAX_MEDIA_BYTES) return null to "Profile photos must be 4 MB or smaller."
+        val mime = normalizeMime(rawMime, rawFileName)
+        if (mime == null || mime !in photoMimes) {
+            return null to "Choose a JPEG, PNG, or WebP image."
+        }
+        return TelegramProfilePhotoUpload(mime = mime, bytes = bytes) to null
+    }
 }
+
+data class TelegramProfilePhotoUpload(
+    val mime: String,
+    val bytes: ByteArray,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is TelegramProfilePhotoUpload) return false
+        return mime == other.mime && bytes.contentEquals(other.bytes)
+    }
+
+    override fun hashCode(): Int = 31 * mime.hashCode() + bytes.contentHashCode()
+}
+
+data class TelegramMessageMedia(
+    val kind: String,
+    val id: String,
+    val mime: String,
+    val size: Int? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val name: String? = null,
+) {
+    val isInlineImage: Boolean
+        get() = (kind.equals("photo", ignoreCase = true) || mime.startsWith("image/", ignoreCase = true)) &&
+            id.isNotBlank() &&
+            (size == null || size <= TelegramMediaPolicy.MAX_MEDIA_BYTES)
+
+    val displayLabel: String
+        get() = when {
+            kind.equals("photo", ignoreCase = true) -> "Photo"
+            mime.startsWith("audio/", ignoreCase = true) -> name?.takeIf { it.isNotBlank() } ?: "Voice note"
+            else -> name?.takeIf { it.isNotBlank() } ?: "File"
+        }
+}
+
+data class TelegramProfileMember(
+    val id: String,
+    val name: String,
+    val username: String? = null,
+    val photoVersion: String? = null,
+    val role: String = "member",
+) {
+    val roleBadge: String?
+        get() = when (role.lowercase(Locale.ROOT)) {
+            "creator" -> "Owner"
+            "admin" -> "Admin"
+            "restricted" -> "Restricted"
+            else -> null
+        }
+}
+
+data class TelegramPeerProfile(
+    val chat: String,
+    val kind: String,
+    val title: String,
+    val firstName: String? = null,
+    val lastName: String? = null,
+    val username: String? = null,
+    val phone: String? = null,
+    val about: String? = null,
+    val photoVersion: String? = null,
+    val commonChatsCount: Int? = null,
+    val memberCount: Int? = null,
+    val members: List<TelegramProfileMember> = emptyList(),
+    val nextMembersOffset: Int? = null,
+    val canViewMembers: Boolean = true,
+) {
+    val memberCountLabel: String?
+        get() {
+            val count = memberCount ?: return null
+            return if (kind.equals("BroadcastChannel", ignoreCase = true)) {
+                if (count == 1) "1 subscriber" else "$count subscribers"
+            } else {
+                if (count == 1) "1 member" else "$count members"
+            }
+        }
+}
+
+data class TelegramMeProfile(
+    val user: TelegramUser,
+    val about: String? = null,
+)
+
+data class TelegramPinResult(
+    val chat: String,
+    val messageId: Long,
+    val pinned: Boolean,
+)
 
 data class TelegramReaction(
     val emoji: String,
@@ -301,14 +408,20 @@ data class TelegramMessage(
     val dateSec: Long,
     val text: String,
     val out: Boolean,
+    val from: String? = null,
     val fromName: String? = null,
+    val fromPhotoVersion: String? = null,
     val replyTo: Long? = null,
     val editDateSec: Long? = null,
     val reactions: List<TelegramReaction> = emptyList(),
+    val media: TelegramMessageMedia? = null,
     val read: Boolean? = null,
 ) {
     val epochMs: Long
         get() = dateSec * 1_000L
+
+    val previewText: String
+        get() = text.ifBlank { media?.let { "[${it.displayLabel}]" }.orEmpty() }
 }
 
 data class TelegramChat(
@@ -316,6 +429,7 @@ data class TelegramChat(
     val title: String,
     val kind: String = "DirectMessage",
     val username: String? = null,
+    val photoVersion: String? = null,
     val unread: Int = 0,
     val mentions: Int = 0,
     val pinned: Boolean = false,
