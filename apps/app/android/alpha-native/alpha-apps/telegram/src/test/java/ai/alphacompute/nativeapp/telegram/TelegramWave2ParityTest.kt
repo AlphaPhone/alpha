@@ -7,6 +7,9 @@ import ai.alphacompute.nativeapp.chatkit.JsonParser
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import java.util.Base64
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,6 +27,7 @@ class TelegramWave2ParityTest {
         var nextDeleteOutcome = "delivered"
         var nextMediaOutcome = "delivered"
 
+        var delayedReply: CompletableDeferred<Unit>? = null
         override val isConnected: Boolean = true
 
         override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
@@ -37,6 +41,7 @@ class TelegramWave2ParityTest {
             val path = frame.path.substringBefore('?')
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
             requests.add(path to body)
+            if (path == "/api/telegram/account/send-media") delayedReply?.await()
             return when (path) {
                 "/api/telegram/account/status" -> BrokerResponseFrame(
                     frame.callId,
@@ -281,5 +286,29 @@ class TelegramWave2ParityTest {
         assertNull(store.uiState.value.pendingMedia)
         assertNull(store.uiState.value.replyingToMessage)
         assertEquals("", store.uiState.value.composerText)
+    }
+
+    @Test
+    fun lateDeliveryAfterReturningToTheSameConversationPreservesTheNewDraft() = runTest {
+        val probe = RecordingTelegramProbe()
+        val client = BinderResidentAgentClient(probe, clientTag = "telegram-wave2-test")
+        client.connect()
+        val store = TelegramStore(TelegramApiClient(client))
+        store.refreshStatusAndData()
+        store.openChat("user:42")
+        val media = TelegramMediaPolicy.validate(byteArrayOf(4, 2), "photo.png", "image/png", TelegramMediaKind.PHOTO).first
+        assertTrue(store.stageMedia(requireNotNull(media)))
+        store.updateComposer("Earlier draft")
+        val reply = CompletableDeferred<Unit>()
+        probe.delayedReply = reply
+        val send = async(start = CoroutineStart.UNDISPATCHED) { store.sendMessage(userInitiatedTap = true) }
+        assertFalse(send.isCompleted)
+        store.closeChat()
+        store.openChat("user:42")
+        store.updateComposer("New draft")
+        reply.complete(Unit)
+        assertTrue(send.await())
+        assertEquals("New draft", store.uiState.value.composerText)
+        assertFalse(store.uiState.value.sendingMedia)
     }
 }

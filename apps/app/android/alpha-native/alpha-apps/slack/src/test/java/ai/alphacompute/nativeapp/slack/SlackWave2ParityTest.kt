@@ -6,6 +6,9 @@ import ai.alphacompute.nativeapp.chatkit.JsonParser
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import java.util.Base64
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,6 +27,7 @@ class SlackWave2ParityTest {
             """{"ts":"1700000002.000200","user":"U1","userName":"Nubs","text":"Original own text","replyCount":1,"reactions":[],"files":[{"id":"F1","name":"spec.pdf","title":"Release Spec","mimeType":"application/pdf","size":2048}],"edited":false,"own":true}""",
         )
 
+        var delayedReply: CompletableDeferred<Unit>? = null
         override val isConnected: Boolean = true
 
         override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
@@ -37,6 +41,7 @@ class SlackWave2ParityTest {
             val path = frame.path.substringBefore('?')
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
             requests.add(path to body)
+            if (path == "/api/slack/accounts/T1/channels/C1/files") delayedReply?.await()
             return when (path) {
                 "/api/slack/accounts" -> BrokerResponseFrame(
                     frame.callId,
@@ -215,6 +220,31 @@ class SlackWave2ParityTest {
         assertEquals("1700000002.000200", uploadReq?.second?.stringOrNull("threadTs"))
         assertNull(store.uiState.value.pendingUpload)
         assertEquals("", store.uiState.value.composerText)
+        assertFalse(store.uiState.value.uploadingFile)
+    }
+
+    @Test
+    fun lateDeliveryAfterReturningToTheSameConversationPreservesTheNewDraft() = runTest {
+        val probe = RecordingSlackProbe()
+        val client = BinderResidentAgentClient(probe, clientTag = "slack-wave2-test")
+        client.connect()
+        val store = SlackStore(SlackApiClient(client))
+        store.refreshAll()
+        store.openConversation("C1")
+        store.openThread("1700000002.000200")
+        val upload = SlackUploadPolicy.validate(byteArrayOf(4, 2), "notes.txt", "text/plain").first
+        assertTrue(store.stageUpload(requireNotNull(upload)))
+        store.updateComposer("Earlier draft")
+        val reply = CompletableDeferred<Unit>()
+        probe.delayedReply = reply
+        val send = async(start = CoroutineStart.UNDISPATCHED) { store.sendMessage(userInitiatedTap = true) }
+        assertFalse(send.isCompleted)
+        store.closeThread()
+        store.openThread("1700000002.000200")
+        store.updateComposer("New draft")
+        reply.complete(Unit)
+        assertTrue(send.await())
+        assertEquals("New draft", store.uiState.value.composerText)
         assertFalse(store.uiState.value.uploadingFile)
     }
 }
