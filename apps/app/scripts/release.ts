@@ -2571,7 +2571,7 @@ export async function signOsUpdate({ plan: text, reviewed, target, tools, work, 
   const signed = osSignedOf(output, plan, postTime, expected, work);
   if (!osSignedKept(signed)) throw new ReleaseRefused({ message: `the signed OS update is not kept: ${JSON.stringify(signed)}` });
   const receipt = {
-    schema: "alpha-preserving-os-ota/v1", sourceCommit: plan.sourceCommit, targetFingerprint: plan.targetFingerprint, otaCertificateSha256: expected,
+    schema: "alpha-preserving-os-ota/v1", updaterTargetFilesSha256: plan.targetFiles.sha256, sourceCommit: plan.sourceCommit, targetFingerprint: plan.targetFingerprint, otaCertificateSha256: expected,
     sha256: digestFile(output), bytes: statSync(output).size, outputObject: plan.outputObject, platformAPEXOrAVBKeysRotated: false, wipeData: false,
     releaseQualified: false, deviceQualified: false,
   };
