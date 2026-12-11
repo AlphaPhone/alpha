@@ -551,14 +551,100 @@ function resolveVerusTargetFiles(ownerDir: string): string[] {
   return single ? [single] : [];
 }
 
+const KANI_HARNESS_RE = /#\[\s*(?:kani::proof\b|cfg\s*\(\s*kani\s*\))/;
+
+function dirHasKaniHarnesses(dir: string, excludedAbsDirs: ReadonlySet<string> = new Set()): boolean {
+  if (!fs.existsSync(dir)) return false;
+  const resolvedDir = path.resolve(dir);
+  for (const rel of collectOwnerFiles(resolvedDir, SKIP_DIRS, (name) => name.endsWith(".rs"))) {
+    const abs = path.resolve(resolvedDir, rel);
+    let excluded = false;
+    for (const ex of excludedAbsDirs) {
+      if (abs === ex || abs.startsWith(`${ex}${path.sep}`)) {
+        excluded = true;
+        break;
+      }
+    }
+    if (excluded) continue;
+    try {
+      if (KANI_HARNESS_RE.test(fs.readFileSync(abs, "utf8"))) return true;
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
+export interface KaniInvocation {
+  readonly args: string[];
+  readonly label: string;
+}
+
+export function resolveKaniTargetInvocations(ownerDir: string): KaniInvocation[] {
+  const { ownerManifest, genManifest, hasOwner, hasGen } = resolveRustManifests(ownerDir);
+  const genDir = path.resolve(ownerDir, "gen");
+  const invocations: KaniInvocation[] = [];
+
+  if (hasOwner && isWorkspaceManifest(ownerManifest)) {
+    const memberDirs = parseWorkspaceMemberDirs(ownerDir, ownerManifest);
+    const excludedForRoot = new Set<string>([genDir, ...memberDirs.map((d) => path.resolve(d))]);
+    const workspacePkgs: string[] = [];
+    const seenPkgs = new Set<string>();
+    const addPkg = (manifestPath: string) => {
+      const pkg = readRawCargoPackageName(manifestPath);
+      if (pkg && !seenPkgs.has(pkg)) {
+        seenPkgs.add(pkg);
+        workspacePkgs.push(pkg);
+      }
+    };
+    const rootPkg = readRawCargoPackageName(ownerManifest);
+    if (rootPkg && dirHasKaniHarnesses(ownerDir, excludedForRoot)) {
+      addPkg(ownerManifest);
+    }
+    for (const memberDir of memberDirs) {
+      if (dirHasKaniHarnesses(memberDir)) {
+        addPkg(path.join(memberDir, "Cargo.toml"));
+      }
+    }
+    if (workspacePkgs.length > 0) {
+      invocations.push({
+        args: ["kani", ...workspacePkgs.flatMap((pkg) => ["-p", pkg])],
+        label: workspacePkgs.join(", "),
+      });
+    }
+    if (hasGen && !isGenInWorkspace(ownerDir, ownerManifest) && dirHasKaniHarnesses(genDir)) {
+      invocations.push({
+        args: ["kani", "--manifest-path", genManifest],
+        label: readRawCargoPackageName(genManifest) ?? "gen",
+      });
+    }
+    return invocations;
+  }
+
+  if (hasOwner && dirHasKaniHarnesses(ownerDir, new Set([genDir]))) {
+    invocations.push({
+      args: ["kani", "--manifest-path", ownerManifest],
+      label: readRawCargoPackageName(ownerManifest) ?? "crate",
+    });
+  }
+  if (hasGen && dirHasKaniHarnesses(genDir)) {
+    invocations.push({
+      args: ["kani", "--manifest-path", genManifest],
+      label: readRawCargoPackageName(genManifest) ?? "gen",
+    });
+  }
+  return invocations;
+}
+
 export async function runKaniOrVerusVerify(opts: {
   readonly mode: "kani" | "verus";
   readonly req: VerifyRequest;
   readonly kept: Awaited<ReturnType<typeof entry>> | undefined;
   readonly allowMissingLocally: boolean;
   readonly kaniArgs: string[];
+  readonly kaniInvocations?: readonly KaniInvocation[];
 }): Promise<StageOutcome> {
-  const { mode, req, kept, allowMissingLocally, kaniArgs } = opts;
+  const { mode, req, kept, allowMissingLocally, kaniArgs, kaniInvocations } = opts;
   if (mode === "kani") {
     if (!findRustBin("cargo-kani")) {
       const strict = !allowMissingLocally || Boolean(process.env.CI);
@@ -571,13 +657,39 @@ export async function runKaniOrVerusVerify(opts: {
         cacheable: false,
       };
     }
+    if (kaniInvocations !== undefined && kaniInvocations.length === 0) {
+      return {
+        ok: false,
+        summary: "no Kani harnesses (#[cfg(kani)] / #[kani::proof]) found",
+        detail: "Add #[kani::proof] harnesses in a workspace crate or emit generated Kani proofs in gen/, or set `stages.verify` to `\"none\"`.",
+        cacheable: false,
+      };
+    }
     if (kept && recall<boolean>(req.memory, kept)) {
       return { ok: true, summary: "Kani proofs verified (cached)", detail: "", cacheable: true };
     }
-    const r = await runCargoCommand(kaniArgs, req.ownerDir, undefined, req.memory.actionSignal);
-    return finishVerifyOutcome(r.ok, r.output, "Kani proofs verified", "Kani verification failed", () => {
-      if (kept) store(req.memory, kept, true);
-    });
+    const runs = kaniInvocations ?? [{ args: kaniArgs, label: "" }];
+    const labels: string[] = [];
+    for (const inv of runs) {
+      const r = await runCargoCommand(inv.args, req.ownerDir, undefined, req.memory.actionSignal);
+      if (!r.ok) {
+        return finishVerifyOutcome(
+          false,
+          r.output,
+          "Kani proofs verified",
+          inv.label ? `Kani verification failed (${inv.label})` : "Kani verification failed",
+          () => {},
+        );
+      }
+      if (inv.label) labels.push(inv.label);
+    }
+    if (kept) store(req.memory, kept, true);
+    return {
+      ok: true,
+      summary: labels.length > 0 ? `Kani proofs verified (${labels.join("; ")})` : "Kani proofs verified",
+      detail: "",
+      cacheable: true,
+    };
   }
 
   const verusExe = findRustBin("verus");
@@ -651,7 +763,7 @@ async function runRustAuditCheck(
     return {
       ok: false,
       summary: "cargo-deny is required by deny.toml but not installed",
-      detail: "Install cargo-deny (`cargo install --locked cargo-deny`) or set `stages.audit` to `\"skip\"`.",
+      detail: "Install cargo-deny (`cargo install --locked cargo-deny` or `vibestack doctor --install`) or set `stages.audit` to `\"skip\"`.",
       cacheable: false,
     };
   }
@@ -900,11 +1012,13 @@ async function verifyRustOwner(req: VerifyRequest): Promise<StageOutcome | undef
 
   const fp = await fingerprintRust(req.ownerDir);
   const inputs = rustInputFingerprint(req.ownerDir, "types", "normal");
+  const kaniInvocations = mode === "kani" ? resolveKaniTargetInvocations(req.ownerDir) : undefined;
   const kept = inputs
     ? await entry(req.root, "action", `rust-verify:${req.dirPrefix}`, {
-      format: `rust-verify-${mode}-v1`,
+      format: `rust-verify-${mode}-v2`,
       fp: JSON.stringify(fp),
       inputs,
+      ...(kaniInvocations ? { kaniTargets: kaniInvocations.map((i) => i.args.join(" ")).join(";") } : {}),
     }, false)
     : undefined;
   if (mode === "audit") {
@@ -929,7 +1043,7 @@ async function verifyRustOwner(req: VerifyRequest): Promise<StageOutcome | undef
   }
   const ownerManifest = path.join(req.ownerDir, "Cargo.toml");
   const kaniArgs = fs.existsSync(ownerManifest) && isWorkspaceManifest(ownerManifest) ? ["kani", "--workspace"] : ["kani"];
-  return runKaniOrVerusVerify({ mode, req, kept, allowMissingLocally: false, kaniArgs });
+  return runKaniOrVerusVerify({ mode, req, kept, allowMissingLocally: false, kaniArgs, kaniInvocations });
 }
 
 export const rustTarget: TargetBackend = {

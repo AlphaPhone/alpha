@@ -1154,26 +1154,38 @@ function parseTomlSectionStringArray(text: string, sectionRe: RegExp, key: strin
   return [];
 }
 
-function expandWorkspacePattern(root: string, pattern: string): string[] {
+export function expandWorkspacePattern(root: string, pattern: string): string[] {
   const norm = pattern.trim().replaceAll("\\", "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
-  if (!norm || norm.startsWith("/") || norm.includes("..")) return [];
+  if (!norm) return [];
+  if (norm === ".") return ["."];
+  if (norm.startsWith("/") || /^[A-Za-z]:/.test(norm)) return [];
   const parts = norm.split("/").filter(Boolean);
+  if (parts.some((part) => part === "..")) return [];
+  const rootAbs = path.resolve(root);
+  const withinRoot = (candidateAbs: string): boolean => {
+    const rel = path.relative(rootAbs, candidateAbs);
+    return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  };
   let frontier = [""];
   for (const part of parts) {
     const next: string[] = [];
     const hasWild = part.includes("*");
     const re = hasWild ? new RegExp(`^${part.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*")}$`) : undefined;
     for (const rel of frontier) {
-      const base = rel ? path.join(root, rel) : root;
+      const base = rel ? path.resolve(rootAbs, rel) : rootAbs;
+      if (!withinRoot(base)) continue;
       if (!hasWild) {
         const candidate = rel ? `${rel}/${part}` : part;
-        if (fs.statSync(path.join(root, candidate), { throwIfNoEntry: false })?.isDirectory()) next.push(candidate);
+        const candAbs = path.resolve(rootAbs, candidate);
+        if (withinRoot(candAbs) && fs.statSync(candAbs, { throwIfNoEntry: false })?.isDirectory()) next.push(candidate);
       } else {
         let entries: fs.Dirent[];
         try { entries = fs.readdirSync(base, { withFileTypes: true }); } catch { continue; }
         for (const entry of entries) {
-          if (!entry.isDirectory() || entry.name.startsWith(".") || !re!.test(entry.name)) continue;
-          next.push(rel ? `${rel}/${entry.name}` : entry.name);
+          if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name === "target" || !re!.test(entry.name)) continue;
+          const candidate = rel ? `${rel}/${entry.name}` : entry.name;
+          const candAbs = path.resolve(rootAbs, candidate);
+          if (withinRoot(candAbs)) next.push(candidate);
         }
       }
     }

@@ -601,6 +601,94 @@ describe("qa/runners live execution (pytest, cargo, forge) & injection safety", 
     expect(mapped?.get(stories[0]!.id)).toEqual(["test_brace_string"]);
   });
 
+  it("extracts Rust surgical test names nested inside proptest! macro blocks", () => {
+    const root = makeProject({
+      "Cargo.toml": '[package]\nname = "props"\nversion = "0.1.0"\n',
+      "spec/index.md": [
+        "# Props",
+        "",
+        "## Story: Deposit",
+        "Deposits increase balance.",
+        "",
+        "## Story: Withdraw",
+        "Withdrawals decrease balance.",
+        "",
+        "## Story: Reset",
+        "Reset clears balance.",
+      ].join("\n"),
+      "tests/props.rs": [
+        "use proptest::prelude::*;",
+        "",
+        "proptest! {",
+        "    #![proptest_config(ProptestConfig::with_cases(32))]",
+        "",
+        `    // ${cite("spec/index.md", "Story: Deposit")}`,
+        "    #[test]",
+        "    fn prop_deposit(x in 0i64..100) {",
+        "        assert!(x >= 0);",
+        "    }",
+        "",
+        `    // ${cite("spec/index.md", "Story: Withdraw")}`,
+        "    #[test] fn prop_withdraw(x in 0i64..100) {",
+        "        assert!(x >= 0);",
+        "    }",
+        "}",
+        "",
+        `// ${cite("spec/index.md", "Story: Reset")}`,
+        "proptest! {",
+        "    #![proptest_config(ProptestConfig {",
+        "        cases: 16,",
+        "        ..ProptestConfig::default()",
+        "    })]",
+        "    #[test]",
+        "    fn prop_reset(x in 0i64..10) {",
+        "        assert!(x >= 0);",
+        "    }",
+        "}",
+      ].join("\n"),
+      "tests/inline_and_multi.rs": [
+        "use proptest::prelude::*;",
+        "",
+        `// ${cite("spec/index.md", "Story: Deposit")}`,
+        "proptest! { #[test] fn prop_inline_deposit(x in 0i64..10) { assert!(x >= 0); } }",
+        "",
+        `// ${cite("spec/index.md", "Story: Withdraw")}`,
+        "proptest! {",
+        "    #[test]",
+        "    fn prop_multi_a(x in 0i64..10) { assert!(x >= 0); }",
+        "    #[test]",
+        "    fn prop_multi_b(x in 0i64..10) { assert!(x >= 0); }",
+        "}",
+      ].join("\n"),
+      "tests/attrs_edge.rs": [
+        `// ${cite("spec/index.md", "Story: Deposit")}`,
+        "#[test]",
+        "#[should_panic(",
+        '    expected = "boom [ok]"',
+        ")]",
+        "fn test_multiline_outer_attr() {}",
+        "",
+        `// ${cite("spec/index.md", "Story: Reset")}`,
+        "proptest! { #![proptest_config(ProptestConfig::with_cases(4))] #[test] fn prop_inline_inner_attr(x in 0i64..5) { assert!(x >= 0); } }",
+      ].join("\n"),
+    });
+
+    const stories = discoverStories(root);
+    const deposit = stories.find((s) => s.title === "Story: Deposit")!;
+    const withdraw = stories.find((s) => s.title === "Story: Withdraw")!;
+    const reset = stories.find((s) => s.title === "Story: Reset")!;
+
+    expect(resolveCargoFileTarget(root, root, "", "tests/props.rs", [deposit], "spec").surgicalFns).toEqual(["prop_deposit"]);
+    expect(resolveCargoFileTarget(root, root, "", "tests/props.rs", [withdraw], "spec").surgicalFns).toEqual(["prop_withdraw"]);
+    expect(resolveCargoFileTarget(root, root, "", "tests/props.rs", [reset], "spec").surgicalFns).toEqual(["prop_reset"]);
+
+    expect(resolveCargoFileTarget(root, root, "", "tests/inline_and_multi.rs", [deposit], "spec").surgicalFns).toEqual(["prop_inline_deposit"]);
+    expect(resolveCargoFileTarget(root, root, "", "tests/inline_and_multi.rs", [withdraw], "spec").surgicalFns).toBeUndefined();
+
+    expect(resolveCargoFileTarget(root, root, "", "tests/attrs_edge.rs", [deposit], "spec").surgicalFns).toEqual(["test_multiline_outer_attr"]);
+    expect(resolveCargoFileTarget(root, root, "", "tests/attrs_edge.rs", [reset], "spec").surgicalFns).toEqual(["prop_inline_inner_attr"]);
+  });
+
   it.skipIf(!hasPytest)("fails when all pytest tests are skipped and uses exact node IDs without prefix collisions", async () => {
     const root = makeProject({
       "pyproject.toml": '[project]\nname = "exact"\nversion = "0.1.0"\n',

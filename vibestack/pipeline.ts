@@ -24,7 +24,7 @@ import { holding, holdingAll, type Held } from "./kinds.ts";
 import { citationLookup, pending, pendingKey, pendingContracts, changesLedger, reviewedLock, writeReviewLock, pendingSpecs, moved, showPending, showRecorded, ledgerFile, readReviewLock, writeLedger, type Pending, type Accepted, type ReviewLock } from "./review.ts";
 import { dafnyVersion, entry, installedProgram, isUnsure, otherToolBuild, remembered, certifyInstallation, collectGarbage, explainMisses, isActionEntry, openCache, withStableInstallation, type Memory } from "./cache.ts";
 import { emitTargetOwners, generated, instantiated, keepLast, mirrorGen, publishGen, typecheckAll, unstaged, proofUnits, proofFiles, strayProofFiles } from "./units.ts";
-import { simulation, type Simulation, type Step } from "./simulate.ts";
+import { simulation, standIn, type Simulation, type Step } from "./simulate.ts";
 import { vibestackCommand } from "./skill-links.ts";
 import { ensureTargetsLoaded, getTarget, loadTarget, TARGET_LABELS, type BuiltinTargetLang } from "./targets/index.ts";
 import type { ReplayRequest, StageOutcome, VerifyRequest } from "./targets/types.ts";
@@ -1013,24 +1013,30 @@ function startTypesAndProof(
   return { anyTypes, typechecks, proving };
 }
 
-async function buildReplaySteps(
+export async function buildReplaySteps(
   model: Model,
   tested: NonNullable<Simulation["tested"]>,
   loadDomain: (name: string) => Promise<any>,
+  opaqueTraces?: Simulation["opaqueTraces"],
 ): Promise<Step[][]> {
   const domain = await loadDomain(model.name);
-  return tested.traces.map((traceEvents) => {
-    const steps: Step[] = [{ state: domain.initial }];
+  const replayFrom = (traceEvents: readonly Record<string, unknown>[], tables?: Step["tables"]): Step[] => {
+    if (tables) standIn(domain, [{ tables }]);
+    const steps: Step[] = [{ state: domain.initial, ...(tables ? { tables } : {}) }];
     let cur = domain.initial;
     for (const sent of traceEvents) {
-      const { by, ...carried } = sent as Record<string, unknown>;
+      const { by, ...carried } = sent;
       const next = domain.step(cur, carried, by);
       const out = model.output ? next.out : undefined;
       cur = model.output ? next.state : next;
       steps.push({ event: sent as Step["event"], state: cur, ...(out !== undefined ? { out } : {}) });
     }
     return steps;
-  });
+  };
+  if (model.opaques.length && opaqueTraces?.length) {
+    return opaqueTraces.map(({ events, tables }) => replayFrom(events as Record<string, unknown>[], tables));
+  }
+  return tested.traces.map((traceEvents) => replayFrom(traceEvents as Record<string, unknown>[]));
 }
 
 async function runReplayBatchForLang(
@@ -1059,7 +1065,7 @@ async function replayTargetGroup(
   root: string,
   ownerDirPrefix: string,
   ownerCfg: ResolvedOwnerConfig,
-  entries: readonly { spec: Spec; model: Model; tested: Simulated }[],
+  entries: readonly { spec: Spec; model: Model; tested: Simulated; opaqueTraces?: Simulation["opaqueTraces"] }[],
   loadDomain: (name: string) => Promise<any>,
   memory: Memory,
 ): Promise<Result[]> {
@@ -1070,10 +1076,10 @@ async function replayTargetGroup(
     if (backend?.replay) replayLangs.push(lang);
   }
   if (!replayLangs.length || !entries.length) return [];
-  const prepared = await Promise.all(entries.map(async ({ spec, model, tested }) => ({
+  const prepared = await Promise.all(entries.map(async ({ spec, model, tested, opaqueTraces }) => ({
     spec,
     model,
-    traces: await buildReplaySteps(model, tested, loadDomain),
+    traces: await buildReplaySteps(model, tested, loadDomain, opaqueTraces),
   })));
   const perLangResults = await Promise.all(replayLangs.map(async (lang): Promise<Result[]> => {
     const reqs: ReplayRequest[] = prepared.map(({ spec, model, traces }) => ({
@@ -1614,9 +1620,9 @@ async function settleSimulationsAndReplay(ctx: {
   skip: (stages: string, why: string) => void;
 }): Promise<void> {
   const { root, activeDirs, ownerConfigs, simulations, started, needReplay, needTraces, selectedStages, machines, loadDomain, memory, running, report, skip } = ctx;
-  const replayByOwner = new Map<string, { spec: Spec; model: Model; tested: Simulated }[]>();
+  const replayByOwner = new Map<string, { spec: Spec; model: Model; tested: Simulated; opaqueTraces?: Simulation["opaqueTraces"] }[]>();
   for (const { spec, model, simulated } of simulations) {
-    const { said, tested } = await simulated;
+    const { said, tested, opaqueTraces } = await simulated;
     if (tested) machines.set(model.name, { domain: undefined as any, model, found: tested });
     const visibleSaid = selectedStages
       ? said.filter((r) => selectedStages.has(r.stage as CheckStage) || (!r.ok && (needReplay || needTraces)))
@@ -1631,7 +1637,7 @@ async function settleSimulationsAndReplay(ctx: {
       const owned = owner(root, spec.file);
       const ownerDirPrefix = owned ? `${owned}/` : "";
       const list = replayByOwner.get(ownerDirPrefix) ?? [];
-      list.push({ spec, model, tested });
+      list.push({ spec, model, tested, opaqueTraces });
       replayByOwner.set(ownerDirPrefix, list);
     }
   }

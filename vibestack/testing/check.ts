@@ -922,7 +922,11 @@ function joinPythonLogicalLines(codeLines: readonly string[]): { line: number; t
 }
 
 function isAllowedGenModule(mod: string): boolean {
-  return mod === "_conformance" || mod === "_emulate" || mod === "_machine" || mod.endsWith("_machine");
+  return mod === "_conformance"
+    || mod === "_emulate"
+    || mod === "_machine"
+    || mod.endsWith("_machine")
+    || mod.endsWith("_conformance");
 }
 
 function checkPolyglotDriverOracle(

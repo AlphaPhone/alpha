@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import type * as TS from "typescript";
-import { cargoWorkspaceMemberDirs, CITED_SPEC_PATH, isExcludedSpecPath, loadConfig, OWNER_MANIFEST_FILES, parsePnpmWorkspacePackages, workspaceGlobs, workspaceMemberDirs, type ResolvedVibestackConfig, type WorkspaceGlobs } from "./config.ts";
+import { cargoWorkspaceMemberDirs, CITED_SPEC_PATH, expandWorkspacePattern, isExcludedSpecPath, loadConfig, OWNER_MANIFEST_FILES, parsePnpmWorkspacePackages, workspaceGlobs, workspaceMemberDirs, type ResolvedVibestackConfig, type WorkspaceGlobs } from "./config.ts";
 import { escapeRegex, formatStamp, writeWhole } from "./run.ts";
 import { currentCheckMemo, evaluatorIdentity, invalidateCheckInputs, lasting } from "./installed.ts";
 import { heading, type Spec } from "./parse.ts";
@@ -1579,12 +1579,19 @@ export function scanPythonTestDefs(lines: readonly string[]): { name: string; st
   return spans;
 }
 
-/** Discover Cargo workspace member relative directories under `ownerRoot` (expanding `foo/*` globs). */
+/** Discover Cargo workspace member relative directories under `ownerRoot` (expanding globs and excludes safely). */
 export function discoverCargoWorkspaceMembers(
   ownerRoot: string,
-  options?: { readonly excludeDirs?: ReadonlySet<string>; readonly dirPrefix?: string; readonly skipWithSpec?: boolean },
+  options?: {
+    readonly excludeDirs?: ReadonlySet<string>;
+    readonly dirPrefix?: string;
+    readonly skipWithSpec?: boolean;
+    readonly includeGen?: boolean;
+    readonly requireCargoToml?: boolean;
+    readonly manifestPath?: string;
+  },
 ): string[] {
-  const cargoPath = path.join(ownerRoot, "Cargo.toml");
+  const cargoPath = options?.manifestPath ?? path.join(ownerRoot, "Cargo.toml");
   if (!fs.existsSync(cargoPath)) return [];
   let cargoText: string;
   try {
@@ -1594,42 +1601,38 @@ export function discoverCargoWorkspaceMembers(
   }
   const members = parseTomlStringArray(cargoText, /^\[workspace\]$/i, "members");
   if (members.length === 0) return [];
-  const normRel = (rel: string) => rel.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
-  const excluded = new Set(parseTomlStringArray(cargoText, /^\[workspace\]$/i, "exclude").map(normRel));
+  const normRel = (rel: string) => rel.trim().replaceAll("\\", "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+  const excluded = new Set<string>();
+  for (const rawEx of parseTomlStringArray(cargoText, /^\[workspace\]$/i, "exclude")) {
+    const normEx = normRel(rawEx);
+    if (normEx) excluded.add(normEx);
+    for (const hit of expandWorkspacePattern(ownerRoot, rawEx)) excluded.add(hit);
+  }
   const dirPrefix = options?.dirPrefix ?? "";
   const excludeDirs = options?.excludeDirs;
   const skipWithSpec = options?.skipWithSpec ?? false;
+  const includeGen = options?.includeGen ?? false;
+  const requireCargoToml = options?.requireCargoToml ?? false;
+  const rootAbs = path.resolve(ownerRoot);
 
   const out: string[] = [];
-  const addCandidate = (raw: string): void => {
-    const norm = normRel(raw);
-    if (!norm || norm === "gen" || norm.startsWith("..") || excluded.has(norm)) return;
+  const addCandidate = (norm: string, fromGlob: boolean): void => {
+    if (!norm || (!includeGen && norm === "gen") || excluded.has(norm)) return;
     const repoRel = dirPrefix ? `${dirPrefix}${norm}` : norm;
     if (excludeDirs && (excludeDirs.has(repoRel) || excludeDirs.has(norm))) return;
-    const abs = path.join(ownerRoot, norm);
+    const abs = norm === "." ? rootAbs : path.resolve(rootAbs, norm);
+    const relCheck = path.relative(rootAbs, abs);
+    if (relCheck === ".." || relCheck.startsWith(`..${path.sep}`) || path.isAbsolute(relCheck)) return;
     if (!fs.statSync(abs, { throwIfNoEntry: false })?.isDirectory()) return;
+    if ((fromGlob || requireCargoToml) && !fs.existsSync(path.join(abs, "Cargo.toml"))) return;
     if (skipWithSpec && fs.existsSync(path.join(abs, "spec"))) return;
     out.push(norm);
   };
 
   for (const rawPattern of members) {
-    const pattern = normRel(rawPattern);
-    if (!pattern) continue;
-    if (!pattern.includes("*")) {
-      addCandidate(pattern);
-      continue;
-    }
-    if (pattern.endsWith("/*")) {
-      const parent = pattern.slice(0, -2);
-      const parentAbs = path.join(ownerRoot, parent);
-      if (!fs.statSync(parentAbs, { throwIfNoEntry: false })?.isDirectory()) continue;
-      for (const entry of fs.readdirSync(parentAbs, { withFileTypes: true })) {
-        if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name === "target") continue;
-        const memberRel = parent ? `${parent}/${entry.name}` : entry.name;
-        if (fs.existsSync(path.join(ownerRoot, memberRel, "Cargo.toml"))) {
-          addCandidate(memberRel);
-        }
-      }
+    const fromGlob = rawPattern.includes("*");
+    for (const hit of expandWorkspacePattern(ownerRoot, rawPattern)) {
+      addCandidate(hit, fromGlob);
     }
   }
   return [...new Set(out)].sort();

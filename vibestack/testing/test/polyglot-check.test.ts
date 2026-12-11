@@ -89,6 +89,7 @@ describe("checkPolyglotTestFiles on Cargo workspaces", () => {
       "crates/vaultbound/src/lib.rs": "pub fn move_player() {}\n",
       "crates/vaultbound/src/bin/driver.rs": [
         "use demo_gen::_conformance::StepResult;",
+        "use demo_gen::game_conformance::*;",
         "fn main() { let _ = std::any::type_name::<StepResult>(); }",
       ].join("\n"),
       "crates/vaultbound/tests/gameplay.rs": [

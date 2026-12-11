@@ -7,6 +7,7 @@ import { sealing, type Sealing } from "./secrecy.ts";
 import { fail, type Json, type NumericKind, type Types } from "./types.ts";
 import type { Model } from "../gen.ts";
 import type { EmitContext, EmitResult, EmittedFile, EvaluatedKindInstance, ModuleIR } from "../targets/types.ts";
+import { discoverCargoWorkspaceMembers } from "../util.ts";
 
 const RUST_KEYWORDS = new Set([
   "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
@@ -503,7 +504,7 @@ function emitSecretTypedef(env: RustModuleEnv, d: Json, out: string[]): void {
   const copyInner = env.isCopy(d.type);
   const codec = env.wireCodec(d.type);
   out.push(...docLines(env.ir, d.name));
-  out.push(`#[derive(Clone, PartialEq, Eq)]`);
+  out.push(`#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]`);
   out.push(`pub struct ${name}(crate::_machine::Secret<${innerType}>);`);
   out.push(`impl ${name} {`);
   out.push(`    pub(crate) fn new(value: ${innerType}) -> Self { Self(crate::_machine::Secret::new(value)) }`);
@@ -526,7 +527,7 @@ function emitSecretTypedef(env: RustModuleEnv, d: Json, out: string[]): void {
 function emitRecordStruct(env: RustModuleEnv, structName: string, recType: Json, canSerialize: boolean, docDef?: string): string[] {
   const out: string[] = [];
   if (docDef) out.push(...docLines(env.ir, docDef));
-  const derives = ["Debug", "Clone", "PartialEq", "Eq", ...(canSerialize ? ["serde::Serialize"] : []), "serde::Deserialize"];
+  const derives = ["Debug", "Clone", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", ...(canSerialize ? ["serde::Serialize"] : []), "serde::Deserialize"];
   out.push(`#[derive(${derives.join(", ")})]`);
   if (env.uniffi && canSerialize) out.push(`#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]`);
   out.push(`#[serde(deny_unknown_fields)]`);
@@ -551,7 +552,7 @@ function emitTypedef(env: RustModuleEnv, d: Json, out: string[]): void {
 
   if (env.types.tagged(t)) {
     out.push(...docLines(env.ir, d.name));
-    const derives = ["Debug", "Clone", "PartialEq", "Eq", ...(canSer ? ["serde::Serialize"] : []), "serde::Deserialize"];
+    const derives = ["Debug", "Clone", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", ...(canSer ? ["serde::Serialize"] : []), "serde::Deserialize"];
     out.push(`#[derive(${derives.join(", ")})]`);
     if (env.uniffi && canSer) out.push(`#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]`);
     out.push(`#[serde(tag = "tag", deny_unknown_fields)]`);
@@ -1295,6 +1296,23 @@ function emitEventEnum(env: RustModuleEnv, roles: Roles, out: string[]): { event
   }
   out.push(`}`);
   out.push("");
+  out.push(`impl Event {`);
+  out.push(`    pub const fn event_type(&self) -> &'static str {`);
+  if (!roles.transitions.length) {
+    out.push(`        match *self {}`);
+  } else {
+    out.push(`        match self {`);
+    for (const t of roles.transitions) {
+      const vName = toPascalCase(t.name);
+      const ps = carried(t);
+      const pat = ps.length ? `Self::${vName} { .. }` : `Self::${vName}`;
+      out.push(`            ${pat} => ${escapeRustStr(t.name)},`);
+    }
+    out.push(`        }`);
+  }
+  out.push(`    }`);
+  out.push(`}`);
+  out.push("");
   return { eventCanSer };
 }
 
@@ -1315,7 +1333,9 @@ function emitValidAndAdmits(env: RustModuleEnv, roles: Roles, out: string[]): vo
     const vName = rustTypeIdent(c.name);
     const predNeedsOpaque = env.opaqueCallers.has(c.predicate);
     const predArg = env.isCopy(c.of) ? "value" : "&value";
-    out.push(`#[derive(Debug, Clone, PartialEq, Eq)]`);
+    const canSer = !env.hasSecretIn(c.of);
+    const codec = env.wireCodec(c.of);
+    out.push(`#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]`);
     out.push(`pub struct ${vName}(${innerTy});`);
     out.push(`impl ${vName} {`);
     out.push(`    pub fn as_inner(&self) -> &${innerTy} { &self.0 }`);
@@ -1326,11 +1346,29 @@ function emitValidAndAdmits(env: RustModuleEnv, roles: Roles, out: string[]): vo
       out.push(`    }`);
     }
     out.push(`}`);
+    out.push(`impl core::convert::AsRef<${innerTy}> for ${vName} {`);
+    out.push(`    fn as_ref(&self) -> &${innerTy} { &self.0 }`);
+    out.push(`}`);
     if (!predNeedsOpaque) {
       out.push(`impl core::convert::TryFrom<${innerTy}> for ${vName} {`);
       out.push(`    type Error = crate::_machine::CoreError;`);
       out.push(`    fn try_from(value: ${innerTy}) -> Result<Self, Self::Error> {`);
       out.push(`        if ${rustIdent(c.predicate)}(${predArg}) { Ok(Self(value)) } else { Err(crate::_machine::CoreError::InvalidInput) }`);
+      out.push(`    }`);
+      out.push(`}`);
+    }
+    if (canSer) {
+      out.push(`impl serde::Serialize for ${vName} {`);
+      out.push(`    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {`);
+      out.push(`        crate::_machine::wire_ser::<${codec}, S>(&self.0, serializer)`);
+      out.push(`    }`);
+      out.push(`}`);
+    }
+    if (!predNeedsOpaque) {
+      out.push(`impl<'de> serde::Deserialize<'de> for ${vName} {`);
+      out.push(`    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {`);
+      out.push(`        let value = crate::_machine::wire_de::<${codec}, D>(deserializer)?;`);
+      out.push(`        Self::try_from(value).map_err(|_| serde::de::Error::custom(${escapeRustStr(`value violates ${c.predicate}`)}))`);
       out.push(`    }`);
       out.push(`}`);
     }
@@ -1353,9 +1391,14 @@ function emitValidAndAdmits(env: RustModuleEnv, roles: Roles, out: string[]): vo
   }
 }
 
-function emitMachineApi(env: RustModuleEnv, roles: Roles, out: string[]): void {
-  const stateType = roles.stateType!;
+function stateTypeOf(env: RustModuleEnv, roles: Roles): Json {
+  return env.valTypes.get("initial") ?? roles.stateType!;
+}
+
+function emitMachineApi(env: RustModuleEnv, roles: Roles, eventCanSer: boolean, out: string[]): void {
+  const stateType = stateTypeOf(env, roles);
   const stateTy = env.rustType(stateType);
+  const stateCanSer = !env.hasSecretIn(stateType);
   const stateCopy = env.isCopy(stateType);
   const hasOpaques = roles.opaques.length > 0;
   const senderTy = roles.sender ? env.paramType(roles.sender) : undefined;
@@ -1365,8 +1408,12 @@ function emitMachineApi(env: RustModuleEnv, roles: Roles, out: string[]): void {
   const invNeedsOpaque = roles.always.some((a) => env.opaqueCallers.has(a));
   const invOpaqueParam = invNeedsOpaque ? ", opaque: &impl Opaque" : "";
 
+  out.push(`pub const SPEC_NAME: &str = ${escapeRustStr(env.ir.name)};`);
   out.push(`#[derive(Debug, Clone, Copy, PartialEq, Eq)]`);
   out.push(`pub struct Spec;`);
+  out.push(`impl crate::_machine::SpecMeta for Spec {`);
+  out.push(`    const NAME: &'static str = SPEC_NAME;`);
+  out.push(`}`);
   out.push("");
 
   out.push(`pub fn inv(current: &${stateTy}${invOpaqueParam}) -> bool {`);
@@ -1401,19 +1448,21 @@ function emitMachineApi(env: RustModuleEnv, roles: Roles, out: string[]): void {
     const allStepNeedsOpaque = roles.steps.some((s) => env.opaqueCallers.has(s.name));
     const allStepOpaqueParam = allStepNeedsOpaque ? ", opaque: &impl Opaque" : "";
     const outParam = roles.output ? `, out: &${env.rustType(roles.output.out)}` : "";
+    const usesVia = roles.steps.some((s) => s.via);
     out.push(`pub fn step_inv_with_context(prev: &${stateTy}, via: &str, next: &${stateTy}${outParam}${allStepOpaqueParam}) -> bool {`);
     const prevArg = stateCopy ? "*prev" : "prev";
     const nextArg = stateCopy ? "*next" : "next";
+    if (usesVia) out.push(`    let via_owned = alloc::string::String::from(via);`);
+    else out.push(`    let _ = via;`);
+    if (roles.output && !roles.steps.some((s) => s.out)) out.push(`    let _ = out;`);
     const checks = roles.steps.map((s) => {
       const args = [prevArg];
-      if (s.via) args.push("via");
+      if (s.via) args.push("&via_owned");
       args.push(nextArg);
       if (s.out) args.push("out");
       if (env.opaqueCallers.has(s.name)) args.push("opaque");
       return `${rustIdent(s.name)}(${args.join(", ")})`;
     });
-    if (!roles.steps.some((s) => s.via)) out.push(`    let _ = via;`);
-    if (roles.output && !roles.steps.some((s) => s.out)) out.push(`    let _ = out;`);
     out.push(`    ${checks.join(" && ")}`);
     out.push(`}`);
     out.push("");
@@ -1507,12 +1556,12 @@ function emitMachineApi(env: RustModuleEnv, roles: Roles, out: string[]): void {
   const senderCapParam = roles.sender ? `, sender: &crate::_machine::Sender<${env.rustType(roles.sender)}>` : "";
   const senderCapPass = roles.sender ? (senderCopy ? `, *sender.role()` : `, sender.role()`) : "";
   const opaquePass = hasOpaques ? ", opaque" : "";
-  out.push(`pub fn accept<'a>(current: &${stateTy}, event: &'a Event${senderCapParam}${opaqueParam}) -> Result<(${stepRetTy}, crate::_machine::Accepted<'a, Spec, Event>), crate::_machine::CoreError> {`);
+  out.push(`pub fn accept(current: &${stateTy}, event: &Event${senderCapParam}${opaqueParam}) -> Result<(${stepRetTy}, crate::_machine::Accepted<Spec, Event>), crate::_machine::CoreError> {`);
   out.push(`    if !enabled(current, event${senderCapPass}${opaquePass}) {`);
   out.push(`        return Err(crate::_machine::CoreError::Rejected);`);
   out.push(`    }`);
   out.push(`    let next = step_unchecked(current, event${senderCapPass}${opaquePass});`);
-  out.push(`    Ok((next, crate::_machine::Accepted::new(event)))`);
+  out.push(`    Ok((next, crate::_machine::Accepted::new(SPEC_NAME, event.event_type(), event.clone())))`);
   out.push(`}`);
   out.push("");
 
@@ -1531,6 +1580,18 @@ function emitMachineApi(env: RustModuleEnv, roles: Roles, out: string[]): void {
   out.push(`    if inv(&parsed${invNeedsOpaque ? ", opaque" : ""}) { Some(parsed) } else { None }`);
   out.push(`}`);
   out.push("");
+  if (stateCanSer) {
+    out.push(`#[cfg(feature = "json")]`);
+    out.push(`pub fn encode_state_value(state: &${stateTy}) -> Result<serde_json::Value, serde_json::Error> {`);
+    out.push(`    crate::_machine::wire_to_value::<${stateCodec}>(state)`);
+    out.push(`}`);
+    out.push("");
+    out.push(`#[cfg(feature = "json")]`);
+    out.push(`pub fn encode_state_str(state: &${stateTy}) -> Result<alloc::string::String, serde_json::Error> {`);
+    out.push(`    crate::_machine::wire_to_string::<${stateCodec}>(state)`);
+    out.push(`}`);
+    out.push("");
+  }
   out.push(`#[cfg(feature = "json")]`);
   out.push(`pub fn parse_event(input: &serde_json::Value) -> Option<Event> {`);
   out.push(`    <Event as serde::Deserialize>::deserialize(input).ok()`);
@@ -1541,6 +1602,18 @@ function emitMachineApi(env: RustModuleEnv, roles: Roles, out: string[]): void {
   out.push(`    serde_json::from_str::<Event>(input).ok()`);
   out.push(`}`);
   out.push("");
+  if (eventCanSer) {
+    out.push(`#[cfg(feature = "json")]`);
+    out.push(`pub fn encode_event_value(event: &Event) -> Result<serde_json::Value, serde_json::Error> {`);
+    out.push(`    crate::_machine::wire_to_value::<crate::_machine::WPass<Event>>(event)`);
+    out.push(`}`);
+    out.push("");
+    out.push(`#[cfg(feature = "json")]`);
+    out.push(`pub fn encode_event_str(event: &Event) -> Result<alloc::string::String, serde_json::Error> {`);
+    out.push(`    crate::_machine::wire_to_string::<crate::_machine::WPass<Event>>(event)`);
+    out.push(`}`);
+    out.push("");
+  }
   if (roles.sender) {
     const senderCodec = env.wireCodec(roles.sender);
     const senderOwned = env.rustType(roles.sender);
@@ -1549,6 +1622,13 @@ function emitMachineApi(env: RustModuleEnv, roles: Roles, out: string[]): void {
     out.push(`    crate::_machine::wire_de::<${senderCodec}, _>(input).ok()`);
     out.push(`}`);
     out.push("");
+    if (!env.hasSecretIn(roles.sender)) {
+      out.push(`#[cfg(feature = "json")]`);
+      out.push(`pub fn encode_sender_value(sender: &${senderOwned}) -> Result<serde_json::Value, serde_json::Error> {`);
+      out.push(`    crate::_machine::wire_to_value::<${senderCodec}>(sender)`);
+      out.push(`}`);
+      out.push("");
+    }
   }
 }
 
@@ -1560,7 +1640,7 @@ export function emitRustModule(ir: ModuleIR, options: { uniffi?: boolean; usesRu
   const { roles } = ir;
   const out: string[] = [
     `// GENERATED from ${ir.source} by vibestack. Do not edit: change the spec and run \`vibestack gen\`.`,
-    `#![allow(dead_code, unused_variables, unused_parens, clippy::double_parens, clippy::redundant_field_names, clippy::collapsible_if, clippy::too_many_arguments, clippy::too_many_lines, clippy::clone_on_copy, clippy::needless_borrow, clippy::ptr_arg, clippy::nonminimal_bool)]`,
+    `#![allow(dead_code, unused_variables, unused_parens, clippy::double_parens, clippy::redundant_field_names, clippy::collapsible_if, clippy::too_many_arguments, clippy::too_many_lines, clippy::clone_on_copy, clippy::needless_borrow, clippy::ptr_arg, clippy::nonminimal_bool, clippy::cmp_owned)]`,
     ``,
   ];
 
@@ -1596,19 +1676,225 @@ export function emitRustModule(ir: ModuleIR, options: { uniffi?: boolean; usesRu
   let eventCanSer = true;
   if (roles.stateType) {
     eventCanSer = emitEventEnum(env, roles, bodyBlocks).eventCanSer;
-    emitMachineApi(env, roles, bodyBlocks);
+    emitMachineApi(env, roles, eventCanSer, bodyBlocks);
   }
   emitValidAndAdmits(env, roles, bodyBlocks);
+  emitKaniProofsMod(env, roles, bodyBlocks);
 
-  // Emit any synthesized anonymous record structs (e.g. StepOutput) before functions
   for (const anon of env.anonRecords.values()) {
     const canSer = !env.hasSecretIn(anon.type);
     out.push(...emitRecordStruct(env, anon.name, anon.type, canSer));
   }
 
   out.push(...bodyBlocks);
-  const stateCanSer = roles.stateType ? !env.hasSecretIn(roles.stateType) : true;
+  const stateCanSer = roles.stateType ? !env.hasSecretIn(stateTypeOf(env, roles)) : true;
   return { code: out.join("\n"), stateCanSer, eventCanSer };
+}
+
+function buildKaniAnyExpr(env: RustModuleEnv, t0: Json, modPrefix: string, depth = 0): string {
+  const types = env.types;
+  const qualify = (ty: string): string => {
+    if (ty.startsWith("crate::") || ty.startsWith("alloc::") || ty.startsWith("ruint::") || ty.startsWith("core::") || ty.startsWith("super::")) return ty;
+    if (["i64", "u64", "i128", "u128", "bool", "()"].includes(ty)) return ty;
+    return `${modPrefix}::${ty}`;
+  };
+  const qRustType = (t: Json): string => {
+    const resolved = types.resolve(t);
+    if (resolved.kind === "list") return `alloc::vec::Vec<${qRustType(resolved.elem)}>`;
+    if (resolved.kind === "set") return `alloc::collections::BTreeSet<${qRustType(types.setElem(resolved))}>`;
+    if (resolved.kind === "fun") return `alloc::collections::BTreeMap<${qRustType(resolved.arg)}, ${qRustType(resolved.res)}>`;
+    return qualify(env.rustType(t));
+  };
+
+  if (depth > 3) {
+    const resolved = types.resolve(t0);
+    if (resolved.kind === "list") return `alloc::vec::Vec::<${qRustType(resolved.elem)}>::new()`;
+    if (resolved.kind === "set") return `alloc::collections::BTreeSet::<${qRustType(types.setElem(resolved))}>::new()`;
+    if (resolved.kind === "fun") return `alloc::collections::BTreeMap::<${qRustType(resolved.arg)}, ${qRustType(resolved.res)}>::new()`;
+  }
+
+  if (types.isSecret(t0)) {
+    const d = types.typedef(t0.name);
+    const secTy = qRustType(t0);
+    const inner = buildKaniAnyExpr(env, d.type, modPrefix, depth + 1);
+    return `${secTy}::new(${inner})`;
+  }
+
+  const nk = types.numericKind(t0);
+  if (nk) {
+    switch (nk) {
+      case "int":
+      case "SafeInt":
+      case "I64":
+      case "BigInt":
+        return `{ let v: i64 = kani::any(); kani::assume((-16_i64..=16_i64).contains(&v)); v }`;
+      case "U64":
+        return `{ let v: u64 = kani::any(); kani::assume(v <= 16_u64); v }`;
+      case "I128":
+        return `{ let v: i128 = kani::any(); kani::assume((-16_i128..=16_i128).contains(&v)); v }`;
+      case "U128":
+        return `{ let v: u128 = kani::any(); kani::assume(v <= 16_u128); v }`;
+      case "I256":
+        return `{ let v: i64 = kani::any(); kani::assume((-16_i64..=16_i64).contains(&v)); crate::_machine::I256::from_i64(v) }`;
+      case "U256":
+        return `{ let v: u64 = kani::any(); kani::assume(v <= 16_u64); ruint::aliases::U256::from(v) }`;
+    }
+  }
+
+  const t = types.resolve(t0);
+  if (t.kind === "bool") return `kani::any::<bool>()`;
+  if (t.kind === "str") {
+    return `{ let tag: u8 = kani::any(); kani::assume(tag < 3); match tag { 0 => alloc::string::String::new(), 1 => alloc::string::String::from("a"), _ => alloc::string::String::from("b") } }`;
+  }
+  if (t.kind === "list") {
+    const elemTy = qRustType(t.elem);
+    const elemExpr = buildKaniAnyExpr(env, t.elem, modPrefix, depth + 1);
+    return `{ let mut out: alloc::vec::Vec<${elemTy}> = alloc::vec::Vec::new(); if kani::any::<bool>() { out.push(${elemExpr}); } out }`;
+  }
+  if (t.kind === "set") {
+    const elemTy = qRustType(types.setElem(t));
+    const elemExpr = buildKaniAnyExpr(env, types.setElem(t), modPrefix, depth + 1);
+    return `{ let mut out: alloc::collections::BTreeSet<${elemTy}> = alloc::collections::BTreeSet::new(); if kani::any::<bool>() { out.insert(${elemExpr}); } out }`;
+  }
+  if (t.kind === "fun") {
+    const kTy = qRustType(t.arg);
+    const vTy = qRustType(t.res);
+    const kExpr = buildKaniAnyExpr(env, t.arg, modPrefix, depth + 1);
+    const vExpr = buildKaniAnyExpr(env, t.res, modPrefix, depth + 1);
+    return `{ let mut out: alloc::collections::BTreeMap<${kTy}, ${vTy}> = alloc::collections::BTreeMap::new(); if kani::any::<bool>() { out.insert(${kExpr}, ${vExpr}); } out }`;
+  }
+  if (t.kind === "sum" && !types.tagged(t)) {
+    const ty = qRustType(t0);
+    const fields = types.fields(t);
+    const arms = fields.map((f, i) => `${i === fields.length - 1 ? "_" : `${i}`} => ${ty}::${rustTypeIdent(f.fieldName)}`);
+    return `{ let tag: u8 = kani::any(); kani::assume((tag as usize) < ${fields.length}); match tag { ${arms.join(", ")} } }`;
+  }
+  if (types.tagged(t)) {
+    const ty = qRustType(t0);
+    const decl = t0.kind === "sum" ? types.named(t0, "sum") : t0.kind === "const" ? types.typedef(t0.name) : undefined;
+    const sum = decl ? types.resolve(decl.type) : t;
+    const fields = types.fields(sum);
+    const arms = fields.map((f, i) => {
+      const vName = rustTypeIdent(f.fieldName);
+      const pat = i === fields.length - 1 ? "_" : `${i}`;
+      const carried = types.payload(f);
+      if (!carried) return `${pat} => ${ty}::${vName}`;
+      const assigns = types.fields(carried).map((cf) => `${rustIdent(cf.fieldName)}: ${buildKaniAnyExpr(env, cf.fieldType, modPrefix, depth + 1)}`);
+      return `${pat} => ${ty}::${vName} { ${assigns.join(", ")} }`;
+    });
+    return `{ let tag: u8 = kani::any(); kani::assume((tag as usize) < ${fields.length}); match tag { ${arms.join(", ")} } }`;
+  }
+  if (t.kind === "rec") {
+    const ty = qRustType(t0);
+    const decl = t0.kind === "rec" ? types.named(t0, "rec") : t0.kind === "const" ? types.typedef(t0.name) : undefined;
+    const rec = decl ? types.resolve(decl.type) : t;
+    const assigns = types.fields(rec).map((f) => `${rustIdent(f.fieldName)}: ${buildKaniAnyExpr(env, f.fieldType, modPrefix, depth + 1)}`);
+    return `${ty} { ${assigns.join(", ")} }`;
+  }
+  return `()`;
+}
+
+function isKaniFlatType(env: RustModuleEnv, t0: Json, depth = 0): boolean {
+  if (depth > 4) return false;
+  const types = env.types;
+  if (types.isSecret(t0)) return isKaniFlatType(env, types.typedef(t0.name).type, depth + 1);
+  if (types.numericKind(t0) !== undefined) return true;
+  const t = types.resolve(t0);
+  if (t.kind === "bool" || t.kind === "str") return true;
+  if (t.kind === "list" || t.kind === "set" || t.kind === "fun") return false;
+  if (t.kind === "sum" && !types.tagged(t)) return true;
+  if (types.tagged(t)) {
+    return types.fields(t).every((f) => {
+      const p = types.payload(f);
+      return !p || types.fields(p).every((cf) => isKaniFlatType(env, cf.fieldType, depth + 1));
+    });
+  }
+  if (t.kind === "rec") return types.fields(t).every((f) => isKaniFlatType(env, f.fieldType, depth + 1));
+  return false;
+}
+
+function emitKaniProofsMod(env: RustModuleEnv, roles: Roles, out: string[]): void {
+  const hasOpaques = roles.opaques.length > 0;
+  const invNeedsOpaque = roles.always.some((a) => env.opaqueCallers.has(a));
+  const hasContextStepInv = roles.steps.some((s) => s.via || s.out);
+  const provableLaws = roles.laws.filter((l) => !env.opaqueCallers.has(l.name));
+  const hasStateProofs = Boolean(roles.stateType && !hasOpaques);
+  const hasInitProof = Boolean(roles.stateType && !invNeedsOpaque);
+  if (!hasInitProof && !hasStateProofs && !provableLaws.length) return;
+
+  out.push(`#[cfg(kani)]`);
+  out.push(`mod kani_proofs {`);
+  out.push(`    use super::*;`);
+  out.push(``);
+  if (hasInitProof) {
+    out.push(`    #[kani::proof]`);
+    out.push(`    fn proof_initial_satisfies_inv() {`);
+    out.push(`        let state = super::initial();`);
+    out.push(`        assert!(super::inv(&state));`);
+    out.push(`    }`);
+    out.push(``);
+  }
+  if (hasStateProofs && roles.stateType) {
+    const stateType = stateTypeOf(env, roles);
+    const inductiveState = isKaniFlatType(env, stateType);
+    const hasSender = Boolean(roles.sender);
+    const senderCopy = roles.sender ? env.isCopy(roles.sender) : true;
+    const byPass = hasSender ? (senderCopy ? ", by" : ", &by") : "";
+    for (const t of roles.transitions) {
+      const fnSlug = rustIdent(t.name).replace(/^r#/, "");
+      const vName = toPascalCase(t.name);
+      const carried = t.params.filter((p) => p.name !== SENDER);
+      const evExpr = carried.length
+        ? `super::Event::${vName} { ${carried.map((p) => `${rustIdent(p.name)}: ${buildKaniAnyExpr(env, p.type, "super")}`).join(", ")} }`
+        : `super::Event::${vName}`;
+      out.push(`    #[kani::proof]`);
+      out.push(`    fn proof_${fnSlug}_preserves_inv() {`);
+      if (inductiveState) {
+        out.push(`        let state = ${buildKaniAnyExpr(env, stateType, "super")};`);
+        out.push(`        kani::assume(super::inv(&state));`);
+      } else {
+        out.push(`        let state = super::initial();`);
+      }
+      out.push(`        let event = ${evExpr};`);
+      if (hasSender && roles.sender) {
+        out.push(`        let by = ${buildKaniAnyExpr(env, roles.sender, "super")};`);
+      }
+      out.push(`        if super::enabled(&state, &event${byPass}) {`);
+      out.push(`            let next = super::step(&state, &event${byPass});`);
+      if (roles.output) {
+        out.push(`            assert!(super::inv(&next.state));`);
+        out.push(`            assert!(super::step_inv(&state, &next.state));`);
+        if (hasContextStepInv) {
+          out.push(`            assert!(super::step_inv_with_context(&state, event.event_type(), &next.state, &next.out));`);
+        }
+      } else {
+        out.push(`            assert!(super::inv(&next));`);
+        out.push(`            assert!(super::step_inv(&state, &next));`);
+        if (hasContextStepInv) {
+          out.push(`            assert!(super::step_inv_with_context(&state, event.event_type(), &next));`);
+        }
+      }
+      out.push(`        }`);
+      out.push(`    }`);
+      out.push(``);
+    }
+  }
+  for (const law of provableLaws) {
+    const fnSlug = rustIdent(law.name).replace(/^r#/, "");
+    out.push(`    #[kani::proof]`);
+    out.push(`    fn proof_${fnSlug}() {`);
+    const args: string[] = [];
+    for (let i = 0; i < law.params.length; i++) {
+      const p = law.params[i]!;
+      out.push(`        let p_${i} = ${buildKaniAnyExpr(env, p.type, "super")};`);
+      args.push(env.isCopy(p.type) ? `p_${i}` : `&p_${i}`);
+    }
+    out.push(`        assert!(super::${rustIdent(law.name)}(${args.join(", ")}));`);
+    out.push(`    }`);
+    out.push(``);
+  }
+  out.push(`}`);
+  out.push(``);
 }
 
 const MACHINE_RUINT_RS = `
@@ -1937,17 +2223,27 @@ impl<R, Marker> TypedSender<R, Marker> {
     pub fn into_sender(self) -> Sender<R> { self.sender }
 }
 
+pub trait SpecMeta {
+    const NAME: &'static str;
+}
+
 pub trait AdmittedBy<E> {}
 
-#[derive(Debug)]
-pub struct Accepted<'a, M, E> {
-    event: &'a E,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Accepted<M, E> {
+    spec: &'static str,
+    step: &'static str,
+    event: E,
     _m: PhantomData<M>,
 }
 
-impl<'a, M, E> Accepted<'a, M, E> {
-    pub(crate) fn new(event: &'a E) -> Self { Self { event, _m: PhantomData } }
-    pub fn event(&self) -> &'a E { self.event }
+impl<M, E> Accepted<M, E> {
+    pub(crate) fn new(spec: &'static str, step: &'static str, event: E) -> Self {
+        Self { spec, step, event, _m: PhantomData }
+    }
+    pub fn spec(&self) -> &'static str { self.spec }
+    pub fn step(&self) -> &'static str { self.step }
+    pub fn event(&self) -> &E { &self.event }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1960,37 +2256,52 @@ pub struct FiledReceipt<Eff, Ev> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Receipt<M, Eff> {
+pub struct Receipt<M, Eff, Ev = ()> {
+    spec: &'static str,
+    step: Option<&'static str>,
+    event: Ev,
     effect: Eff,
     is_debt: bool,
     _m: PhantomData<M>,
 }
 
-impl<M, Eff> Receipt<M, Eff> {
+impl<M, Eff, Ev> Receipt<M, Eff, Ev> {
+    pub fn spec(&self) -> &'static str { self.spec }
+    pub fn step(&self) -> Option<&'static str> { self.step }
+    pub fn event(&self) -> &Ev { &self.event }
     pub fn effect(&self) -> &Eff { &self.effect }
     pub fn into_effect(self) -> Eff { self.effect }
     pub fn is_debt(&self) -> bool { self.is_debt }
-    pub fn into_filed<Ev>(
-        self,
-        spec: impl Into<alloc::string::String>,
-        step: Option<alloc::string::String>,
-        event: Ev,
-    ) -> FiledReceipt<Eff, Ev> {
+    pub fn into_filed(self) -> FiledReceipt<Eff, Ev> {
         FiledReceipt {
-            spec: spec.into(),
+            spec: alloc::string::String::from(self.spec),
             effect: self.effect,
-            step: if self.is_debt { None } else { step },
-            event,
+            step: if self.is_debt { None } else { self.step.map(alloc::string::String::from) },
+            event: self.event,
         }
     }
 }
 
-pub fn file_receipt<M, E, Eff>(_accepted: &Accepted<'_, M, E>, effect: Eff) -> Receipt<M, Eff> {
-    Receipt { effect, is_debt: false, _m: PhantomData }
+pub fn file_receipt<M, E: Clone, Eff>(accepted: &Accepted<M, E>, effect: Eff) -> Receipt<M, Eff, E> {
+    Receipt {
+        spec: accepted.spec,
+        step: Some(accepted.step),
+        event: accepted.event.clone(),
+        effect,
+        is_debt: false,
+        _m: PhantomData,
+    }
 }
 
-pub fn file_debt<M, Eff>(effect: Eff) -> Receipt<M, Eff> {
-    Receipt { effect, is_debt: true, _m: PhantomData }
+pub fn file_debt<M: SpecMeta, E, Eff>(event: E, effect: Eff) -> Receipt<M, Eff, E> {
+    Receipt {
+        spec: M::NAME,
+        step: None,
+        event,
+        effect,
+        is_debt: true,
+        _m: PhantomData,
+    }
 }
 
 pub fn check_safe_int(v: i64) -> Result<i64, CoreError> {
@@ -2247,6 +2558,11 @@ pub fn wire_de<'de, C: WireDeCodec, D: Deserializer<'de>>(d: D) -> Result<C::Tar
 #[cfg(feature = "json")]
 pub fn wire_to_value<C: WireCodec>(val: &C::Target) -> Result<serde_json::Value, serde_json::Error> {
     serde_json::to_value(SerWrap::<C>(val, PhantomData))
+}
+
+#[cfg(feature = "json")]
+pub fn wire_to_string<C: WireCodec>(val: &C::Target) -> Result<String, serde_json::Error> {
+    serde_json::to_string(&SerWrap::<C>(val, PhantomData))
 }
 
 pub struct WSafeInt;
@@ -2523,6 +2839,194 @@ impl<K: WireKeyCodec, V: WireDeCodec> WireDeCodec for WMap<K, V> {
         d.deserialize_map(MapDeVisitor::<K, V>(PhantomData))
     }
 }
+
+#[cfg(feature = "std")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MachineError<StoreErr = core::convert::Infallible> {
+    Rejected,
+    NotAnEvent,
+    NotAState,
+    NotASender,
+    NotAdmitted,
+    Poisoned,
+    SecretStateNotPersistable,
+    Serialize(String),
+    Store(StoreErr),
+}
+
+#[cfg(feature = "std")]
+impl<StoreErr: fmt::Display> fmt::Display for MachineError<StoreErr> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rejected => f.write_str("event rejected by transition guard"),
+            Self::NotAnEvent => f.write_str("payload is not a valid event"),
+            Self::NotAState => f.write_str("stored payload is not a valid state"),
+            Self::NotASender => f.write_str("payload is not a valid sender"),
+            Self::NotAdmitted => f.write_str("sender role is not admitted for this event"),
+            Self::Poisoned => f.write_str("machine lock was poisoned"),
+            Self::SecretStateNotPersistable => f.write_str("state contains Secret values and cannot be persisted to a store"),
+            Self::Serialize(err) => write!(f, "failed to serialize state: {}", err),
+            Self::Store(err) => write!(f, "store error: {}", err),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl<StoreErr: fmt::Debug + fmt::Display> core::error::Error for MachineError<StoreErr> {}
+
+#[cfg(feature = "std")]
+pub trait MachineStore {
+    type Error: fmt::Debug + fmt::Display;
+    fn load(&self, key: &str) -> Result<Option<String>, Self::Error>;
+    fn save(&self, key: &str, value: &str) -> Result<(), Self::Error>;
+    fn load_checked(&self, key: &str) -> Result<Option<String>, MachineError<Self::Error>> {
+        self.load(key).map_err(MachineError::Store)
+    }
+    fn save_checked(&self, key: &str, value: &str) -> Result<(), MachineError<Self::Error>> {
+        self.save(key, value).map_err(MachineError::Store)
+    }
+}
+
+#[cfg(feature = "std")]
+#[derive(Debug, Default)]
+pub struct MemoryStore {
+    entries: std::sync::Mutex<BTreeMap<String, String>>,
+}
+
+#[cfg(feature = "std")]
+impl MemoryStore {
+    pub fn new() -> Self { Self::default() }
+    pub fn try_load(&self, key: &str) -> Result<Option<String>, MachineError> {
+        let map = self.entries.lock().map_err(|_| MachineError::Poisoned)?;
+        Ok(map.get(key).cloned())
+    }
+    pub fn try_save(&self, key: &str, value: &str) -> Result<(), MachineError> {
+        let mut map = self.entries.lock().map_err(|_| MachineError::Poisoned)?;
+        map.insert(String::from(key), String::from(value));
+        Ok(())
+    }
+}
+
+#[cfg(feature = "std")]
+impl MachineStore for MemoryStore {
+    type Error = core::convert::Infallible;
+    fn load(&self, key: &str) -> Result<Option<String>, Self::Error> {
+        let map = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(map.get(key).cloned())
+    }
+    fn save(&self, key: &str, value: &str) -> Result<(), Self::Error> {
+        let mut map = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.insert(String::from(key), String::from(value));
+        Ok(())
+    }
+    fn load_checked(&self, key: &str) -> Result<Option<String>, MachineError<Self::Error>> {
+        self.try_load(key)
+    }
+    fn save_checked(&self, key: &str, value: &str) -> Result<(), MachineError<Self::Error>> {
+        self.try_save(key, value)
+    }
+}
+
+#[cfg(feature = "std")]
+#[derive(Debug, Clone)]
+pub struct JsonFileStore {
+    dir: std::path::PathBuf,
+}
+
+#[cfg(feature = "std")]
+impl JsonFileStore {
+    pub fn new(dir: impl Into<std::path::PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    fn path_for(&self, key: &str) -> std::path::PathBuf {
+        let mut safe = String::with_capacity(key.len());
+        for ch in key.chars() {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.' {
+                safe.push(ch);
+            } else {
+                safe.push('_');
+            }
+        }
+        if safe.is_empty() || safe == "." || safe == ".." {
+            safe = String::from("default");
+        }
+        self.dir.join(alloc::format!("{}.json", safe))
+    }
+}
+
+#[cfg(feature = "std")]
+impl MachineStore for JsonFileStore {
+    type Error = std::io::Error;
+
+    fn load(&self, key: &str) -> Result<Option<String>, Self::Error> {
+        let target = self.path_for(key);
+        match std::fs::read_to_string(&target) {
+            Ok(contents) => Ok(Some(contents)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn save(&self, key: &str, value: &str) -> Result<(), Self::Error> {
+        use std::io::Write;
+        std::fs::create_dir_all(&self.dir)?;
+        let target = self.path_for(key);
+        static SEQ: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        let tmp = self.dir.join(alloc::format!(".tmp.{}.{}.json", std::process::id(), n));
+        {
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(value.as_bytes())?;
+            file.sync_all()?;
+        }
+        std::fs::rename(&tmp, &target)?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "tokio")]
+pub trait AsyncMachineStore: Send + Sync {
+    type Error: fmt::Debug + fmt::Display + Send + Sync + 'static;
+    fn load(&self, key: &str) -> impl core::future::Future<Output = Result<Option<String>, Self::Error>> + Send;
+    fn save(&self, key: &str, value: &str) -> impl core::future::Future<Output = Result<(), Self::Error>> + Send;
+}
+
+#[cfg(feature = "tokio")]
+#[derive(Debug, Default)]
+pub struct AsyncMemoryStore {
+    entries: tokio::sync::Mutex<BTreeMap<String, String>>,
+}
+
+#[cfg(feature = "tokio")]
+impl AsyncMemoryStore {
+    pub fn new() -> Self { Self::default() }
+}
+
+#[cfg(feature = "tokio")]
+impl AsyncMachineStore for AsyncMemoryStore {
+    type Error = core::convert::Infallible;
+    async fn load(&self, key: &str) -> Result<Option<String>, Self::Error> {
+        let map = self.entries.lock().await;
+        Ok(map.get(key).cloned())
+    }
+    async fn save(&self, key: &str, value: &str) -> Result<(), Self::Error> {
+        let mut map = self.entries.lock().await;
+        map.insert(String::from(key), String::from(value));
+        Ok(())
+    }
+}
+
+#[cfg(feature = "tokio")]
+impl AsyncMachineStore for JsonFileStore {
+    type Error = std::io::Error;
+    async fn load(&self, key: &str) -> Result<Option<String>, Self::Error> {
+        <Self as MachineStore>::load(self, key)
+    }
+    async fn save(&self, key: &str, value: &str) -> Result<(), Self::Error> {
+        <Self as MachineStore>::save(self, key, value)
+    }
+}
 `;
 
 function emitMachineRs(usesRuint: boolean): string {
@@ -2606,6 +3110,60 @@ impl StepResult {
     pub fn with_receipts(mut self, receipts: Vec<serde_json::Value>) -> Self {
         self.receipts = Some(receipts);
         self
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TypedStepResult<St, Out = ()> {
+    pub state: St,
+    pub outcome: DriverOutcome,
+    pub out: Option<Out>,
+    pub receipts: Option<Vec<serde_json::Value>>,
+}
+
+impl<St, Out> TypedStepResult<St, Out> {
+    pub fn applied(state: St) -> Self {
+        Self {
+            state,
+            outcome: DriverOutcome::Applied,
+            out: None,
+            receipts: None,
+        }
+    }
+
+    pub fn refused(
+        state: St,
+        code: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            state,
+            outcome: DriverOutcome::refused(code, reason),
+            out: None,
+            receipts: None,
+        }
+    }
+
+    pub fn with_out(mut self, out: Out) -> Self {
+        self.out = Some(out);
+        self
+    }
+
+    pub fn with_receipts(mut self, receipts: Vec<serde_json::Value>) -> Self {
+        self.receipts = Some(receipts);
+        self
+    }
+
+    pub fn with_filed_receipts<Eff: serde::Serialize, Ev: serde::Serialize>(
+        mut self,
+        receipts: &[crate::_machine::FiledReceipt<Eff, Ev>],
+    ) -> Result<Self, serde_json::Error> {
+        let mut encoded = Vec::with_capacity(receipts.len());
+        for receipt in receipts {
+            encoded.push(serde_json::to_value(receipt)?);
+        }
+        self.receipts = Some(encoded);
+        Ok(self)
     }
 }
 
@@ -2890,120 +3448,11 @@ pub async fn run_jsonl_v2_async<D: AsyncConformanceDriver>(driver: &mut D) -> io
 }
 `;
 
-const RUST_MACHINE_TYPES_AND_STORES_RS = `#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MachineError<StoreErr = core::convert::Infallible> {
-    Rejected,
-    NotAnEvent,
-    NotAState,
-    NotASender,
-    NotAdmitted,
-    Poisoned,
-    Serialize(String),
-    Store(StoreErr),
-}
-
-impl<StoreErr: fmt::Display> fmt::Display for MachineError<StoreErr> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Rejected => f.write_str("event rejected by transition guard"),
-            Self::NotAnEvent => f.write_str("payload is not a valid event"),
-            Self::NotAState => f.write_str("stored payload is not a valid state"),
-            Self::NotASender => f.write_str("payload is not a valid sender"),
-            Self::NotAdmitted => f.write_str("sender role is not admitted for this event"),
-            Self::Poisoned => f.write_str("machine lock was poisoned"),
-            Self::Serialize(err) => write!(f, "failed to serialize state: {}", err),
-            Self::Store(err) => write!(f, "store error: {}", err),
-        }
-    }
-}
-
-impl<StoreErr: fmt::Debug + fmt::Display> core::error::Error for MachineError<StoreErr> {}
-
-pub trait MachineStore {
-    type Error: fmt::Debug + fmt::Display;
-    fn load(&self, key: &str) -> Result<Option<String>, Self::Error>;
-    fn save(&self, key: &str, value: &str) -> Result<(), Self::Error>;
-    fn load_checked(&self, key: &str) -> Result<Option<String>, MachineError<Self::Error>> {
-        self.load(key).map_err(MachineError::Store)
-    }
-    fn save_checked(&self, key: &str, value: &str) -> Result<(), MachineError<Self::Error>> {
-        self.save(key, value).map_err(MachineError::Store)
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct MemoryStore {
-    entries: std::sync::Mutex<BTreeMap<String, String>>,
-}
-
-impl MemoryStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn try_load(&self, key: &str) -> Result<Option<String>, MachineError> {
-        let map = self.entries.lock().map_err(|_| MachineError::Poisoned)?;
-        Ok(map.get(key).cloned())
-    }
-    pub fn try_save(&self, key: &str, value: &str) -> Result<(), MachineError> {
-        let mut map = self.entries.lock().map_err(|_| MachineError::Poisoned)?;
-        map.insert(String::from(key), String::from(value));
-        Ok(())
-    }
-}
-
-impl MachineStore for MemoryStore {
-    type Error = core::convert::Infallible;
-    fn load(&self, key: &str) -> Result<Option<String>, Self::Error> {
-        let map = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(map.get(key).cloned())
-    }
-    fn save(&self, key: &str, value: &str) -> Result<(), Self::Error> {
-        let mut map = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.insert(String::from(key), String::from(value));
-        Ok(())
-    }
-    fn load_checked(&self, key: &str) -> Result<Option<String>, MachineError<Self::Error>> {
-        self.try_load(key)
-    }
-    fn save_checked(&self, key: &str, value: &str) -> Result<(), MachineError<Self::Error>> {
-        self.try_save(key, value)
-    }
-}
-
-#[cfg(feature = "tokio")]
-pub trait AsyncMachineStore: Send + Sync {
-    type Error: fmt::Debug + fmt::Display + Send + Sync + 'static;
-    fn load(&self, key: &str) -> impl core::future::Future<Output = Result<Option<String>, Self::Error>> + Send;
-    fn save(&self, key: &str, value: &str) -> impl core::future::Future<Output = Result<(), Self::Error>> + Send;
-}
-
-#[cfg(feature = "tokio")]
-#[derive(Debug, Default)]
-pub struct AsyncMemoryStore {
-    entries: tokio::sync::Mutex<BTreeMap<String, String>>,
-}
-
-#[cfg(feature = "tokio")]
-impl AsyncMemoryStore {
-    pub fn new() -> Self { Self::default() }
-}
-
-#[cfg(feature = "tokio")]
-impl AsyncMachineStore for AsyncMemoryStore {
-    type Error = core::convert::Infallible;
-    async fn load(&self, key: &str) -> Result<Option<String>, Self::Error> {
-        let map = self.entries.lock().await;
-        Ok(map.get(key).cloned())
-    }
-    async fn save(&self, key: &str, value: &str) -> Result<(), Self::Error> {
-        let mut map = self.entries.lock().await;
-        map.insert(String::from(key), String::from(value));
-        Ok(())
-    }
-}`;
-
 function emitRustMachineAsyncBlock(cfg: {
   mPath: string;
   stateFull: string;
   stepRetFull: string;
+  stateCanSer: boolean;
   hasOpaques: boolean;
   hasSender: boolean;
   senderParam: string;
@@ -3014,7 +3463,7 @@ function emitRustMachineAsyncBlock(cfg: {
   persistAsyncBlock: readonly string[];
   typedMethods: readonly string[];
 }): string[] {
-  const { mPath, stateFull, stepRetFull, hasOpaques, hasSender, senderParam, senderPass, opaquePass, nextStateExpr, openAsyncBlock, persistAsyncBlock, typedMethods } = cfg;
+  const { mPath, stateFull, stepRetFull, stateCanSer, hasOpaques, hasSender, senderParam, senderPass, opaquePass, nextStateExpr, openAsyncBlock, persistAsyncBlock, typedMethods } = cfg;
   const asyncGenDecl = hasOpaques
     ? `<O: ${mPath}::Opaque + Send + Sync, S: AsyncMachineStore = AsyncMemoryStore>`
     : `<S: AsyncMachineStore = AsyncMemoryStore>`;
@@ -3022,6 +3471,19 @@ function emitRustMachineAsyncBlock(cfg: {
     ? `<O: ${mPath}::Opaque + Send + Sync, S: AsyncMachineStore>`
     : `<S: AsyncMachineStore>`;
   const asyncTypeArgs = hasOpaques ? `<O, S>` : `<S>`;
+
+  const withStoreAsyncBlock = stateCanSer
+    ? [
+        `    pub fn with_store(store: S, key: impl Into<String>${hasOpaques ? ", opaque: O" : ""}) -> Self {`,
+        `        let (events, _) = tokio::sync::broadcast::channel(64);`,
+        `        Self { state: tokio::sync::Mutex::new(${mPath}::initial()), store, key: key.into(), events${hasOpaques ? ", opaque" : ""} }`,
+        `    }`,
+      ]
+    : [
+        `    pub fn with_store(_store: S, _key: impl Into<String>${hasOpaques ? ", _opaque: O" : ""}) -> Result<Self, MachineError<S::Error>> {`,
+        `        Err(MachineError::SecretStateNotPersistable)`,
+        `    }`,
+      ];
 
   return [
     `#[cfg(feature = "tokio")]`,
@@ -3060,10 +3522,7 @@ function emitRustMachineAsyncBlock(cfg: {
     ``,
     `#[cfg(feature = "tokio")]`,
     `impl${asyncGenImpl} AsyncMachine${asyncTypeArgs} {`,
-    `    pub fn with_store(store: S, key: impl Into<String>${hasOpaques ? ", opaque: O" : ""}) -> Self {`,
-    `        let (events, _) = tokio::sync::broadcast::channel(64);`,
-    `        Self { state: tokio::sync::Mutex::new(${mPath}::initial()), store, key: key.into(), events${hasOpaques ? ", opaque" : ""} }`,
-    `    }`,
+    ...withStoreAsyncBlock,
     ...openAsyncBlock,
     ...persistAsyncBlock,
     `    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<${stateFull}> { self.events.subscribe() }`,
@@ -3072,7 +3531,7 @@ function emitRustMachineAsyncBlock(cfg: {
     `        let guard = self.state.lock().await;`,
     `        Ok(${mPath}::enabled(&guard, event${senderPass}${opaquePass}))`,
     `    }`,
-    `    pub async fn send_accepted<'a>(&self, event: &'a ${mPath}::Event${senderParam}) -> AcceptedResult<'a, S::Error> {`,
+    `    pub async fn send_accepted(&self, event: &${mPath}::Event${senderParam}) -> AcceptedResult<S::Error> {`,
     `        let mut guard = self.state.lock().await;`,
     `        let (next, accepted) = ${mPath}::accept(&guard, event${hasSender ? ", sender" : ""}${opaquePass}).map_err(|_| MachineError::Rejected)?;`,
     `        let next_state = ${nextStateExpr};`,
@@ -3087,13 +3546,84 @@ function emitRustMachineAsyncBlock(cfg: {
     `        self.send_accepted(event${hasSender ? ", sender" : ""}).await.map(|(next, _)| next)`,
     `    }`,
     `    #[cfg(feature = "json")]`,
-    `    pub async fn receive(&self, raw: &serde_json::Value${senderParam}) -> Result<${stepRetFull}, MachineError<S::Error>> {`,
+    `    pub async fn receive_accepted(&self, raw: &serde_json::Value${senderParam}) -> AcceptedResult<S::Error> {`,
     `        let event = ${mPath}::parse_event(raw).ok_or(MachineError::NotAnEvent)?;`,
-    `        self.send(&event${hasSender ? ", sender" : ""}).await`,
+    `        self.send_accepted(&event${hasSender ? ", sender" : ""}).await`,
+    `    }`,
+    `    #[cfg(feature = "json")]`,
+    `    pub async fn receive(&self, raw: &serde_json::Value${senderParam}) -> Result<${stepRetFull}, MachineError<S::Error>> {`,
+    `        self.receive_accepted(raw${hasSender ? ", sender" : ""}).await.map(|(next, _)| next)`,
     `    }`,
     ...typedMethods,
     `}`,
   ];
+}
+
+function emitRustMachineTypedSendMethods(cfg: {
+  roles: Roles;
+  mPath: string;
+  stepRetFull: string;
+  hasSender: boolean;
+  senderFull: string;
+  admittedSteps: ReadonlySet<string>;
+  qType: (t: Json) => string;
+  isAsync: boolean;
+}): string[] {
+  const { roles, mPath, stepRetFull, hasSender, senderFull, admittedSteps, qType, isAsync } = cfg;
+  const out: string[] = [];
+  const kw = isAsync ? "pub async fn" : "pub fn";
+  const awaitSuffix = isAsync ? ".await" : "";
+  for (const t of roles.transitions) {
+    const baseName = rustIdent(t.name).replace(/^r#/, "");
+    const fnName = `send_${baseName}`;
+    const accFnName = `send_${baseName}_accepted`;
+    const vName = toPascalCase(t.name);
+    const carried = t.params.filter((p) => p.name !== SENDER);
+    const paramDecls = carried.map((p) => `${rustIdent(p.name)}: ${qType(p.type)}`);
+    const paramNames = carried.map((p) => rustIdent(p.name));
+    const eventConstruct = carried.length
+      ? `${mPath}::Event::${vName} { ${paramNames.join(", ")} }`
+      : `${mPath}::Event::${vName}`;
+    const usesAdmits = Boolean(roles.admits && t.params.some((p) => p.name === SENDER) && admittedSteps.has(t.name));
+    if (usesAdmits) {
+      const args = [`sender: &crate::_machine::TypedSender<${senderFull}, R>`, ...paramDecls].join(", ");
+      const pass = ["sender", ...paramNames].join(", ");
+      out.push(
+        `    ${kw} ${accFnName}<R: crate::_machine::AdmittedBy<${mPath}::event_markers::${vName}>>(&self, ${args}) -> AcceptedResult<S::Error> {`,
+        `        let event = ${eventConstruct};`,
+        `        self.send_accepted(&event, sender.sender())${awaitSuffix}`,
+        `    }`,
+        `    ${kw} ${fnName}<R: crate::_machine::AdmittedBy<${mPath}::event_markers::${vName}>>(&self, ${args}) -> Result<${stepRetFull}, MachineError<S::Error>> {`,
+        `        self.${accFnName}(${pass})${awaitSuffix}.map(|(next, _)| next)`,
+        `    }`,
+      );
+    } else if (hasSender) {
+      const args = [`sender: &crate::_machine::Sender<${senderFull}>`, ...paramDecls].join(", ");
+      const pass = ["sender", ...paramNames].join(", ");
+      out.push(
+        `    ${kw} ${accFnName}(&self, ${args}) -> AcceptedResult<S::Error> {`,
+        `        let event = ${eventConstruct};`,
+        `        self.send_accepted(&event, sender)${awaitSuffix}`,
+        `    }`,
+        `    ${kw} ${fnName}(&self, ${args}) -> Result<${stepRetFull}, MachineError<S::Error>> {`,
+        `        self.${accFnName}(${pass})${awaitSuffix}.map(|(next, _)| next)`,
+        `    }`,
+      );
+    } else {
+      const args = paramDecls.join(", ");
+      const pass = paramNames.join(", ");
+      out.push(
+        `    ${kw} ${accFnName}(&self${args ? `, ${args}` : ""}) -> AcceptedResult<S::Error> {`,
+        `        let event = ${eventConstruct};`,
+        `        self.send_accepted(&event)${awaitSuffix}`,
+        `    }`,
+        `    ${kw} ${fnName}(&self${args ? `, ${args}` : ""}) -> Result<${stepRetFull}, MachineError<S::Error>> {`,
+        `        self.${accFnName}(${pass})${awaitSuffix}.map(|(next, _)| next)`,
+        `    }`,
+      );
+    }
+  }
+  return out;
 }
 
 function emitMachineWrapperRs(model: Model, usesRuint: boolean, stateCanSer: boolean): string {
@@ -3101,7 +3631,7 @@ function emitMachineWrapperRs(model: Model, usesRuint: boolean, stateCanSer: boo
   const env = buildModuleEnv(ir, false, usesRuint);
   const roles = ir.roles;
   const modName = rustModName(model.name);
-  const stateType = roles.stateType!;
+  const stateType = stateTypeOf(env, roles);
   const qualifyLocal = (ty: string): string => {
     if (ty.startsWith("crate::") || ty.startsWith("alloc::") || ty.startsWith("ruint::") || ty.startsWith("core::")) return ty;
     if (["i64", "u64", "i128", "u128", "bool", "()"].includes(ty)) return ty;
@@ -3130,53 +3660,14 @@ function emitMachineWrapperRs(model: Model, usesRuint: boolean, stateCanSer: boo
   const syncGenImpl = hasOpaques ? `<O: ${mPath}::Opaque, S: MachineStore>` : `<S: MachineStore>`;
   const syncTypeArgs = hasOpaques ? `<O, S>` : `<S>`;
 
-  const emitTypedSendMethods = (isAsync: boolean): string[] => {
-    const out: string[] = [];
-    const kw = isAsync ? "pub async fn" : "pub fn";
-    const awaitSuffix = isAsync ? ".await" : "";
-    for (const t of roles.transitions) {
-      const fnName = `send_${rustIdent(t.name).replace(/^r#/, "")}`;
-      const vName = toPascalCase(t.name);
-      const carried = t.params.filter((p) => p.name !== SENDER);
-      const paramDecls = carried.map((p) => `${rustIdent(p.name)}: ${qType(p.type)}`);
-      const eventConstruct = carried.length
-        ? `${mPath}::Event::${vName} { ${carried.map((p) => rustIdent(p.name)).join(", ")} }`
-        : `${mPath}::Event::${vName}`;
-      const usesAdmits = Boolean(roles.admits && t.params.some((p) => p.name === SENDER) && admittedSteps.has(t.name));
-      if (usesAdmits) {
-        const args = [`sender: &crate::_machine::TypedSender<${senderFull}, R>`, ...paramDecls].join(", ");
-        out.push(
-          `    ${kw} ${fnName}<R: crate::_machine::AdmittedBy<${mPath}::event_markers::${vName}>>(&self, ${args}) -> Result<${stepRetFull}, MachineError<S::Error>> {`,
-          `        let event = ${eventConstruct};`,
-          `        self.send(&event, sender.sender())${awaitSuffix}`,
-          `    }`,
-        );
-      } else if (hasSender) {
-        const args = [`sender: &crate::_machine::Sender<${senderFull}>`, ...paramDecls].join(", ");
-        out.push(
-          `    ${kw} ${fnName}(&self, ${args}) -> Result<${stepRetFull}, MachineError<S::Error>> {`,
-          `        let event = ${eventConstruct};`,
-          `        self.send(&event, sender)${awaitSuffix}`,
-          `    }`,
-        );
-      } else {
-        const args = paramDecls.join(", ");
-        out.push(
-          `    ${kw} ${fnName}(&self${args ? `, ${args}` : ""}) -> Result<${stepRetFull}, MachineError<S::Error>> {`,
-          `        let event = ${eventConstruct};`,
-          `        self.send(&event)${awaitSuffix}`,
-          `    }`,
-        );
-      }
-    }
-    return out;
-  };
+  const emitTypedSendMethods = (isAsync: boolean): string[] =>
+    emitRustMachineTypedSendMethods({ roles, mPath, stepRetFull, hasSender, senderFull, admittedSteps, qType, isAsync });
 
   const persistSyncBlock = stateCanSer
     ? [
         `    #[cfg(feature = "json")]`,
         `    fn persist_state(&self, state: &${stateFull}) -> Result<(), MachineError<S::Error>> {`,
-        `        let encoded = serde_json::to_string(state).map_err(|err| MachineError::Serialize(alloc::string::ToString::to_string(&err)))?;`,
+        `        let encoded = ${mPath}::encode_state_str(state).map_err(|err| MachineError::Serialize(alloc::string::ToString::to_string(&err)))?;`,
         `        self.store.save_checked(&self.key, &encoded)`,
         `    }`,
         `    #[cfg(not(feature = "json"))]`,
@@ -3188,13 +3679,32 @@ function emitMachineWrapperRs(model: Model, usesRuint: boolean, stateCanSer: boo
     ? [
         `    #[cfg(feature = "json")]`,
         `    async fn persist_state(&self, state: &${stateFull}) -> Result<(), MachineError<S::Error>> {`,
-        `        let encoded = serde_json::to_string(state).map_err(|err| MachineError::Serialize(alloc::string::ToString::to_string(&err)))?;`,
+        `        let encoded = ${mPath}::encode_state_str(state).map_err(|err| MachineError::Serialize(alloc::string::ToString::to_string(&err)))?;`,
         `        self.store.save(&self.key, &encoded).await.map_err(MachineError::Store)`,
         `    }`,
         `    #[cfg(not(feature = "json"))]`,
         `    async fn persist_state(&self, _state: &${stateFull}) -> Result<(), MachineError<S::Error>> { Ok(()) }`,
       ]
     : [`    async fn persist_state(&self, _state: &${stateFull}) -> Result<(), MachineError<S::Error>> { Ok(()) }`];
+
+  const withStoreSyncBlock = stateCanSer
+    ? [
+        `    pub fn with_store(store: S, key: impl Into<String>${hasOpaques ? ", opaque: O" : ""}) -> Self {`,
+        `        Self {`,
+        `            state: std::sync::Mutex::new(${mPath}::initial()),`,
+        `            store,`,
+        `            key: key.into(),`,
+        `            listeners: std::sync::Mutex::new(alloc::vec::Vec::new()),`,
+        `            next_listener_id: core::sync::atomic::AtomicU64::new(1),`,
+        ...(hasOpaques ? [`            opaque,`] : []),
+        `        }`,
+        `    }`,
+      ]
+    : [
+        `    pub fn with_store(_store: S, _key: impl Into<String>${hasOpaques ? ", _opaque: O" : ""}) -> Result<Self, MachineError<S::Error>> {`,
+        `        Err(MachineError::SecretStateNotPersistable)`,
+        `    }`,
+      ];
 
   const openSyncBlock = stateCanSer
     ? [
@@ -3205,10 +3715,22 @@ function emitMachineWrapperRs(model: Model, usesRuint: boolean, stateCanSer: boo
         `            Some(raw) => ${mPath}::parse_state_str(&raw${invNeedsOpaque ? ", &opaque" : ""}).ok_or(MachineError::NotAState)?,`,
         `            None => ${mPath}::initial(),`,
         `        };`,
-        `        Ok(Self { state: std::sync::Mutex::new(initial_state), store, key${hasOpaques ? ", opaque" : ""} })`,
+        `        Ok(Self {`,
+        `            state: std::sync::Mutex::new(initial_state),`,
+        `            store,`,
+        `            key,`,
+        `            listeners: std::sync::Mutex::new(alloc::vec::Vec::new()),`,
+        `            next_listener_id: core::sync::atomic::AtomicU64::new(1),`,
+        ...(hasOpaques ? [`            opaque,`] : []),
+        `        })`,
         `    }`,
       ]
-    : [];
+    : [
+        `    #[cfg(feature = "json")]`,
+        `    pub fn open(_store: S, _key: impl Into<String>${hasOpaques ? ", _opaque: O" : ""}) -> Result<Self, MachineError<S::Error>> {`,
+        `        Err(MachineError::SecretStateNotPersistable)`,
+        `    }`,
+      ];
 
   const openAsyncBlock = stateCanSer
     ? [
@@ -3223,11 +3745,16 @@ function emitMachineWrapperRs(model: Model, usesRuint: boolean, stateCanSer: boo
         `        Ok(Self { state: tokio::sync::Mutex::new(initial_state), store, key, events${hasOpaques ? ", opaque" : ""} })`,
         `    }`,
       ]
-    : [];
+    : [
+        `    #[cfg(feature = "json")]`,
+        `    pub async fn open(_store: S, _key: impl Into<String>${hasOpaques ? ", _opaque: O" : ""}) -> Result<Self, MachineError<S::Error>> {`,
+        `        Err(MachineError::SecretStateNotPersistable)`,
+        `    }`,
+      ];
 
   const nextStateExpr = roles.output ? "next.state.clone()" : "next.clone()";
   const asyncLines = emitRustMachineAsyncBlock({
-    mPath, stateFull, stepRetFull, hasOpaques, hasSender, senderParam, senderPass, opaquePass, nextStateExpr,
+    mPath, stateFull, stepRetFull, stateCanSer, hasOpaques, hasSender, senderParam, senderPass, opaquePass, nextStateExpr,
     openAsyncBlock, persistAsyncBlock, typedMethods: emitTypedSendMethods(true),
   });
 
@@ -3235,19 +3762,24 @@ function emitMachineWrapperRs(model: Model, usesRuint: boolean, stateCanSer: boo
     `// GENERATED from ${ir.source} by vibestack. Do not edit.`,
     `#![allow(dead_code, clippy::too_many_arguments, clippy::too_many_lines, clippy::clone_on_copy, clippy::type_complexity)]`,
     ``,
-    `use alloc::collections::BTreeMap;`,
+    `use alloc::boxed::Box;`,
     `use alloc::string::String;`,
-    `use core::fmt;`,
+    `use alloc::vec::Vec;`,
     ``,
-    `pub type AcceptedStep<'a> = (${stepRetFull}, crate::_machine::Accepted<'a, ${mPath}::Spec, ${mPath}::Event>);`,
-    `pub type AcceptedResult<'a, StoreErr> = Result<AcceptedStep<'a>, MachineError<StoreErr>>;`,
+    `pub use crate::_machine::{JsonFileStore, MachineError, MachineStore, MemoryStore};`,
+    `#[cfg(feature = "tokio")]`,
+    `pub use crate::_machine::{AsyncMachineStore, AsyncMemoryStore};`,
     ``,
-    RUST_MACHINE_TYPES_AND_STORES_RS,
+    `pub type AcceptedStep = (${stepRetFull}, crate::_machine::Accepted<${mPath}::Spec, ${mPath}::Event>);`,
+    `pub type AcceptedResult<StoreErr> = Result<AcceptedStep, MachineError<StoreErr>>;`,
+    `type Listener = Box<dyn Fn(&${stateFull}) + Send + Sync>;`,
     ``,
     `pub struct Machine${syncGenDecl} {`,
     `    state: std::sync::Mutex<${stateFull}>,`,
     `    store: S,`,
     `    key: String,`,
+    `    listeners: std::sync::Mutex<Vec<(u64, Listener)>>,`,
+    `    next_listener_id: core::sync::atomic::AtomicU64,`,
     ...(hasOpaques ? [`    opaque: O,`] : []),
     `}`,
     ``,
@@ -3255,21 +3787,51 @@ function emitMachineWrapperRs(model: Model, usesRuint: boolean, stateCanSer: boo
       ? [
           `impl Default for Machine<MemoryStore> { fn default() -> Self { Self::new() } }`,
           `impl Machine<MemoryStore> {`,
-          `    pub fn new() -> Self { Self { state: std::sync::Mutex::new(${mPath}::initial()), store: MemoryStore::new(), key: String::from("default") } }`,
+          `    pub fn new() -> Self {`,
+          `        Self {`,
+          `            state: std::sync::Mutex::new(${mPath}::initial()),`,
+          `            store: MemoryStore::new(),`,
+          `            key: String::from("default"),`,
+          `            listeners: std::sync::Mutex::new(Vec::new()),`,
+          `            next_listener_id: core::sync::atomic::AtomicU64::new(1),`,
+          `        }`,
+          `    }`,
           `}`,
         ]
       : [
           `impl<O: ${mPath}::Opaque> Machine<O, MemoryStore> {`,
-          `    pub fn new(opaque: O) -> Self { Self { state: std::sync::Mutex::new(${mPath}::initial()), store: MemoryStore::new(), key: String::from("default"), opaque } }`,
+          `    pub fn new(opaque: O) -> Self {`,
+          `        Self {`,
+          `            state: std::sync::Mutex::new(${mPath}::initial()),`,
+          `            store: MemoryStore::new(),`,
+          `            key: String::from("default"),`,
+          `            listeners: std::sync::Mutex::new(Vec::new()),`,
+          `            next_listener_id: core::sync::atomic::AtomicU64::new(1),`,
+          `            opaque,`,
+          `        }`,
+          `    }`,
           `}`,
         ]),
     ``,
     `impl${syncGenImpl} Machine${syncTypeArgs} {`,
-    `    pub fn with_store(store: S, key: impl Into<String>${hasOpaques ? ", opaque: O" : ""}) -> Self {`,
-    `        Self { state: std::sync::Mutex::new(${mPath}::initial()), store, key: key.into()${hasOpaques ? ", opaque" : ""} }`,
-    `    }`,
+    ...withStoreSyncBlock,
     ...openSyncBlock,
     ...persistSyncBlock,
+    `    pub fn subscribe<F>(&self, listener: F) -> Result<u64, MachineError<S::Error>>`,
+    `    where`,
+    `        F: Fn(&${stateFull}) + Send + Sync + 'static,`,
+    `    {`,
+    `        let id = self.next_listener_id.fetch_add(1, core::sync::atomic::Ordering::Relaxed);`,
+    `        let mut list = self.listeners.lock().map_err(|_| MachineError::Poisoned)?;`,
+    `        list.push((id, Box::new(listener)));`,
+    `        Ok(id)`,
+    `    }`,
+    `    pub fn unsubscribe(&self, id: u64) -> Result<bool, MachineError<S::Error>> {`,
+    `        let mut list = self.listeners.lock().map_err(|_| MachineError::Poisoned)?;`,
+    `        let before = list.len();`,
+    `        list.retain(|(lid, _)| *lid != id);`,
+    `        Ok(list.len() < before)`,
+    `    }`,
     `    pub fn get(&self) -> Result<${stateFull}, MachineError<S::Error>> {`,
     `        let guard = self.state.lock().map_err(|_| MachineError::Poisoned)?;`,
     `        Ok(guard.clone())`,
@@ -3278,21 +3840,33 @@ function emitMachineWrapperRs(model: Model, usesRuint: boolean, stateCanSer: boo
     `        let guard = self.state.lock().map_err(|_| MachineError::Poisoned)?;`,
     `        Ok(${mPath}::enabled(&guard, event${senderPass}${opaquePass}))`,
     `    }`,
-    `    pub fn send_accepted<'a>(&self, event: &'a ${mPath}::Event${senderParam}) -> AcceptedResult<'a, S::Error> {`,
-    `        let mut guard = self.state.lock().map_err(|_| MachineError::Poisoned)?;`,
-    `        let (next, accepted) = ${mPath}::accept(&guard, event${hasSender ? ", sender" : ""}${opaquePass}).map_err(|_| MachineError::Rejected)?;`,
-    `        let next_state = ${nextStateExpr};`,
-    `        self.persist_state(&next_state)?;`,
-    `        *guard = next_state;`,
+    `    pub fn send_accepted(&self, event: &${mPath}::Event${senderParam}) -> AcceptedResult<S::Error> {`,
+    `        let (next, next_state, accepted) = {`,
+    `            let mut guard = self.state.lock().map_err(|_| MachineError::Poisoned)?;`,
+    `            let (next, accepted) = ${mPath}::accept(&guard, event${hasSender ? ", sender" : ""}${opaquePass}).map_err(|_| MachineError::Rejected)?;`,
+    `            let next_state = ${nextStateExpr};`,
+    `            self.persist_state(&next_state)?;`,
+    `            *guard = next_state.clone();`,
+    `            (next, next_state, accepted)`,
+    `        };`,
+    `        if let Ok(list) = self.listeners.lock() {`,
+    `            for (_, cb) in list.iter() {`,
+    `                cb(&next_state);`,
+    `            }`,
+    `        }`,
     `        Ok((next, accepted))`,
     `    }`,
     `    pub fn send(&self, event: &${mPath}::Event${senderParam}) -> Result<${stepRetFull}, MachineError<S::Error>> {`,
     `        self.send_accepted(event${hasSender ? ", sender" : ""}).map(|(next, _)| next)`,
     `    }`,
     `    #[cfg(feature = "json")]`,
-    `    pub fn receive(&self, raw: &serde_json::Value${senderParam}) -> Result<${stepRetFull}, MachineError<S::Error>> {`,
+    `    pub fn receive_accepted(&self, raw: &serde_json::Value${senderParam}) -> AcceptedResult<S::Error> {`,
     `        let event = ${mPath}::parse_event(raw).ok_or(MachineError::NotAnEvent)?;`,
-    `        self.send(&event${hasSender ? ", sender" : ""})`,
+    `        self.send_accepted(&event${hasSender ? ", sender" : ""})`,
+    `    }`,
+    `    #[cfg(feature = "json")]`,
+    `    pub fn receive(&self, raw: &serde_json::Value${senderParam}) -> Result<${stepRetFull}, MachineError<S::Error>> {`,
+    `        self.receive_accepted(raw${hasSender ? ", sender" : ""}).map(|(next, _)| next)`,
     `    }`,
     ...emitTypedSendMethods(false),
     `}`,
@@ -3558,6 +4132,517 @@ function emitEmulateRs(entries: readonly ManifestEmulateEntry[]): string {
       ``,
     );
   }
+  lines.push(...EMULATE_CLIENT_LINES);
+  return lines.join("\n");
+}
+
+const EMULATE_CLIENT_LINES: readonly string[] = [
+    `#[cfg(feature = "json")]`,
+    `#[derive(Debug)]`,
+    `pub enum EmulateError {`,
+    `    InvalidUrl(String),`,
+    `    Io(std::io::Error),`,
+    `    Json(serde_json::Error),`,
+    `    HttpStatus { status: u16, body: String },`,
+    `    Protocol(String),`,
+    `}`,
+    ``,
+    `#[cfg(feature = "json")]`,
+    `impl core::fmt::Display for EmulateError {`,
+    `    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {`,
+    `        match self {`,
+    `            Self::InvalidUrl(url) => write!(f, "invalid emulator base url: {}", url),`,
+    `            Self::Io(err) => write!(f, "emulator I/O error: {}", err),`,
+    `            Self::Json(err) => write!(f, "emulator JSON error: {}", err),`,
+    `            Self::HttpStatus { status, body } => write!(f, "emulator HTTP {}: {}", status, body),`,
+    `            Self::Protocol(msg) => write!(f, "emulator HTTP protocol error: {}", msg),`,
+    `        }`,
+    `    }`,
+    `}`,
+    ``,
+    `#[cfg(feature = "json")]`,
+    `impl core::error::Error for EmulateError {}`,
+    ``,
+    `#[cfg(feature = "json")]`,
+    `#[derive(Debug, Clone)]`,
+    `pub struct EmulateClient {`,
+    `    base_url: String,`,
+    `    namespace: String,`,
+    `}`,
+    ``,
+    `#[cfg(feature = "json")]`,
+    `fn has_http_forbidden_chars(value: &str) -> bool {`,
+    `    value.bytes().any(|b| b <= 0x20 || b == 0x7f)`,
+    `}`,
+    ``,
+    `#[cfg(feature = "json")]`,
+    `fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {`,
+    `    if needle.is_empty() || haystack.len() < needle.len() {`,
+    `        return None;`,
+    `    }`,
+    `    haystack.windows(needle.len()).position(|window| window == needle)`,
+    `}`,
+    ``,
+    `#[cfg(feature = "json")]`,
+    `fn parse_http_base_url(base_url: &str) -> Result<(String, String, String), EmulateError> {`,
+    `    if has_http_forbidden_chars(base_url) || base_url.contains('?') || base_url.contains('#') {`,
+    `        return Err(EmulateError::InvalidUrl(String::from(base_url)));`,
+    `    }`,
+    `    let rest = base_url`,
+    `        .strip_prefix("http://")`,
+    `        .ok_or_else(|| EmulateError::InvalidUrl(String::from(base_url)))?;`,
+    `    let (authority, prefix) = match rest.find('/') {`,
+    `        Some(idx) => (&rest[..idx], rest[idx..].trim_end_matches('/')),`,
+    `        None => (rest, ""),`,
+    `    };`,
+    `    if authority.is_empty() || authority.contains('@') {`,
+    `        return Err(EmulateError::InvalidUrl(String::from(base_url)));`,
+    `    }`,
+    `    let has_port = if let Some(after_bracket) = authority.strip_prefix('[') {`,
+    `        after_bracket.contains("]:")`,
+    `    } else {`,
+    `        authority.contains(':')`,
+    `    };`,
+    `    let addr = if has_port {`,
+    `        String::from(authority)`,
+    `    } else {`,
+    `        alloc::format!("{}:80", authority)`,
+    `    };`,
+    `    Ok((addr, String::from(authority), String::from(prefix)))`,
+    `}`,
+    ``,
+    `#[cfg(feature = "json")]`,
+    `fn decode_chunked_body(raw: &[u8]) -> Result<alloc::vec::Vec<u8>, EmulateError> {`,
+    `    let mut out = alloc::vec::Vec::new();`,
+    `    let mut cursor = raw;`,
+    `    loop {`,
+    `        let Some(crlf) = find_subslice(cursor, b"\\r\\n") else {`,
+    `            return Err(EmulateError::Protocol(String::from("incomplete chunk header")));`,
+    `        };`,
+    `        let header_line = core::str::from_utf8(&cursor[..crlf])`,
+    `            .map_err(|_| EmulateError::Protocol(String::from("invalid chunk header encoding")))?;`,
+    `        let size_token = header_line.split(';').next().unwrap_or("").trim();`,
+    `        let size = usize::from_str_radix(size_token, 16)`,
+    `            .map_err(|_| EmulateError::Protocol(String::from("invalid chunk size")))?;`,
+    `        cursor = &cursor[crlf + 2..];`,
+    `        if size == 0 {`,
+    `            break;`,
+    `        }`,
+    `        let Some(end) = size.checked_add(2) else {`,
+    `            return Err(EmulateError::Protocol(String::from("chunk size overflow")));`,
+    `        };`,
+    `        if cursor.len() < end {`,
+    `            return Err(EmulateError::Protocol(String::from("truncated chunk body")));`,
+    `        }`,
+    `        if &cursor[size..end] != b"\\r\\n" {`,
+    `            return Err(EmulateError::Protocol(String::from("missing CRLF after chunk body")));`,
+    `        }`,
+    `        out.extend_from_slice(&cursor[..size]);`,
+    `        cursor = &cursor[end..];`,
+    `    }`,
+    `    Ok(out)`,
+    `}`,
+    ``,
+    `#[cfg(feature = "json")]`,
+    `impl EmulateClient {`,
+    `    pub fn new(base_url: impl Into<String>) -> Self {`,
+    `        Self::with_namespace(base_url, "default")`,
+    `    }`,
+    ``,
+    `    pub fn with_namespace(base_url: impl Into<String>, namespace: impl Into<String>) -> Self {`,
+    `        let raw = base_url.into();`,
+    `        Self {`,
+    `            base_url: String::from(raw.trim_end_matches('/')),`,
+    `            namespace: namespace.into(),`,
+    `        }`,
+    `    }`,
+    ``,
+    `    pub fn base_url(&self) -> &str {`,
+    `        &self.base_url`,
+    `    }`,
+    ``,
+    `    pub fn namespace(&self) -> &str {`,
+    `        &self.namespace`,
+    `    }`,
+    ``,
+    `    pub fn headers(&self) -> alloc::collections::BTreeMap<String, String> {`,
+    `        let mut map = alloc::collections::BTreeMap::new();`,
+    `        map.insert(String::from(NAMESPACE_HEADER), self.namespace.clone());`,
+    `        map`,
+    `    }`,
+    ``,
+    `    fn request(`,
+    `        &self,`,
+    `        method: &str,`,
+    `        endpoint: &str,`,
+    `        body: Option<&serde_json::Value>,`,
+    `    ) -> Result<Option<serde_json::Value>, EmulateError> {`,
+    `        use std::io::{Read, Write};`,
+    `        let (addr, host, prefix) = parse_http_base_url(&self.base_url)?;`,
+    `        if self.namespace.bytes().any(|b| b < 0x20 || b == 0x7f) {`,
+    `            return Err(EmulateError::Protocol(String::from("invalid namespace header value")));`,
+    `        }`,
+    `        if has_http_forbidden_chars(endpoint) {`,
+    `            return Err(EmulateError::Protocol(String::from("invalid request path")));`,
+    `        }`,
+    `        let payload = match body {`,
+    `            Some(val) => Some(serde_json::to_string(val).map_err(EmulateError::Json)?),`,
+    `            None => None,`,
+    `        };`,
+    `        let body_bytes = payload.as_deref().unwrap_or("");`,
+    `        let path = alloc::format!("{}{}", prefix, endpoint);`,
+    `        let req = alloc::format!(`,
+    `            "{} {} HTTP/1.1\\r\\nHost: {}\\r\\n{}: {}\\r\\nContent-Type: application/json\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n{}",`,
+    `            method,`,
+    `            path,`,
+    `            host,`,
+    `            NAMESPACE_HEADER,`,
+    `            self.namespace,`,
+    `            body_bytes.len(),`,
+    `            body_bytes,`,
+    `        );`,
+    `        let mut stream = std::net::TcpStream::connect(&addr).map_err(EmulateError::Io)?;`,
+    `        let timeout = Some(core::time::Duration::from_secs(5));`,
+    `        let _ = stream.set_read_timeout(timeout);`,
+    `        let _ = stream.set_write_timeout(timeout);`,
+    `        stream.write_all(req.as_bytes()).map_err(EmulateError::Io)?;`,
+    `        stream.flush().map_err(EmulateError::Io)?;`,
+    `        let mut raw_resp = alloc::vec::Vec::new();`,
+    `        stream.read_to_end(&mut raw_resp).map_err(EmulateError::Io)?;`,
+    `        let Some(split_idx) = find_subslice(&raw_resp, b"\\r\\n\\r\\n") else {`,
+    `            return Err(EmulateError::Protocol(String::from("missing HTTP header terminator")));`,
+    `        };`,
+    `        let head = core::str::from_utf8(&raw_resp[..split_idx])`,
+    `            .map_err(|_| EmulateError::Protocol(String::from("non-UTF-8 HTTP response headers")))?;`,
+    `        let raw_body = &raw_resp[split_idx + 4..];`,
+    `        let status_line = head.lines().next().unwrap_or("");`,
+    `        let status: u16 = status_line`,
+    `            .split_whitespace()`,
+    `            .nth(1)`,
+    `            .and_then(|s| s.parse::<u16>().ok())`,
+    `            .ok_or_else(|| EmulateError::Protocol(String::from("invalid HTTP status line")))?;`,
+    `        let is_chunked = head`,
+    `            .lines()`,
+    `            .skip(1)`,
+    `            .any(|line| line.to_ascii_lowercase().starts_with("transfer-encoding:") && line.to_ascii_lowercase().contains("chunked"));`,
+    `        let decoded_body = if is_chunked { decode_chunked_body(raw_body)? } else { raw_body.to_vec() };`,
+    `        let body_text = String::from_utf8(decoded_body)`,
+    `            .map_err(|_| EmulateError::Protocol(String::from("non-UTF-8 HTTP response body")))?;`,
+    `        if !(200..300).contains(&status) {`,
+    `            return Err(EmulateError::HttpStatus { status, body: body_text });`,
+    `        }`,
+    `        let trimmed = body_text.trim();`,
+    `        if trimmed.is_empty() {`,
+    `            return Ok(None);`,
+    `        }`,
+    `        serde_json::from_str(trimmed).map(Some).map_err(EmulateError::Json)`,
+    `    }`,
+    ``,
+    `    pub fn reset(&self) -> Result<Option<serde_json::Value>, EmulateError> {`,
+    `        self.request("POST", "/__control/reset", Some(&serde_json::json!({})))`,
+    `    }`,
+    ``,
+    `    pub fn inject_fault(&self, fault: &serde_json::Value) -> Result<Option<serde_json::Value>, EmulateError> {`,
+    `        self.request("POST", "/__control/fault", Some(fault))`,
+    `    }`,
+    ``,
+    `    pub fn recorded_requests(&self) -> Result<Option<serde_json::Value>, EmulateError> {`,
+    `        self.request("GET", "/__control/requests", None)`,
+    `    }`,
+    `}`,
+    ``,
+];
+
+function emitReplayJsonlHelpersRs(
+  modPath: string,
+  roles: Roles,
+  stateCodec: string,
+  outCodec: string,
+  invNeedsOpaque: boolean,
+): string[] {
+  const parseExpectedState = invNeedsOpaque
+    ? `crate::_machine::wire_de::<${stateCodec}, _>(st_val).map_err(|err| alloc::format!("line {}: invalid expected state: {}", line_no, err))?`
+    : `${modPath}::parse_state(st_val).ok_or_else(|| alloc::format!("line {}: invalid expected state", line_no))?`;
+  return [
+    `pub fn replay_jsonl_trace<D: Driver>(driver: &mut D, jsonl: &str) -> Result<usize, String> {`,
+    `    let mut executed = 0usize;`,
+    `    for (line_idx, raw_line) in jsonl.lines().enumerate() {`,
+    `        let trimmed = raw_line.trim();`,
+    `        if trimmed.is_empty() {`,
+    `            continue;`,
+    `        }`,
+    `        let line_no = line_idx + 1;`,
+    `        let val: serde_json::Value = serde_json::from_str(trimmed)`,
+    `            .map_err(|err| alloc::format!("line {}: invalid JSON: {}", line_no, err))?;`,
+    `        let Some(obj) = val.as_object() else {`,
+    `            return Err(alloc::format!("line {}: trace entry must be a JSON object", line_no));`,
+    `        };`,
+    `        let op = obj.get("op").and_then(|v| v.as_str());`,
+    `        if op == Some("close") || obj.get("close").and_then(|v| v.as_bool()) == Some(true) {`,
+    `            driver.close();`,
+    `            break;`,
+    `        }`,
+    `        let is_init = obj.is_empty()`,
+    `            || op == Some("init")`,
+    `            || op == Some("reset")`,
+    `            || obj.get("reset").and_then(|v| v.as_bool()) == Some(true)`,
+    `            || (obj.contains_key("state") && !obj.contains_key("event") && !obj.contains_key("raw"));`,
+    `        if is_init {`,
+    `            let keys = obj.get("keys").and_then(|v| v.as_array()).map(|arr| {`,
+    `                arr.iter().filter_map(|item| item.as_str().map(String::from)).collect::<alloc::vec::Vec<_>>()`,
+    `            });`,
+    `            let st = driver`,
+    `                .reset_keys(keys.as_deref())`,
+    `                .map_err(|err| alloc::format!("line {}: reset failed: {}", line_no, err))?;`,
+    ...(!invNeedsOpaque
+      ? [
+          `            if !${modPath}::inv(&st) {`,
+          `                return Err(alloc::format!("line {}: initial state violates inv", line_no));`,
+          `            }`,
+        ]
+      : []),
+    `            if let Some(st_val) = obj.get("state").filter(|v| !v.is_null()) {`,
+    `                let expected: State = ${parseExpectedState};`,
+    `                if st != expected {`,
+    `                    return Err(alloc::format!("line {}: init state mismatch: got {:?}, expected {:?}", line_no, st, expected));`,
+    `                }`,
+    `            }`,
+    `            continue;`,
+    `        }`,
+    `        let key = obj.get("key").and_then(|v| v.as_str()).unwrap_or("default");`,
+    `        if let Some(ev_val) = obj.get("event").filter(|v| !v.is_null()) {`,
+    `            let ev = ${modPath}::parse_event(ev_val)`,
+    `                .ok_or_else(|| alloc::format!("line {}: invalid event payload", line_no))?;`,
+    ...(roles.sender
+      ? [
+          `            let raw_by = obj.get(${escapeRustStr(SENDER)}).or_else(|| ev_val.get(${escapeRustStr(SENDER)}));`,
+          `            let by = match raw_by {`,
+          `                Some(v) if !v.is_null() => Some(${modPath}::parse_sender(v).ok_or_else(|| alloc::format!("line {}: invalid sender payload", line_no))?),`,
+          `                _ => None,`,
+          `            };`,
+        ]
+      : [
+          `            let by: Option<Sender> = None;`,
+        ]),
+    `            let res = driver`,
+    `                .step_for(key, ev, by)`,
+    `                .map_err(|err| alloc::format!("line {}: step failed: {}", line_no, err))?;`,
+    `            if let Some(exp_outcome) = obj.get("outcome").and_then(|v| v.as_str()) {`,
+    `                let got = res.outcome.as_wire_str();`,
+    `                if got != exp_outcome {`,
+    `                    return Err(alloc::format!("line {}: outcome mismatch: got {}, expected {}", line_no, got, exp_outcome));`,
+    `                }`,
+    `            }`,
+    `            if let Some(st_val) = obj.get("state").filter(|v| !v.is_null()) {`,
+    `                let expected: State = ${parseExpectedState};`,
+    `                if res.state != expected {`,
+    `                    return Err(alloc::format!("line {}: state mismatch: got {:?}, expected {:?}", line_no, res.state, expected));`,
+    `                }`,
+    `            }`,
+    ...(roles.output
+      ? [
+          `            if let Some(out_val) = obj.get("out").filter(|v| !v.is_null()) {`,
+          `                let expected_out: Out = crate::_machine::wire_de::<${outCodec}, _>(out_val)`,
+          `                    .map_err(|err| alloc::format!("line {}: invalid expected out: {}", line_no, err))?;`,
+          `                if res.out.as_ref() != Some(&expected_out) {`,
+          `                    return Err(alloc::format!("line {}: out mismatch: got {:?}, expected {:?}", line_no, res.out, expected_out));`,
+          `                }`,
+          `            }`,
+        ]
+      : []),
+    `            executed += 1;`,
+    `        } else if let Some(raw_val) = obj.get("raw") {`,
+    `            let raw_ok = ${modPath}::parse_event(raw_val).is_some();`,
+    `            if let Some(exp_outcome) = obj.get("outcome").and_then(|v| v.as_str()) && exp_outcome == "refused" && raw_ok {`,
+    `                let ev = ${modPath}::parse_event(raw_val).ok_or_else(|| alloc::format!("line {}: invalid raw event", line_no))?;`,
+    `                let res = driver`,
+    `                    .step_for(key, ev, None)`,
+    `                    .map_err(|err| alloc::format!("line {}: raw step failed: {}", line_no, err))?;`,
+    `                if res.outcome.as_wire_str() != "refused" {`,
+    `                    return Err(alloc::format!("line {}: expected raw payload to be refused", line_no));`,
+    `                }`,
+    `            }`,
+    `            executed += 1;`,
+    `        }`,
+    `    }`,
+    `    Ok(executed)`,
+    `}`,
+    ``,
+    `pub fn replay_jsonl_file<D: Driver>(driver: &mut D, path: impl AsRef<std::path::Path>) -> Result<usize, String> {`,
+    `    let content = std::fs::read_to_string(path.as_ref())`,
+    `        .map_err(|err| alloc::format!("failed to read {}: {}", path.as_ref().display(), err))?;`,
+    `    replay_jsonl_trace(driver, &content)`,
+    `}`,
+    ``,
+  ];
+}
+
+function emitTypedConformanceRs(model: Model, usesRuint: boolean): string {
+  const ir = model.ir;
+  const env = buildModuleEnv(ir, false, usesRuint, "crate");
+  const roles = ir.roles;
+  const modPath = `crate::${rustModName(model.name)}`;
+  const stateType = stateTypeOf(env, roles);
+  const stateTy = env.rustType(stateType);
+  const stateCodec = env.wireCodec(stateType);
+  const senderTy = roles.sender ? env.rustType(roles.sender) : "()";
+  const outTy = roles.output ? env.rustType(roles.output.out) : "()";
+  const outCanSer = Boolean(roles.output && !env.hasSecretIn(roles.output.out));
+  const outCodec = roles.output ? env.wireCodec(roles.output.out) : "";
+  const invNeedsOpaque = roles.always.some((a) => env.opaqueCallers.has(a));
+
+  const lines: string[] = [
+    `// GENERATED from ${ir.source} by vibestack. Do not edit.`,
+    `#![allow(dead_code, unused_variables, clippy::too_many_lines)]`,
+    ``,
+    `use alloc::string::String;`,
+    `use core::fmt;`,
+    ``,
+    `pub use crate::_conformance::{DriverOutcome, StepResult, TypedStepResult};`,
+    ``,
+    `pub type State = ${stateTy};`,
+    `pub type Event = ${modPath}::Event;`,
+    `pub type Sender = ${senderTy};`,
+    `pub type Out = ${outTy};`,
+    ``,
+    `pub trait Driver {`,
+    `    type Error: fmt::Display;`,
+    ``,
+    `    fn reset(&mut self) -> Result<State, Self::Error>;`,
+    ``,
+    `    fn step(`,
+    `        &mut self,`,
+    `        event: Event,`,
+    `        by: Option<Sender>,`,
+    `    ) -> Result<TypedStepResult<State, Out>, Self::Error>;`,
+    ``,
+    `    fn state(&self) -> Result<State, Self::Error>;`,
+    ``,
+    `    fn reset_keys(&mut self, _keys: Option<&[String]>) -> Result<State, Self::Error> {`,
+    `        self.reset()`,
+    `    }`,
+    ``,
+    `    fn step_for(`,
+    `        &mut self,`,
+    `        _key: &str,`,
+    `        event: Event,`,
+    `        by: Option<Sender>,`,
+    `    ) -> Result<TypedStepResult<State, Out>, Self::Error> {`,
+    `        self.step(event, by)`,
+    `    }`,
+    ``,
+    `    fn state_for(&self, _key: &str) -> Result<State, Self::Error> {`,
+    `        self.state()`,
+    `    }`,
+    ``,
+    `    fn close(&mut self) {}`,
+    `}`,
+    ``,
+    `pub struct TypedDriverAdapter<D> {`,
+    `    driver: D,`,
+    `}`,
+    ``,
+    `impl<D> TypedDriverAdapter<D> {`,
+    `    pub fn new(driver: D) -> Self { Self { driver } }`,
+    `    pub fn inner(&self) -> &D { &self.driver }`,
+    `    pub fn inner_mut(&mut self) -> &mut D { &mut self.driver }`,
+    `    pub fn into_inner(self) -> D { self.driver }`,
+    `}`,
+    ``,
+    `impl<D: Driver> TypedDriverAdapter<D> {`,
+    `    fn observe_or_null(&self, key: &str) -> serde_json::Value {`,
+    `        self.driver`,
+    `            .state_for(key)`,
+    `            .ok()`,
+    `            .and_then(|st| ${modPath}::encode_state_value(&st).ok())`,
+    `            .unwrap_or(serde_json::Value::Null)`,
+    `    }`,
+    `}`,
+    ``,
+    `impl<D: Driver> crate::_conformance::ConformanceDriver for TypedDriverAdapter<D> {`,
+    `    fn init(&mut self, keys: Option<&[String]>) -> serde_json::Value {`,
+    `        match self.driver.reset_keys(keys) {`,
+    `            Ok(st) => ${modPath}::encode_state_value(&st).unwrap_or(serde_json::Value::Null),`,
+    `            Err(_) => serde_json::Value::Null,`,
+    `        }`,
+    `    }`,
+    ``,
+    `    fn step(`,
+    `        &mut self,`,
+    `        key: &str,`,
+    `        event: serde_json::Value,`,
+    `        by: Option<serde_json::Value>,`,
+    `    ) -> StepResult {`,
+    `        let Some(ev) = ${modPath}::parse_event(&event) else {`,
+    `            return StepResult::refused(self.observe_or_null(key), "not_an_event", "invalid event payload");`,
+    `        };`,
+    ...(roles.sender
+      ? [
+          `        let parsed_by = match by {`,
+          `            Some(raw_by) => match ${modPath}::parse_sender(&raw_by) {`,
+          `                Some(s) => Some(s),`,
+          `                None => return StepResult::refused(self.observe_or_null(key), "not_a_sender", "invalid sender payload"),`,
+          `            },`,
+          `            None => None,`,
+          `        };`,
+        ]
+      : [
+          `        let _ = by;`,
+          `        let parsed_by: Option<Sender> = None;`,
+        ]),
+    `        match self.driver.step_for(key, ev, parsed_by) {`,
+    `            Ok(res) => {`,
+    `                let state = ${modPath}::encode_state_value(&res.state).unwrap_or(serde_json::Value::Null);`,
+    ...(outCanSer
+      ? [
+          `                let out = res.out.as_ref().and_then(|o| crate::_machine::wire_to_value::<${outCodec}>(o).ok());`,
+        ]
+      : [
+          `                let out: Option<serde_json::Value> = None;`,
+        ]),
+    `                StepResult {`,
+    `                    state,`,
+    `                    outcome: res.outcome,`,
+    `                    out,`,
+    `                    receipts: res.receipts,`,
+    `                }`,
+    `            }`,
+    `            Err(err) => StepResult::refused(`,
+    `                self.observe_or_null(key),`,
+    `                "driver_error",`,
+    `                alloc::format!("{}", err),`,
+    `            ),`,
+    `        }`,
+    `    }`,
+    ``,
+    `    fn raw(`,
+    `        &mut self,`,
+    `        key: &str,`,
+    `        raw: serde_json::Value,`,
+    `        by: Option<serde_json::Value>,`,
+    `    ) -> StepResult {`,
+    `        self.step(key, raw, by)`,
+    `    }`,
+    ``,
+    `    fn observe(&mut self, key: &str) -> Option<serde_json::Value> {`,
+    `        self.driver`,
+    `            .state_for(key)`,
+    `            .ok()`,
+    `            .and_then(|st| ${modPath}::encode_state_value(&st).ok())`,
+    `    }`,
+    ``,
+    `    fn close(&mut self) {`,
+    `        self.driver.close();`,
+    `    }`,
+    `}`,
+    ``,
+    `pub fn run_typed_jsonl_v2<D: Driver>(driver: D) -> std::io::Result<()> {`,
+    `    let mut adapter = TypedDriverAdapter::new(driver);`,
+    `    crate::_conformance::run_jsonl_v2(&mut adapter)`,
+    `}`,
+    ``,
+    ...emitReplayJsonlHelpersRs(modPath, roles, stateCodec, outCodec, invNeedsOpaque),
+  ];
   return lines.join("\n");
 }
 
@@ -3586,45 +4671,34 @@ function parseWorkspaceArrayEntries(manifestPath: string, key: "members" | "excl
   return [...match[1]!.matchAll(/["']([^"']+)["']/g)].map((m) => m[1]!);
 }
 
+function matchesSingleSegmentPattern(pattern: string, target: string): boolean {
+  const norm = pattern.trim().replaceAll("\\", "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+  if (!norm || norm.includes("/")) return false;
+  if (!norm.includes("*")) return norm === target;
+  const re = new RegExp(`^${norm.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*")}$`);
+  return re.test(target);
+}
+
 export function parseWorkspaceMemberDirs(ownerDir: string, manifestPath: string): string[] {
-  const rawEntries = parseWorkspaceArrayEntries(manifestPath, "members");
-  const dirs: string[] = [];
-  for (const entryPattern of rawEntries) {
-    if (!entryPattern.includes("*")) {
-      const abs = path.resolve(ownerDir, entryPattern);
-      if (fs.existsSync(path.join(abs, "Cargo.toml"))) dirs.push(abs);
-      continue;
-    }
-    const base = entryPattern.replace(/\/\*.*$/, "");
-    const baseDir = path.resolve(ownerDir, base);
-    if (!fs.existsSync(baseDir)) continue;
-    try {
-      for (const item of fs.readdirSync(baseDir, { withFileTypes: true })) {
-        if (!item.isDirectory()) continue;
-        const abs = path.join(baseDir, item.name);
-        if (fs.existsSync(path.join(abs, "Cargo.toml"))) dirs.push(abs);
-      }
-    } catch {
-      continue;
-    }
-  }
-  return [...new Set(dirs)].sort();
+  const rels = discoverCargoWorkspaceMembers(ownerDir, {
+    manifestPath,
+    includeGen: true,
+    requireCargoToml: true,
+  });
+  const rootAbs = path.resolve(ownerDir);
+  return rels.map((rel) => (rel === "." ? rootAbs : path.resolve(rootAbs, rel))).sort();
 }
 
 export function isGenInWorkspace(ownerDir: string, ownerManifest: string): boolean {
   if (!isWorkspaceManifest(ownerManifest)) return false;
   const genDir = path.resolve(ownerDir, "gen");
   const excludes = parseWorkspaceArrayEntries(ownerManifest, "exclude");
-  if (excludes.some((pat) => !pat.includes("*") && path.resolve(ownerDir, pat) === genDir)) {
+  if (excludes.some((pat) => matchesSingleSegmentPattern(pat, "gen"))) {
     return false;
   }
   const members = parseWorkspaceArrayEntries(ownerManifest, "members");
-  for (const entryPattern of members) {
-    if (!entryPattern.includes("*")) {
-      if (path.resolve(ownerDir, entryPattern) === genDir) return true;
-      continue;
-    }
-    if (entryPattern === "*" || entryPattern === "./*") return true;
+  if (members.some((pat) => matchesSingleSegmentPattern(pat, "gen"))) {
+    return true;
   }
   return parseWorkspaceMemberDirs(ownerDir, ownerManifest).some((d) => path.resolve(d) === genDir);
 }
@@ -3648,6 +4722,9 @@ function emitCargoToml(
   if (uniffi) {
     deps.push(`uniffi = { version = "0.29", optional = true }`);
   }
+  if (emitProptest) {
+    deps.push(`proptest = { version = "1", optional = true }`);
+  }
   const features = [
     `default = ["std", "json"]`,
     `std = ["serde/std", "serde_json?/std"]`,
@@ -3655,6 +4732,7 @@ function emitCargoToml(
     `tokio = ["std", "dep:tokio"]`,
     `axum = ["std", "json", "dep:axum"]`,
     uniffi ? `uniffi = ["dep:uniffi"]` : `uniffi = []`,
+    ...(emitProptest ? [`proptest = ["std", "json", "dep:proptest"]`] : []),
   ];
   const devDeps = [
     `serde_json = "1"`,
@@ -3675,6 +4753,9 @@ function emitCargoToml(
     ``,
     `[dev-dependencies]`,
     ...devDeps,
+    ``,
+    `[lints.rust]`,
+    `unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }`,
     ...(standaloneWorkspace ? [``, `[workspace]`] : []),
     ``,
   ].join("\n");
@@ -3683,6 +4764,8 @@ function emitCargoToml(
 function emitLibRs(
   modNames: string[],
   machineModNames: string[],
+  conformanceModNames: string[],
+  strategyModNames: string[],
   kindsModNames: string[],
   hasEmulate: boolean,
   uniffi: boolean,
@@ -3703,6 +4786,8 @@ function emitLibRs(
     ...(hasEmulate ? [`#[cfg(feature = "std")]`, `pub mod _emulate;`] : []),
     ...modNames.map((m) => `pub mod ${rustModName(m)};`),
     ...machineModNames.flatMap((m) => [`#[cfg(feature = "std")]`, `pub mod ${rustModName(m).replace(/^r#/, "")}_machine;`]),
+    ...conformanceModNames.flatMap((m) => [`#[cfg(all(feature = "std", feature = "json"))]`, `pub mod ${rustModName(m).replace(/^r#/, "")}_conformance;`]),
+    ...strategyModNames.flatMap((m) => [`#[cfg(all(feature = "std", feature = "json", any(test, feature = "proptest")))]`, `pub mod ${rustModName(m).replace(/^r#/, "")}_strategies;`]),
     ...kindsModNames.map((m) => `pub mod ${rustModName(m).replace(/^r#/, "")}_kinds;`),
     ...(uniffi ? [``, `#[cfg(feature = "uniffi")]`, `uniffi::setup_scaffolding!();`] : []),
     ``,
@@ -3778,6 +4863,9 @@ function emitReplayFnForModel(crateName: string, meta: ReplayModMeta): string {
   const simpleSteps = roles.steps.filter((s) => !s.via && !s.out);
   const stepInvNeedsOpaque = simpleSteps.some((s) => env.opaqueCallers.has(s.name));
   const stepInvOpaqueArg = stepInvNeedsOpaque ? ", &opaque" : "";
+  const hasContextStepInv = roles.steps.some((s) => s.via || s.out);
+  const allStepNeedsOpaque = roles.steps.some((s) => env.opaqueCallers.has(s.name));
+  const allStepOpaqueArg = allStepNeedsOpaque ? ", &opaque" : "";
   const opaqueArg = hasOpaques ? ", &opaque" : "";
 
   if (roles.stateType) {
@@ -3795,7 +4883,7 @@ function emitReplayFnForModel(crateName: string, meta: ReplayModMeta): string {
     lines.push(`            let ev = ${mod}::parse_event(ev_val).ok_or_else(|| format!("step {}: parse_event failed on {}", idx, ev_val))?;`);
     if (eventCanSer) {
       lines.push(`            if wire_roundtrip {`);
-      lines.push(`                let json = serde_json::to_string(&ev).map_err(|e| format!("step {}: serialize event failed: {}", idx, e))?;`);
+      lines.push(`                let json = ${mod}::encode_event_str(&ev).map_err(|e| format!("step {}: serialize event failed: {}", idx, e))?;`);
       lines.push(`                let rt = ${mod}::parse_event_str(&json).ok_or_else(|| format!("step {}: event roundtrip parse failed: {}", idx, json))?;`);
       lines.push(`                if rt != ev { return Err(format!("step {}: event roundtrip mismatch", idx)); }`);
       lines.push(`            }`);
@@ -3815,13 +4903,17 @@ function emitReplayFnForModel(crateName: string, meta: ReplayModMeta): string {
     }
     lines.push(`            if !${mod}::inv(&current${invOpaqueArg}) { return Err(format!("step {}: invariant violated after step", idx)); }`);
     lines.push(`            if !${mod}::step_inv(&_before, &current${stepInvOpaqueArg}) { return Err(format!("step {}: step_inv violated after step", idx)); }`);
+    if (hasContextStepInv) {
+      const outArg = roles.output ? ", &_emitted" : "";
+      lines.push(`            if !${mod}::step_inv_with_context(&_before, ev.event_type(), &current${outArg}${allStepOpaqueArg}) { return Err(format!("step {}: step_inv_with_context violated after step", idx)); }`);
+    }
     lines.push(`        }`);
     lines.push(`        if let Some(st_val) = step_val.get("state").filter(|v| !v.is_null()) {`);
     lines.push(`            let expected_st = ${mod}::parse_state(st_val${invOpaqueArg}).ok_or_else(|| format!("step {}: parse_state failed on {}", idx, st_val))?;`);
     lines.push(`            if current != expected_st { return Err(format!("step {}: state mismatch: Rust={:?} vs Quint={:?}", idx, current, expected_st)); }`);
     if (stateCanSer) {
       lines.push(`            if wire_roundtrip {`);
-      lines.push(`                let json = serde_json::to_string(&current).map_err(|e| format!("step {}: serialize state failed: {}", idx, e))?;`);
+      lines.push(`                let json = ${mod}::encode_state_str(&current).map_err(|e| format!("step {}: serialize state failed: {}", idx, e))?;`);
       lines.push(`                let rt = ${mod}::parse_state_str(&json${invOpaqueArg}).ok_or_else(|| format!("step {}: state roundtrip parse failed: {}", idx, json))?;`);
       lines.push(`                if rt != current { return Err(format!("step {}: state roundtrip mismatch", idx)); }`);
       lines.push(`            }`);
@@ -3878,18 +4970,19 @@ function buildProptestStrategy(
   env: RustModuleEnv,
   t0: Json,
   depth = 0,
+  boundary = false,
 ): string {
   const types = env.types;
   if (depth > 4) {
     const resolved = types.resolve(t0);
-    if (resolved.kind === "list") return `Just(Vec::<${env.rustType(resolved.elem)}>::new()).boxed()`;
-    if (resolved.kind === "set") return `Just(std::collections::BTreeSet::<${env.rustType(types.setElem(resolved))}>::new()).boxed()`;
-    if (resolved.kind === "fun") return `Just(std::collections::BTreeMap::<${env.rustType(resolved.arg)}, ${env.rustType(resolved.res)}>::new()).boxed()`;
+    if (resolved.kind === "list") return `Just(alloc::vec::Vec::<${env.rustType(resolved.elem)}>::new()).boxed()`;
+    if (resolved.kind === "set") return `Just(alloc::collections::BTreeSet::<${env.rustType(types.setElem(resolved))}>::new()).boxed()`;
+    if (resolved.kind === "fun") return `Just(alloc::collections::BTreeMap::<${env.rustType(resolved.arg)}, ${env.rustType(resolved.res)}>::new()).boxed()`;
   }
   if (types.isSecret(t0)) {
     const d = types.typedef(t0.name);
     const secTy = env.rustType(t0);
-    const innerStrat = buildProptestStrategy(crateName, env, d.type, depth + 1);
+    const innerStrat = buildProptestStrategy(crateName, env, d.type, depth + 1, boundary);
     const innerCodec = env.wireCodec(d.type);
     return `(${innerStrat}).prop_filter_map("secret wire", |v| { let jv = ${crateName}::_machine::wire_to_value::<${innerCodec}>(&v).ok()?; serde_json::from_value::<${secTy}>(jv).ok() }).boxed()`;
   }
@@ -3898,18 +4991,33 @@ function buildProptestStrategy(
     switch (nk) {
       case "int":
       case "SafeInt":
+        return boundary
+          ? `prop_oneof![1 => prop::sample::select(alloc::vec![0_i64, 1, -1, ${crateName}::_machine::SAFE_INT_MIN, ${crateName}::_machine::SAFE_INT_MAX]), 4 => -1000_i64..=1000_i64].boxed()`
+          : `prop_oneof![1 => prop::sample::select(alloc::vec![0_i64, 1, -1]), 4 => -1000_i64..=1000_i64].boxed()`;
       case "I64":
-        return `(-1000_i64..=1000_i64).boxed()`;
+        return boundary
+          ? `prop_oneof![1 => prop::sample::select(alloc::vec![0_i64, 1, -1, i64::MIN, i64::MAX, ${crateName}::_machine::SAFE_INT_MIN, ${crateName}::_machine::SAFE_INT_MAX]), 4 => -1000_i64..=1000_i64].boxed()`
+          : `prop_oneof![1 => prop::sample::select(alloc::vec![0_i64, 1, -1]), 4 => -1000_i64..=1000_i64].boxed()`;
       case "U64":
-        return `(0_u64..=1000_u64).boxed()`;
+        return boundary
+          ? `prop_oneof![1 => prop::sample::select(alloc::vec![0_u64, 1, u64::MAX]), 4 => 0_u64..=1000_u64].boxed()`
+          : `prop_oneof![1 => prop::sample::select(alloc::vec![0_u64, 1]), 4 => 0_u64..=1000_u64].boxed()`;
       case "I128":
-        return `(-1000_i128..=1000_i128).boxed()`;
+        return boundary
+          ? `prop_oneof![1 => prop::sample::select(alloc::vec![0_i128, 1, -1, i128::MIN, i128::MAX]), 4 => -1000_i128..=1000_i128].boxed()`
+          : `prop_oneof![1 => prop::sample::select(alloc::vec![0_i128, 1, -1]), 4 => -1000_i128..=1000_i128].boxed()`;
       case "U128":
-        return `(0_u128..=1000_u128).boxed()`;
+        return boundary
+          ? `prop_oneof![1 => prop::sample::select(alloc::vec![0_u128, 1, u128::MAX]), 4 => 0_u128..=1000_u128].boxed()`
+          : `prop_oneof![1 => prop::sample::select(alloc::vec![0_u128, 1]), 4 => 0_u128..=1000_u128].boxed()`;
       case "I256":
-        return `(-1000_i64..=1000_i64).prop_map(${crateName}::_machine::I256::from_i64).boxed()`;
+        return boundary
+          ? `prop_oneof![1 => prop::sample::select(alloc::vec![${crateName}::_machine::I256::from_i64(0), ${crateName}::_machine::I256::from_i64(1), ${crateName}::_machine::I256::from_i64(-1), ${crateName}::_machine::I256::from_i64(i64::MIN), ${crateName}::_machine::I256::from_i64(i64::MAX)]), 4 => (-1000_i64..=1000_i64).prop_map(${crateName}::_machine::I256::from_i64)].boxed()`
+          : `prop_oneof![1 => prop::sample::select(alloc::vec![0_i64, 1, -1]).prop_map(${crateName}::_machine::I256::from_i64), 4 => (-1000_i64..=1000_i64).prop_map(${crateName}::_machine::I256::from_i64)].boxed()`;
       case "U256":
-        return `(0_u64..=1000_u64).prop_map(ruint::aliases::U256::from).boxed()`;
+        return boundary
+          ? `prop_oneof![1 => prop::sample::select(alloc::vec![ruint::aliases::U256::ZERO, ruint::aliases::U256::from(1_u64), ruint::aliases::U256::from(u64::MAX), ruint::aliases::U256::MAX]), 4 => (0_u64..=1000_u64).prop_map(ruint::aliases::U256::from)].boxed()`
+          : `prop_oneof![1 => prop::sample::select(alloc::vec![0_u64, 1]).prop_map(ruint::aliases::U256::from), 4 => (0_u64..=1000_u64).prop_map(ruint::aliases::U256::from)].boxed()`;
       case "BigInt":
         return `(-1000_i64..=1000_i64).boxed()`;
     }
@@ -3917,10 +5025,10 @@ function buildProptestStrategy(
   const t = types.resolve(t0);
   if (t.kind === "bool") return `any::<bool>().boxed()`;
   if (t.kind === "str") return `"[a-z0-9_-]{0,8}".boxed()`;
-  if (t.kind === "list") return `proptest::collection::vec(${buildProptestStrategy(crateName, env, t.elem, depth + 1)}, 0..4).boxed()`;
-  if (t.kind === "set") return `proptest::collection::btree_set(${buildProptestStrategy(crateName, env, types.setElem(t), depth + 1)}, 0..4).boxed()`;
+  if (t.kind === "list") return `proptest::collection::vec(${buildProptestStrategy(crateName, env, t.elem, depth + 1, boundary)}, 0..4).boxed()`;
+  if (t.kind === "set") return `proptest::collection::btree_set(${buildProptestStrategy(crateName, env, types.setElem(t), depth + 1, boundary)}, 0..4).boxed()`;
   if (t.kind === "fun") {
-    return `proptest::collection::btree_map(${buildProptestStrategy(crateName, env, t.arg, depth + 1)}, ${buildProptestStrategy(crateName, env, t.res, depth + 1)}, 0..4).boxed()`;
+    return `proptest::collection::btree_map(${buildProptestStrategy(crateName, env, t.arg, depth + 1, boundary)}, ${buildProptestStrategy(crateName, env, t.res, depth + 1, boundary)}, 0..4).boxed()`;
   }
   if (t.kind === "sum" && !types.tagged(t)) {
     const ty = env.rustType(t0);
@@ -3929,19 +5037,23 @@ function buildProptestStrategy(
   }
   if (types.tagged(t)) {
     const ty = env.rustType(t0);
-    const arms = types.fields(t).map((f) => {
+    const decl = t0.kind === "sum" ? types.named(t0, "sum") : t0.kind === "const" ? types.typedef(t0.name) : undefined;
+    const sum = decl ? types.resolve(decl.type) : t;
+    const arms = types.fields(sum).map((f) => {
       const vName = rustTypeIdent(f.fieldName);
       const carried = types.payload(f);
       if (!carried) return `Just(${ty}::${vName}).boxed()`;
       const fields = types.fields(carried);
-      return buildStructProptest(crateName, env, `${ty}::${vName}`, fields.map((cf) => ({ name: cf.fieldName, type: cf.fieldType })), depth + 1);
+      return buildStructProptest(crateName, env, `${ty}::${vName}`, fields.map((cf) => ({ name: cf.fieldName, type: cf.fieldType })), depth + 1, boundary);
     });
     return `prop_oneof![${arms.join(", ")}].boxed()`;
   }
   if (t.kind === "rec") {
     const ty = env.rustType(t0);
-    const fields = types.fields(t);
-    return buildStructProptest(crateName, env, ty, fields.map((f) => ({ name: f.fieldName, type: f.fieldType })), depth + 1);
+    const decl = t0.kind === "rec" ? types.named(t0, "rec") : t0.kind === "const" ? types.typedef(t0.name) : undefined;
+    const rec = decl ? types.resolve(decl.type) : t;
+    const fields = types.fields(rec);
+    return buildStructProptest(crateName, env, ty, fields.map((f) => ({ name: f.fieldName, type: f.fieldType })), depth + 1, boundary);
   }
   return `Just(()).boxed()`;
 }
@@ -3978,19 +5090,353 @@ function buildStructProptest(
   ctor: string,
   fields: readonly { name: string; type: Json }[],
   depth: number,
+  boundary = false,
 ): string {
   if (!fields.length) return `Just(${ctor} {}).boxed()`;
   const tup = nestTuple([...fields]);
-  const stratTuple = tup.expr((f) => buildProptestStrategy(crateName, env, f.type, depth + 1));
+  const stratTuple = tup.expr((f) => buildProptestStrategy(crateName, env, f.type, depth + 1, boundary));
   const patTuple = tup.pat((_f, i) => `f_${i}`);
   const assign = fields.map((f, i) => `${rustIdent(f.name)}: f_${i}`).join(", ");
   return `${stratTuple}.prop_map(|${patTuple}| ${ctor} { ${assign} }).boxed()`;
+}
+
+function buildEventStrategyExpr(
+  crateName: string,
+  env: RustModuleEnv,
+  modPath: string,
+  roles: Roles,
+  boundary: boolean,
+): string {
+  const eventArms = roles.transitions.map((t) => {
+    const vName = toPascalCase(t.name);
+    const carried = t.params.filter((p) => p.name !== SENDER);
+    if (!carried.length) return `Just(${modPath}::Event::${vName}).boxed()`;
+    return buildStructProptest(crateName, env, `${modPath}::Event::${vName}`, carried, 0, boundary);
+  });
+  return `prop_oneof![${eventArms.join(", ")}].boxed()`;
+}
+
+function emitStrategiesRs(model: Model, usesRuint: boolean): string {
+  const ir = model.ir;
+  const env = buildModuleEnv(ir, false, usesRuint, "crate");
+  const roles = ir.roles;
+  const modPath = `crate::${rustModName(model.name)}`;
+  const lines: string[] = [
+    `// GENERATED from ${ir.source} by vibestack. Do not edit.`,
+    `#![allow(dead_code, unused_imports, unused_variables, clippy::too_many_lines)]`,
+    ``,
+    `use proptest::prelude::*;`,
+    ``,
+  ];
+
+  const emittedFns = new Set<string>();
+  if (roles.stateType) {
+    const stateType = stateTypeOf(env, roles);
+    emittedFns.add("arb_state");
+    lines.push(
+      `pub fn arb_state() -> BoxedStrategy<${env.rustType(stateType)}> {`,
+      `    ${buildProptestStrategy("crate", env, stateType, 0, false)}`,
+      `}`,
+      ``,
+    );
+    emittedFns.add("arb_state_wire");
+    lines.push(
+      `pub fn arb_state_wire() -> BoxedStrategy<${env.rustType(stateType)}> {`,
+      `    ${buildProptestStrategy("crate", env, stateType, 0, true)}`,
+      `}`,
+      ``,
+    );
+    if (roles.transitions.length > 0) {
+      emittedFns.add("arb_event");
+      lines.push(
+        `pub fn arb_event() -> BoxedStrategy<${modPath}::Event> {`,
+        `    ${buildEventStrategyExpr("crate", env, modPath, roles, false)}`,
+        `}`,
+        ``,
+      );
+      emittedFns.add("arb_event_wire");
+      lines.push(
+        `pub fn arb_event_wire() -> BoxedStrategy<${modPath}::Event> {`,
+        `    ${buildEventStrategyExpr("crate", env, modPath, roles, true)}`,
+        `}`,
+        ``,
+      );
+    }
+  }
+  if (roles.sender) {
+    emittedFns.add("arb_sender");
+    lines.push(
+      `pub fn arb_sender() -> BoxedStrategy<${env.rustType(roles.sender)}> {`,
+      `    ${buildProptestStrategy("crate", env, roles.sender, 0, false)}`,
+      `}`,
+      ``,
+    );
+  }
+  for (const d of ir.localTypedefs) {
+    const fnName = `arb_${rustIdent(d.name).replace(/^r#/, "")}`;
+    if (emittedFns.has(fnName)) continue;
+    emittedFns.add(fnName);
+    const ref: Json = { kind: "const", name: d.name };
+    lines.push(
+      `pub fn ${fnName}() -> BoxedStrategy<${env.rustType(ref)}> {`,
+      `    ${buildProptestStrategy("crate", env, ref, 0, true)}`,
+      `}`,
+      ``,
+    );
+  }
+  for (const c of roles.checks) {
+    if (env.opaqueCallers.has(c.predicate)) continue;
+    const fnName = `arb_${rustIdent(c.name).replace(/^r#/, "")}`;
+    if (emittedFns.has(fnName)) continue;
+    emittedFns.add(fnName);
+    const vName = rustTypeIdent(c.name);
+    lines.push(
+      `pub fn ${fnName}() -> BoxedStrategy<${modPath}::${vName}> {`,
+      `    (${buildProptestStrategy("crate", env, c.of, 0, false)}).prop_filter_map(${escapeRustStr(c.predicate)}, |v| ${modPath}::${vName}::try_from(v).ok()).boxed()`,
+      `}`,
+      ``,
+    );
+  }
+  return lines.join("\n");
+}
+
+function sampleWireDuplicateElement(env: RustModuleEnv, elemType: Json): string | undefined {
+  const nk = env.types.numericKind(elemType);
+  if (nk === "int" || nk === "SafeInt") return "serde_json::json!(1)";
+  if (nk !== undefined && nk !== "BigInt") return `serde_json::json!("1")`;
+  const r = env.types.resolve(elemType);
+  if (r.kind === "str") return `serde_json::json!("dup")`;
+  if (r.kind === "bool") return "serde_json::json!(true)";
+  if (r.kind === "sum" && !env.types.tagged(r)) {
+    const first = env.types.fields(r)[0];
+    if (first) return `serde_json::json!(${escapeRustStr(first.fieldName)})`;
+  }
+  return undefined;
+}
+
+function emitMalformedWireCases(
+  env: RustModuleEnv,
+  roles: Roles,
+  modPath: string,
+  stateCanSer: boolean,
+  invNeedsOpaque: boolean,
+): string[] {
+  const body: string[] = [];
+  if (stateCanSer && !invNeedsOpaque && roles.stateType) {
+    const stateType = stateTypeOf(env, roles);
+    const stResolved = env.types.resolve(stateType);
+    const stNk = env.types.numericKind(stateType);
+    body.push(`    let init = ${modPath}::initial();`);
+    body.push(`    assert!(${modPath}::parse_state(&serde_json::Value::Null).is_none());`);
+    if (stNk === "int" || stNk === "SafeInt") {
+      body.push(`    assert!(${modPath}::parse_state(&serde_json::json!(9_007_199_254_740_992_i64)).is_none());`);
+      body.push(`    assert!(${modPath}::parse_state(&serde_json::json!(-9_007_199_254_740_992_i64)).is_none());`);
+    } else if (stNk !== undefined && stNk !== "BigInt") {
+      body.push(`    assert!(${modPath}::parse_state(&serde_json::json!("01")).is_none());`);
+      body.push(`    assert!(${modPath}::parse_state(&serde_json::json!("+1")).is_none());`);
+    } else if (stResolved.kind === "set") {
+      const dup = sampleWireDuplicateElement(env, env.types.setElem(stResolved));
+      if (dup) body.push(`    assert!(${modPath}::parse_state(&serde_json::json!([${dup}, ${dup}])).is_none());`);
+    } else if (stResolved.kind === "rec") {
+      const fields = env.types.fields(stResolved);
+      body.push(
+        `    if let Ok(base_val) = ${modPath}::encode_state_value(&init)`,
+        `        && let Some(base_obj) = base_val.as_object()`,
+        `    {`,
+        `        let mut extra_obj = base_obj.clone();`,
+        `        extra_obj.insert(String::from("__vibestack_unknown_field"), serde_json::json!(true));`,
+        `        assert!(${modPath}::parse_state(&serde_json::Value::Object(extra_obj)).is_none());`,
+      );
+      if (fields.length > 0) {
+        const firstName = escapeRustStr(fields[0]!.fieldName);
+        body.push(
+          `        let mut missing_obj = base_obj.clone();`,
+          `        missing_obj.remove(${firstName});`,
+          `        assert!(${modPath}::parse_state(&serde_json::Value::Object(missing_obj)).is_none());`,
+          `        let mut wrong_type_obj = base_obj.clone();`,
+          `        wrong_type_obj.insert(String::from(${firstName}), serde_json::Value::Null);`,
+          `        assert!(${modPath}::parse_state(&serde_json::Value::Object(wrong_type_obj)).is_none());`,
+        );
+      }
+      const safeField = fields.find((f) => {
+        const nk = env.types.numericKind(f.fieldType);
+        return nk === "int" || nk === "SafeInt";
+      });
+      if (safeField) {
+        body.push(
+          `        let mut overflow_obj = base_obj.clone();`,
+          `        overflow_obj.insert(String::from(${escapeRustStr(safeField.fieldName)}), serde_json::json!(9_007_199_254_740_992_i64));`,
+          `        assert!(${modPath}::parse_state(&serde_json::Value::Object(overflow_obj)).is_none());`,
+        );
+      }
+      const decField = fields.find((f) => {
+        const nk = env.types.numericKind(f.fieldType);
+        return nk !== undefined && nk !== "int" && nk !== "SafeInt" && nk !== "BigInt";
+      });
+      if (decField) {
+        body.push(
+          `        let mut noncanon_obj = base_obj.clone();`,
+          `        noncanon_obj.insert(String::from(${escapeRustStr(decField.fieldName)}), serde_json::json!("01"));`,
+          `        assert!(${modPath}::parse_state(&serde_json::Value::Object(noncanon_obj)).is_none());`,
+        );
+      }
+      const setField = fields.find((f) => env.types.resolve(f.fieldType).kind === "set");
+      if (setField) {
+        const dup = sampleWireDuplicateElement(env, env.types.setElem(env.types.resolve(setField.fieldType)));
+        if (dup) {
+          body.push(
+            `        let mut dup_set_obj = base_obj.clone();`,
+            `        dup_set_obj.insert(String::from(${escapeRustStr(setField.fieldName)}), serde_json::json!([${dup}, ${dup}]));`,
+            `        assert!(${modPath}::parse_state(&serde_json::Value::Object(dup_set_obj)).is_none());`,
+          );
+        }
+      }
+      body.push(`    }`);
+    }
+  }
+  body.push(
+    `    assert!(${modPath}::parse_event(&serde_json::json!({"type": "__vibestack_unknown_event"})).is_none());`,
+    `    assert!(${modPath}::parse_event(&serde_json::json!({})).is_none());`,
+    `    assert!(${modPath}::parse_event(&serde_json::Value::Null).is_none());`,
+  );
+  if (roles.sender) {
+    body.push(`    assert!(${modPath}::parse_sender(&serde_json::Value::Null).is_none());`);
+    body.push(`    assert!(${modPath}::parse_sender(&serde_json::json!({"__vibestack_bad_sender": true})).is_none());`);
+    const sr = env.types.resolve(roles.sender);
+    if (sr.kind === "sum" && !env.types.tagged(sr)) {
+      body.push(`    assert!(${modPath}::parse_sender(&serde_json::json!("__vibestack_invalid_sender")).is_none());`);
+    }
+  }
+  return body;
+}
+
+function emitModuleValueProptests(
+  crateName: string,
+  env: RustModuleEnv,
+  modIdent: string,
+  modPath: string,
+  lines: string[],
+): boolean {
+  const ir = env.ir;
+  const roles = ir.roles;
+  let emitted = false;
+
+  for (const d of ir.localTypedefs) {
+    if (!env.types.isSecret({ kind: "const", name: d.name })) continue;
+    const innerResolved = env.types.resolve(d.type);
+    const secName = rustTypeIdent(d.name);
+    const secSlug = rustIdent(d.name).replace(/^r#/, "");
+    emitted = true;
+    if (innerResolved.kind === "str") {
+      lines.push(
+        `proptest! {`,
+        `    #![proptest_config(vibestack_proptest_config())]`,
+        `    #[test]`,
+        `    fn prop_${modIdent}_secret_${secSlug}_redacted(raw in "[A-Za-z0-9_-]{4,24}") {`,
+        `        let sec: ${modPath}::${secName} = serde_json::from_value(serde_json::Value::String(raw.clone()))`,
+        `            .map_err(|e| TestCaseError::fail(e.to_string()))?;`,
+        `        let dbg = format!("{:?}", sec);`,
+        `        prop_assert_eq!(&dbg, ${escapeRustStr(`<Secret:${secName}>`)});`,
+        `        prop_assert!(!dbg.contains(&raw));`,
+        `    }`,
+        `}`,
+        ``,
+      );
+    } else {
+      const innerStrat = buildProptestStrategy(crateName, env, d.type, 0, false);
+      const innerCodec = env.wireCodec(d.type);
+      lines.push(
+        `proptest! {`,
+        `    #![proptest_config(vibestack_proptest_config())]`,
+        `    #[test]`,
+        `    fn prop_${modIdent}_secret_${secSlug}_redacted(raw in ${innerStrat}) {`,
+        `        let jv = ${crateName}::_machine::wire_to_value::<${innerCodec}>(&raw)`,
+        `            .map_err(|e| TestCaseError::fail(e.to_string()))?;`,
+        `        let sec: ${modPath}::${secName} = serde_json::from_value(jv)`,
+        `            .map_err(|e| TestCaseError::fail(e.to_string()))?;`,
+        `        let dbg = format!("{:?}", sec);`,
+        `        prop_assert_eq!(&dbg, ${escapeRustStr(`<Secret:${secName}>`)});`,
+        `    }`,
+        `}`,
+        ``,
+      );
+    }
+  }
+
+  for (const c of roles.checks) {
+    if (env.opaqueCallers.has(c.predicate)) continue;
+    emitted = true;
+    const vName = rustTypeIdent(c.name);
+    const cSlug = rustIdent(c.name).replace(/^r#/, "");
+    const innerStrat = buildProptestStrategy(crateName, env, c.of, 0, false);
+    const predArg = env.isCopy(c.of) ? "raw" : "&raw";
+    const canSer = !env.hasSecretIn(c.of);
+    const innerCodec = env.wireCodec(c.of);
+    lines.push(
+      `proptest! {`,
+      `    #![proptest_config(vibestack_proptest_config())]`,
+      `    #[test]`,
+      `    fn prop_${modIdent}_valid_${cSlug}(raw in ${innerStrat}) {`,
+      `        let expected_ok = ${modPath}::${rustIdent(c.predicate)}(${predArg});`,
+      `        let res = ${modPath}::${vName}::try_from(raw.clone());`,
+      `        prop_assert_eq!(res.is_ok(), expected_ok);`,
+      ...(canSer
+        ? [
+            `        if let Ok(valid) = res {`,
+            `            prop_assert_eq!(valid.as_ref(), &raw);`,
+            `            let json = serde_json::to_string(&valid).map_err(|e| TestCaseError::fail(e.to_string()))?;`,
+            `            let rt: ${modPath}::${vName} = serde_json::from_str(&json).map_err(|e| TestCaseError::fail(e.to_string()))?;`,
+            `            prop_assert_eq!(rt, valid);`,
+            `        } else {`,
+            `            let json = ${crateName}::_machine::wire_to_string::<${innerCodec}>(&raw).map_err(|e| TestCaseError::fail(e.to_string()))?;`,
+            `            prop_assert!(serde_json::from_str::<${modPath}::${vName}>(&json).is_err());`,
+            `        }`,
+          ]
+        : []),
+      `    }`,
+      `}`,
+      ``,
+    );
+  }
+
+  for (const law of roles.laws) {
+    if (env.opaqueCallers.has(law.name)) continue;
+    emitted = true;
+    const lawSlug = rustIdent(law.name).replace(/^r#/, "");
+    if (law.params.length === 0) {
+      lines.push(
+        `#[test]`,
+        `fn test_${modIdent}_${lawSlug}() {`,
+        `    assert!(${modPath}::${rustIdent(law.name)}());`,
+        `}`,
+        ``,
+      );
+    } else {
+      const tup = nestTuple(law.params);
+      const stratTuple = tup.expr((p) => buildProptestStrategy(crateName, env, p.type, 0, false));
+      const patTuple = tup.pat((_p, i) => `p_${i}`);
+      const callArgs = law.params.map((p, i) => (env.isCopy(p.type) ? `p_${i}` : `&p_${i}`)).join(", ");
+      lines.push(
+        `proptest! {`,
+        `    #![proptest_config(vibestack_proptest_config())]`,
+        `    #[test]`,
+        `    fn prop_${modIdent}_${lawSlug}(${patTuple} in ${stratTuple}) {`,
+        `        prop_assert!(${modPath}::${rustIdent(law.name)}(${callArgs}));`,
+        `    }`,
+        `}`,
+        ``,
+      );
+    }
+  }
+  return emitted;
 }
 
 function emitPropertiesTestRs(crateName: string, metas: ReplayModMeta[]): string {
   const lines: string[] = [
     `// GENERATED by vibestack. Do not edit.`,
     `#![allow(dead_code, unused_imports, unused_variables, non_camel_case_types, clippy::too_many_lines, clippy::clone_on_copy)]`,
+    ``,
+    `extern crate alloc;`,
     ``,
     `use proptest::prelude::*;`,
     ``,
@@ -4015,44 +5461,12 @@ function emitPropertiesTestRs(crateName: string, metas: ReplayModMeta[]): string
     const env = buildModuleEnv(ir, false, usesRuint, crateName);
     const roles = ir.roles;
 
-    for (const d of ir.localTypedefs) {
-      if (!env.types.isSecret({ kind: "const", name: d.name })) continue;
-      const innerResolved = env.types.resolve(d.type);
-      if (innerResolved.kind !== "str") continue;
-      const secName = rustTypeIdent(d.name);
+    if (emitModuleValueProptests(crateName, env, modIdent, modPath, lines)) {
       emittedAny = true;
-      lines.push(
-        `proptest! {`,
-        `    #![proptest_config(vibestack_proptest_config())]`,
-        `    #[test]`,
-        `    fn prop_${modIdent}_secret_${rustIdent(d.name).replace(/^r#/, "")}_redacted(raw in "[A-Za-z0-9_-]{4,24}") {`,
-        `        let sec: ${modPath}::${secName} = serde_json::from_value(serde_json::Value::String(raw.clone()))`,
-        `            .map_err(|e| TestCaseError::fail(e.to_string()))?;`,
-        `        let dbg = format!("{:?}", sec);`,
-        `        prop_assert_eq!(&dbg, ${escapeRustStr(`<Secret:${secName}>`)});`,
-        `        prop_assert!(!dbg.contains(&raw));`,
-        `    }`,
-        `}`,
-        ``,
-      );
     }
 
-    if (!roles.stateType || roles.opaques.length > 0) continue;
+    if (!roles.stateType) continue;
     emittedAny = true;
-
-    const eventArms = roles.transitions.map((t) => {
-      const vName = toPascalCase(t.name);
-      const carried = t.params.filter((p) => p.name !== SENDER);
-      if (!carried.length) return `Just(${modPath}::Event::${vName}).boxed()`;
-      return buildStructProptest(crateName, env, `${modPath}::Event::${vName}`, carried, 0);
-    });
-    const arbEventFn = `arb_${modIdent}_event`;
-    lines.push(
-      `fn ${arbEventFn}() -> BoxedStrategy<${modPath}::Event> {`,
-      `    prop_oneof![${eventArms.join(", ")}].boxed()`,
-      `}`,
-      ``,
-    );
 
     const hasSender = Boolean(roles.sender);
     const senderCopy = roles.sender ? env.isCopy(roles.sender) : true;
@@ -4060,36 +5474,76 @@ function emitPropertiesTestRs(crateName: string, metas: ReplayModMeta[]): string
     if (hasSender && roles.sender) {
       lines.push(
         `fn ${arbSenderFn}() -> BoxedStrategy<${env.rustType(roles.sender)}> {`,
-        `    ${buildProptestStrategy(crateName, env, roles.sender, 0)}`,
+        `    ${buildProptestStrategy(crateName, env, roles.sender, 0, false)}`,
         `}`,
         ``,
       );
+      if (!env.hasSecretIn(roles.sender)) {
+        const senderCodec = env.wireCodec(roles.sender);
+        lines.push(
+          `proptest! {`,
+          `    #![proptest_config(vibestack_proptest_config())]`,
+          `    #[test]`,
+          `    fn prop_${modIdent}_sender_wire_roundtrip(by in ${arbSenderFn}()) {`,
+          `        let jv = ${crateName}::_machine::wire_to_value::<${senderCodec}>(&by).map_err(|e| TestCaseError::fail(e.to_string()))?;`,
+          `        prop_assert_eq!(${modPath}::parse_sender(&jv), Some(by));`,
+          `    }`,
+          `}`,
+          ``,
+        );
+      }
     }
 
+    const arbEventFn = `arb_${modIdent}_event`;
+    const arbEventWireFn = `arb_${modIdent}_event_wire`;
+    if (roles.transitions.length > 0) {
+      lines.push(
+        `fn ${arbEventFn}() -> BoxedStrategy<${modPath}::Event> {`,
+        `    ${buildEventStrategyExpr(crateName, env, modPath, roles, false)}`,
+        `}`,
+        ``,
+        `fn ${arbEventWireFn}() -> BoxedStrategy<${modPath}::Event> {`,
+        `    ${buildEventStrategyExpr(crateName, env, modPath, roles, true)}`,
+        `}`,
+        ``,
+      );
+
+      if (eventCanSer) {
+        lines.push(
+          `proptest! {`,
+          `    #![proptest_config(vibestack_proptest_config())]`,
+          `    #[test]`,
+          `    fn prop_${modIdent}_event_wire_roundtrip(ev in ${arbEventWireFn}()) {`,
+          `        let json = ${modPath}::encode_event_str(&ev).map_err(|e| TestCaseError::fail(e.to_string()))?;`,
+          `        let parsed = ${modPath}::parse_event_str(&json);`,
+          `        prop_assert_eq!(parsed, Some(ev));`,
+          `    }`,
+          `}`,
+          ``,
+        );
+      }
+    }
+
+    const invNeedsOpaque = roles.always.some((a) => env.opaqueCallers.has(a));
+    const malformedBody = emitMalformedWireCases(env, roles, modPath, stateCanSer, invNeedsOpaque);
+    lines.push(
+      `#[test]`,
+      `fn test_${modIdent}_malformed_wire_rejected() {`,
+      ...malformedBody,
+      `}`,
+      ``,
+    );
+
+    if (roles.opaques.length > 0 || roles.transitions.length === 0) continue;
+
+    const hasContextStepInv = roles.steps.some((s) => s.via || s.out);
     const byPass = hasSender ? (senderCopy ? ", by" : ", &by") : "";
     const senderCapCreate = hasSender ? `let sender_cap = ${crateName}::_machine::Sender::authenticated(by.clone());` : "";
     const senderCapPass = hasSender ? ", &sender_cap" : "";
-
-    if (eventCanSer) {
-      lines.push(
-        `proptest! {`,
-        `    #![proptest_config(vibestack_proptest_config())]`,
-        `    #[test]`,
-        `    fn prop_${modIdent}_event_wire_roundtrip(ev in ${arbEventFn}()) {`,
-        `        let json = serde_json::to_string(&ev).map_err(|e| TestCaseError::fail(e.to_string()))?;`,
-        `        let parsed = ${modPath}::parse_event_str(&json);`,
-        `        prop_assert_eq!(parsed, Some(ev));`,
-        `    }`,
-        `}`,
-        ``,
-      );
-    }
-
     const seqStrat = hasSender
       ? `proptest::collection::vec((${arbEventFn}(), ${arbSenderFn}()), 0..8)`
       : `proptest::collection::vec(${arbEventFn}(), 0..8)`;
     const loopBinding = hasSender ? `(ev, by)` : `ev`;
-    const nextStateAssign = roles.output ? "next.state" : "next";
 
     lines.push(
       `proptest! {`,
@@ -4103,12 +5557,24 @@ function emitPropertiesTestRs(crateName: string, metas: ReplayModMeta[]): string
       `            if ${modPath}::enabled(&state, &ev${byPass}) {`,
       `                let prev = state.clone();`,
       `                let next = ${modPath}::step(&state, &ev${byPass});`,
-      `                let next_state = ${nextStateAssign};`,
+      ...(roles.output
+        ? [
+            `                let next_out = next.out;`,
+            `                let next_state = next.state;`,
+          ]
+        : [
+            `                let next_state = next;`,
+          ]),
       `                prop_assert!(${modPath}::inv(&next_state));`,
       `                prop_assert!(${modPath}::step_inv(&prev, &next_state));`,
+      ...(hasContextStepInv
+        ? [
+            `                prop_assert!(${modPath}::step_inv_with_context(&prev, ev.event_type(), &next_state${roles.output ? ", &next_out" : ""}));`,
+          ]
+        : []),
       ...(stateCanSer
         ? [
-            `                let json = serde_json::to_string(&next_state).map_err(|e| TestCaseError::fail(e.to_string()))?;`,
+            `                let json = ${modPath}::encode_state_str(&next_state).map_err(|e| TestCaseError::fail(e.to_string()))?;`,
             `                prop_assert_eq!(${modPath}::parse_state_str(&json), Some(next_state.clone()));`,
           ]
         : []),
@@ -4125,23 +5591,6 @@ function emitPropertiesTestRs(crateName: string, metas: ReplayModMeta[]): string
       `}`,
       ``,
     );
-
-    if (stateCanSer) {
-      lines.push(
-        `#[test]`,
-        `fn test_${modIdent}_malformed_wire_rejected() {`,
-        `    let init = ${modPath}::initial();`,
-        `    if let Ok(mut val) = serde_json::to_value(&init)`,
-        `        && let Some(obj) = val.as_object_mut()`,
-        `    {`,
-        `        obj.insert(String::from("__vibestack_unknown_field"), serde_json::json!(true));`,
-        `        assert!(${modPath}::parse_state(&val).is_none());`,
-        `    }`,
-        `    assert!(${modPath}::parse_event(&serde_json::json!({"type": "__vibestack_unknown_event"})).is_none());`,
-        `}`,
-        ``,
-      );
-    }
   }
 
   if (!emittedAny) {
@@ -4177,6 +5626,8 @@ export function emitRustOwner(ctx: EmitContext): EmitResult {
   const hasEmulate = emulateEntries !== undefined;
 
   const machineModNames: string[] = [];
+  const conformanceModNames: string[] = [];
+  const strategyModNames: string[] = [];
   const kindsModNames: string[] = [];
   const replayMetas: ReplayModMeta[] = [];
   const extraFiles: EmittedFile[] = [];
@@ -4191,6 +5642,20 @@ export function emitRustOwner(ctx: EmitContext): EmitResult {
       extraFiles.push({
         path: `src/${cleanMod}_machine.rs`,
         content: emitMachineWrapperRs(model, usesRuint, stateCanSer),
+      });
+      if (stateCanSer) {
+        conformanceModNames.push(name);
+        extraFiles.push({
+          path: `src/${cleanMod}_conformance.rs`,
+          content: emitTypedConformanceRs(model, usesRuint),
+        });
+      }
+    }
+    if (emitProptest && name !== "num") {
+      strategyModNames.push(name);
+      extraFiles.push({
+        path: `src/${cleanMod}_strategies.rs`,
+        content: emitStrategiesRs(model, usesRuint),
       });
     }
     const instances = collectKindInstances(ctx, name, model);
@@ -4208,7 +5673,15 @@ export function emitRustOwner(ctx: EmitContext): EmitResult {
   files.push({ path: "Cargo.toml", content: emitCargoToml(crateName, usesRuint, uniffi, emitProptest, standaloneWorkspace) });
   files.push({
     path: "src/lib.rs",
-    content: emitLibRs(modelsToEmit.map((m) => m.name), machineModNames, kindsModNames, hasEmulate, uniffi),
+    content: emitLibRs(
+      modelsToEmit.map((m) => m.name),
+      machineModNames,
+      conformanceModNames,
+      strategyModNames,
+      kindsModNames,
+      hasEmulate,
+      uniffi,
+    ),
   });
   files.push({ path: "src/_machine.rs", content: emitMachineRs(usesRuint) });
   files.push({ path: "src/_conformance.rs", content: CONFORMANCE_RS });

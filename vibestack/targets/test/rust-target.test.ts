@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -315,23 +315,71 @@ describe("Mode-1 Rust native emitter & TargetBackend", () => {
     });
     expect(replayRes.ok, replayRes.detail).toBe(true);
 
-    // 4. Write an extra Rust integration test checking Valid*, multi-receipt Accepted,
-    //    truncating div/mod, i64::MIN / -1 overflow safety, adversarial map keys, and negative wire rejection
     const extraTest = `
+use acme_orders_gen::_conformance::{run_jsonl_v2_io, ConformanceDriver};
 use acme_orders_gen::_machine::{
-    checked_div_i64, checked_rem_i64, file_debt, file_receipt, CoreError, Sender,
+    checked_div_i64, checked_rem_i64, file_debt, file_receipt, CoreError, JsonFileStore, Sender,
 };
 use acme_orders_gen::order::{
-    accept, initial, parse_event_str, parse_state_str, trunc_div, trunc_mod,
-    Event, Geo, Role, ValidGeo,
+    accept, encode_event_str, encode_state_str, initial, parse_event_str, parse_state_str,
+    trunc_div, trunc_mod, Event, Geo, Role, State, ValidGeo,
+};
+use acme_orders_gen::order_conformance::{
+    replay_jsonl_trace, Driver, TypedDriverAdapter, TypedStepResult,
 };
 use acme_orders_gen::order_machine::{Machine, MachineError, MemoryStore};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+struct OrderTypedDriver {
+    machine: Machine,
+}
+
+impl Driver for OrderTypedDriver {
+    type Error = MachineError;
+
+    fn reset(&mut self) -> Result<State, Self::Error> {
+        self.machine = Machine::new();
+        self.machine.get()
+    }
+
+    fn step(
+        &mut self,
+        event: Event,
+        by: Option<Role>,
+    ) -> Result<TypedStepResult<State, Vec<acme_orders_gen::order::Effect>>, Self::Error> {
+        let Some(role) = by else {
+            return Ok(TypedStepResult::refused(self.machine.get()?, "not_a_sender", "missing sender"));
+        };
+        let sender = Sender::authenticated(role);
+        match self.machine.send_accepted(&event, &sender) {
+            Ok((step_out, accepted)) => {
+                let receipts: Vec<_> = step_out
+                    .out
+                    .iter()
+                    .cloned()
+                    .map(|eff| file_receipt(&accepted, eff).into_filed())
+                    .collect();
+                let res = TypedStepResult::applied(step_out.state)
+                    .with_out(step_out.out)
+                    .with_filed_receipts(&receipts)
+                    .map_err(|e| MachineError::Serialize(e.to_string()))?;
+                Ok(res)
+            }
+            Err(MachineError::Rejected) => {
+                Ok(TypedStepResult::refused(self.machine.get()?, "rejected", "guard false"))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn state(&self) -> Result<State, Self::Error> {
+        self.machine.get()
+    }
+}
 
 #[test]
 fn semantics_and_capabilities() -> Result<(), String> {
-    // Truncating division and remainder across all 4 sign quadrants
     assert_eq!(trunc_div(-7, 2), -3);
     assert_eq!(trunc_mod(-7, 2), -1);
     assert_eq!(trunc_div(7, -2), -3);
@@ -339,16 +387,18 @@ fn semantics_and_capabilities() -> Result<(), String> {
     assert_eq!(trunc_div(-7, -2), 3);
     assert_eq!(trunc_mod(-7, -2), -1);
 
-    // i64::MIN / -1 and % -1 return Err(CoreError::Overflow) instead of panicking
     assert_eq!(checked_div_i64(i64::MIN, -1), Err(CoreError::Overflow));
     assert_eq!(checked_rem_i64(i64::MIN, -1), Err(CoreError::Overflow));
     assert_eq!(checked_div_i64(10, 0), Err(CoreError::DivisionByZero));
 
-    // ValidGeo TryFrom enforcement
-    assert!(ValidGeo::try_from(Geo { lat: 45, lng: -122 }).is_ok());
+    let valid_geo = ValidGeo::try_from(Geo { lat: 45, lng: -122 }).map_err(|e| e.to_string())?;
+    assert_eq!(valid_geo.as_ref(), &Geo { lat: 45, lng: -122 });
+    let geo_json = serde_json::to_string(&valid_geo).map_err(|e| e.to_string())?;
+    let geo_rt: ValidGeo = serde_json::from_str(&geo_json).map_err(|e| e.to_string())?;
+    assert_eq!(geo_rt, valid_geo);
+    assert!(serde_json::from_str::<ValidGeo>(r#"{"lat":95,"lng":0}"#).is_err());
     assert!(ValidGeo::try_from(Geo { lat: 95, lng: 0 }).is_err());
 
-    // Multi-receipt Accepted borrowing &Accepted for 2+ effects
     let s0 = initial();
     let ev = Event::Pay {
         amount: 50,
@@ -356,54 +406,124 @@ fn semantics_and_capabilities() -> Result<(), String> {
         key: String::from("constructor"),
         tag: String::from("t1"),
     };
+    assert_eq!(ev.event_type(), "pay");
+    assert_eq!(encode_event_str(&ev).map(|s| parse_event_str(&s)).map_err(|e| e.to_string())?, Some(ev.clone()));
     let sender = Sender::authenticated(Role::Customer);
     let (step_out, accepted) = accept(&s0, &ev, &sender).map_err(|e| format!("{:?}", e))?;
+    assert_eq!(accepted.spec(), "order");
+    assert_eq!(accepted.step(), "pay");
+    assert_eq!(accepted.event(), &ev);
     assert_eq!(step_out.out.len(), 2);
     let r1 = file_receipt(&accepted, step_out.out[0].clone());
     let r2 = file_receipt(&accepted, step_out.out[1].clone());
     assert!(!r1.is_debt());
+    assert_eq!(r1.spec(), "order");
+    assert_eq!(r1.step(), Some("pay"));
     assert_eq!(r1.effect(), &step_out.out[0]);
     assert_eq!(r2.effect(), &step_out.out[1]);
-    let filed_ok = r1.into_filed("order", Some(String::from("pay")), ev.clone());
+    let filed_ok = r1.into_filed();
+    assert_eq!(filed_ok.spec, "order");
     assert_eq!(filed_ok.step.as_deref(), Some("pay"));
-    let debt = file_debt::<acme_orders_gen::order::Spec, _>(step_out.out[0].clone());
+    assert_eq!(filed_ok.event, ev);
+    let debt = file_debt::<acme_orders_gen::order::Spec, _, _>(ev.clone(), step_out.out[0].clone());
     assert!(debt.is_debt());
-    let filed_debt = debt.into_filed("order", Some(String::from("ignored")), ev.clone());
+    let filed_debt = debt.into_filed();
+    assert_eq!(filed_debt.spec, "order");
     assert_eq!(filed_debt.step, None);
+    assert_eq!(filed_debt.event, ev);
+
     let ser_err: MachineError = MachineError::Serialize(String::from("boom"));
     assert!(ser_err.to_string().contains("failed to serialize state"));
     let store = MemoryStore::new();
     assert!(store.try_save("k", "v").is_ok());
     assert_eq!(store.try_load("k").ok().flatten().as_deref(), Some("v"));
-    let _ = Arc::new(Machine::new());
 
-    // Map with adversarial keys serializes cleanly with ZERO '$'-prefix
+    let machine = Arc::new(Machine::new());
+    let observed = Arc::new(Mutex::new(Vec::<State>::new()));
+    let observed_clone = Arc::clone(&observed);
+    let sub_id = machine
+        .subscribe(move |st| {
+            if let Ok(mut guard) = observed_clone.lock() {
+                guard.push(st.clone());
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    let customer_typed = acme_orders_gen::_machine::TypedSender::<Role, acme_orders_gen::order::role_markers::Customer>::authenticated(Role::Customer);
+    let (res_pay, acc_pay) = machine
+        .send_pay_accepted(&customer_typed, 25, String::from("sub"), String::from("k1"), String::from("t1"))
+        .map_err(|e| e.to_string())?;
+    assert_eq!(acc_pay.step(), "pay");
+    assert_eq!(res_pay.out.len(), 2);
+    assert_eq!(observed.lock().map_err(|_| String::from("poison"))?.len(), 1);
+    assert!(machine.unsubscribe(sub_id).map_err(|e| e.to_string())?);
+    let (_, acc_cancel) = machine
+        .receive_accepted(&serde_json::json!({"type": "cancel"}), &Sender::authenticated(Role::Admin))
+        .map_err(|e| e.to_string())?;
+    assert_eq!(acc_cancel.step(), "cancel");
+    assert_eq!(observed.lock().map_err(|_| String::from("poison"))?.len(), 1);
+
+    let store_dir = std::env::temp_dir().join(format!("vs-order-store-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&store_dir);
+    let file_store = JsonFileStore::new(&store_dir);
+    let persisted = Machine::with_store(file_store.clone(), "ord-1");
+    let _ = persisted
+        .send_pay(&customer_typed, 30, String::from("fs"), String::from("k"), String::from("t"))
+        .map_err(|e| e.to_string())?;
+    let reopened = Machine::open(file_store, "ord-1").map_err(|e| e.to_string())?;
+    assert_eq!(reopened.get().map_err(|e| e.to_string())?.total, 30);
+    let _ = std::fs::remove_dir_all(&store_dir);
+
+    let mut typed_driver = OrderTypedDriver { machine: Machine::new() };
+    let trace_jsonl = [
+        r#"{"op":"init"}"#,
+        r#"{"event":{"type":"pay","amount":"50","note":"ok","key":"k","tag":"t1"},"by":"Customer","outcome":"accepted","out":[{"tag":"Charge","amount":"50"},{"tag":"Notify","target":"ok"}]}"#,
+        r#"{"event":{"type":"pay","amount":"1","note":"no","key":"k","tag":"t2"},"by":"Admin","outcome":"refused"}"#,
+        r#"{"raw":{"type":"nope"},"outcome":"refused"}"#,
+    ].join("\\n");
+    let steps_run = replay_jsonl_trace(&mut typed_driver, &trace_jsonl)?;
+    assert_eq!(steps_run, 3);
+
+    let mut adapter = TypedDriverAdapter::new(OrderTypedDriver { machine: Machine::new() });
+    let wire_in = format!(
+        "{}\\n{}\\n{}\\n",
+        r#"{"op":"init"}"#,
+        r#"{"event":{"type":"pay","amount":"40","note":"wire","key":"k","tag":"t1"},"by":"Customer"}"#,
+        r#"{"op":"close"}"#,
+    );
+    let mut wire_out = Vec::<u8>::new();
+    run_jsonl_v2_io(&mut adapter, wire_in.as_bytes(), &mut wire_out).map_err(|e| e.to_string())?;
+    let out_str = String::from_utf8(wire_out).map_err(|e| e.to_string())?;
+    let out_lines: Vec<serde_json::Value> = out_str
+        .lines()
+        .map(|l| serde_json::from_str(l).map_err(|e| e.to_string()))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(out_lines.len(), 2);
+    assert_eq!(out_lines[1]["outcome"], serde_json::json!("accepted"));
+    assert_eq!(out_lines[1]["out"].as_array().map(|a| a.len()), Some(2));
+    assert_eq!(out_lines[1]["receipts"].as_array().map(|a| a.len()), Some(2));
+    assert_eq!(out_lines[1]["receipts"][0]["spec"], serde_json::json!("order"));
+    assert_eq!(out_lines[1]["receipts"][0]["step"], serde_json::json!("pay"));
+    assert!(adapter.observe("default").is_some());
+
     let mut s_map = initial();
     let mut m = BTreeMap::new();
     m.insert(String::from("__proto__"), 1);
     m.insert(String::from("constructor"), 2);
     s_map.meta = m;
-    let json = serde_json::to_string(&s_map).map_err(|e| e.to_string())?;
+    let json = encode_state_str(&s_map).map_err(|e| e.to_string())?;
     assert!(json.contains("\\"__proto__\\":1"));
     assert!(json.contains("\\"constructor\\":2"));
     assert!(!json.contains("$__proto__"));
     let parsed_back = parse_state_str(&json).ok_or_else(|| String::from("roundtrip failed"))?;
     assert_eq!(parsed_back, s_map);
 
-    // Negative wire validation checks:
-    // 1) Unknown field in state rejected
     assert!(parse_state_str(r#"{"status":{"tag":"Draft"},"tags":[],"meta":{},"total":"0","limit":"10","history":[],"extra":1}"#).is_none());
-    // 2) Unknown field in event ignored & stripped
     assert!(parse_event_str(r#"{"type":"cancel","unknownExtra":123}"#).is_some());
-    // 3) SafeInt > 2^53 - 1 rejected
     assert!(parse_state_str(r#"{"status":{"tag":"Draft"},"tags":[],"meta":{},"total":"0","limit":"10","history":[9007199254740992]}"#).is_none());
-    // 4) Non-canonical decimal strings rejected for I64/U64
     assert!(parse_state_str(r#"{"status":{"tag":"Draft"},"tags":[],"meta":{},"total":"01","limit":"10","history":[]}"#).is_none());
     assert!(parse_state_str(r#"{"status":{"tag":"Draft"},"tags":[],"meta":{},"total":"-0","limit":"10","history":[]}"#).is_none());
     assert!(parse_state_str(r#"{"status":{"tag":"Draft"},"tags":[],"meta":{},"total":"+1","limit":"10","history":[]}"#).is_none());
-    // 5) JSON number instead of decimal string rejected for U64
     assert!(parse_state_str(r#"{"status":{"tag":"Draft"},"tags":[],"meta":{},"total":"0","limit":10,"history":[]}"#).is_none());
-    // 6) Duplicate set element rejected
     assert!(parse_state_str(r#"{"status":{"tag":"Draft"},"tags":["a","a"],"meta":{},"total":"0","limit":"10","history":[]}"#).is_none());
 
     Ok(())
@@ -411,6 +531,7 @@ fn semantics_and_capabilities() -> Result<(), String> {
 `;
     fs.writeFileSync(path.join(genDir, "tests", "semantics.rs"), extraTest, "utf8");
     await runCargoCmd(["test", "--manifest-path", manifest, "--test", "semantics"], root);
+    await runCargoCmd(["clippy", "--manifest-path", manifest, "--all-targets", "--features", "proptest", "--", "-D", "warnings"], root);
   }, 150_000);
 
   it.concurrent("enforces Secret redaction and Opaque trait replay end-to-end", async () => {
@@ -468,7 +589,9 @@ fn semantics_and_capabilities() -> Result<(), String> {
     expect(replayRes.ok, replayRes.detail).toBe(true);
 
     const secretTest = `
-use vault_gen::vault::{parse_state_str, step, Event, Opaque};
+use std::collections::BTreeSet;
+use vault_gen::vault::{parse_state_str, step, Event, Opaque, SecretCard};
+use vault_gen::vault_machine::{Machine, MachineError, MemoryStore};
 
 struct FixedRisk;
 impl Opaque for FixedRisk {
@@ -483,17 +606,29 @@ fn secret_redacts_debug_and_uses_opaque() -> Result<(), String> {
     assert!(dbg.contains("<Secret:SecretCard>"), "expected redacted debug, got {}", dbg);
     assert!(!dbg.contains("super-secret-pan"), "secret leaked into Debug output!");
 
+    let mut card_set = BTreeSet::<SecretCard>::new();
+    card_set.insert(s0.card.clone());
+    assert_eq!(card_set.len(), 1);
+
+    let err_with_store = Machine::with_store(MemoryStore::new(), "k", FixedRisk);
+    assert!(matches!(err_with_store, Err(MachineError::SecretStateNotPersistable)));
+    let err_open = Machine::open(MemoryStore::new(), "k", FixedRisk);
+    assert!(matches!(err_open, Err(MachineError::SecretStateNotPersistable)));
+
+    let mem_machine = Machine::new(FixedRisk);
     let ev = vault_gen::vault::parse_event_str(r#"{"type":"store","card":"9999","amount":80}"#)
         .ok_or_else(|| String::from("parse_event failed"))?;
     let s1 = step(&s0, &ev, &FixedRisk);
     assert_eq!(s1.score, 9);
     assert_eq!(s1.last4, "9999");
+    let s2 = mem_machine.send(&ev).map_err(|e| e.to_string())?;
+    assert_eq!(s2.score, 9);
     let _ = Event::Store { card: s1.card.clone(), amount: 1 };
     Ok(())
 }
 `;
     fs.writeFileSync(path.join(genDir, "tests", "secret_check.rs"), secretTest, "utf8");
-    await runCargoCmd(["test", "--manifest-path", path.join(genDir, "Cargo.toml"), "--test", "secret_check"], root);
+    await runCargoCmd(["test", "--manifest-path", path.join(genDir, "Cargo.toml"), "--test", "secret_check", "--test", "properties"], root);
   }, 150_000);
 
   it.concurrent("supports UniFFI attributes when faces.uniffi is enabled and implements TargetBackend helpers", async () => {
@@ -1214,4 +1349,386 @@ describe("Rust frozen, toolchain parity, Verus workspace, and nextest checks", (
       else process.env.RUSTUP_HOME = origRustupHome;
     }
   }, 60_000);
+
+  it.concurrent("generates laws proptests, step_inv_with_context checks, non-str Secret tests, public strategies, Kani harnesses, and working EmulateClient", async () => {
+    const LAWS_AND_CONTEXT_SPECS: Record<string, string> = {
+      "spec/mathlib.md": `# Math Library
+
+## Rules
+
+### Pure math laws and integer secret
+
+\`\`\`quint
+type SecretPin = int
+
+pure def addOne(x: int): int = x + 1
+pure def lawAddCommutative(a: int, b: int): bool = a + b == b + a
+pure def lawZeroIdentity(a: int): bool = a + 0 == a
+\`\`\`
+`,
+      "spec/ledger.md": `# Ledger
+
+## Rules
+
+### Ledger state machine with contextual step invariant and law
+
+\`\`\`quint
+type Effect =
+  | CreditLog({ delta: int })
+  | Noop
+type State = { balance: int }
+type StepOut = { state: State, out: List[Effect] }
+
+pure val initial: State = { balance: 0 }
+pure def alwaysNonNeg(s: State): bool = s.balance >= 0
+pure def canDeposit(s: State, amount: int): bool = amount > 0 and amount <= 500
+pure def deposit(s: State, amount: int): StepOut =
+  { state: { balance: s.balance + amount }, out: List(CreditLog({ delta: amount })) }
+pure def stepAudit(before: State, via: str, after: State, out: List[Effect]): bool =
+  if (via == "deposit") after.balance > before.balance and out.length() == 1
+  else after.balance == before.balance
+pure def lawBalanceHelper(x: int): bool = x * 1 == x
+\`\`\`
+`,
+    };
+
+    const root = makeTempDir("vs-rust-parity-full-");
+    fs.mkdirSync(path.join(root, "emulators"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "emulators", "manifest.json"),
+      JSON.stringify({
+        entries: [{ service: "stripe", kind: "http", baseUrlEnv: "STRIPE_URL" }],
+      }),
+      "utf8",
+    );
+    const specs = readSpecs(root, LAWS_AND_CONTEXT_SPECS);
+    const models = await compileSpecs(specs);
+    const owner = makeRustOwnerConfig();
+    const emitted = emitRustOwner({
+      root,
+      ownerDir: root,
+      namespace: "parity-full",
+      owner,
+      specs,
+      models,
+      needed: ["mathlib", "ledger"],
+    });
+
+    const cargoToml = emitted.files.find((f) => f.path === "Cargo.toml")!.content;
+    expect(cargoToml).toContain(`proptest = { version = "1", optional = true }`);
+    expect(cargoToml).toContain(`proptest = ["std", "json", "dep:proptest"]`);
+    expect(cargoToml).toContain(`unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }`);
+
+    const ledgerRs = emitted.files.find((f) => f.path === "src/ledger.rs")!.content;
+    expect(ledgerRs).toContain("pub const fn event_type(&self) -> &'static str");
+    expect(ledgerRs).toContain("#[cfg(kani)]");
+    expect(ledgerRs).toContain("mod kani_proofs");
+    expect(ledgerRs).toContain("fn proof_initial_satisfies_inv()");
+    expect(ledgerRs).toContain("fn proof_deposit_preserves_inv()");
+    expect(ledgerRs).toContain("step_inv_with_context");
+    expect(ledgerRs).toContain("fn proof_law_balance_helper()");
+
+    const mathRs = emitted.files.find((f) => f.path === "src/mathlib.rs")!.content;
+    expect(mathRs).toContain("fn proof_law_add_commutative()");
+
+    const propsRs = emitted.files.find((f) => f.path === "tests/properties.rs")!.content;
+    expect(propsRs).toContain("prop_mathlib_law_add_commutative");
+    expect(propsRs).toContain("prop_mathlib_secret_secret_pin_redacted");
+    expect(propsRs).toContain("prop_ledger_law_balance_helper");
+    expect(propsRs).toContain("step_inv_with_context");
+
+    const replayRs = emitted.files.find((f) => f.path === "tests/replay.rs")!.content;
+    expect(replayRs).toContain("step_inv_with_context");
+
+    const strategiesRs = emitted.files.find((f) => f.path === "src/ledger_strategies.rs")!.content;
+    expect(strategiesRs).toContain("pub fn arb_state()");
+    expect(strategiesRs).toContain("pub fn arb_event()");
+
+    const genDir = writeEmittedCrate(root, emitted.files);
+    const manifest = path.join(genDir, "Cargo.toml");
+
+    const emulateTest = `
+use parity_full_gen::_emulate::{EmulateClient, EmulateError, NAMESPACE_HEADER};
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::thread;
+
+#[test]
+fn emulate_client_roundtrips_control_endpoints() -> Result<(), String> {
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let addr = listener.local_addr().map_err(|e| e.to_string())?;
+    let server = thread::spawn(move || {
+        for _ in 0..4 {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(req.contains("x-vibestack-namespace: ns-test"));
+            if req.starts_with("POST /__control/fault ") {
+                let mut raw = b"HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n".to_vec();
+                let mut part1 = b"{\\"emoji\\":\\"".to_vec();
+                part1.extend_from_slice(&[0xF0, 0x9F]);
+                let mut part2 = vec![0x9A, 0x80];
+                part2.extend_from_slice(b"\\"}");
+                raw.extend_from_slice(format!("{:x}\\r\\n", part1.len()).as_bytes());
+                raw.extend_from_slice(&part1);
+                raw.extend_from_slice(b"\\r\\n");
+                raw.extend_from_slice(format!("{:x}\\r\\n", part2.len()).as_bytes());
+                raw.extend_from_slice(&part2);
+                raw.extend_from_slice(b"\\r\\n0\\r\\n\\r\\n");
+                let _ = stream.write_all(&raw);
+                let _ = stream.flush();
+                continue;
+            }
+            let resp = if req.starts_with("POST /__control/reset ") {
+                "HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: 11\\r\\n\\r\\n{\\"ok\\":true}"
+            } else if req.starts_with("GET /__control/requests ") {
+                "HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: 15\\r\\n\\r\\n{\\"requests\\":[]}"
+            } else {
+                "HTTP/1.1 500 Internal Server Error\\r\\nContent-Length: 4\\r\\n\\r\\nfail"
+            };
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let client = EmulateClient::with_namespace(format!("http://{}/", addr), "ns-test");
+    assert_eq!(client.headers().get(NAMESPACE_HEADER).map(String::as_str), Some("ns-test"));
+    let reset_res = client.reset().map_err(|e| e.to_string())?;
+    assert_eq!(reset_res, Some(serde_json::json!({"ok": true})));
+    let fault_res = client.inject_fault(&serde_json::json!({"status": 503})).map_err(|e| e.to_string())?;
+    assert_eq!(fault_res, Some(serde_json::json!({"emoji": "\\u{1F680}"})));
+    let reqs_res = client.recorded_requests().map_err(|e| e.to_string())?;
+    assert_eq!(reqs_res, Some(serde_json::json!({"requests": []})));
+    let err_client = EmulateClient::with_namespace(format!("http://{}", addr), "ns-test");
+    let _ = err_client.recorded_requests();
+    let bad_url = EmulateClient::new("ftp://localhost:8080").reset();
+    assert!(matches!(bad_url, Err(EmulateError::InvalidUrl(_))));
+    let crlf_url = EmulateClient::new("http://127.0.0.1:8080/a\\r\\nX-Bad: 1").reset();
+    assert!(matches!(crlf_url, Err(EmulateError::InvalidUrl(_))));
+    let query_url = EmulateClient::new("http://127.0.0.1:8080?x=1").reset();
+    assert!(matches!(query_url, Err(EmulateError::InvalidUrl(_))));
+    let at_url = EmulateClient::new("http://user@127.0.0.1:8080").reset();
+    assert!(matches!(at_url, Err(EmulateError::InvalidUrl(_))));
+    let crlf_ns = EmulateClient::with_namespace(format!("http://{}", addr), "ns\\r\\nX-Injected: 1").reset();
+    assert!(matches!(crlf_ns, Err(EmulateError::Protocol(_))));
+    server.join().map_err(|_| String::from("server thread panicked"))?;
+    Ok(())
+}
+`;
+    fs.writeFileSync(path.join(genDir, "tests", "emulate_client.rs"), emulateTest, "utf8");
+
+    const replayTraces: Step[][] = [[
+      { state: { balance: 0 } },
+      {
+        event: { type: "deposit", amount: 25 } as unknown as Step["event"],
+        state: { balance: 25 },
+        out: [{ tag: "CreditLog", delta: 25 }],
+      },
+    ]];
+    const ledgerSpec = specs.find((s) => s.name === "ledger")!;
+    const replayOk = await rustTarget.replay!({
+      root,
+      ownerDir: root,
+      owner,
+      spec: ledgerSpec,
+      model: models.get("ledger")!,
+      traces: replayTraces,
+      wireRoundtrip: true,
+      memory: makeMemory(root),
+    });
+    expect(replayOk.ok, replayOk.detail).toBe(true);
+
+    await runCargoCmd(["test", "--manifest-path", manifest, "--test", "properties", "--test", "emulate_client"], root);
+    await runCargoCmd(["check", "--manifest-path", manifest, "--no-default-features"], root);
+    await runCargoCmd(["clippy", "--manifest-path", manifest, "--all-targets", "--features", "proptest", "--", "-D", "warnings"], root);
+  }, 150_000);
+
+  it("runs vibestack check end-to-end on an opaque Rust spec with via/out step rules, glob workspace members, replay, and proptest", () => {
+    const root = makeTempDir("vs-rust-e2e-opaque-step-");
+    fs.mkdirSync(path.join(root, "spec"), { recursive: true });
+    fs.mkdirSync(path.join(root, "crates", "app", "src"), { recursive: true });
+    fs.mkdirSync(path.join(root, "crates", "app", "tests"), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(root, "vibestack.json"),
+      JSON.stringify({
+        defaults: {
+          lang: "rust",
+          faces: { proptest: true },
+        },
+        stages: {
+          audit: "skip",
+          verify: "none",
+          explore: "skip",
+        },
+      }, null, 2),
+      "utf8",
+    );
+
+    fs.writeFileSync(
+      path.join(root, "spec", "index.md"),
+      "# Pricer App\n\n- [Pricer](./pricer.md)\n",
+      "utf8",
+    );
+
+    fs.writeFileSync(
+      path.join(root, "spec", "pricer.md"),
+      `# Pricer
+
+## Story: Quote and charge orders
+
+> As a user, I want to charge orders using an external fee schedule and record an audit event.
+
+### Pricer rules with opaque fee and contextual step invariant
+
+\`\`\`quint
+type U64 = int
+
+const fee: (int) => U64
+
+type Audit =
+  | Charged({ amount: int, total: U64 })
+
+type Pricer = { total: U64 }
+type StepOut = { state: Pricer, out: List[Audit] }
+
+pure val initial: Pricer = { total: 0 }
+pure val amountValues = Set(0, 10, 20)
+pure val feeValues = Set(0, 1, 2)
+
+pure def alwaysNonNeg(s: Pricer): bool = s.total >= 0
+
+pure def canCharge(s: Pricer, amount: int): bool =
+  amount > 0 and amount <= 100 and fee(amount) >= 0
+
+pure def charge(s: Pricer, amount: int): StepOut =
+  val nextTotal = s.total + amount + fee(amount)
+  { state: { total: nextTotal }, out: List(Charged({ amount: amount, total: nextTotal })) }
+
+pure def stepChargeAudit(before: Pricer, via: str, after: Pricer, out: List[Audit]): bool =
+  if (via == "charge") after.total > before.total and out.length() == 1
+  else after.total == before.total
+
+pure def sometimesCharged(s: Pricer): bool = s.total > 0
+\`\`\`
+
+### Arithmetic identity law
+
+\`\`\`quint
+pure def lawIdentity(a: int): bool = a + 0 == a
+\`\`\`
+`,
+      "utf8",
+    );
+
+    fs.writeFileSync(
+      path.join(root, "Cargo.toml"),
+      [
+        "[workspace]",
+        'members = ["gen", "crates/*"]',
+        'resolver = "2"',
+        "",
+        "[workspace.lints.rust]",
+        'unsafe_code = "forbid"',
+        "",
+        "[workspace.lints.clippy]",
+        'unwrap_used = "deny"',
+        'expect_used = "deny"',
+        'panic = "deny"',
+        'todo = "deny"',
+        'unimplemented = "deny"',
+        'dbg_macro = "deny"',
+        'exit = "deny"',
+        'mem_forget = "deny"',
+        'await_holding_lock = "deny"',
+        'undocumented_unsafe_blocks = "deny"',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    fs.writeFileSync(
+      path.join(root, "crates", "app", "Cargo.toml"),
+      [
+        "[package]",
+        'name = "pricer-app"',
+        'version = "0.1.0"',
+        'edition = "2024"',
+        "",
+        "[lints]",
+        "workspace = true",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    fs.writeFileSync(
+      path.join(root, "crates", "app", "src", "lib.rs"),
+      [
+        "#![forbid(unsafe_code)]",
+        '// spec/pricer.md, "Story: Quote and charge orders"',
+        "",
+        "pub fn flat_fee(amount: i64) -> i64 {",
+        "    if amount > 0 { 2 } else { 0 }",
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    fs.writeFileSync(
+      path.join(root, "crates", "app", "tests", "pricer.rs"),
+      [
+        '// spec/pricer.md, "Story: Quote and charge orders"',
+        "",
+        "use pricer_app::flat_fee;",
+        "",
+        "#[test]",
+        "fn flat_fee_is_non_negative() {",
+        "    assert_eq!(flat_fee(10), 2);",
+        "    assert_eq!(flat_fee(0), 0);",
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const specCli = path.resolve(import.meta.dirname, "../../spec.ts");
+    const runSpecCli = (args: string[]): string => {
+      const res = spawnSync(process.execPath, [specCli, ...args], {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...process.env, CARGO_TARGET_DIR: sharedCargoTargetDir },
+      });
+      const combined = `${res.stdout ?? ""}${res.stderr ?? ""}`;
+      expect(res.status, `vibestack ${args.join(" ")} failed:\n${combined}`).toBe(0);
+      return combined;
+    };
+
+    const firstOut = runSpecCli(["check", "--only", "model,always,sometimes,replay,types,tests"]);
+    expect(firstOut).toContain("generated Rust agrees with Quint");
+    expect(firstOut).toContain("Rust tests pass");
+
+    const replayRs = fs.readFileSync(path.join(root, "gen", "tests", "replay.rs"), "utf8");
+    expect(replayRs).toContain("step_inv_with_context");
+    const propsRs = fs.readFileSync(path.join(root, "gen", "tests", "properties.rs"), "utf8");
+    expect(propsRs).toContain("prop_pricer_event_wire_roundtrip");
+    expect(propsRs).toContain("prop_pricer_law_identity");
+    expect(propsRs).toContain("test_pricer_malformed_wire_rejected");
+
+    const cacheDir = path.join(root, ".spec-cache");
+    if (fs.existsSync(cacheDir)) {
+      const cacheFiles = fs.readdirSync(cacheDir);
+      const simReceipts = cacheFiles.filter((f) => f.startsWith("simulate-"));
+      if (simReceipts.length > 0) {
+        for (const f of cacheFiles) {
+          if (!f.startsWith("simulate-")) fs.rmSync(path.join(cacheDir, f), { recursive: true, force: true });
+        }
+      }
+    }
+
+    const cachedOut = runSpecCli(["check", "--only", "replay"]);
+    expect(cachedOut).toContain("generated Rust agrees with Quint");
+  }, 240_000);
 });

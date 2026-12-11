@@ -553,7 +553,7 @@ function extractCitedTestNames(
   specDir: string,
   options: {
     readonly allTests: (lines: readonly string[]) => Map<number, string>;
-    readonly isSkippableBetween: (trimmed: string) => boolean;
+    readonly isSkippableBetween: (trimmed: string, lineNum: number) => boolean;
     readonly validateName: (name: string) => boolean;
   },
 ): string[] | undefined {
@@ -580,7 +580,7 @@ function extractCitedTestNames(
             foundName = candidate;
             break;
           }
-          if (!options.isSkippableBetween(lines[ln - 1]!.trim())) break;
+          if (!options.isSkippableBetween(lines[ln - 1]!.trim(), ln)) break;
         }
       }
       if (!foundName || !options.validateName(foundName)) return undefined;
@@ -1108,30 +1108,113 @@ export function parseCargoTestOutput(stdout: string, stderr = ""): QaAssertionRe
   return assertions;
 }
 
+const RUST_TEST_ATTR_RE = /^#\[(?:\s*[A-Za-z0-9_]+::)*(?:test|rstest|proptest)\b/;
+const RUST_PROPTEST_OPEN_RE = /^(?:[A-Za-z_][A-Za-z0-9_]*::)*proptest!\s*\{\s*/;
+const RUST_FN_DECL_RE = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/;
+
+function advanceRustAttrBrackets(text: string, initialDepth: number): { depth: number; rest: string } {
+  let depth = initialDepth;
+  let inStr = false;
+  let escaped = false;
+  for (let idx = 0; idx < text.length; idx += 1) {
+    const ch = text[idx]!;
+    if (inStr) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === "\"") inStr = false;
+      continue;
+    }
+    if (ch === "\"") {
+      inStr = true;
+      continue;
+    }
+    if (ch === "[") depth += 1;
+    else if (ch === "]") {
+      depth -= 1;
+      if (depth <= 0) return { depth: 0, rest: text.slice(idx + 1).trim() };
+    }
+  }
+  return { depth, rest: "" };
+}
+
 function resolveRustSurgicalFunctions(absFile: string, stories: readonly QaStory[], specDir: string): string[] | undefined {
+  const singleTestProptestLines = new Set<number>();
+  const attrContinuationLines = new Set<number>();
   return extractCitedTestNames(absFile, stories, specDir, {
     allTests: (lines) => {
       const map = new Map<number, string>();
+      const proptestBlocks: { startLine: number; endLine: number }[] = [];
       let sawTestAttr = false;
+      let innerAttrDepth = 0;
+      let outerAttrDepth = 0;
       for (let i = 0; i < lines.length; i++) {
-        const trimmed = lines[i]!.trim();
-        if (/^#\[(?:\s*[A-Za-z0-9_]+::)*(?:test|rstest|proptest)\b/.test(trimmed)) {
-          sawTestAttr = true;
-          continue;
+        const ln = i + 1;
+        let rest = lines[i]!.trim();
+        if (innerAttrDepth > 0 || outerAttrDepth > 0) {
+          attrContinuationLines.add(ln);
+          const activeDepth = innerAttrDepth > 0 ? innerAttrDepth : outerAttrDepth;
+          const res = advanceRustAttrBrackets(rest, activeDepth);
+          if (innerAttrDepth > 0) innerAttrDepth = res.depth;
+          else outerAttrDepth = res.depth;
+          if (res.depth > 0) continue;
+          rest = res.rest;
+          if (!rest) continue;
         }
+        if (RUST_PROPTEST_OPEN_RE.test(rest)) {
+          proptestBlocks.push({ startLine: ln, endLine: findCodeBraceBlockEnd(lines, i, ".rs") });
+          rest = rest.replace(RUST_PROPTEST_OPEN_RE, "").trim();
+          if (!rest) continue;
+        }
+        while (rest.startsWith("#![") || rest.startsWith("#[")) {
+          if (rest.startsWith("#![")) {
+            attrContinuationLines.add(ln);
+            const res = advanceRustAttrBrackets(rest.slice(3), 1);
+            if (res.depth > 0) {
+              innerAttrDepth = res.depth;
+              rest = "";
+              break;
+            }
+            rest = res.rest;
+          } else {
+            if (RUST_TEST_ATTR_RE.test(rest)) sawTestAttr = true;
+            const res = advanceRustAttrBrackets(rest.slice(2), 1);
+            if (res.depth > 0) {
+              outerAttrDepth = res.depth;
+              rest = "";
+              break;
+            }
+            rest = res.rest;
+          }
+        }
+        if (!rest) continue;
         if (sawTestAttr) {
-          const fnMatch = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(trimmed);
+          const fnMatch = RUST_FN_DECL_RE.exec(rest);
           if (fnMatch) {
-            map.set(i + 1, fnMatch[1]!);
+            map.set(ln, fnMatch[1]!);
             sawTestAttr = false;
             continue;
           }
-          if (trimmed && !trimmed.startsWith("#[") && !trimmed.startsWith("//")) sawTestAttr = false;
+          if (!rest.startsWith("//") && !rest.startsWith("/*")) sawTestAttr = false;
         }
+      }
+      for (const block of proptestBlocks) {
+        let count = 0;
+        for (const testLine of map.keys()) {
+          if (testLine >= block.startLine && testLine <= block.endLine) count += 1;
+        }
+        if (count === 1) singleTestProptestLines.add(block.startLine);
       }
       return map;
     },
-    isSkippableBetween: (t) => !t || t.startsWith("//") || t.startsWith("/*") || t.startsWith("*") || t.startsWith("#["),
+    isSkippableBetween: (t, lineNum) =>
+      !t
+      || t.startsWith("//")
+      || t.startsWith("/*")
+      || t.startsWith("*")
+      || t.startsWith("#[")
+      || t.startsWith("#![")
+      || attrContinuationLines.has(lineNum)
+      || singleTestProptestLines.has(lineNum),
     validateName: (n) => SAFE_IDENT_RE.test(n),
   });
 }

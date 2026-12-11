@@ -26,7 +26,7 @@ import { precomputeSimulations, prepareSimulationReceipts } from "./formal.ts";
 import { exec, run as tool, toolCpuSeconds } from "./run.ts";
 import { admitsNow, estimateFor, learnedAfter, limitedLevels, marginAt, PRIOR_BYTES, taskKey, treeMemory, withoutPreload, withPreload, workingSet } from "./memory.ts";
 import { pendingSpecs, showPending, writeLedger } from "./review.ts";
-import { fileCitations, filesUnder, missingCitations, packageScripts, testInputs, testReceipt, watchStamp, writeWhole } from "./util.ts";
+import { allDone, fileCitations, filesUnder, missingCitations, packageScripts, testInputs, testReceipt, watchStamp, writeWhole } from "./util.ts";
 import { profile } from "./testing/profile.ts";
 import { generateTests } from "./testing/generate.ts";
 import { depsInstaller, installChromium } from "./chromium.ts";
@@ -3131,34 +3131,55 @@ pure val amountValues = Set(0, 1)`;
 
   test("check phase timings end a simulation before later definitions finish generating", { skip: process.platform === "win32" }, async () => {
     const root = toolchain(scratch({
-      "spec/counter.md": ruleSpec("pure val initial: int = 0\npure def bump(n: int): int = n + 1\npure def alwaysPositive(n: int): bool = n > 0"),
+      "spec/counter.md": ruleSpec([
+        "pure val initial: int = 0",
+        "pure def bump(n: int): int = n + 1",
+        "pure def alwaysPositive(n: int): bool = n > 0",
+        "pure def sometimesOne(n: int): bool = n == 1",
+        'pure val eval_witness_sometimesOne = "bump"',
+      ].join("\n")),
       "spec/definitions.md": ruleSpec("pure val answer: int = 42"),
-    }));
-    stockQuint(root, `if (args.out && args.input === "definitions.qnt") {
-      const fs = require("node:fs");
-      const marker = ${JSON.stringify(path.join(root, "simulation-finished"))};
-      const signal = new Int32Array(new SharedArrayBuffer(4));
-      const deadline = performance.now() + 60_000;
-      while (!fs.existsSync(marker) && performance.now() < deadline) Atomics.wait(signal, 0, 0, 20);
-      if (!fs.existsSync(marker)) throw new Error("no simulation result was saved");
-      Atomics.wait(signal, 0, 0, 300);
-    }`);
+    }), "quint");
     const child = await exec(process.execPath, ["--input-type=module", "--eval", `
       import assert from "node:assert/strict";
       import { channel } from "node:diagnostics_channel";
       import fs from "node:fs";
+      import { registerHooks } from "node:module";
       import path from "node:path";
+      import { setTimeout as delay } from "node:timers/promises";
       import { check } from "./vibestack/pipeline.ts";
+      const replay = path.resolve("gen/traces/counter.ordinary/counter.run.qnt");
+      const restored = Promise.withResolvers();
       const rename = fs.renameSync;
       fs.renameSync = (from, to) => {
         rename(from, to);
-        if (/^simulate-.*\\.json\\./.test(path.basename(to))) fs.writeFileSync("simulation-finished", "");
+        if (to === replay) restored.resolve();
       };
+      globalThis.waitForCounterReplay = async () => {
+        const timeout = new AbortController();
+        try {
+          await Promise.race([
+            restored.promise,
+            delay(60_000, undefined, { signal: timeout.signal }).then(() => { throw new Error("the counterexample replay inputs were not restored"); }),
+          ]);
+        } finally {
+          timeout.abort();
+        }
+        await delay(300);
+      };
+      registerHooks({
+        load(url, context, nextLoad) {
+          const result = nextLoad(url, context);
+          if (!/\\/\\.spec-cache\\/run-\\d+\\/definitions\\.ts$/.test(url)) return result;
+          const source = typeof result.source === "string" ? result.source : Buffer.from(result.source).toString("utf8");
+          return { ...result, source: source + "\\nawait globalThis.waitForCounterReplay();\\n" };
+        },
+      });
       const events = [];
       channel("vibestack:check:phase").subscribe(event => events.push(event));
       const result = await check(process.cwd());
-      assert.ok(result.results.some(r => r.ok && r.stage === "model" && r.where === "spec/definitions.md" && r.summary.includes("definitions only")));
-      assert.ok(result.results.some(r => !r.ok && r.stage === "always" && r.where === "spec/counter.md" && r.summary.includes("fix the model")), JSON.stringify(result.results));
+      assert.ok(result.results.some(r => r.ok && r.stage === "model" && r.where === "spec/definitions.md" && r.summary.includes("definitions only")), JSON.stringify(result.results));
+      assert.ok(result.results.some(r => !r.ok && r.stage === "always" && r.where === "spec/counter.md" && r.summary.includes("fix the model") && r.detail.includes("gen/traces/counter.ordinary/counter.run.qnt")), JSON.stringify(result.results));
       const time = (phase, event) => events.find(e => e.phase === phase && e.event === event).elapsedMs;
       assert.ok(time("simulation", "start") <= time("simulation", "end"));
       assert.ok(time("generation", "end") - time("simulation", "end") >= 200, JSON.stringify(events));
@@ -3789,6 +3810,7 @@ for (let i = 0; i < actions; i++) console.log("00:00.00" + i + " click");
     assert.deepEqual(cacheCredentials({}, [], credentials.apiUrl, { ...credentials, ...boxCopy }), trusted, "the machine that holds the write token publishes with it");
     assert.deepEqual(cacheCredentials({}, [], credentials.apiUrl, { apiUrl: credentials.apiUrl }), {}, "credentials without a token supply none");
     const root = scratch({});
+    const fixtureEnv = { ...process.env, HOME: root, XDG_CACHE_HOME: path.join(root, "cache") };
     const names = ["first", "moved", "changed", "assemblies"];
     for (const name of names) {
       const directory = path.join(root, name);
@@ -3803,7 +3825,7 @@ for (let i = 0; i < actions; i++) console.log("00:00.00" + i + " click");
     const said = path.join(root, "cache/vibestack/toolchain.json");
     const keyed = async (name: string, reinstall?: string) => {
       const result = await exec(process.execPath, ["--input-type=module", "--eval", script], root,
-        { ...process.env, XDG_CACHE_HOME: path.join(root, "cache"), PATH: `${path.join(root, name)}${path.delimiter}${process.env.PATH ?? ""}`, ...reinstall ? { REINSTALL: reinstall } : {} });
+        { ...fixtureEnv, PATH: `${path.join(root, name)}${path.delimiter}${process.env.PATH ?? ""}`, ...reinstall ? { REINSTALL: reinstall } : {} });
       assert.equal(result.status, 0, result.stderr);
       return JSON.parse(result.stdout);
     };
@@ -3816,7 +3838,7 @@ for (let i = 0; i < actions; i++) console.log("00:00.00" + i + " click");
       'const task = await toolchainFingerprint();',
       'const proof = await entry(".", "prove", "same obligation", { key: "same obligation" }).then(() => "accepted", (error) => error.message);',
       'console.log(JSON.stringify({ task, proof }));',
-    ].join("\n")], root, { ...process.env, HOME: root, USERPROFILE: root, XDG_CACHE_HOME: path.join(root, "cache"), PATH: path.join(root, "without-verifiers") });
+    ].join("\n")], root, { ...fixtureEnv, PATH: path.join(root, "without-verifiers") });
     assert.equal(unavailable.status, 0, unavailable.stderr);
     const omitted = JSON.parse(unavailable.stdout);
     assert.equal(omitted.task.dafny, null);
@@ -3881,7 +3903,7 @@ for (let i = 0; i < actions; i++) console.log("00:00.00" + i + " click");
       'const fallback = await choose(); install("4.12.0"); const preferred = await choose(); install("4.12.2"); const replaced = await choose(); fs.unlinkSync(bundled);',
       'const removed = await choose(); fs.renameSync("audit/z3", "audit/z3.away"); const onPath = await choose(); fs.renameSync("audit/z3.away", "audit/z3");',
       'console.log(JSON.stringify({ within, after, changedDuring, restored, warm, published, kept: [rewritten, keptAfter], selected: [fallback, preferred, replaced, removed, onPath] }));',
-    ].join("\n")], root, { ...process.env, XDG_CACHE_HOME: path.join(root, "cache"), PATH: [decoy, audit, process.env.PATH ?? ""].join(path.delimiter) });
+    ].join("\n")], root, { ...fixtureEnv, PATH: [decoy, audit, process.env.PATH ?? ""].join(path.delimiter) });
     assert.equal(checked.status, 0, checked.stderr);
     const steadily = JSON.parse(checked.stdout);
     assert.equal(steadily.within[1], steadily.within[0], "a check reads Dafny's installation once");
@@ -4806,16 +4828,25 @@ function eachCheckC() {
       }
     };
     const runCountedCase = async () => {
-      const driverRuns = async () => { await run(counted); return fs.readFileSync(ran, "utf8").length; };
-      assert.deepEqual([await driverRuns(), await driverRuns()], [1, 1]);
+      const count = () => fs.readFileSync(ran, "utf8").length;
+      const first = await run(counted);
+      assert.deepEqual(first.failed, [], first.text);
+      assert.equal(count(), 1, first.text);
+      const again = await run(counted);
+      assert.deepEqual(again.failed, [], again.text);
+      assert.equal(count(), 1, again.text);
       // Accepting what was just checked reruns nothing that has not changed: the driver's run is remembered, as for a check.
       const signed = await run(counted, "reviews");
       assert.deepEqual(signed.failed, [], signed.text);
       assert.equal(fs.readFileSync(ran, "utf8").length, 1, "accept reuses the driver run the check remembered");
       fs.writeFileSync(path.join(counted, "src/app.vibe"), read("src/app.vibe", counted).replace("try send(id, try decodeEvent(input), by)", "try send(id, input as Event, by)"));
-      assert.deepEqual([await driverRuns(), await driverRuns()], [2, 3]);
+      for (const expected of [2, 3]) {
+        const failed = await run(counted);
+        assert.deepEqual(failed.failed, ["traces"], failed.text);
+        assert.equal(count(), expected, failed.text);
+      }
     };
-    const [oracle, unchecked, scaffolded] = await Promise.all([
+    const [oracle, unchecked, scaffolded] = await allDone([
       // Values of the generated module, imported or re-exported, would compare the spec with itself; its types are the contract.
       run(oracleRoot),
       // A book that takes its input on trust: the probes send each kind of event malformed.
