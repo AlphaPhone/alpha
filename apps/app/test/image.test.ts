@@ -177,7 +177,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
       boardConfiguration: board, vendorManifest: vendor,
       patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" },
         { name: "alpha-usb-debugging" }, { name: "alpha-stallion-verified-boot" }, { name: "alpha-launcher3-home-priority" },
-        { name: "alpha-latinime-default-theme" }] } });
+        { name: "alpha-latinime-default-theme" }, { name: "alpha-gesture-navigation" }] } });
   });
 
   it('pins alpha-shared-storage cleanly for Pixel images without overlapping secure camera or other reviewed patches (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
@@ -245,6 +245,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
       expect(kbManifest.files.map((row) => row.path)).toEqual([
         "java/res/values/config.xml",
         "java/src/com/android/inputmethod/keyboard/KeyboardTheme.java",
+        "java/src/com/android/inputmethod/latin/utils/ImportantNoticeUtils.java",
       ]);
       const kbPatchText = readFileSync(latinIme.patchFile, "utf8");
       expect(kbPatchText).toContain("config_default_keyboard_theme");
@@ -457,7 +458,11 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       const work = mkdtempSync(join(directory, "resources-"));
       mkdirSync(join(work, "res/values"), { recursive: true });
       writeFileSync(join(work, "AndroidManifest.xml"), manifest);
-      writeFileSync(join(work, "res/values/values.xml"), `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n${Object.entries(values).map(([key, value]) => key.startsWith("integer/") ? `    <integer name="${key.slice(8)}">${value}</integer>\n` : key.startsWith("color/") ? `    <color name="${key.slice(6)}">${value}</color>\n` : `    <string name="${key}">${value}</string>\n`).join("")}</resources>\n`);
+      const entries = Object.entries(values).map(([key, value]) => {
+        const [type, name] = key.includes("/") ? key.split("/") : ["string", key];
+        return `    <${type} name="${name}">${value}</${type}>`;
+      });
+      writeFileSync(join(work, "res/values/values.xml"), ["<resources>", ...entries, "</resources>"].join("\n"));
       execFileSync(tools.aapt2, ["compile", "--dir", join(work, "res"), "-o", join(work, "res.zip")], { stdio: "pipe" });
       mkdirSync(dirname(join(out, to)), { recursive: true });
       execFileSync(tools.aapt2, ["link", "--manifest", join(work, "AndroidManifest.xml"), "-I", tools.androidJar, "-o", join(out, to), join(work, "res.zip")], { stdio: "pipe" });
@@ -473,11 +478,17 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       mkdirSync(dirname(productProp), { recursive: true });
       writeFileSync(productProp, body);
     };
-    const writeLatinIme = (theme: string, darkBg: string, contactsNotice = "") =>
+    const gestureApk = "product/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk";
+    const gestureMode = (mode: string) => resourceApk(gestureApk,
+      '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.android.internal.systemui.navbar.gestural"><overlay android:targetPackage="android" android:category="com.android.internal.navigation_bar_mode" /></manifest>',
+      { "integer/config_navBarInteractionMode": mode });
+    gestureMode("2");
+    const writeLatinIme = (theme: string, darkBg: string, contactsNotice = "", showNotice = "false") =>
       resourceApk("product/app/LatinIME/LatinIME.apk", `<manifest package="com.android.inputmethod.latin" />\n`, {
         "integer/config_default_keyboard_theme": theme,
         "color/key_background_lxx_dark": darkBg,
         "important_notice_suggest_contact_names": contactsNotice,
+        "bool/config_show_suggest_contacts_notice": showNotice,
       });
     writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
     writeLatinIme("4", "#101010");
@@ -594,12 +605,19 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\nro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
     await refused("ro.boot.vendor.overlay.theme");
     writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
+    rmSync(join(out, gestureApk));
+    await refused("the gestural navigation overlay APK is missing");
+    gestureMode("0");
+    await refused("the product's gestural overlay must select Android navigation mode 2");
+    gestureMode("2");
     writeLatinIme("-1", "#101010");
     expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
     const keyboardTheme = join(held.source, "packages/inputmethods/LatinIME/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java");
     mkdirSync(dirname(keyboardTheme), { recursive: true });
     writeFileSync(keyboardTheme, "context.getResources().getInteger(R.integer.config_default_keyboard_theme)\n");
     await refused("LatinIME integer/config_default_keyboard_theme is -1, not 4 (Alpha dark)");
+    writeLatinIme("4", "#101010", "", "true");
+    await refused("LatinIME must disable the contact-name banner for every locale");
     writeLatinIme("4", "#263238");
     await refused("LatinIME color/key_background_lxx_dark is #ff263238, not #ff101010 (Alpha minimalist dark keyboard)");
     writeLatinIme("4", "#101010", "Suggest contact names? Touch for info.");
