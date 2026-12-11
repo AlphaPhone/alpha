@@ -2620,6 +2620,18 @@ module voiceWire {
     return ctx.sttOpening
   }
 
+  function checkWsFunding(ctx: WsSessionContext, principal: VoicePrincipal, needsSpeech: boolean): boolean {
+    try {
+      assertPrincipalFunded(principal, needsSpeech, ctx.now())
+      return true
+    } catch (error) {
+      const code = error instanceof VoiceRefusal ? error.code : "insufficient_credits"
+      sendWsJson(ctx.server, { t: "error", code })
+      closeSocketQuietly(ctx.server, 4402, code)
+      return false
+    }
+  }
+
   function handleWsBinaryAudio(ctx: WsSessionContext, bytes: Uint8Array): void {
     if (!ctx.auth) {
       sendWsJson(ctx.server, { t: "error", code: "authentication_required" })
@@ -2627,14 +2639,7 @@ module voiceWire {
       return
     }
     const principal = currentWsPrincipal(ctx) ?? ctx.auth.principal
-    try {
-      assertPrincipalFunded(principal, true, ctx.now())
-    } catch (error) {
-      const code = error instanceof VoiceRefusal ? error.code : "insufficient_credits"
-      sendWsJson(ctx.server, { t: "error", code })
-      closeSocketQuietly(ctx.server, 4402, code)
-      return
-    }
+    if (!checkWsFunding(ctx, principal, true)) return
     if (bytes.byteLength === 0 || (bytes.byteLength & 1) !== 0) {
       sendWsJson(ctx.server, { t: "error", code: "invalid_pcm16" })
       return
@@ -2730,14 +2735,7 @@ module voiceWire {
       }
       const nextTts = frame.tts ?? ctx.ttsEnabled
       const principal = currentWsPrincipal(ctx) ?? ctx.auth.principal
-      try {
-        assertPrincipalFunded(principal, nextTts, ctx.now())
-      } catch (error) {
-        const code = error instanceof VoiceRefusal ? error.code : "insufficient_credits"
-        sendWsJson(ctx.server, { t: "error", code })
-        closeSocketQuietly(ctx.server, 4402, code)
-        return
-      }
+      if (!checkWsFunding(ctx, principal, nextTts)) return
       ctx.voiceId = validateVoiceId(frame.voiceId ?? ctx.voiceId, ctx.config)
       ctx.sampleRate = validateSampleRate(frame.sampleRate ?? ctx.sampleRate)
       if (frame.inputSampleRate !== undefined) {
