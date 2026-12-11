@@ -223,7 +223,9 @@ object InboxJsonCodec {
 
     fun parseThreadMessages(json: String?): List<MailFullMessage> {
         val obj = MailJsonParser.parse(json) as? MailJson.Obj ?: return emptyList()
-        return obj.arr("messages").mapNotNull { parseFullMessageObj(it as? MailJson.Obj) }
+        val list = obj.arr("messages").mapNotNull { parseFullMessageObj(it as? MailJson.Obj) }
+        if (list.isNotEmpty()) return list
+        return listOfNotNull(parseFullMessageObj(obj))
     }
 
     fun parseOperationReceipt(json: String?): MailOperationReceipt? {
@@ -370,10 +372,11 @@ object InboxJsonCodec {
 
     private fun parseFullMessageObj(obj: MailJson.Obj?): MailFullMessage? {
         if (obj == null) return null
-        val card = parseCard(obj.obj("message")) ?: return null
+        val card = parseCard(obj.obj("message") ?: obj) ?: return null
         val attachments = obj.arr("attachments").mapNotNull { parseAttachment(it as? MailJson.Obj) }
-        val rawBody = obj.str("bodyText") ?: ""
-        val rawHtml = obj.str("bodyHtml")
+        val rawBody = obj.str("bodyText") ?: obj.str("body") ?: ""
+        val rawHtml = obj.str("bodyHtml")?.takeIf { it.isNotBlank() }
+            ?: obj.str("htmlBody")?.takeIf { it.isNotBlank() }
         return MailFullMessage(
             summary = card.copy(hasAttachments = card.hasAttachments || attachments.isNotEmpty()),
             bodyText = MailTextUtils.formatReadableBody(rawBody, rawHtml),

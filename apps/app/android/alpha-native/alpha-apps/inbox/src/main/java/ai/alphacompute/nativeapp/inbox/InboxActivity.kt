@@ -12,6 +12,7 @@ import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -117,6 +118,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                         }
                     },
                     onOpenSettings = ::openAlphaSettings,
+                    onOpenLink = ::openMailLink,
                     onAskAlphaAboutMessage = { summary ->
                         val sender = MailTextUtils.senderDisplayName(summary.from)
                         AlphaCrossAppIntents.launchAskAlpha(
@@ -231,11 +233,22 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private fun openSafeHttpsUrl(url: String) {
         val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
         if (!"https".equals(uri.scheme, ignoreCase = true) || uri.host.isNullOrBlank()) return
-        val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-            addCategory(Intent.CATEGORY_BROWSABLE)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(browsableViewIntent(uri)) }
+    }
+
+    private fun openMailLink(url: String) {
+        val safeUrl = InboxRichBodyParser.sanitizeLinkHref(url) ?: return
+        val uri = runCatching { Uri.parse(safeUrl) }.getOrNull() ?: return
+        try {
+            startActivity(browsableViewIntent(uri).setPackage(NATIVE_BROWSER_PACKAGE))
+        } catch (_: ActivityNotFoundException) {
+            runCatching { startActivity(browsableViewIntent(uri)) }
         }
-        runCatching { startActivity(viewIntent) }
+    }
+
+    private fun browsableViewIntent(uri: Uri) = Intent(Intent.ACTION_VIEW, uri).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
     private fun openAlphaSettings() {
@@ -257,6 +270,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
 
     companion object {
         const val OS_SETTINGS_PACKAGE = "ai.alphacompute.os.settings"
+        const val NATIVE_BROWSER_PACKAGE = "ai.alphacompute.native.browser"
         const val ACTION_OS_SETTINGS_OPEN = "ai.alphacompute.os.settings.OPEN"
         const val EXTRA_OS_SETTINGS_ROUTE = "ai.alphacompute.os.settings.EXTRA_ROUTE"
         const val OS_SETTINGS_ROUTE_ACCOUNT = "account"
