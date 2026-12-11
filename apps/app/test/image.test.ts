@@ -2275,11 +2275,16 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const source = identity(older), target = identity(newerPublic), incremental = identity(bridge);
   const immutable = (object: string, sha256: string, bytes = 100) => ({ bucket: "alpha-aosp-lab-20261024-private-apks", object, generation: "100", bytes, sha256 });
   const sourceObject = (stem: string, sha: string) => immutable("pixel-builds/100/1/sign/" + stem, sha);
-  const proof = evidenceFile("bridge-proof", { schema: "alpha-pixel-bridge-verification/v1", source, target, bridge: incremental,
-    avbPublicKeySha256: avb, otaCertificateSha256: certificate, minorVersion: 9,
-    partitions: ["system","vendor","vbmeta","vendor_boot"].map(name => ({ name, prior: { sizeBytes: 4096, sha256: digest(name) },
-      target: { sizeBytes: 4096, sha256: digest(name + "new") }, sourceOperations: 1, extents: {
-        hash_tree_extent: { start: 1, blocks: 2 }, fec_extent: { start: 3, blocks: 1 } } })) });
+  const publishedPartitions = readFileSync(new URL("fixtures/pixel-release/v1508-v1532-partitions.tsv", import.meta.url), "utf8").trimEnd().split("\n");
+  const partitions = publishedPartitions.map(line => {
+    const [name, priorBytes, priorHash, targetBytes, targetHash] = line.split("\t");
+    return { name, prior:{sizeBytes:Number(priorBytes),sha256:priorHash}, target:{sizeBytes:Number(targetBytes),sha256:targetHash},
+      sourceOperations:1, extents:{hash_tree_data_extent:{start:0,blocks:1},hash_tree_extent:{start:1,blocks:1},
+        fec_data_extent:{start:0,blocks:2},fec_extent:{start:2,blocks:1}} };
+  });
+  const verified = { schema:"alpha-pixel-bridge-verification/v1", source, target, bridge:incremental,
+    avbPublicKeySha256:avb,otaCertificateSha256:certificate,minorVersion:9,blockSize:4096,partitions };
+  const proof = evidenceFile("bridge-proof", verified);
   const prefix = `private/pixel-bridges/${source.signedTargetsSha256}/${target.signedTargetsSha256}/${digest("100:1").slice(0, 32)}/`;
   const owner = { run: "100", attempt: "1", buildAttempt: "1", signAttempt: "1", controllerCommit: "a".repeat(40) };
   const signed = { schema: "alpha-pixel-signing/v1", ...owner, commit: "b".repeat(40), signerCommit: "c".repeat(40), signerImageId: "33", sdkCommit: "d".repeat(40), builderImageId: "34",
@@ -2332,6 +2337,13 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const privateGate = () => reviewedPixelQualification(directory);
   write(directory, "aosp/pixel10a-qualification.json", config);
   expect(privateGate().historical?.objects).toHaveLength(4);
+  const omitted = evidenceFile("partial-bridge-proof",{...verified,partitions:partitions.slice(1)});
+  const incompleteSigner = evidenceFile("partial-signer",{...signed,privateBridges:signed.privateBridges.map(entry =>
+    ({...entry,verification:{...entry.verification,sha256:omitted.sha256}}))});
+  const incomplete = evidenceFile("historical-incomplete",{...packet,verification:omitted,signer:{...packet.signer,receipt:{
+    review:incompleteSigner,stored:{...packet.signer.receipt.stored,sha256:incompleteSigner.sha256}}}});
+  write(directory, "aosp/pixel10a-qualification.json",{...config,historicalApply:incomplete});
+  expect(privateGate).toThrow("partition identities differ");
   const substituted = journalFile("wrong-full-in-journal", { ...journal, binding: { ...journal.binding, ota: target.otaSha256 } });
   write(directory, "aosp/pixel10a-qualification.json", { ...config, evidence: { ...physical, "signed-update": dig("signed-update", { journal: substituted, device: {before:pre,after:post} }) } });
   expect(privateGate).toThrow("not bound to the verified archive");

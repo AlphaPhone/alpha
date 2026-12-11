@@ -1359,9 +1359,9 @@ function historicalQualification(purpose: "fleet" | "qualification", approval: {
   const delta = Schema.decodeUnknownSync(readReleaseSchema)(read(packet.incrementalRecord));
   const proof = Schema.decodeUnknownSync(Schema.Struct({
     schema: Schema.Literal("alpha-pixel-bridge-verification/v1"), source: sourceIdentity, target: sourceIdentity, bridge: sourceIdentity,
-    avbPublicKeySha256: reviewDigest, otaCertificateSha256: reviewDigest, minorVersion: positiveBytes,
-    partitions: Schema.Array(Schema.Struct({ name: Schema.String, prior: imageDigest, target: imageDigest, sourceOperations: Schema.Number,
-      extents: Schema.Record(Schema.String, Schema.Struct({ start: Schema.Number, blocks: positiveBytes })) })),
+    avbPublicKeySha256: reviewDigest, otaCertificateSha256: reviewDigest, minorVersion: positiveBytes, blockSize: Schema.Literal(4096),
+    partitions: Schema.Array(Schema.Struct({ name: Schema.String, prior: imageDigest, target: imageDigest, sourceOperations: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+      extents: Schema.Record(Schema.String, Schema.Struct({ start: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)), blocks: positiveBytes })) })),
   }))(read(packet.verification));
   const checkIdentity = (observed: typeof sourceIdentity.Type, release: typeof readReleaseSchema.Type, ref: ReviewFile) =>
     observed.recordSha256 === ref.sha256 && observed.fingerprint === release.build.fingerprint &&
@@ -1394,10 +1394,15 @@ function historicalQualification(purpose: "fleet" | "qualification", approval: {
   for (const [ref, name] of [[bridge.ota, "incremental.zip"], [bridge.record, "incremental.json"], [bridge.verification, "verification.json"]] as const) {
     requireHistorical(ref.bucket === "alpha-aosp-lab-20261024-private-apks" && ref.object === prefix + name, "wrong protected bridge namespace or attempt");
   }
-  const parts = new Set(proof.partitions.map(p => p.name));
-  requireHistorical(parts.size === proof.partitions.length && ["vbmeta", "system", "vendor", "vendor_boot"].every(p => parts.has(p)) &&
-    proof.partitions.some(p => p.sourceOperations > 0) && proof.partitions.some(p => p.name === "system" && p.extents.hash_tree_extent && p.extents.fec_extent),
-  "protected verification does not establish source operations and canonical verity");
+  const identities = proof.partitions.map(p => [p.name, p.prior.sizeBytes, p.prior.sha256, p.target.sizeBytes, p.target.sha256].join("\t")).sort();
+  requireHistorical(createHash("sha256").update(identities.join("\n") + "\n").digest("hex") === "1b6ccd5ee0b9ec3a98a63ecaeafa9d3111f587d7ae74773c501f92c0ae9596f1" &&
+    proof.partitions.some(p => p.sourceOperations > 0), "source and target partition identities differ from the published full packages");
+  const dynamic = ["product", "system", "system_dlkm", "system_ext", "vendor", "vendor_dlkm"];
+  requireHistorical(proof.partitions.filter(p => dynamic.includes(p.name)).every(p =>
+    ["hash_tree_data_extent", "hash_tree_extent", "fec_data_extent", "fec_extent"].every(key => {
+      const extent = p.extents[key];
+      return extent && extent.start + extent.blocks <= p.target.sizeBytes / proof.blockSize;
+    })), "protected verification lacks bounded canonical verity on a dynamic partition");
   const drill = (name: string) => read(approval.evidence[name]);
   const signed = Schema.decodeUnknownSync(Schema.Struct({ drill: Schema.Literal("signed-update"), result: Schema.Literal("passed"),
     journal: reviewFile, device: preservingRead }))(drill("signed-update"));
