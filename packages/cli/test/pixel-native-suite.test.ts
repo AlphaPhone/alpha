@@ -160,7 +160,8 @@ function makeBasePixelStage(stagedDir: string): void {
     path.join(stagedDir, "provisioning/overlay/frameworks/base/core/res/res/values/config.xml"),
     '<resources><string name="config_defaultAssistant">ai.alphacompute.alphaphone</string></resources>\n',
   );
-  writeFileSync(path.join(stagedDir, "alpha_stallion_phone.mk"), "$(call inherit-product, vendor/alphaphone/product.mk)\n");
+  writeFileSync(path.join(stagedDir, "alpha_stallion_phone.mk"),
+    "$(call inherit-product, vendor/alphaphone/product.mk)\n$(call inherit-product, vendor/alphaphone/brand/image-features/product.mk)\n");
   writeFileSync(
     path.join(stagedDir, "physical-product.json"),
     `${JSON.stringify({
@@ -230,6 +231,7 @@ async function runPixelReleaseCli(argv: readonly string[]): Promise<{ readonly c
 describe("pixel-native-suite", () => {
   it("stages verified Headless Core, Launcher3, and all 21 pure-native APKs with zero thin APKs onto Pixel 10a", () => {
     const { stagedDir, suiteDir, digests, tools } = prepareStageFixture("alpha-native-stage-");
+    const enrolledProduct = readFileSync(path.join(stagedDir, "alpha_stallion_phone.mk"), "utf8");
 
     const result = stagePixelNativeSuite({
       repoRoot,
@@ -266,7 +268,8 @@ describe("pixel-native-suite", () => {
     expect(updatedProduct.launcher.apkSha256).toBe(result.headlessCoreSha256);
 
     const stallionMk = readFileSync(path.join(stagedDir, "alpha_stallion_phone.mk"), "utf8");
-    expect(stallionMk).toContain("$(call inherit-product, vendor/alphaphone/alpha-next-suite/alpha-suite.mk)");
+    expect(stallionMk).toBe(enrolledProduct);
+    expect(imageFeaturesMk).toContain("$(call inherit-product, vendor/alphaphone/alpha-next-suite/alpha-suite.mk)");
 
     const suiteMk = readFileSync(path.join(stagedDir, "alpha-next-suite/alpha-suite.mk"), "utf8");
     expect(suiteMk).toContain("Launcher3QuickStep");
