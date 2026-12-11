@@ -1,3 +1,4 @@
+// spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { entrySource } from "../src/main.vibe";
