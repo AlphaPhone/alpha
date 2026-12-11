@@ -182,7 +182,12 @@ retained v1508 signed release. Its complete installed target must equal the
 original public v1532 signed release. The public manifest and its publisher's
 receipt still name the original full OTA. The installer journal records the
 different incremental archive, the new slot and a preserving boot. Every
-existing drill and gate continues to apply. Fleet enrolment using this
+existing drill and gate continues to apply. Compatible rollback can restore the original
+unconfirmed slot with data preserved. Once v1532 has booted and slot fallback is
+unavailable, the owner may instead wipe the spare with the signed compatible
+v1508 factory and verify that v1508 boots. An intentional factory wipe counts
+only as known-good recovery. The historical installation still must preserve data.
+Fleet enrolment using this
 historical bridge additionally requires two independent preserving, successful
 full updates: a cable sideload from a signed image with the corrected recovery,
 and an unattended update from Android's scheduled system updater.
@@ -191,7 +196,7 @@ and an unattended update from Android's scheduled system updater.
 type RetainedBridge = {
   sourceRecord: str, targetRecord: str, publicFull: str, appliedArchive: str,
   protectedSigner: bool, partitionsVerified: bool, preservingInstall: bool,
-  physicalDrills: bool, correctedCableFull: bool, unattendedFull: bool
+  physicalDrills: bool, slotRollback: bool, wipedKnownGoodFactory: bool, correctedCableFull: bool, unattendedFull: bool
 }
 
 pure def qualifiesRetainedBridge(b: RetainedBridge, fleet: bool): bool =
@@ -200,6 +205,7 @@ pure def qualifiesRetainedBridge(b: RetainedBridge, fleet: bool): bool =
     and b.publicFull == "5dc1957565831ce6358bd0465d87bb9869ebf8fc063672d1e32351f0e7cd2bc2"
     and b.appliedArchive != "" and b.appliedArchive != b.publicFull
     and b.protectedSigner and b.partitionsVerified and b.preservingInstall and b.physicalDrills
+    and b.slotRollback != b.wipedKnownGoodFactory
     and (not(fleet) or (b.correctedCableFull and b.unattendedFull))
 ```
 

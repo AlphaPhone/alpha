@@ -1346,6 +1346,43 @@ function reviewOtaJournal(argv: readonly string[]) {
 const fullPackage = Schema.Struct({ signer: protectedSigning, record: reviewFile });
 const knownSourceRecord = "0194e29e493c6412122fc8354deeda27b4e424076065d725c36b51f8a8d335ec";
 const originalDrillChannel = "f4b031fdf20f441ee6e953534bb4ea122da3911f69504088cf85fa422f9b1dc1";
+const historicalBucket = "alpha-aosp-lab-20261024-private-apks";
+const originalKnownGoodFactory = { bucket: historicalBucket, object:"pixel-builds/48471311755/1/sign/fastboot-image.zip",
+  generation:"1796909288875709",bytes:1897703026,sha256:"36a4da01c50d139dd178467906f285beebcbdbdf2a9ac0bf1251f6e25493183c" };
+const originalKnownGoodSigner = { bucket: historicalBucket, object:"pixel-builds/48471311755/1/sign/receipt.json",
+  generation:"1796909320361426",bytes:2767,sha256:"cd0493293c368488e5b3c1ab2ada7b0858f06333eb6baa83c0bfa7f8de9c53b0" };
+const factoryRollback = Schema.Struct({ mechanism: Schema.Literal("signed-known-good-factory"), before:deviceRead,
+  restored:Schema.Struct({ deviceSha256:reviewDigest,at:executionId,boot:bootReading,priorMarkerAbsent:Schema.Literal(true) }),
+  flash:Schema.Struct({ ledgerSha256:reviewDigest,verificationLedgerSha256:reviewDigest,at:executionId,finishedAt:executionId,
+    step:Schema.Literal("wipe-and-install-bound-factory"),stage:Schema.Literal("known-good"),factorySha256:reviewDigest,factoryBytes:positiveBytes,
+    sourceRecordSha256:reviewDigest,targetRecordSha256:reviewDigest,otaCertificateSha256:reviewDigest,avbPublicKeySha256:reviewDigest,
+    sourceVbmetaSha256:reviewDigest,restoredVbmetaSha256:reviewDigest,snapshot:Schema.Literal("none"),
+    signedSource:Schema.Record(Schema.String,Schema.Int),signedTarget:Schema.Record(Schema.String,Schema.Int),
+    hardwareGetvar:Schema.Record(Schema.String,Schema.NullOr(Schema.String.check(Schema.isPattern(/^(0x[\da-fA-F]+|\d+)$/)))) }) });
+
+function verifiedFactoryRollback(restore: typeof factoryRollback.Type, installed: typeof deviceRead.Type, source: typeof sourceIdentity.Type,
+  target: typeof sourceIdentity.Type) {
+  const { before, restored, flash } = restore;
+  requireHistorical(before.deviceSha256 === installed.deviceSha256 && restored.deviceSha256 === installed.deviceSha256 &&
+    before.markerSha256 === installed.markerSha256 && before.boot.fingerprint === target.fingerprint && before.boot.slot === installed.boot.slot &&
+    before.boot.verifiedBoot.booted === installed.boot.verifiedBoot.booted && before.boot.flashLocked === installed.boot.flashLocked &&
+    restored.boot.fingerprint === source.fingerprint && restored.boot.flashLocked === before.boot.flashLocked &&
+    restored.boot.verifiedBoot.booted === before.boot.verifiedBoot.booted && BigInt(installed.at) <= BigInt(before.at) &&
+    BigInt(before.at) <= BigInt(flash.at) && BigInt(flash.at) < BigInt(flash.finishedAt) && BigInt(flash.finishedAt) < BigInt(restored.at),
+    "known-good factory recovery requires the verified public target boot followed by the restored retained release on this spare");
+  requireHistorical(flash.factorySha256 === originalKnownGoodFactory.sha256 && flash.factoryBytes === originalKnownGoodFactory.bytes &&
+    flash.sourceRecordSha256 === target.recordSha256 && flash.targetRecordSha256 === source.recordSha256 &&
+    flash.sourceVbmetaSha256 === "ca8c4ba2006ddce93ee6e5b466245bdb137d6ac0e41848b7a22a9d10640d1419" &&
+    flash.restoredVbmetaSha256 === "384a0c8dfae4be390bbe8902802ef75f0b7ef3a60e641efdf453b67d8cdf0517" &&
+    flash.otaCertificateSha256 === Os.pinned.certificate && flash.avbPublicKeySha256 === Os.pinned.avb &&
+    flash.ledgerSha256 !== flash.verificationLedgerSha256, "known-good factory or separate verified AVB boot differs");
+  const locations = ["0","1","2","3","4"];
+  requireHistorical([flash.signedSource,flash.signedTarget,flash.hardwareGetvar].every(r => Object.keys(r).sort().join() === locations.join()) &&
+    locations.every(k => flash.signedSource[k] === 1791158400 && flash.signedTarget[k] === flash.signedSource[k] &&
+      (flash.hardwareGetvar[k] === null || BigInt(flash.hardwareGetvar[k]) <= BigInt(flash.signedTarget[k]))),
+    "known-good factory may not lower an installed rollback floor");
+}
+
 const knownPublicFull = "5dc1957565831ce6358bd0465d87bb9869ebf8fc063672d1e32351f0e7cd2bc2";
 
 function historicalQualification(purpose: "fleet" | "qualification", approval: {
@@ -1420,16 +1457,20 @@ function historicalQualification(purpose: "fleet" | "qualification", approval: {
     event.note === "operator interrupted sideload" && Date.parse(event.at) <= Number(interrupted.returned.at) &&
     applied.events.slice(i + 1).some(after => after.phase === "Sideloading" && Number(interrupted.returned.at) <= Date.parse(after.at))),
   "interruption was not observed and resumed on the retained installation");
-  const rollback = Schema.decodeUnknownSync(Schema.Struct({ drill: Schema.Literal("compatible-rollback"), result: Schema.Literal("passed"),
-    journal: reviewFile, returned: deviceRead }))(drill("compatible-rollback"));
-  const reverted = reviewedJournal(rollback.journal, read, proof.source, proof.target, proof.bridge.recordSha256, bridge.ota.sha256, originalDrillChannel, signed.device, "RolledBack");
-  const reverting = reverted.events.findIndex(e => e.phase === "FallingBack" && Schema.is(fallbackSlots)(e.observed) &&
-    e.observed.currentSlot !== rollback.returned.boot.slot);
-  requireHistorical(reverting >= 0 && reverted.events.slice(0,reverting).some(e => e.phase === "Transferred") &&
-    !reverted.events.some(e => e.phase === "Verified") && rollback.returned.deviceSha256 === device && rollback.returned.markerSha256 === signed.device.before.markerSha256 &&
-    rollback.returned.boot.fingerprint === proof.source.fingerprint && rollback.returned.boot.slot === signed.device.before.boot.slot &&
-    reverted.events.slice(reverting + 1).some(e => e.phase === "RolledBack" && Schema.is(bootReading)(e.observed) && e.observed.fingerprint === proof.source.fingerprint &&
-      e.observed.slot === rollback.returned.boot.slot && Date.parse(e.at) <= Number(rollback.returned.at)), "no observed rollback to the retained slot and data");
+  const rollback = Schema.decodeUnknownSync(Schema.Struct({ drill:Schema.Literal("compatible-rollback"),result:Schema.Literal("passed"),
+    recovery:Schema.Union([factoryRollback,Schema.Struct({mechanism:Schema.Literal("unconfirmed-slot"),journal:reviewFile,returned:deviceRead})]) }))(drill("compatible-rollback")).recovery;
+  if (rollback.mechanism === "signed-known-good-factory") {
+    verifiedFactoryRollback(rollback, signed.device.after, proof.source, proof.target);
+  } else {
+    const reverted = reviewedJournal(rollback.journal, read, proof.source, proof.target, proof.bridge.recordSha256, bridge.ota.sha256, originalDrillChannel, signed.device, "RolledBack");
+    const reverting = reverted.events.findIndex(e => e.phase === "FallingBack" && Schema.is(fallbackSlots)(e.observed) &&
+      e.observed.currentSlot !== rollback.returned.boot.slot);
+    requireHistorical(reverting >= 0 && reverted.events.slice(0,reverting).some(e => e.phase === "Transferred") &&
+      !reverted.events.some(e => e.phase === "Verified") && rollback.returned.deviceSha256 === device && rollback.returned.markerSha256 === signed.device.before.markerSha256 &&
+      rollback.returned.boot.fingerprint === proof.source.fingerprint && rollback.returned.boot.slot === signed.device.before.boot.slot &&
+      reverted.events.slice(reverting + 1).some(e => e.phase === "RolledBack" && Schema.is(bootReading)(e.observed) && e.observed.fingerprint === proof.source.fingerprint &&
+        e.observed.slot === rollback.returned.boot.slot && Date.parse(e.at) <= Number(rollback.returned.at)), "no observed rollback to the retained slot and data");
+  }
   const stock = Schema.decodeUnknownSync(Schema.Struct({ drill: Schema.Literal("stock-recovery"), result: Schema.Literal("passed"),
     device: Schema.Literal("stallion"), deviceSha256: reviewDigest, sourceRelease: Schema.Literal("alpha-v1508"), reviewedStockReceiptSha256: reviewDigest,
     factory: Schema.Struct({ sha256: reviewDigest, buildId: Schema.Literal("CP3A.261005.005") }),
@@ -1444,10 +1485,12 @@ function historicalQualification(purpose: "fleet" | "qualification", approval: {
     "stock recovery receipt does not show the pinned factory and observed stock boot");
   const signers = [packet.signer];
   const objects = [packet.signer.receipt.stored, bridge.record, bridge.ota, bridge.verification];
+  if (rollback.mechanism === "signed-known-good-factory") objects.push(originalKnownGoodSigner, originalKnownGoodFactory);
   if (purpose === "fleet") verifyHistoricalFullDrills(packet.fullDrills, read, device, signers, objects);
   requireHistorical(Os.qualifiesRetainedBridge({ sourceRecord: proof.source.recordSha256, targetRecord: proof.target.recordSha256,
     publicFull: manifest.sha256, appliedArchive: bridge.ota.sha256, protectedSigner: true, partitionsVerified: true,
-    preservingInstall: true, physicalDrills: true, correctedCableFull: Boolean(packet.fullDrills) && purpose === "fleet",
+    preservingInstall: true, physicalDrills: true, slotRollback: rollback.mechanism === "unconfirmed-slot",
+    wipedKnownGoodFactory: rollback.mechanism === "signed-known-good-factory", correctedCableFull: Boolean(packet.fullDrills) && purpose === "fleet",
     unattendedFull: Boolean(packet.fullDrills) && purpose === "fleet" }, purpose === "fleet"), "this historical application is not authorized");
   const uniqueSigners = [...new Map(signers.map(s => [s.receipt.review.sha256, s])).values()];
   const uniqueObjects = [...new Map(objects.map(o => [[o.bucket, o.object, o.generation].join("/"), o])).values()];

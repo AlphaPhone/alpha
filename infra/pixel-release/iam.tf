@@ -578,8 +578,8 @@ resource "google_storage_bucket_iam_member" "historical_bridge_qualification_rea
     title = "read_retained_v1508_to_v1532_evidence"
     expression = join(" && ", [
       "resource.type == 'storage.googleapis.com/Object'",
-      format("((resource.name.startsWith('%s') && resource.name.endsWith('/sign/receipt.json')) || (resource.name.startsWith('%s/private/pixel-bridges/%s/%s/') && (%s)))",
-        local.build_path, local.object_path, "647d81c6fee6919200421f7f93ffcf86c45c008b061482f13745daa70046ce29", "4a70a89f4a39991ad33ab09151c51ee8acd1bf53bf6032b0e754447ace346d0c",
+      format("(resource.name == '%s48471311755/1/sign/fastboot-image.zip' || (resource.name.startsWith('%s') && resource.name.endsWith('/sign/receipt.json')) || (resource.name.startsWith('%s/private/pixel-bridges/%s/%s/') && (%s)))",
+        local.build_path, local.build_path, local.object_path, "647d81c6fee6919200421f7f93ffcf86c45c008b061482f13745daa70046ce29", "4a70a89f4a39991ad33ab09151c51ee8acd1bf53bf6032b0e754447ace346d0c",
       join(" || ", [for file in ["incremental.zip", "incremental.json", "verification.json"] : "resource.name.endsWith('/${file}')"])),
     ])
   }

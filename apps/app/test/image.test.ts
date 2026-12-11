@@ -2317,7 +2317,9 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const projection = readFileSync(projected,"utf8");
   expect(projection).not.toContain("fixture-handset-serial");
   expect(projection).not.toContain("private operator diagnostics");
-  expect(JSON.parse(projection)).toMatchObject({rawSha256:digestOf(readFileSync(privateJournal)),journal:{binding:{serial:expect.stringMatching(/^[0-9a-f]{64}$/)}}});
+  const projectedIdentity = Schema.decodeUnknownSync(Schema.Struct({rawSha256:Schema.String,journal:Schema.Struct({binding:Schema.Struct({serial:Schema.String})})}))(JSON.parse(projection));
+  expect(projectedIdentity.rawSha256).toBe(digestOf(readFileSync(privateJournal)));
+  expect(projectedIdentity.journal.binding.serial).toMatch(/^[0-9a-f]{64}$/);
   const journalFile = (name: string, j: typeof journal) => evidenceFile(name, { schema: "alpha-private-ota-journal-review/v1", deviceSha256: hardware, rawSha256: digest(name + "-raw"), journal: j });
   const installed = journalFile("real-signed-journal", journal);
   const back = observe(9000,source.fingerprint,"SlotA");
@@ -2326,7 +2328,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const dig = (drill: string, data: object) => evidenceFile("physical-" + drill, { schema: 1, result: "passed", drill, ...data });
   const physical = { "signed-update": dig("signed-update",{ journal: installed, device: { before: pre, after: post } }),
     "interrupted-update": dig("interrupted-update",{ journal: installed, returned: observe(4000,source.fingerprint,"SlotA") }),
-    "compatible-rollback": dig("compatible-rollback",{ journal: recovered, returned: back }),
+    "compatible-rollback": dig("compatible-rollback",{ recovery:{mechanism:"unconfirmed-slot",journal:recovered,returned:back} }),
     "stock-recovery": dig("stock-recovery",{ device:"stallion", sourceRelease:"alpha-v1508", deviceSha256: hardware, reviewedStockReceiptSha256:digest("stock raw"),
       factory:{sha256:Os.stockFactoryImage,buildId:"CP3A.261005.005"}, returnedToStock:{observedAt:new Date(1000).toISOString(), bootComplete:true,
         verifiedBootDigest:digest("stock vbmeta"), fingerprint:"google/stallion/stallion:17/CP3A.261005.005/123:user/release-keys",
@@ -2347,6 +2349,22 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const privateGate = () => reviewedPixelQualification(directory);
   write(directory, "aosp/pixel10a-qualification.json", config);
   expect(privateGate().historical?.objects).toHaveLength(4);
+  const floors = Object.fromEntries(["0","1","2","3","4"].map(k => [k,1791158400]));
+  const factoryRecovery = {mechanism:"signed-known-good-factory",before:post,restored:{at:"12000",deviceSha256:hardware,boot:pre.boot,priorMarkerAbsent:true},
+    flash:{at:"8000",finishedAt:"10000",ledgerSha256:digest("wipe"),verificationLedgerSha256:digest("known good boot"),stage:"known-good",
+      step:"wipe-and-install-bound-factory",factorySha256:"36a4da01c50d139dd178467906f285beebcbdbdf2a9ac0bf1251f6e25493183c",factoryBytes:1897703026,
+      sourceRecordSha256:target.recordSha256,targetRecordSha256:source.recordSha256,otaCertificateSha256:certificate,avbPublicKeySha256:avb,
+      sourceVbmetaSha256:"ca8c4ba2006ddce93ee6e5b466245bdb137d6ac0e41848b7a22a9d10640d1419",
+      restoredVbmetaSha256:"384a0c8dfae4be390bbe8902802ef75f0b7ef3a60e641efdf453b67d8cdf0517",snapshot:"none",
+      signedSource:floors,signedTarget:floors,hardwareGetvar:{0:null,1:null,2:null,3:null,4:null}}};
+  const restore = (recovery: typeof factoryRecovery) => {
+    write(directory,"aosp/pixel10a-qualification.json",{...config,evidence:{...physical,"compatible-rollback":evidenceFile("factory-recovery",
+      {schema:1,drill:"compatible-rollback",result:"passed",recovery})}});
+    return privateGate();
+  };
+  expect(restore(factoryRecovery).historical?.objects.map(o => o.object)).toContain("pixel-builds/48471311755/1/sign/fastboot-image.zip");
+  expect(() => restore({...factoryRecovery,before:{...post,boot:pre.boot}})).toThrow("requires the verified public target boot");
+  expect(() => restore({...factoryRecovery,flash:{...factoryRecovery.flash,signedTarget:{...floors,0:1791158399}}})).toThrow("lower an installed rollback floor");
   const omitted = evidenceFile("partial-bridge-proof",{...verified,partitions:partitions.slice(1)});
   const incompleteSigner = evidenceFile("partial-signer",{...signed,privateBridges:signed.privateBridges.map(entry =>
     ({...entry,verification:{...entry.verification,sha256:omitted.sha256}}))});
