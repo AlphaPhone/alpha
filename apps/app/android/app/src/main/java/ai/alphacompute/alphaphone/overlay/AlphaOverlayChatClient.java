@@ -2905,6 +2905,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                             if (devClient != null && !safeHeaders.isEmpty()) {
                                 devClient.pollAndReviewPendingProposalsAsync(channel, listener::onTrackedProposalReview);
                             }
+                            if (reply.viewChannel != null && !reply.dispatchedPreparedView && replyBody != null && replyBody.length > 0) {
+                                AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
+                                    appContext,
+                                    reply.viewChannel,
+                                    replyBody,
+                                    headlessViewClientId,
+                                    listener::onProposalReview
+                                );
+                            }
                             AlphaHeadlessReviewCoordinator coordinator = reviewCoordinator;
                             if (coordinator != null) {
                                 extractUnaryReviewResultsIfMissing(replyBody, reply);
@@ -2974,6 +2983,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         boolean sawToolOrMutation;
         boolean ready;
         boolean done;
+        boolean dispatchedPreparedView;
         AgentChannel viewChannel;
         final String turnScope = UUID.randomUUID().toString();
         final AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurnReviews;
@@ -3167,16 +3177,18 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 }
             }
             if (reply.viewChannel != null) {
+                String turnKey = AlphaHeadlessViewOpenHandler.extractTurnKey(obj, reply.turnScope);
                 AlphaHeadlessViewOpenHandler.PreparedView preparedView =
-                    AlphaHeadlessViewOpenHandler.extractPreparedView(actionResults, headlessViewClientId);
+                    AlphaHeadlessViewOpenHandler.extractPreparedView(actionResults, headlessViewClientId, turnKey);
                 if (preparedView != null) {
+                    reply.dispatchedPreparedView = true;
                     AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, reply.viewChannel, preparedView);
                 }
                 AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen =
                     AlphaHeadlessViewOpenHandler.extractPreparedBrowserOpen(
                         actionResults,
                         headlessViewClientId,
-                        AlphaHeadlessViewOpenHandler.extractTurnKey(obj, reply.turnScope)
+                        turnKey
                     );
                 if (browserOpen != null) {
                     if (browserOpen.atOnce()) {

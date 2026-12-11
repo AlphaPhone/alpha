@@ -3,9 +3,11 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { characterAdmitted } from "../gen/agent.ts";
+import { characterAdmitted, bundledPlugins, productPluginName } from "../gen/agent.ts";
+import { entrySource } from "../src/main.vibe";
 import {
   ALPHA_APP_GUIDE_SECTIONS,
+  ALPHA_BACK_NAVIGATION_VIEW,
   ALPHA_DEFERRED_PROVIDER_NAMES,
   ALPHA_DIRECT_DEVICE_OPS,
   ALPHA_LAYER0_CORE_TOOLS,
@@ -15,6 +17,7 @@ import {
   registerAlphaHybridConfig,
   searchAlphaAppGuide,
   selectAlphaCoreTools,
+  withBackNavigationView,
   withNotesAskFirst,
 } from "../src/plugins/index.ts";
 import type { AgentAction, AgentRuntimeLike } from "../src/plugins/types.ts";
@@ -56,6 +59,30 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(character.system).toContain("Wallet transfers are NEVER voice-approvable");
     expect(character.system).toContain("cannot block a number yet");
     expect(character.system).toContain("`back` for go back/previous screen");
+    expect(character.system).toContain("Being in Browser never blocks opening other apps with `VIEWS`");
+    expect(character.system).toContain("Open Contacts with `VIEWS` (`contacts`)");
+    expect(character.system).toContain("run `MAPS_PLACE` first and then call `VIEWS` `maps`");
+  });
+
+  it("declares the GUI back view via withBackNavigationView on a plugin loaded before @elizaos/agent/views", () => {
+    const { plugin } = createAlphaAppsPlugin({ timeZone: "America/Los_Angeles" });
+    expect(plugin.views).toBeUndefined();
+
+    const wrapped = withBackNavigationView({ name: "@elizaos/plugin-files", description: "files" });
+    expect(wrapped.views).toEqual([ALPHA_BACK_NAVIGATION_VIEW]);
+    expect(withBackNavigationView(wrapped)).toBe(wrapped);
+    expect(ALPHA_BACK_NAVIGATION_VIEW.id).toBe("back");
+    expect(ALPHA_BACK_NAVIGATION_VIEW.label).toBe("Previous screen");
+    expect(ALPHA_BACK_NAVIGATION_VIEW.path).toBe("/back");
+    expect(ALPHA_BACK_NAVIGATION_VIEW.modalities).toEqual(["gui"]);
+    expect(ALPHA_BACK_NAVIGATION_VIEW.navigationAliases).toContain("go back");
+    expect(ALPHA_BACK_NAVIGATION_VIEW.navigationAliases).toContain("previous screen");
+
+    const source = entrySource(bundledPlugins, [], { name: productPluginName, module: "alphaAppsModuleWith" });
+    expect(source).toContain("withBackNavigationView");
+    const filesIndex = bundledPlugins.indexOf("@elizaos/plugin-files");
+    expect(filesIndex).toBeGreaterThanOrEqual(0);
+    expect(source).toContain(`withBackNavigationView(plugin${filesIndex}.default ?? plugin${filesIndex}.plugin)`);
   });
 
   it("freezes the ASCII-sorted Layer-0 core tool set, top-18 direct device ops, exact 25 provider names, and macOS core parity", () => {
