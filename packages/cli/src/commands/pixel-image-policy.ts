@@ -408,9 +408,11 @@ export async function verifyBridgePartitions(
     system.extents.hash_tree_extent && system.extents.fec_extent, "Missing verity tree or FEC for Pixel system postinstall");
   verifiedVerity(delta, canonicalVbmeta);
   assert(delta.partitions.some(p => p.sourceOperations > 0), "No verified operations read the Pixel source");
+  const verified: (BridgePartition & { readonly prior: ImageDigest })[] = [];
   for (const applied of delta.partitions) {
-    const previous = source.partitions.find(p => p.name === applied.name)!;
-    const canonical = target.partitions.find(p => p.name === applied.name)!;
+    const previous = source.partitions.find(p => p.name === applied.name);
+    const canonical = target.partitions.find(p => p.name === applied.name);
+    assert(previous && canonical, `Missing canonical Pixel partition: ${applied.name}`);
     assert(!previous.source && !canonical.source, "Canonical Pixel update unexpectedly depends on a source partition");
     if (applied.source !== null) assert.deepEqual(applied.source, previous.target, `Incremental source differs: ${applied.name}`);
     assert.deepEqual(applied.target, canonical.target, `Incremental target differs: ${applied.name}`);
@@ -419,8 +421,9 @@ export async function verifyBridgePartitions(
     await verifiedImage(path.join(directories.source, image), previous.target);
     await verifiedImage(path.join(directories.target, image), canonical.target);
     await verifiedImage(path.join(directories.delta, image), canonical.target);
+    verified.push({ ...applied, prior: previous.target });
   }
-  return delta.partitions.map(p => ({ ...p, prior: source.partitions.find(previous => previous.name === p.name)!.target }));
+  return verified;
 }
 
 type BridgeFile = { readonly ota: string; readonly record: string };
@@ -475,8 +478,8 @@ async function verifyPixelBridge(source: BridgeFile, target: BridgeFile, delta: 
         properties.FILE_HASH === Buffer.from(payloadSha256, "hex").toString("base64"), "Pixel payload differs from its recorded digest");
       const env = { ...process.env, PATH: tools + path.delimiter + process.env.PATH, TMPDIR: scratch };
       execFileSync(path.join(tools, "check_ota_package_signature"), [cert, file.ota], { env, maxBuffer: policyLimit, timeout: 3600000 });
-      const manifest: BridgeManifest = JSON.parse(output("python3", ["-I", "-c", androidManifest, payload,
-        properties.METADATA_SIZE, properties.METADATA_HASH]).toString());
+      const decoded = output("python3", ["-I", "-c", androidManifest, payload, properties.METADATA_SIZE, properties.METADATA_HASH]);
+      const manifest = JSON.parse(decoded.toString()) as BridgeManifest;
       assert(/^[1-9][0-9]*$/.test(metadata["post-timestamp"]) && manifest.timestamp === Number(metadata["post-timestamp"]) &&
         manifest.securityPatch === build.securityPatch, "Pixel payload build differs from OTA metadata");
       const args = [`--payload=${payload}`, `--output_dir=${images}`, "--single_thread=true"];
