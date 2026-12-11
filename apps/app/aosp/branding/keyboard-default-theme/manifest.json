@@ -4,7 +4,7 @@
   "revision": "afe0d5c261c3a0c88b38894981a7b332da93e7dd",
   "baselineLockSha256": "b7041cce4faf186f5c6e410694b52d8ee4ef2edab8edbef58119e943089d2ce3",
   "patch": "alpha-latinime-default-theme.patch",
-  "patchSha256": "50dd4aff44cd4768e159784745221327f1071e6990c4b31281a479fcde56a341",
+  "patchSha256": "c5295c438e4d443b29e655e6839c895f3e0434195dbd8993a7a1386d7ea17039",
   "purpose": "Use the Alpha product keyboard theme for new installs and migrate the previous stock light theme on a primary unmanaged user's preserving update, retaining subsequent theme choices.",
   "files": [
     {
@@ -15,7 +15,7 @@
     {
       "path": "java/src/com/android/inputmethod/keyboard/KeyboardTheme.java",
       "beforeSha256": "585d5233317385cd1a6b6ee8c89f9320dc9893a6c43a3567d9eb7139c54f2920",
-      "afterSha256": "988355245a1229ead8a49d1fa55dd5e2275fd071f4b3eac0763ac69ae8c4ffee"
+      "afterSha256": "5152534a49b63c451e9c81dedcdd1baaa6cece1a67582c41d3f0d5187e59c086"
     },
     {
       "path": "java/src/com/android/inputmethod/latin/utils/ImportantNoticeUtils.java",
