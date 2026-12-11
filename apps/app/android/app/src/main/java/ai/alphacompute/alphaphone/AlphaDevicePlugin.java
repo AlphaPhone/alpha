@@ -152,7 +152,7 @@ public final class AlphaDevicePlugin extends Plugin {
   JSObject out=new JSObject();
   out.put("androidRelease",Build.VERSION.RELEASE);
   out.put("systemUpdaterAvailable", systemUpdaterAvailable(getContext()));
-  out.put("fieldUpdaterEligible", FieldSystemUpdate.verifiedIntent(getContext()) != null);
+  out.put("fieldUpdaterEligible", FieldSystemUpdate.eligible(getContext()));
   try {
    int boot=Settings.Global.getInt(getContext().getContentResolver(),Settings.Global.BOOT_COUNT,-1);
    if(boot>=0)out.put("bootCount",boot);

@@ -1767,7 +1767,7 @@ public final class AlphaCorePluginDispatch {
         JSObject out = new JSObject();
         out.put("androidRelease", Build.VERSION.RELEASE);
         out.put("systemUpdaterAvailable", AlphaDevicePlugin.systemUpdaterAvailable(context));
-        out.put("fieldUpdaterEligible", FieldSystemUpdate.verifiedIntent(context) != null);
+        out.put("fieldUpdaterEligible", FieldSystemUpdate.eligible(context));
         try {
             int boot = Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
             if (boot >= 0) out.put("bootCount", boot);
