@@ -27,7 +27,7 @@ internal sealed interface PhotoTarget {
     data class Album(val position: Int, val id: String) : PhotoTarget
 }
 
-internal class PhotoMount(val playback: (() -> Unit)? = null)
+internal class PhotoMount(val playback: (() -> Boolean)? = null)
 
 internal class PhotoPlacements(private val changed: () -> Unit) {
     private data class Placed(val mount: PhotoMount, val coordinates: LayoutCoordinates, val bottomInset: Float)
@@ -115,7 +115,11 @@ internal fun PhotosStore.photosScreenSurface(
             if (item.kind == MediaKind.VIDEO) {
                 for ((label, next) in listOf("Play" to "Pause", "Pause" to "Play", "Mute" to "Unmute", "Unmute" to "Mute")) {
                     val press = frame.mounted[PhotoTarget.Button(label)]?.playback ?: continue
-                    button(label, press) { it.shows(next) && it.state.activeViewerUri == item.uriString }
+                    controls.add(ScreenControl.Button(label) {
+                        if (!press()) false else confirm(state) {
+                            it.shows(next) && it.state.activeViewerUri == item.uriString
+                        }
+                    })
                 }
             }
             "photos-viewer"

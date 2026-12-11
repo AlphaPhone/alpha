@@ -330,9 +330,10 @@ class FilesLogicTest {
         assertEquals("ai.alphacompute.native.camera", FilesScanContract.NATIVE_CAMERA_PACKAGE)
 
         store.setPermissions(hasAllFiles = true, hasMedia = true)
+        var cameraAvailable = true
         val handlers = store.screenHandlers {
-            scanLaunchedCount++
-            true
+            if (cameraAvailable) scanLaunchedCount++
+            cameraAvailable
         }
         val actions = ScreenActions<String, FilesScreenFrame> { frame ->
             store.filesScreenSurface(frame, handlers) { null }
@@ -344,6 +345,18 @@ class FilesLogicTest {
         val scanBtn = requireNotNull(actions.offer("caller", tools)).targets.single()
         assertEquals(true, actions.perform("caller", tools, scanBtn.id, ScreenInput.Press))
         assertEquals(false, actions.perform("caller", tools, scanBtn.id, ScreenInput.Press))
+        assertEquals(2, scanLaunchedCount)
+        cameraAvailable = false
+        store.setMenu(FilesMenu.LIBRARY)
+        val unavailable = frame()
+        val blocked = requireNotNull(actions.offer("caller", unavailable)).targets.single()
+        assertEquals(false, actions.perform("caller", unavailable, blocked.id, ScreenInput.Press))
+        var scanError: String? = null
+        val retry = VerifiedAgentOpen("alpha://files/scan", "scan-retry", 2, "n2", null) { _, _, _, error ->
+            scanError = error
+        }
+        assertFalse(FilesAgentOpenHandler.apply(store, retry, onLaunchDocumentScan = handlers.scanDocument))
+        assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, scanError)
         assertEquals(2, scanLaunchedCount)
     }
 

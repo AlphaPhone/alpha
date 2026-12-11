@@ -201,6 +201,8 @@ class PhotosLogicTest {
         val mounts = mutableMapOf<PhotoTarget, PhotoMount>()
         var drawField = true
         var drawViewer = true
+        var playing = true
+        var completed = false
         fun draw(): PhotosScreenFrame? {
             val state = store.uiState.value
             val targets = mutableListOf<PhotoTarget>()
@@ -214,6 +216,16 @@ class PhotosLogicTest {
                     button(PHOTOS_PREVIOUS_LABEL)
                     button(PHOTOS_SHARE_LABEL)
                     button(PHOTOS_DELETE_LABEL)
+                    if (state.activeViewerItem?.kind == MediaKind.VIDEO) {
+                        val label = if (playing) "Pause" else "Play"
+                        button(label)
+                        mounts.getOrPut(PhotoTarget.Button(label)) {
+                            PhotoMount {
+                                playing = !playing
+                                !completed
+                            }
+                        }
+                    }
                 }
                 state.toolsOpen -> button(if (state.showSearchField) "Hide search" else "Search")
                 else -> {
@@ -278,6 +290,11 @@ class PhotosLogicTest {
         assertEquals(true, press(PHOTOS_CLOSE_INFO_LABEL))
         assertEquals(true, press(PHOTOS_NEXT_LABEL))
         assertEquals(2L, store.uiState.value.activeViewerItem?.id)
+        completed = true
+        assertEquals(false, press("Pause"))
+        completed = false
+        assertEquals(true, press("Play"))
+        assertEquals(true, press("Pause"))
         assertEquals(true, press(PHOTOS_PREVIOUS_LABEL))
         assertEquals(1L, store.uiState.value.activeViewerItem?.id)
         val close = target(PHOTOS_CLOSE_VIEWER_LABEL)

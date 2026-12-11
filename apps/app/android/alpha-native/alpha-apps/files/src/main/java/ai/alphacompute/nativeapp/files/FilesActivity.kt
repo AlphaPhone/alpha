@@ -605,23 +605,18 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     private fun launchDocumentScanner(): Boolean {
-        val targeted = Intent(FilesScanContract.ACTION_SCAN_DOCUMENT)
-            .setPackage(FilesScanContract.NATIVE_CAMERA_PACKAGE)
-        val launchedTargeted = runCatching {
-            scanDocumentLauncher.launch(targeted)
+        val camera = FilesScanContract.NATIVE_CAMERA_PACKAGE
+        val launched = runCatching {
+            if (packageManager.checkSignatures(packageName, camera) != PackageManager.SIGNATURE_MATCH) {
+                return@runCatching false
+            }
+            val intent = Intent(FilesScanContract.ACTION_SCAN_DOCUMENT)
+                .setClassName(camera, "ai.alphacompute.nativeapp.camera.CameraActivity")
+            scanDocumentLauncher.launch(intent)
             true
         }.getOrDefault(false)
-        if (launchedTargeted) return true
-
-        val fallback = Intent(FilesScanContract.ACTION_SCAN_DOCUMENT)
-        val launchedFallback = runCatching {
-            scanDocumentLauncher.launch(fallback)
-            true
-        }.getOrDefault(false)
-        if (!launchedFallback) {
-            store.setStatusMessage("Alpha Camera scanner is not installed")
-        }
-        return launchedFallback
+        if (!launched) store.setStatusMessage("Alpha Camera scanner is unavailable")
+        return launched
     }
 
     private fun launchSafPicker(): Boolean {

@@ -123,11 +123,11 @@ internal val PHOTOS_ASK_ALPHA_DOCK_CLEARANCE = 96.dp
 internal val LocalPhotoPlacements = staticCompositionLocalOf<PhotoPlacements?> { null }
 
 @Composable
-private fun Modifier.photoTarget(target: PhotoTarget, playback: (() -> Unit)? = null): Modifier {
+private fun Modifier.photoTarget(target: PhotoTarget, playback: (() -> Boolean)? = null): Modifier {
     val placements = LocalPhotoPlacements.current ?: return this
     val latest by rememberUpdatedState(playback)
     val mount = remember(placements, target) {
-        if (playback == null) PhotoMount() else PhotoMount { latest?.invoke() }
+        if (playback == null) PhotoMount() else PhotoMount { latest?.invoke() == true }
     }
     val inset = if (target is PhotoTarget.Album || target is PhotoTarget.Item) {
         with(LocalDensity.current) { PHOTOS_ASK_ALPHA_DOCK_CLEARANCE.toPx() }
@@ -1463,9 +1463,9 @@ private fun NativeVideoPlayer(
             ) {
                 val playing = isPlaying
                 val playbackLabel = if (playing) "Pause" else "Play"
-                val togglePlayback: () -> Unit = toggle@{
-                    val view = videoViewRef ?: return@toggle
-                    if (playing != isPlaying || mediaPlayerRef == null) return@toggle
+                val togglePlayback: () -> Boolean = toggle@{
+                    val view = videoViewRef ?: return@toggle false
+                    if (playing != isPlaying || mediaPlayerRef == null || playing != view.isPlaying) return@toggle false
                     if (playing) {
                         view.pause()
                     } else {
@@ -1476,9 +1476,10 @@ private fun NativeVideoPlayer(
                         view.start()
                     }
                     isPlaying = view.isPlaying
+                    isPlaying != playing
                 }
                 IconButton(
-                    onClick = togglePlayback,
+                    onClick = { togglePlayback() },
                     enabled = mediaPlayerRef != null,
                     modifier = if (mediaPlayerRef == null) Modifier
                         else Modifier.photoTarget(PhotoTarget.Button(playbackLabel), togglePlayback),
@@ -1521,14 +1522,16 @@ private fun NativeVideoPlayer(
 
                 val muted = isMuted
                 val muteLabel = if (muted) "Unmute" else "Mute"
-                val toggleMute: () -> Unit = toggle@{
-                    val player = mediaPlayerRef ?: return@toggle
-                    if (muted != isMuted) return@toggle
+                val toggleMute: () -> Boolean = toggle@{
+                    val player = mediaPlayerRef ?: return@toggle false
+                    if (muted != isMuted) return@toggle false
                     val volume = if (muted) 1f else 0f
-                    if (runCatching { player.setVolume(volume, volume) }.isSuccess) isMuted = !muted
+                    if (runCatching { player.setVolume(volume, volume) }.isFailure) return@toggle false
+                    isMuted = !muted
+                    true
                 }
                 IconButton(
-                    onClick = toggleMute,
+                    onClick = { toggleMute() },
                     enabled = mediaPlayerRef != null,
                     modifier = if (mediaPlayerRef == null) Modifier
                         else Modifier.photoTarget(PhotoTarget.Button(muteLabel), toggleMute),

@@ -32,6 +32,7 @@ internal data class CameraPreviewSettings(
     val canSwitchLens: Boolean,
     val zoomRatio: Float,
     val zoomPresets: List<ZoomPreset>,
+    val revision: Long,
 )
 
 internal fun CameraUiState.previewSettings(): CameraPreviewSettings? =
@@ -41,6 +42,7 @@ internal fun CameraUiState.previewSettings(): CameraPreviewSettings? =
     ) null else CameraPreviewSettings(
         mode, lens, flashMode, hasFlashUnit, canSwitchLens, zoomRatio,
         availableZoomPresets.filter { lens == CameraLens.BACK && it.ratio in minZoomRatio..maxZoomRatio },
+        previewRevision,
     )
 
 internal class CameraPreviewVisit
@@ -89,13 +91,19 @@ internal class CameraPreviewFrames {
         expectedFlash: FlashMode? = null,
         expectedZoom: ZoomPreset? = null,
     ): Boolean? {
+        val revision = origin.settings.revision + 1
+        val samePreview = expectedZoom != null || expectedFlash != null
+        fun expected(settings: CameraPreviewSettings): Boolean =
+            settings.revision == revision && settings.mode == expectedMode && settings.lens == expectedLens &&
+                (!samePreview || (settings.flashMode == (expectedFlash ?: origin.settings.flashMode) &&
+                    settings.zoomRatio == (expectedZoom?.ratio ?: origin.settings.zoomRatio)))
+
         fun confirms(frame: CameraPreviewFrame?): Boolean {
-            if (frame == null || frame.settings.mode != expectedMode || frame.settings.lens != expectedLens) return false
+            if (frame == null || !expected(frame.settings)) return false
             return when {
                 expectedZoom != null -> frame.preview === origin.preview && frame.zoomApplied &&
-                    frame.settings.zoomRatio == expectedZoom.ratio && expectedZoom.label in frame.mountedControls
+                    expectedZoom.label in frame.mountedControls
                 expectedFlash != null -> frame.preview === origin.preview && frame.flashApplied &&
-                    frame.settings.flashMode == expectedFlash &&
                     cameraFlashButtonLabel(expectedMode, expectedFlash) in frame.mountedControls
                 else -> frame.preview !== origin.preview
             }
@@ -103,8 +111,8 @@ internal class CameraPreviewFrames {
 
         val observed = current.first { candidate ->
             candidate == null || candidate.visit !== origin.visit ||
-                (candidate.settings.mode != expectedMode || candidate.settings.lens != expectedLens) &&
-                    (candidate.settings.mode != origin.settings.mode || candidate.settings.lens != origin.settings.lens) ||
+                (candidate.settings != origin.settings && !expected(candidate.settings)) ||
+                (samePreview && candidate.frame != null && candidate.frame.preview !== origin.preview) ||
                 confirms(candidate.frame)
         }
         return true.takeIf { observed != null && observed.visit === origin.visit && confirms(observed.frame) }
@@ -122,7 +130,9 @@ internal fun CameraStore.cameraScreenSurface(frame: CameraPreviewFrame, frames: 
         set: () -> Boolean,
     ): Boolean? {
         if (frames.current(uiState.value) !== frame || !set()) return false
-        return frames.confirm(frame, mode, lens, flash, zoom)
+        return frames.confirm(frame, mode, lens, flash, zoom)?.takeIf {
+            frames.current(uiState.value)?.settings?.revision == state.revision + 1
+        }
     }
 
     val controls = buildList {
