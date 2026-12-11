@@ -16,6 +16,15 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class AlphaIntentUriGrantsTest {
     @Test
+    fun cameraCaptureCanBeCreatedBeforeAndroidAttachesTheActivityContext() {
+        val activity = android.content.ContextWrapper(null)
+        for (directory in listOf("assistant_captures", "overlay-camera")) {
+            val capture = AlphaIntentUriGrants.CameraCapture(activity, directory)
+            assertNull(capture.finish(false))
+        }
+    }
+
+    @Test
     fun restoredPickerWaitsForTheSameOwnerAndIgnoresReplayOrAnEpochChange() {
         fun session(owner: Char, epoch: Int): ResidentSession {
             val scope = owner.toString().repeat(64)

@@ -143,7 +143,7 @@ object AlphaIntentUriGrants {
     class CameraCapture(
         private val context: Context,
         private val directory: String,
-        private val authority: String = context.packageName + ".fileprovider",
+        private val authority: String? = null,
     ) {
         private var pending: UUID? = null
 
@@ -158,7 +158,7 @@ object AlphaIntentUriGrants {
         private fun file(id: UUID) = File(File(context.cacheDir, directory), "capture_$id.jpg")
 
         private fun uri(file: File) =
-            FileProvider.getUriForFile(context, authority, file)
+            FileProvider.getUriForFile(context, authority ?: context.packageName + ".fileprovider", file)
 
         fun launch(open: (Uri) -> Unit): Boolean {
             if (pending != null) return false
