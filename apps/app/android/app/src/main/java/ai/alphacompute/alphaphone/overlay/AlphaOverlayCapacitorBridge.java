@@ -5,6 +5,7 @@ import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaCoreSignInHost;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
+import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
 import ai.alphacompute.alphaphone.AlphaMediaEnrollmentPlugin;
 import ai.alphacompute.alphaphone.BillingReturn;
 import ai.alphacompute.alphaphone.BuildConfig;
@@ -731,31 +732,40 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         String id = options.optString("id", "");
         String resolvedId = id.isEmpty() ? UUID.randomUUID().toString() : id;
         PreparedAgentAsk prepared = prepareAgentAsk(options);
-        FailCode refused = dispatchPreparedAsk(prepared, resolvedId, false, new AgentChannel.Listener() {
-            @Override public void head(String id, long index, int status, Map<String, String> headers) {}
-            @Override public void chunk(String id, long index, byte[] data) {}
-            @Override public void event(String id, long index, JSONObject event) {}
+        AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(prepared);
+        FailCode refused;
+        try {
+            refused = dispatchPreparedAsk(prepared, resolvedId, false, new AgentChannel.Listener() {
+                @Override public void head(String id, long index, int status, Map<String, String> headers) {}
+                @Override public void chunk(String id, long index, byte[] data) {}
+                @Override public void event(String id, long index, JSONObject event) {}
 
-            @Override public void settled(String id, Outcome outcome, byte[] body) {
-                if (outcome.kind() == ai.eliza.os.agent.ChannelPolicy.OutcomeKind.RESPONSE) {
-                    if (prepared.viewClientId() != null) {
-                        AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
-                            appContext,
-                            AgentService.channel(),
-                            body,
-                            prepared.viewClientId(),
-                            browserReviewer()
-                        );
+                @Override public void settled(String id, Outcome outcome, byte[] body) {
+                    mapsRelay.close();
+                    if (outcome.kind() == ai.eliza.os.agent.ChannelPolicy.OutcomeKind.RESPONSE) {
+                        if (prepared.viewClientId() != null) {
+                            AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
+                                appContext,
+                                AgentService.channel(),
+                                body,
+                                prepared.viewClientId(),
+                                browserReviewer()
+                            );
+                        }
+                        resolveCall(callId, agentResponseJson(outcome.status(), body));
+                    } else {
+                        FailCode code = outcome.kind() == ai.eliza.os.agent.ChannelPolicy.OutcomeKind.FAILED
+                            && outcome.code() != null ? outcome.code() : FailCode.BROKEN;
+                        rejectCall(callId, failCodeName(code), failCodeName(code));
                     }
-                    resolveCall(callId, agentResponseJson(outcome.status(), body));
-                } else {
-                    FailCode code = outcome.kind() == ai.eliza.os.agent.ChannelPolicy.OutcomeKind.FAILED
-                        && outcome.code() != null ? outcome.code() : FailCode.BROKEN;
-                    rejectCall(callId, failCodeName(code), failCodeName(code));
                 }
-            }
-        });
+            });
+        } catch (RuntimeException | Error failed) {
+            mapsRelay.close();
+            throw failed;
+        }
         if (refused != null) {
+            mapsRelay.close();
             rejectCall(callId, failCodeName(refused), failCodeName(refused));
         }
     }
@@ -763,71 +773,100 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     private void handleAgentStream(String callId, JSONObject options) {
         String id = options.optString("id", "");
         PreparedAgentAsk prepared = prepareAgentAsk(options);
+        AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(prepared);
         AlphaHeadlessViewOpenHandler.SseViewScanner scanner = prepared.viewClientId() == null
             ? null
             : new AlphaHeadlessViewOpenHandler.SseViewScanner(prepared.viewClientId());
-        FailCode refused = dispatchPreparedAsk(prepared, id, true, new AgentChannel.Listener() {
-            @Override public void head(String streamId, long index, int status, Map<String, String> headers) {
-                JSONObject frame = agentFrame(streamId, "head", index);
-                JSONObject named = new JSONObject();
-                try {
-                    frame.put("status", status);
-                    if (headers != null) {
-                        for (Map.Entry<String, String> entry : headers.entrySet()) {
-                            named.put(entry.getKey(), entry.getValue());
+        FailCode refused;
+        try {
+            refused = dispatchPreparedAsk(prepared, id, true, new AgentChannel.Listener() {
+                @Override public void head(String streamId, long index, int status, Map<String, String> headers) {
+                    JSONObject frame = agentFrame(streamId, "head", index);
+                    JSONObject named = new JSONObject();
+                    try {
+                        frame.put("status", status);
+                        if (headers != null) {
+                            for (Map.Entry<String, String> entry : headers.entrySet()) {
+                                named.put(entry.getKey(), entry.getValue());
+                            }
+                        }
+                        frame.put("headers", named);
+                    } catch (JSONException ignored) {
+                    }
+                    emitPluginEvent("ElizaAgent", "streamData", frame);
+                }
+
+                @Override public void chunk(String streamId, long index, byte[] data) {
+                    if (scanner != null) {
+                        AlphaHeadlessViewOpenHandler.PreparedView preparedView = scanner.acceptChunk(data);
+                        if (preparedView != null) {
+                            AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, AgentService.channel(), preparedView);
+                        }
+                        AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = scanner.latestBrowserOpen();
+                        if (browserOpen != null && browserOpen.atOnce()) {
+                            AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(appContext, browserOpen, null);
                         }
                     }
-                    frame.put("headers", named);
-                } catch (JSONException ignored) {
+                    JSONObject frame = agentFrame(streamId, "chunk", index);
+                    try {
+                        frame.put("dataBase64", Base64.encodeToString(data, Base64.NO_WRAP));
+                    } catch (JSONException ignored) {
+                    }
+                    emitPluginEvent("ElizaAgent", "streamData", frame);
                 }
-                emitPluginEvent("ElizaAgent", "streamData", frame);
-            }
 
-            @Override public void chunk(String streamId, long index, byte[] data) {
-                if (scanner != null) {
-                    AlphaHeadlessViewOpenHandler.PreparedView preparedView = scanner.acceptChunk(data);
-                    if (preparedView != null) {
-                        AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, AgentService.channel(), preparedView);
-                    }
-                    AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = scanner.latestBrowserOpen();
-                    if (browserOpen != null && browserOpen.atOnce()) {
-                        AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(appContext, browserOpen, null);
-                    }
-                }
-                JSONObject frame = agentFrame(streamId, "chunk", index);
-                try {
-                    frame.put("dataBase64", Base64.encodeToString(data, Base64.NO_WRAP));
-                } catch (JSONException ignored) {
-                }
-                emitPluginEvent("ElizaAgent", "streamData", frame);
-            }
+                @Override public void event(String streamId, long index, JSONObject event) {}
 
-            @Override public void event(String streamId, long index, JSONObject event) {}
-
-            @Override public void settled(String streamId, Outcome outcome, byte[] body) {
-                if (scanner != null) {
-                    scanner.finish();
-                    AlphaHeadlessViewOpenHandler.PreparedView preparedView = scanner.latest();
-                    if (preparedView != null) {
-                        AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, AgentService.channel(), preparedView);
+                @Override public void settled(String streamId, Outcome outcome, byte[] body) {
+                    mapsRelay.close();
+                    if (scanner != null) {
+                        scanner.finish();
+                        AlphaHeadlessViewOpenHandler.PreparedView preparedView = scanner.latest();
+                        if (preparedView != null) {
+                            AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, AgentService.channel(), preparedView);
+                        }
+                        AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = scanner.latestBrowserOpen();
+                        if (browserOpen != null) {
+                            AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(
+                                appContext,
+                                browserOpen,
+                                browserReviewer()
+                            );
+                        }
+                        if (preparedView == null && browserOpen == null && body != null && body.length > 0) {
+                            AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
+                                appContext,
+                                AgentService.channel(),
+                                body,
+                                prepared.viewClientId(),
+                                browserReviewer()
+                            );
+                        }
                     }
-                    AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = scanner.latestBrowserOpen();
-                    if (browserOpen != null) {
-                        AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(
-                            appContext,
-                            browserOpen,
-                            browserReviewer()
-                        );
-                    }
+                    emitPluginEvent("ElizaAgent", "streamEnd", agentEnding(streamId, outcome));
                 }
-                emitPluginEvent("ElizaAgent", "streamEnd", agentEnding(streamId, outcome));
-            }
-        });
+            });
+        } catch (RuntimeException | Error failed) {
+            mapsRelay.close();
+            throw failed;
+        }
         if (refused != null) {
+            mapsRelay.close();
             rejectCall(callId, failCodeName(refused), failCodeName(refused));
         } else {
             resolveCall(callId, jsonObject("id", id));
         }
+    }
+
+    private AlphaMapsNavigationRelay.Session openMapsNavigationRelay(PreparedAgentAsk prepared) {
+        if (!BuildConfig.ALPHA_CORE_HEADLESS || prepared == null || prepared.viewClientId() == null) {
+            return AlphaMapsNavigationRelay.noop();
+        }
+        String convId = AlphaMapsNavigationRelay.extractTurnConversationId(prepared.method(), prepared.path());
+        if (convId == null || convId.isBlank()) {
+            return AlphaMapsNavigationRelay.noop();
+        }
+        return AlphaMapsNavigationRelay.open(appContext, suitePolicy, AgentService.channel(), convId, prepared.headers());
     }
 
     private void handleAgentSubscribe(String callId, JSONObject options) {

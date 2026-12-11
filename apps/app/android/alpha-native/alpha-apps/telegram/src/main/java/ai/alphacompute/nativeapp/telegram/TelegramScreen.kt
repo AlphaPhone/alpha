@@ -15,6 +15,7 @@ import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -50,14 +51,20 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.Campaign
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
@@ -77,7 +84,9 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -130,6 +139,17 @@ internal fun TelegramScreen(
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
     onRequestAiDraft: () -> Unit,
+    onPickPhoto: () -> Unit = {},
+    onPickFile: () -> Unit = {},
+    onClearPendingMedia: () -> Unit = {},
+    onStartReply: (TelegramMessage) -> Unit = {},
+    onCancelReply: () -> Unit = {},
+    onStartEdit: (TelegramMessage) -> Unit = {},
+    onCancelEdit: () -> Unit = {},
+    onRequestDeleteMessage: (TelegramMessage) -> Unit = {},
+    onDismissDeleteMessage: () -> Unit = {},
+    onConfirmDeleteMessage: () -> Unit = {},
+    onReactToMessage: (Long, String) -> Unit = { _, _ -> },
     onToggleMute: () -> Unit,
     onInChatSearchToggle: (Boolean) -> Unit,
     onInChatSearchQueryChange: (String) -> Unit,
@@ -192,6 +212,15 @@ internal fun TelegramScreen(
                 onComposerChange = onComposerChange,
                 onSendMessage = onSendMessage,
                 onRequestAiDraft = onRequestAiDraft,
+                onPickPhoto = onPickPhoto,
+                onPickFile = onPickFile,
+                onClearPendingMedia = onClearPendingMedia,
+                onStartReply = onStartReply,
+                onCancelReply = onCancelReply,
+                onStartEdit = onStartEdit,
+                onCancelEdit = onCancelEdit,
+                onRequestDeleteMessage = onRequestDeleteMessage,
+                onReactToMessage = onReactToMessage,
                 onToggleMute = onToggleMute,
                 onInChatSearchToggle = onInChatSearchToggle,
                 onInChatSearchQueryChange = onInChatSearchQueryChange,
@@ -216,6 +245,32 @@ internal fun TelegramScreen(
                 onDismissBanner = onDismissBanner,
             )
         }
+    }
+
+    if (uiState.pendingDeleteMessage != null) {
+        AlertDialog(
+            onDismissRequest = onDismissDeleteMessage,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            title = { Text("Delete message?") },
+            text = { Text("Delete this message from the Telegram conversation?") },
+            confirmButton = {
+                Button(
+                    onClick = onConfirmDeleteMessage,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissDeleteMessage) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     if (uiState.newChatDialogOpen) {
@@ -497,6 +552,12 @@ private fun TelegramAuthScreen(
                         }
                     }
                     TelegramAuthStage.QR_PENDING -> {
+                        if (!uiState.errorBanner.isNullOrBlank()) {
+                            TelegramInlineNotice(
+                                message = uiState.errorBanner,
+                                onClick = onDismissBanner,
+                            )
+                        }
                         val qrUrl = status.qrUrl
                         if (!qrUrl.isNullOrBlank()) {
                             QrProvisioningCard(
@@ -508,7 +569,11 @@ private fun TelegramAuthScreen(
                                     "2. Go to Settings > Devices > Link Desktop Device",
                                     "3. Point your camera at this QR code",
                                 ),
-                                statusLabel = "Waiting for confirmation...",
+                                statusLabel = if (status.isQrExpired) {
+                                    "QR code expired. Tap refresh for a new code."
+                                } else {
+                                    "Waiting for confirmation..."
+                                },
                                 isRefreshing = uiState.authBusy,
                                 onCopyLink = { ChatClipboardHelper.copyText(context, "Telegram Login URI", qrUrl) },
                                 onRefresh = onStartQr,
@@ -528,11 +593,18 @@ private fun TelegramAuthScreen(
                                 }
                             }
                         }
-                        TextButton(onClick = onBackToPhone) {
+                        TextButton(onClick = onBackToPhone, enabled = !uiState.authBusy) {
                             Text("Sign in with phone number instead")
                         }
                     }
                     else -> {
+                        val floodWaitSec = status.floodWaitSeconds
+                        val authNotice = when {
+                            !status.configured -> "Telegram sign-in is not set up on this phone."
+                            !uiState.errorBanner.isNullOrBlank() -> uiState.errorBanner
+                            floodWaitSec > 0L -> "Too many attempts. Wait ${floodWaitSec}s and try again."
+                            else -> null
+                        }
                         HairlineCard(modifier = Modifier.fillMaxWidth()) {
                             Column(
                                 modifier = Modifier.padding(22.dp),
@@ -555,15 +627,19 @@ private fun TelegramAuthScreen(
                                     )
                                 }
                                 Text(
-                                    text = "Sign in to Telegram",
+                                    text = if (status.stage == TelegramAuthStage.SESSION_EXPIRED) {
+                                        "Sign in again"
+                                    } else {
+                                        "Sign in to Telegram"
+                                    },
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
-                                if (!uiState.errorBanner.isNullOrBlank()) {
+                                if (!authNotice.isNullOrBlank()) {
                                     TelegramInlineNotice(
-                                        message = uiState.errorBanner,
-                                        onClick = onDismissBanner,
+                                        message = authNotice,
+                                        onClick = if (status.configured) onDismissBanner else null,
                                     )
                                 }
                                 Text(
@@ -634,7 +710,7 @@ private fun TelegramAuthScreen(
                                 ) {
                                     FilledTonalButton(
                                         onClick = onStartQr,
-                                        enabled = !uiState.authBusy,
+                                        enabled = !uiState.authBusy && status.configured,
                                         shape = CircleShape,
                                         colors = ButtonDefaults.filledTonalButtonColors(
                                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -644,7 +720,7 @@ private fun TelegramAuthScreen(
                                     ) {
                                         Text("Sign in with QR")
                                     }
-                                    val canSend = !uiState.authBusy && TelegramPhoneNormalizer.normalize(
+                                    val canSend = !uiState.authBusy && status.configured && TelegramPhoneNormalizer.normalize(
                                         uiState.selectedCountry.dial,
                                         uiState.phoneInput,
                                     ) != null
@@ -903,14 +979,22 @@ private fun TelegramChatsListScreen(
                 uiState.chats
             } else {
                 val needle = uiState.searchQuery.trim().lowercase()
-                uiState.chats.filter { chat ->
+                val localMatches = uiState.chats.filter { chat ->
                     chat.title.lowercase().contains(needle) ||
                         chat.username?.lowercase()?.contains(needle) == true ||
                         chat.lastMessage?.text?.lowercase()?.contains(needle) == true
                 }
+                val remoteChats = searchResults?.chats.orEmpty()
+                if (remoteChats.isEmpty()) {
+                    localMatches
+                } else {
+                    val seen = localMatches.map { it.chat }.toHashSet()
+                    localMatches + remoteChats.filter { seen.add(it.chat) }
+                }
             }
 
-            if (displayedChats.isEmpty() && !uiState.loadingChats) {
+            val hasMessageHits = uiState.searchQuery.isNotBlank() && !searchResults?.messages.isNullOrEmpty()
+            if (displayedChats.isEmpty() && !hasMessageHits && !uiState.loadingChats) {
                 item(key = "tg-empty") {
                     EmptyCenterMessage(
                         title = if (uiState.searchQuery.isBlank()) "No Telegram chats" else "No matching chats",
@@ -1136,6 +1220,15 @@ private fun TelegramConversationScreen(
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
     onRequestAiDraft: () -> Unit,
+    onPickPhoto: () -> Unit,
+    onPickFile: () -> Unit,
+    onClearPendingMedia: () -> Unit,
+    onStartReply: (TelegramMessage) -> Unit,
+    onCancelReply: () -> Unit,
+    onStartEdit: (TelegramMessage) -> Unit,
+    onCancelEdit: () -> Unit,
+    onRequestDeleteMessage: (TelegramMessage) -> Unit,
+    onReactToMessage: (Long, String) -> Unit,
     onToggleMute: () -> Unit,
     onInChatSearchToggle: (Boolean) -> Unit,
     onInChatSearchQueryChange: (String) -> Unit,
@@ -1144,6 +1237,8 @@ private fun TelegramConversationScreen(
     onDeclineProposal: () -> Unit,
     onDismissBanner: () -> Unit,
 ) {
+    val context = LocalContext.current
+    var actionTarget by remember { mutableStateOf<TelegramMessage?>(null) }
     val listState = rememberLazyListState()
     LaunchedEffect(uiState.messages.size) {
         if (uiState.messages.isNotEmpty()) {
@@ -1243,16 +1338,138 @@ private fun TelegramConversationScreen(
         },
         bottomBar = {
             if (chat.canPost) {
-                ChatComposerBar(
-                    value = uiState.composerText,
-                    placeholder = TELEGRAM_MESSAGE_FIELD_LABEL,
-                    onValueChange = onComposerChange,
-                    onSend = onSendMessage,
-                    onRequestAiDraft = onRequestAiDraft,
-                    isDraftLoading = uiState.draftingReply,
-                    isSending = uiState.sendingMessage,
-                    aiDraftLabel = TELEGRAM_AI_DRAFT_LABEL,
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.background),
+                ) {
+                    uiState.editingMessage?.let { editing ->
+                        TelegramComposerContextBanner(
+                            title = "Editing message",
+                            detail = editing.text,
+                            busy = uiState.sendingMessage,
+                            onClear = onCancelEdit,
+                        )
+                    } ?: uiState.replyingToMessage?.let { replying ->
+                        val replySender = if (replying.out) "You" else replying.fromName ?: chat.title
+                        TelegramComposerContextBanner(
+                            title = "Replying to $replySender",
+                            detail = replying.text,
+                            busy = false,
+                            onClear = onCancelReply,
+                        )
+                    }
+                    uiState.pendingMedia?.let { media ->
+                        val sizeLabel = TelegramMediaPolicy.formatSize(media.sizeBytes)
+                        val detail = listOfNotNull(
+                            media.kind.label,
+                            sizeLabel.takeIf { it.isNotBlank() },
+                            if (uiState.sendingMedia) "Uploading..." else null,
+                        ).joinToString(" | ")
+                        TelegramComposerContextBanner(
+                            title = media.fileName,
+                            detail = detail,
+                            busy = uiState.sendingMedia,
+                            onClear = onClearPendingMedia,
+                        )
+                    }
+                    if (uiState.editingMessage == null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable(
+                                        enabled = !uiState.sendingMedia && !uiState.sendingMessage,
+                                        onClick = onPickPhoto,
+                                    ),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Image,
+                                        contentDescription = "Attach photo",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "Photo",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable(
+                                        enabled = !uiState.sendingMedia && !uiState.sendingMessage,
+                                        onClick = onPickFile,
+                                    ),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AttachFile,
+                                        contentDescription = "Attach file",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "File",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.weight(1f))
+                            Text(
+                                text = if (uiState.sendingMedia) {
+                                    "Sending media..."
+                                } else if (uiState.pendingMedia != null) {
+                                    "Ready to send"
+                                } else {
+                                    "Max 4 MB"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    ChatComposerBar(
+                        value = uiState.composerText,
+                        placeholder = when {
+                            uiState.editingMessage != null -> "Edit message"
+                            uiState.pendingMedia != null -> "Add a caption (optional)"
+                            uiState.replyingToMessage != null -> "Reply"
+                            else -> TELEGRAM_MESSAGE_FIELD_LABEL
+                        },
+                        onValueChange = onComposerChange,
+                        onSend = onSendMessage,
+                        onRequestAiDraft = if (uiState.editingMessage == null) onRequestAiDraft else null,
+                        isDraftLoading = uiState.draftingReply,
+                        isSending = uiState.sendingMessage || uiState.sendingMedia,
+                        sendEnabled = uiState.canSendMessage,
+                        aiDraftLabel = TELEGRAM_AI_DRAFT_LABEL,
+                    )
+                }
             } else {
                 Surface(
                     color = MaterialTheme.colorScheme.background,
@@ -1372,7 +1589,168 @@ private fun TelegramConversationScreen(
                     receipt = receipt,
                     groupedWithPrev = groupedPrev,
                     groupedWithNext = groupedNext,
+                    onLongPress = { actionTarget = msg },
+                    onTapReaction = { emoji -> onReactToMessage(msg.id, emoji) },
                 )
+            }
+        }
+    }
+
+    actionTarget?.let { target ->
+        val quickEmojis = listOf(
+            "\uD83D\uDC4D",
+            "\u2764\uFE0F",
+            "\uD83D\uDE02",
+            "\uD83D\uDD25",
+            "\uD83D\uDE4F",
+            "\uD83D\uDC40",
+        )
+        ModalBottomSheet(
+            onDismissRequest = { actionTarget = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
+            ) {
+                if (chat.canPost) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    ) {
+                        quickEmojis.forEach { emoji ->
+                            val chosen = target.reactions.any { it.emoji == emoji && it.chosen }
+                            Surface(
+                                shape = CircleShape,
+                                color = if (chosen) AlphaBrandBlue else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        actionTarget = null
+                                        onReactToMessage(target.id, emoji)
+                                    },
+                            ) {
+                                Text(
+                                    text = emoji,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    ListItem(
+                        leadingContent = { Icon(Icons.AutoMirrored.Outlined.Reply, contentDescription = null) },
+                        headlineContent = { Text("Reply") },
+                        modifier = Modifier.clickable {
+                            actionTarget = null
+                            onStartReply(target)
+                        },
+                    )
+                }
+                if (target.text.isNotBlank()) {
+                    ListItem(
+                        leadingContent = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                        headlineContent = { Text("Copy text") },
+                        modifier = Modifier.clickable {
+                            ChatClipboardHelper.copyText(context, "Telegram message", target.text)
+                            actionTarget = null
+                        },
+                    )
+                }
+                if (chat.canPost && target.out) {
+                    ListItem(
+                        leadingContent = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                        headlineContent = { Text("Edit") },
+                        modifier = Modifier.clickable {
+                            actionTarget = null
+                            onStartEdit(target)
+                        },
+                    )
+                }
+                ListItem(
+                    leadingContent = {
+                        Icon(
+                            Icons.Outlined.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    },
+                    headlineContent = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                    modifier = Modifier.clickable {
+                        actionTarget = null
+                        onRequestDeleteMessage(target)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TelegramComposerContextBanner(
+    title: String,
+    detail: String,
+    busy: Boolean,
+    onClear: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(30.dp)
+                    .background(AlphaBrandBlue, RoundedCornerShape(2.dp)),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (detail.isNotBlank()) {
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (busy) {
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = AlphaBrandBlue,
+                )
+            } else {
+                IconButton(onClick = onClear, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Cancel",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }
@@ -1389,8 +1767,9 @@ private fun TelegramMessageBubble(
     receipt: TelegramReceiptState,
     groupedWithPrev: Boolean,
     groupedWithNext: Boolean,
+    onLongPress: () -> Unit,
+    onTapReaction: (String) -> Unit,
 ) {
-    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val shape = if (message.out) {
         RoundedCornerShape(
@@ -1430,8 +1809,8 @@ private fun TelegramMessageBubble(
                 .combinedClickable(
                     onClick = {},
                     onLongClick = {
-                        ChatClipboardHelper.copyText(context, "Message", message.text)
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongPress()
                     },
                 ),
         ) {
@@ -1522,6 +1901,9 @@ private fun TelegramMessageBubble(
                                 Surface(
                                     shape = CircleShape,
                                     color = if (reaction.chosen) contentColor.copy(alpha = 0.22f) else contentColor.copy(alpha = 0.1f),
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { onTapReaction(reaction.emoji) },
                                 ) {
                                     Text(
                                         text = "${reaction.emoji} ${reaction.count}",

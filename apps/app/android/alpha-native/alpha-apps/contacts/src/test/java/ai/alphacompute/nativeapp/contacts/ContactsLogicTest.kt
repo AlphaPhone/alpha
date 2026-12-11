@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.contacts
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
@@ -408,5 +409,36 @@ class ContactsLogicTest {
         assertEquals(true, actions.perform(caller, multiStore.uiState.value, shawLinId, ScreenInput.Press))
         assertEquals("sys-45", multiStore.uiState.value.selectedContactId)
         assertNull(multiStore.uiState.value.pendingDisambiguation)
+    }
+
+    @Test
+    fun agentOpenFailedViewClearsPreviouslyOpenContactDetailAndDraft() {
+        val provider = FakeContactsProvider(
+            records = mutableListOf(
+                ContactRecord(
+                    id = "sys-7",
+                    displayName = "Sam Patel",
+                    phones = listOf(ContactPhone("(415) 555-0188")),
+                ),
+            ),
+        )
+        val store = ContactsStore(provider)
+        store.refreshFromSystemProvider()
+        assertTrue(store.openContact("sys-7"))
+        assertEquals("sys-7", store.uiState.value.selectedContactId)
+
+        var errCode: String? = null
+        val missingView = VerifiedAgentOpen(
+            uri = "alpha://contacts/view?q=Nonexistent%20Person",
+            claimId = "c-missing",
+            ticket = 1,
+            nonce = "n-missing",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, _, err -> errCode = err },
+        )
+        assertFalse(ContactsAgentOpenHandler.apply(store, missingView))
+        assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, errCode)
+        assertNull(store.uiState.value.selectedContactId)
+        assertNull(store.uiState.value.draft)
     }
 }

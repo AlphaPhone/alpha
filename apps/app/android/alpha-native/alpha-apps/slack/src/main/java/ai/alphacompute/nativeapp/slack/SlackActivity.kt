@@ -8,22 +8,30 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     private lateinit var agentClient: ResidentAgentClient
@@ -33,6 +41,15 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     private var renderedState: SlackUiState? = null
     private var isActivityResumed by mutableStateOf(false)
     private var pendingIntent: Intent? = null
+    private var pendingIntentVersion by mutableIntStateOf(0)
+
+    private val attachFileLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            importUploadFromUri(uri)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,8 +57,14 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
 
         agentClient = BinderResidentAgentClient.create(applicationContext, "slack")
         contextPublisher = AlphaContextPublisher.create(applicationContext, "slack")
-        store = SlackStore(SlackApiClient(agentClient))
+        store = SlackStore(
+            api = SlackApiClient(agentClient),
+            oauthStateStore = SharedPrefsSlackOAuthStateStore(applicationContext),
+        )
         pendingIntent = intent
+        if (intent != null) {
+            pendingIntentVersion += 1
+        }
 
         setContent {
             AlphaCommsTheme {
@@ -49,9 +72,34 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 val connectionState by agentClient.connectionState.collectAsState()
                 val contextSnapshot = remember(uiState) { SlackContextBuilder.fromState(uiState) }
 
+                var binderReadyForQueuedIntents by remember { mutableStateOf(false) }
+
                 LaunchedEffect(connectionState.mode) {
                     if (connectionState.mode == TransportMode.BINDER_LIVE) {
-                        store.refreshAll()
+                        val queued = pendingIntent
+                        val queuedIsOAuth = queued != null && isOAuthCallbackIntent(queued)
+                        if (queuedIsOAuth) {
+                            pendingIntent = null
+                            handleIntent(queued)
+                            if (!store.uiState.value.isConnected) {
+                                store.refreshAll(isBackgroundPoll = true)
+                            }
+                            binderReadyForQueuedIntents = true
+                        } else {
+                            store.refreshAll()
+                            binderReadyForQueuedIntents = true
+                            pendingIntent?.let { next ->
+                                pendingIntent = null
+                                handleIntent(next)
+                            }
+                        }
+                    } else {
+                        binderReadyForQueuedIntents = false
+                    }
+                }
+
+                LaunchedEffect(binderReadyForQueuedIntents, pendingIntentVersion) {
+                    if (binderReadyForQueuedIntents) {
                         pendingIntent?.let { queued ->
                             pendingIntent = null
                             handleIntent(queued)
@@ -71,7 +119,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                     }
                     while (isActive) {
                         delay(8_000L)
-                        store.refreshAll()
+                        store.refreshAll(isBackgroundPoll = true)
                     }
                 }
 
@@ -82,10 +130,10 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 }
 
                 BackHandler(enabled = uiState.activeChannelId != null) {
-                    if (uiState.activeThreadTs != null) {
-                        store.closeThread()
-                    } else {
-                        lifecycleScope.launch { store.closeConversation() }
+                    when {
+                        uiState.editingMessage != null -> store.cancelEditMessage()
+                        uiState.activeThreadTs != null -> store.closeThread()
+                        else -> lifecycleScope.launch { store.closeConversation() }
                     }
                 }
 
@@ -108,6 +156,13 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                     onComposerChange = store::updateComposer,
                     onSendMessage = { lifecycleScope.launch { store.sendMessage(userInitiatedTap = true) } },
                     onRequestAiDraft = { lifecycleScope.launch { store.generateAiDraftReply() } },
+                    onPickFile = ::launchFilePicker,
+                    onClearPendingUpload = store::clearPendingUpload,
+                    onBeginEditMessage = store::beginEditMessage,
+                    onCancelEditMessage = store::cancelEditMessage,
+                    onRequestDeleteMessage = store::requestDeleteMessage,
+                    onDismissDeleteMessage = store::dismissDeleteMessage,
+                    onConfirmDeleteMessage = { lifecycleScope.launch { store.confirmDeleteMessage() } },
                     onToggleMute = { lifecycleScope.launch { store.toggleMuteActiveConversation() } },
                     onToggleReaction = { ts, name, mine ->
                         lifecycleScope.launch { store.toggleReaction(ts, name, mine) }
@@ -133,7 +188,12 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        lifecycleScope.launch { handleIntent(intent) }
+        if (agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE) {
+            lifecycleScope.launch { handleIntent(intent) }
+        } else {
+            pendingIntent = intent
+            pendingIntentVersion += 1
+        }
     }
 
     override fun onStart() {
@@ -145,7 +205,9 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        lifecycleScope.launch { store.refreshAll() }
+        if (agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE) {
+            lifecycleScope.launch { store.refreshAll() }
+        }
     }
 
     override fun onPause() {
@@ -171,8 +233,74 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
 
     override fun describeScreen(state: SlackScreenFrame) = store.slackScreenSurface(state)
 
+    private fun launchFilePicker() {
+        try {
+            attachFileLauncher.launch("*/*")
+        } catch (_: Exception) {
+            store.reportError("File picker is unavailable on this device.")
+        }
+    }
+
+    private fun importUploadFromUri(uri: Uri) {
+        lifecycleScope.launch {
+            val outcome: Pair<SlackPendingUpload?, String?> = try {
+                withContext(Dispatchers.IO) {
+                    readBoundedUploadFromUri(uri)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                null to (err.message ?: "Could not read selected file.")
+            }
+            val (upload, errMsg) = outcome
+            if (upload != null) {
+                store.stageUpload(upload)
+            } else {
+                store.reportError(errMsg ?: "Could not read selected file.")
+            }
+        }
+    }
+
+    private fun readBoundedUploadFromUri(uri: Uri): Pair<SlackPendingUpload?, String?> {
+        val rawName = resolveDisplayName(uri)
+        val rawMime = contentResolver.getType(uri)
+        val limit = SlackUploadPolicy.MAX_UPLOAD_BYTES
+        val bytes = contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8_192)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > limit) {
+                    return null to "Attachments must be 4 MB or smaller."
+                }
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        } ?: return null to "Unable to open selected file."
+        return SlackUploadPolicy.validate(bytes, rawName, rawMime)
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? = try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) cursor.getString(idx)?.trim()?.takeIf { it.isNotEmpty() } else null
+            } else {
+                null
+            }
+        }
+    } catch (_: Exception) {
+        null
+    }
+
     private fun launchExternalOAuthBrowser(url: String) {
-        if (!SlackOAuthValidator.isValidAuthorizeUrl(url)) return
+        if (!SlackOAuthValidator.isValidAuthorizeUrl(url)) {
+            store.failWorkspaceConnect("Invalid Slack OAuth authorization URL returned by agent.")
+            return
+        }
         val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
             addCategory(Intent.CATEGORY_BROWSABLE)
         }
@@ -181,12 +309,18 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
             true
         }.getOrDefault(false)
         if (!launched) {
-            store.cancelWorkspaceConnect()
+            store.failWorkspaceConnect("No browser available to open Slack sign-in.")
         }
+    }
+
+    private fun isOAuthCallbackIntent(intent: Intent): Boolean {
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return false
+        return SlackIntentParser.parse(intent.action, intent.dataString) is ParsedSlackIntent.OAuthCallback
     }
 
     private suspend fun handleIntent(intent: Intent?) {
         if (intent == null) return
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
             SlackAgentOpenHandler.apply(store, verified)
             return
@@ -199,8 +333,36 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 store.handleOAuthCallback(parsed)
             }
             is ParsedSlackIntent.DeepLink -> {
+                intent.data = null
                 store.handleDeepLink(parsed)
             }
         }
+    }
+}
+
+private class SharedPrefsSlackOAuthStateStore(context: Context) : SlackOAuthStateStore {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    override fun load(): SlackPendingOAuthSession? {
+        val state = prefs.getString(KEY_STATE, null)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val expiresAt = prefs.getLong(KEY_EXPIRES_AT, 0L)
+        return SlackPendingOAuthSession(state = state, expiresAtMs = expiresAt)
+    }
+
+    override fun save(session: SlackPendingOAuthSession) {
+        prefs.edit()
+            .putString(KEY_STATE, session.state)
+            .putLong(KEY_EXPIRES_AT, session.expiresAtMs)
+            .apply()
+    }
+
+    override fun clear() {
+        prefs.edit().remove(KEY_STATE).remove(KEY_EXPIRES_AT).apply()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "alpha_slack_oauth_state"
+        private const val KEY_STATE = "pending_state"
+        private const val KEY_EXPIRES_AT = "pending_expires_at_ms"
     }
 }
