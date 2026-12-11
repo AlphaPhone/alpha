@@ -1572,11 +1572,14 @@ fn emulate_client_roundtrips_control_endpoints() -> Result<(), String> {
       "utf8",
     );
 
+    const pricerFile = "pricer.md";
+    const pricerStory = "Story: Quote and charge orders";
+    const pricerCitation = `// spec/${pricerFile}, "${pricerStory}"`;
     fs.writeFileSync(
-      path.join(root, "spec", "pricer.md"),
+      path.join(root, "spec", pricerFile),
       `# Pricer
 
-## Story: Quote and charge orders
+## ${pricerStory}
 
 > As a user, I want to charge orders using an external fee schedule and record an audit event.
 
@@ -1667,7 +1670,7 @@ pure def lawIdentity(a: int): bool = a + 0 == a
       path.join(root, "crates", "app", "src", "lib.rs"),
       [
         "#![forbid(unsafe_code)]",
-        '// spec/pricer.md, "Story: Quote and charge orders"',
+        pricerCitation,
         "",
         "pub fn flat_fee(amount: i64) -> i64 {",
         "    if amount > 0 { 2 } else { 0 }",
@@ -1680,7 +1683,7 @@ pure def lawIdentity(a: int): bool = a + 0 == a
     fs.writeFileSync(
       path.join(root, "crates", "app", "tests", "pricer.rs"),
       [
-        '// spec/pricer.md, "Story: Quote and charge orders"',
+        pricerCitation,
         "",
         "use pricer_app::flat_fee;",
         "",
