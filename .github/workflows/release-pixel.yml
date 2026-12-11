@@ -336,12 +336,26 @@ jobs:
       source: ${{ steps.source.outputs.source }}
       attempt: ${{ steps.attempt.outputs.number }}
 
+  retained-pair:
+    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.legacy_ota == 'original-v1508-v1532'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Admit the historical pair on its protected release lane
+        env:
+          ORIGINAL_PAIR: ${{ inputs.purpose == 'release' && !inputs.native_ui && inputs.os_ci_run == '' && inputs.os_ci_attempt == '' && inputs.suite_run == '' }}
+        run: |
+          if [[ "$ORIGINAL_PAIR" != true ]]; then
+            echo "The original signed releases require purpose=release and the original OS inputs." >&2
+            exit 1
+          fi
+
   compute:
-    needs: admit
+    needs: [admit, retained-pair]
     if: >-
       ${{ !cancelled() && github.repository_id == '1396333361' && github.ref == 'refs/heads/main' &&
-      (needs.admit.result == 'success' || (needs.admit.result == 'skipped' && inputs.legacy_ota == 'original-v1508-v1532' &&
-      inputs.purpose == 'release' && !inputs.native_ui && inputs.os_ci_run == '' && inputs.os_ci_attempt == '' && inputs.suite_run == '')) }}
+      ((needs.admit.result == 'success' && needs.retained-pair.result == 'skipped') ||
+      (needs.admit.result == 'skipped' && needs.retained-pair.result == 'success')) }}
     concurrency:
       group: alpha-production-pixel-compute
       queue: max
