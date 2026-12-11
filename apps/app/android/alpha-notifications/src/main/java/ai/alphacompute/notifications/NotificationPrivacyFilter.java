@@ -1,5 +1,6 @@
 package ai.alphacompute.notifications;
 
+import java.text.Normalizer;
 import java.util.Collections;
 import java.util.Locale;
 import java.util.Set;
@@ -90,7 +91,7 @@ public final class NotificationPrivacyFilter {
             "paypal", "venmo", "cashapp", "squareup.cash", "coinbase", "robinhood",
             "schwab", "fidelity", "vanguard", "stripe", "wise", "transferwise",
             "revolut", "monzo", "chime", "zelle", "metamask", "phantom",
-            "ai.alphacompute.wallet", "com.google.android.apps.nbu.paisa",
+            "com.google.android.apps.nbu.paisa",
             "com.usbank.", "com.pnc.", "com.discover.", "com.tdbank", "com.truist",
             "com.ally.", "com.sofi.", "com.etrade.", "com.kraken.", "com.binance.",
             "com.ledger.", "com.trezor.", "com.trustwallet", "com.exodus",
@@ -102,6 +103,9 @@ public final class NotificationPrivacyFilter {
             "(?:^|[^0-9A-Za-z])(?:[A-Za-z]-)?\\d{4,8}(?:$|[^0-9A-Za-z])|"
                     + "(?:^|[^0-9])\\d{3}[-\\s]\\d{3}(?:$|[^0-9])|"
                     + "(?:^|[^0-9])\\d{4}[-\\s]\\d{4}(?:$|[^0-9])");
+
+    private static final Pattern GROUPED_OTP_PATTERN = Pattern.compile(
+            "(?<![0-9a-zA-Z])[0-9](?:[ -]?[0-9]){3,7}(?![0-9a-zA-Z])");
 
     private static final Pattern OTP_CONTEXT_PATTERN = Pattern.compile(
             "(?i)\\b(otp|2fa|mfa|totp|one[-\\s]?time|passcode|verification\\s+code|"
@@ -155,6 +159,9 @@ public final class NotificationPrivacyFilter {
         if (input.visibility <= VISIBILITY_SECRET) {
             return new FilterDecision(false, Sensitivity.LOCKSCREEN_PRIVATE, "visibility_secret");
         }
+        if (input.visibility > VISIBILITY_PUBLIC) {
+            return new FilterDecision(false, Sensitivity.LOCKSCREEN_PRIVATE, "unknown_visibility");
+        }
         if (input.deviceLocked && input.visibility != VISIBILITY_PUBLIC) {
             return new FilterDecision(false, Sensitivity.LOCKSCREEN_PRIVATE, "lockscreen_private");
         }
@@ -196,16 +203,19 @@ public final class NotificationPrivacyFilter {
         if (text == null || text.trim().isEmpty()) {
             return Sensitivity.CLEAR;
         }
-        final String stripped = normalizeText(text, false);
-        final String spaced = normalizeText(text, true);
+        String canonical = Normalizer.normalize(text, Normalizer.Form.NFKC);
+        final String stripped = normalizeText(canonical, false);
+        final String spaced = normalizeText(canonical, true);
         if (stripped.isEmpty() && spaced.isEmpty()) {
             return Sensitivity.CLEAR;
         }
         final boolean hasOtpContext = OTP_CONTEXT_PATTERN.matcher(stripped).find()
                 || OTP_CONTEXT_PATTERN.matcher(spaced).find();
-        final boolean hasOtpDigits = OTP_DIGITS_PATTERN.matcher(stripped).find()
-                || OTP_DIGITS_PATTERN.matcher(spaced).find();
-        if ((hasOtpContext && hasOtpDigits)
+        final boolean hasOtpDigits = hasOtpContext && (OTP_DIGITS_PATTERN.matcher(stripped).find()
+                || OTP_DIGITS_PATTERN.matcher(spaced).find()
+                || GROUPED_OTP_PATTERN.matcher(stripped).find()
+                || GROUPED_OTP_PATTERN.matcher(spaced).find());
+        if (hasOtpDigits
                 || OTP_DIRECT_PHRASE_PATTERN.matcher(stripped).find()
                 || OTP_DIRECT_PHRASE_PATTERN.matcher(spaced).find()) {
             return Sensitivity.OTP_CODE;

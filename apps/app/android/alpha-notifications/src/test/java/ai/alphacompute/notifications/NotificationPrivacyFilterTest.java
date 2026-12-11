@@ -177,6 +177,9 @@ public final class NotificationPrivacyFilterTest {
     @Test
     public void testUnicodeObfuscationRealWorldOtpAndFailClosedVisibility() {
         String[] otpSamples = new String[] {
+            "Verification code is 4 8 2 9 1 0",
+            "Security code 48-29-10",
+            "Ｖｅｒｉｆｉｃａｔｉｏｎ ｃｏｄｅ ｉｓ 𝟜𝟠𝟚𝟡𝟙𝟘",
             "G-482910 is your Google code",
             "Your Apple ID code is: 482910",
             "482910 is your WhatsApp code",
@@ -305,6 +308,14 @@ public final class NotificationPrivacyFilterTest {
                 !negativeVisibility.allowed
                         && negativeVisibility.sensitivity == NotificationPrivacyFilter.Sensitivity.LOCKSCREEN_PRIVATE,
                 "negative unknown visibility must fail closed");
+
+        check(!NotificationPrivacyFilter.evaluate(new NotificationPrivacyFilter.NotificationInput(
+                "com.example.chat", "Alex", "Hello", "", "msg", 2, false, true)).allowed,
+                "unknown positive visibility must fail closed");
+        for (String wallet : Set.of("ai.alphacompute.wallet", "ai.alphacompute.native.wallet")) {
+            check(NotificationPrivacyFilter.classifyPackage(wallet) == NotificationPrivacyFilter.Sensitivity.FINANCIAL,
+                    "wallet alerts must stay private across the suite migration");
+        }
 
         NotificationPrivacyFilter.FilterDecision trimmedOptOut = NotificationPrivacyFilter.evaluate(
                 new NotificationPrivacyFilter.NotificationInput(
