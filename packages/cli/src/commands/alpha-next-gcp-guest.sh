@@ -77,6 +77,7 @@ fi
 node --input-type=module <<'JS'
 import { applyVerifiedSourcePatch } from "./packages/cli/src/commands/pixel-native-suite.ts";
 applyVerifiedSourcePatch(process.cwd(), "/srv/aosp", "apps/app/aosp/build-host/manifest.json");
+applyVerifiedSourcePatch(process.cwd(), "/srv/aosp", "apps/app/aosp/sandboxed-play/appsearch.json");
 JS
 python3 apps/app/aosp/sandboxed-play/fetch-gmscompat.py --aosp-root "$AOSP_ROOT"
 python3 apps/app/aosp/seedvault/fetch-seedvault.py --aosp-root "$AOSP_ROOT"

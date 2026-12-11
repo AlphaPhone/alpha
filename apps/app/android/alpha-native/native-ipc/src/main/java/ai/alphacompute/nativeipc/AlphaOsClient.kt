@@ -517,7 +517,7 @@ class AlphaOsClient(
         if (playBridge == null && context == null) {
             publishPlay(if (install) playStateMachine.beginInstall() else playStateMachine.beginUninstall())
             playJob = scope.launch {
-                repeat(if (install) 3 else 1) {
+                repeat(if (install) SandboxedPlayStateMachine.REQUIRED_INSTALL_ORDER.size else 1) {
                     delay(playStepDelayMs)
                     publishPlay(if (install) playStateMachine.advanceInstallStep() else playStateMachine.completeUninstall())
                 }

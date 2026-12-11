@@ -52,7 +52,7 @@ private val PlayPrimaryBlue = Color(0xFF0000FF)
 
 /**
  * Screen 4: Sandboxed Google Play - GrapheneOS / Seeker-grade native Material 3 screen with
- * 1-tap install, strict 3-step `GSF -> GMS -> Play Store` sequence, and `/data/app` + `0 privileged grants`
+ * 1-tap install, strict 2-step `GMS -> Play Store` sequence, and `/data/app` + `0 privileged grants`
  * verification card.
  */
 @Composable

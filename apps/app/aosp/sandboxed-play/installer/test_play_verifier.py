@@ -1,6 +1,8 @@
 from pathlib import Path
 import base64
 import hashlib
+import runpy
+import zipfile
 import json
 import subprocess
 import sys
@@ -20,6 +22,48 @@ FORBIDDEN_BINARY_SUFFIXES = {'.apk', '.apex', '.jar', '.dex', '.so', '.vdex', '.
 
 
 class SandboxedPlayVerifierTest(unittest.TestCase):
+    def test_device_makefile_owns_only_the_five_pinned_compat_artifacts(self):
+        mk = (ROOT / 'sandboxed-play.mk').read_text()
+        self.assertEqual(
+            {line.strip().split()[0] for line in mk.splitlines() if line.strip().startswith('system/')},
+            {
+                'system/app/GmsCompat/GmsCompat.apk',
+                'system/app/GmsCompatConfig/GmsCompatConfig.apk',
+                'system/app/GmsCompatLib/GmsCompatLib.apk',
+                'system/etc/default-permissions/app.grapheneos.gmscompat.xml',
+                'system/etc/sysconfig/app.grapheneos.gmscompat.xml',
+            },
+        )
+        self.assertNotIn('PRODUCT_ENFORCE_ARTIFACT_PATH_REQUIREMENTS', mk)
+
+    def test_only_the_pinned_configuration_is_admitted(self):
+        fetch = runpy.run_path(str(ROOT / 'fetch-gmscompat.py'))
+        check = fetch['check_config_apk']
+        scan = fetch['check_no_forbidden_binaries']
+        repos = fetch['load_pin'](ROOT / 'gmscompat-pin.json')['repositories']
+        self.assertIn('prebuilt/app-release.apk', {item['path'] for item in repos['GmsCompatConfig']['verifiedFiles']})
+        self.assertIn('gmscompat_config', {item['path'] for item in repos['GmsCompat']['verifiedFiles']})
+        with tempfile.TemporaryDirectory() as workspace:
+            directory = Path(workspace)
+            source = directory / 'gmscompat_config'
+            source.write_bytes(b'config')
+            apk = directory / 'app-release.apk'
+            with zipfile.ZipFile(apk, 'w') as archive:
+                archive.writestr('gmscompat_config', b'config')
+            self.assertEqual(check(apk, source), [])
+            self.assertTrue(scan(directory))
+            self.assertEqual(scan(directory, apk), [])
+            source.write_bytes(b'edited')
+            self.assertTrue(check(apk, source))
+            source.write_bytes(b'config')
+            with zipfile.ZipFile(apk, 'a') as archive:
+                archive.writestr('classes.dex', b'code')
+            self.assertTrue(check(apk, source))
+            (directory / 'other.apk').write_bytes(apk.read_bytes())
+            self.assertTrue(scan(directory, apk))
+            apk.write_bytes(b'not a zip')
+            self.assertTrue(check(apk, source))
+
     def test_zero_proprietary_binaries_and_strict_aosp_metadata(self):
         for candidate in ROOT.rglob('*'):
             if candidate.is_file():
@@ -81,7 +125,7 @@ class SandboxedPlayVerifierTest(unittest.TestCase):
         self.assertEqual(pin['verificationPolicy']['targetPartitionForGoogleApps'], '/data/app')
         self.assertEqual(
             pin['installOrder'],
-            ['com.google.android.gsf', 'com.google.android.gms', 'com.android.vending'],
+            ['com.google.android.gms', 'com.android.vending'],
         )
         for repo_name in ['GmsCompat', 'GmsCompatConfig', 'frameworksBaseGmsCompat']:
             repo = pin['repositories'][repo_name]
@@ -145,22 +189,16 @@ public final class PlayVerifierUnitTest {
 
     public static void main(String[] args) throws Exception {
         Path staging = Files.createTempDirectory("alpha-play-apks-");
-        Path gsfApk = staging.resolve("gsf-36.apk");
         Path gmsApk = staging.resolve("gms-2510.apk");
         Path vendingApk = staging.resolve("vending-4500.apk");
-        byte[] gsfBytes = "official-gsf-apk-payload".getBytes(StandardCharsets.UTF_8);
         byte[] gmsBytes = "official-gms-apk-payload".getBytes(StandardCharsets.UTF_8);
         byte[] vendingBytes = "official-vending-apk-payload".getBytes(StandardCharsets.UTF_8);
-        Files.write(gsfApk, gsfBytes);
         Files.write(gmsApk, gmsBytes);
         Files.write(vendingApk, vendingBytes);
 
         String googleCert = PlayPackageVerifier.OFFICIAL_GOOGLE_SIGNER_SHA256;
         String attackerCert = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-        var gsfEntry = new PlayPackageVerifier.PlayPackageEntry(
-                PlayPackageVerifier.PACKAGE_GSF, 36L, "gsf-36.apk",
-                PlayPackageVerifier.sha256File(gsfApk), googleCert, gsfBytes.length);
         var gmsEntry = new PlayPackageVerifier.PlayPackageEntry(
                 PlayPackageVerifier.PACKAGE_GMS, 2510L, "gms-2510.apk",
                 PlayPackageVerifier.sha256File(gmsApk), googleCert, gmsBytes.length);
@@ -169,7 +207,7 @@ public final class PlayVerifierUnitTest {
                 PlayPackageVerifier.sha256File(vendingApk), googleCert, vendingBytes.length);
 
         var validManifest = new PlayPackageVerifier.PlayReleaseManifest(
-                1, "stable", 1790000000L, List.of(gsfEntry, gmsEntry, vendingEntry));
+                1, "stable", 1790000000L, List.of(gmsEntry, vendingEntry));
         check(PlayPackageVerifier.verifyManifest(validManifest).ok(), "valid manifest passes");
 
         KeyPairGenerator keyGen = KeyPairGenerator.getInstance("Ed25519");
@@ -187,109 +225,105 @@ public final class PlayVerifierUnitTest {
         check(!PlayPackageVerifier.verifyManifestSignature(manifestPayload, badSig, keyPair.getPublic()).ok(),
                 "tampered Ed25519 signature rejected");
 
-        var validGsfFacts = new PlayPackageVerifier.ApkArchiveFacts(
-                PlayPackageVerifier.PACKAGE_GSF, 36L, false, List.of(googleCert));
-        check(PlayPackageVerifier.verifyApk(gsfEntry, gsfApk, validGsfFacts).ok(),
-                "valid GSF APK passes");
+        var validGmsFacts = new PlayPackageVerifier.ApkArchiveFacts(
+                PlayPackageVerifier.PACKAGE_GMS, 2510L, false, List.of(googleCert));
+        check(PlayPackageVerifier.verifyApk(gmsEntry, gmsApk, validGmsFacts).ok(),
+                "valid GMS APK passes");
 
         var attackerFacts = new PlayPackageVerifier.ApkArchiveFacts(
-                PlayPackageVerifier.PACKAGE_GSF, 36L, false, List.of(attackerCert));
-        var certMismatch = PlayPackageVerifier.verifyApk(gsfEntry, gsfApk, attackerFacts);
+                PlayPackageVerifier.PACKAGE_GMS, 2510L, false, List.of(attackerCert));
+        var certMismatch = PlayPackageVerifier.verifyApk(gmsEntry, gmsApk, attackerFacts);
         check(!certMismatch.ok() && "SIGNING_CERT_MISMATCH".equals(certMismatch.failureCode()),
                 "non-Google signing cert rejected");
 
         var multiSignerFacts = new PlayPackageVerifier.ApkArchiveFacts(
-                PlayPackageVerifier.PACKAGE_GSF, 36L, true, List.of(googleCert, attackerCert));
-        var multiSigner = PlayPackageVerifier.verifyApk(gsfEntry, gsfApk, multiSignerFacts);
+                PlayPackageVerifier.PACKAGE_GMS, 2510L, true, List.of(googleCert, attackerCert));
+        var multiSigner = PlayPackageVerifier.verifyApk(gmsEntry, gmsApk, multiSignerFacts);
         check(!multiSigner.ok() && "MULTIPLE_SIGNERS_REFUSED".equals(multiSigner.failureCode()),
                 "multi-signer APK rejected");
 
-        String gsf = PlayPackageVerifier.PACKAGE_GSF;
         String gms = PlayPackageVerifier.PACKAGE_GMS;
-        var verified = new PlayPackageVerifier.InstalledPackage(validGsfFacts, true);
-        var installed = Map.of(gsf, verified);
-        check(PlayPackageVerifier.verifyInstallTransition(gsf, 36L, Map.of()).ok(), "first install");
-        check(PlayPackageVerifier.verifyInstallTransition(gsf, 37L, installed).ok(), "verified app can update");
-        check(!PlayPackageVerifier.verifyInstallTransition(gsf, 36L, installed).ok(), "equal version cannot replace");
-        check(!PlayPackageVerifier.verifyInstallTransition(gsf, 35L, installed).ok(), "installed downgrade refused");
-        check(!PlayPackageVerifier.verifyInstallTransition(gms, 2510L, Map.of()).ok(), "missing dependency refused");
-        check(PlayPackageVerifier.verifyInstallTransition(gms, 2510L, installed).ok(), "verified dependency");
-        check(!PlayPackageVerifier.verifyInstallTransition(PlayPackageVerifier.PACKAGE_VENDING, 4500L, installed).ok(),
-                "store cannot skip GMS");
+        String store = PlayPackageVerifier.PACKAGE_VENDING;
+        var verified = new PlayPackageVerifier.InstalledPackage(validGmsFacts, true);
+        var installed = Map.of(gms, verified);
+        check(PlayPackageVerifier.verifyInstallTransition(gms, 2510L, Map.of()).ok(), "first install");
+        check(PlayPackageVerifier.verifyInstallTransition(gms, 2511L, installed).ok(), "verified app can update");
+        check(!PlayPackageVerifier.verifyInstallTransition(gms, 2510L, installed).ok(), "equal version cannot replace");
+        check(!PlayPackageVerifier.verifyInstallTransition(gms, 2509L, installed).ok(), "installed downgrade refused");
+        check(!PlayPackageVerifier.verifyInstallTransition(store, 4500L, Map.of()).ok(), "missing dependency refused");
+        check(PlayPackageVerifier.verifyInstallTransition(store, 4500L, installed).ok(), "verified dependency");
+        check(!PlayPackageVerifier.verifyInstallTransition("com.google.android.gsf", 34L, Map.of()).ok(),
+                "legacy Google Services Framework rejected");
         for (var invalid : List.of(
-                new PlayPackageVerifier.InstalledPackage(validGsfFacts, false),
+                new PlayPackageVerifier.InstalledPackage(validGmsFacts, false),
                 new PlayPackageVerifier.InstalledPackage(null, true),
                 new PlayPackageVerifier.InstalledPackage(attackerFacts, true),
                 new PlayPackageVerifier.InstalledPackage(multiSignerFacts, true))) {
-            check(!PlayPackageVerifier.verifyInstallTransition(gms, 2510L, Map.of(gsf, invalid)).ok(),
+            check(!PlayPackageVerifier.verifyInstallTransition(store, 4500L, Map.of(gms, invalid)).ok(),
                     "invalid installed dependency refused");
-            check(!PlayPackageVerifier.verifyInstallTransition(gsf, 37L, Map.of(gsf, invalid)).ok(),
+            check(!PlayPackageVerifier.verifyInstallTransition(gms, 2511L, Map.of(gms, invalid)).ok(),
                     "invalid installed app cannot update");
-            check(!PlayPackageVerifier.verifyInstallReceipt(gsf, 36L, googleCert, invalid).ok(),
+            check(!PlayPackageVerifier.verifyInstallReceipt(gms, 2510L, googleCert, invalid).ok(),
                     "invalid installed app cannot confirm receipt");
         }
-        check(PlayPackageVerifier.verifyInstallReceipt(gsf, 36L, googleCert, verified).ok(), "observed receipt");
-        check(!PlayPackageVerifier.verifyInstallReceipt(gsf, 36L, googleCert, null).ok(), "missing receipt");
-        check(!PlayPackageVerifier.verifyInstallReceipt(gsf, 37L, googleCert, verified).ok(), "stale receipt");
-        check(!PlayPackageVerifier.verifyInstallReceipt(gms, 36L, googleCert, verified).ok(), "wrong package receipt");
-        check(!PlayPackageVerifier.verifyInstallReceipt(gsf, 36L, attackerCert, verified).ok(), "wrong signer receipt");
+        check(PlayPackageVerifier.verifyInstallReceipt(gms, 2510L, googleCert, verified).ok(), "observed receipt");
+        check(!PlayPackageVerifier.verifyInstallReceipt(gms, 2510L, googleCert, null).ok(), "missing receipt");
+        check(!PlayPackageVerifier.verifyInstallReceipt(gms, 2511L, googleCert, verified).ok(), "stale receipt");
+        check(!PlayPackageVerifier.verifyInstallReceipt(store, 2510L, googleCert, verified).ok(), "wrong package receipt");
+        check(!PlayPackageVerifier.verifyInstallReceipt(gms, 2510L, attackerCert, verified).ok(), "wrong signer receipt");
 
         var swappedPkgFacts = new PlayPackageVerifier.ApkArchiveFacts(
-                "com.evil.spoof", 36L, false, List.of(googleCert));
-        var pkgSwap = PlayPackageVerifier.verifyApk(gsfEntry, gsfApk, swappedPkgFacts);
+                "com.evil.spoof", 2510L, false, List.of(googleCert));
+        var pkgSwap = PlayPackageVerifier.verifyApk(gmsEntry, gmsApk, swappedPkgFacts);
         check(!pkgSwap.ok() && "PACKAGE_NAME_MISMATCH".equals(pkgSwap.failureCode()),
                 "package swap rejected");
 
         var downgradeFacts = new PlayPackageVerifier.ApkArchiveFacts(
-                PlayPackageVerifier.PACKAGE_GSF, 35L, false, List.of(googleCert));
-        var downgrade = PlayPackageVerifier.verifyApk(gsfEntry, gsfApk, downgradeFacts);
+                PlayPackageVerifier.PACKAGE_GMS, 2509L, false, List.of(googleCert));
+        var downgrade = PlayPackageVerifier.verifyApk(gmsEntry, gmsApk, downgradeFacts);
         check(!downgrade.ok() && "VERSION_DOWNGRADE".equals(downgrade.failureCode()),
                 "version downgrade rejected");
 
-        byte[] tamperedBytes = gsfBytes.clone();
+        byte[] tamperedBytes = gmsBytes.clone();
         tamperedBytes[0] ^= 0x01;
-        Files.write(gsfApk, tamperedBytes);
-        var tamperedResult = PlayPackageVerifier.verifyApk(gsfEntry, gsfApk, validGsfFacts);
+        Files.write(gmsApk, tamperedBytes);
+        var tamperedResult = PlayPackageVerifier.verifyApk(gmsEntry, gmsApk, validGmsFacts);
         check(!tamperedResult.ok() && "APK_DIGEST_MISMATCH".equals(tamperedResult.failureCode()),
                 "tampered APK bytes rejected");
 
         var wrongOrderManifest = new PlayPackageVerifier.PlayReleaseManifest(
-                1, "stable", 1790000000L, List.of(gmsEntry, gsfEntry, vendingEntry));
+                1, "stable", 1790000000L, List.of(vendingEntry, gmsEntry));
         var wrongOrder = PlayPackageVerifier.verifyManifest(wrongOrderManifest);
         check(!wrongOrder.ok() && "INVALID_INSTALL_ORDER".equals(wrongOrder.failureCode()),
-                "GMS before GSF rejected");
+                "Play Store before GMS rejected");
 
         var vendingFirst = PlayPackageVerifier.validateInstallOrder(
-                List.of(PlayPackageVerifier.PACKAGE_VENDING, PlayPackageVerifier.PACKAGE_GSF, PlayPackageVerifier.PACKAGE_GMS));
+                List.of(PlayPackageVerifier.PACKAGE_VENDING, PlayPackageVerifier.PACKAGE_GMS));
         check(!vendingFirst.ok(), "Play Store first rejected");
 
         var traversalEntry = new PlayPackageVerifier.PlayPackageEntry(
-                PlayPackageVerifier.PACKAGE_GSF, 36L, "../evil.apk",
-                gsfEntry.apkSha256(), googleCert, gsfBytes.length);
+                PlayPackageVerifier.PACKAGE_GMS, 2510L, "../evil.apk",
+                gmsEntry.apkSha256(), googleCert, gmsBytes.length);
         var traversalManifest = new PlayPackageVerifier.PlayReleaseManifest(
-                1, "stable", 1790000000L, List.of(traversalEntry, gmsEntry, vendingEntry));
+                1, "stable", 1790000000L, List.of(traversalEntry, vendingEntry));
         check(!PlayPackageVerifier.verifyManifest(traversalManifest).ok(),
                 "path traversal filename rejected");
 
         var untrustedManifestEntry = new PlayPackageVerifier.PlayPackageEntry(
-                PlayPackageVerifier.PACKAGE_GSF, 36L, "gsf-36.apk",
-                gsfEntry.apkSha256(), attackerCert, gsfBytes.length);
+                PlayPackageVerifier.PACKAGE_GMS, 2510L, "gms-2510.apk",
+                gmsEntry.apkSha256(), attackerCert, gmsBytes.length);
         var untrustedManifest = new PlayPackageVerifier.PlayReleaseManifest(
-                1, "stable", 1790000000L, List.of(untrustedManifestEntry, gmsEntry, vendingEntry));
+                1, "stable", 1790000000L, List.of(untrustedManifestEntry, vendingEntry));
         check(!PlayPackageVerifier.verifyManifest(untrustedManifest).ok(),
                 "non-Google signer in manifest rejected");
 
-        check(PlayPackageVerifier.PACKAGE_GSF.equals(PlayPackageVerifier.nextRequiredPackage(Set.of())),
-                "first required package is GSF");
-        check(PlayPackageVerifier.PACKAGE_GMS.equals(
-                PlayPackageVerifier.nextRequiredPackage(Set.of(PlayPackageVerifier.PACKAGE_GSF))),
-                "second required package is GMS");
+        check(PlayPackageVerifier.PACKAGE_GMS.equals(PlayPackageVerifier.nextRequiredPackage(Set.of())),
+                "first required package is GMS");
         check(PlayPackageVerifier.PACKAGE_VENDING.equals(
                 PlayPackageVerifier.nextRequiredPackage(Set.of(
-                        PlayPackageVerifier.PACKAGE_GSF, PlayPackageVerifier.PACKAGE_GMS))),
-                "third required package is Vending");
+                        PlayPackageVerifier.PACKAGE_GMS))),
+                "second required package is Vending");
         check(PlayPackageVerifier.nextRequiredPackage(Set.of(
-                PlayPackageVerifier.PACKAGE_GSF,
                 PlayPackageVerifier.PACKAGE_GMS,
                 PlayPackageVerifier.PACKAGE_VENDING)) == null,
                 "complete install returns null");

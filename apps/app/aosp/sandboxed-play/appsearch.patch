@@ -1,0 +1,37 @@
+diff --git a/flags/Android.bp b/flags/Android.bp
+index ef4b7e6..8825ded 100644
+--- a/flags/Android.bp
++++ b/flags/Android.bp
+@@ -20,4 +20,5 @@ java_aconfig_library {
+         "//cts/tests/appsearch:__subpackages__",
+         "//frameworks/base",
++        "//packages/apps/GmsCompat:__subpackages__",
+         "//packages/modules/AppSearch/testing:__subpackages__",
+         "//packages/modules/Permission/tests/cts/permissionpolicy",
+diff --git a/framework/Android.bp b/framework/Android.bp
+index f8da63f..e0e10b7 100644
+--- a/framework/Android.bp
++++ b/framework/Android.bp
+@@ -53,4 +53,12 @@ filegroup {
+ }
+
++filegroup {
++    name: "framework-appsearch-safeparcel-sources",
++    srcs: [
++        "java/android/app/appsearch/safeparcel/*.java",
++    ],
++    path: "java",
++}
++
+ java_sdk_library {
+     name: "framework-appsearch",
+diff --git a/safeparcel-processor/Android.bp b/safeparcel-processor/Android.bp
+index c5fcd6b..a7f84f1 100644
+--- a/safeparcel-processor/Android.bp
++++ b/safeparcel-processor/Android.bp
+@@ -48,4 +48,5 @@ java_plugin {
+     generates_api: true,
+     visibility: [
++        "//packages/apps/GmsCompat:__subpackages__",
+         "//packages/apps/PersonalContext:__subpackages__",
+         "//packages/modules/AppSearch:__subpackages__",

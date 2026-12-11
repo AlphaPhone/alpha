@@ -34,13 +34,14 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
  * Android bridge orchestrating Sandboxed Google Play status audits, fail-closed
- * GSF -> GMS -> Play Store verified installation, and user-app removal.
+ * GMS -> Play Store verified installation, and user-app removal.
  */
 public final class AlphaPlayBridge {
     /** Cross-process Binder interface descriptor matching {@code AlphaPlayInstallerService.BINDER_DESCRIPTOR}. */
@@ -60,7 +61,7 @@ public final class AlphaPlayBridge {
 
     /** Port querying installed package metadata and AOSP GmsCompat readiness. */
     public interface PackageInspector {
-        /** Returns true when {@code app.grapheneos.gmscompat} is installed as a system package. */
+        /** Requires the runtime, configuration and library as enabled system packages. */
         boolean isGmsCompatPresent();
 
         /** Returns true when {@code ai.alphacompute.playinstaller} exposes the installer service action. */
@@ -68,6 +69,19 @@ public final class AlphaPlayBridge {
 
         /** Inspects one package name, returning an absent record if not installed. */
         SandboxedPlayPolicy.PackageInspection inspect(String packageName);
+    }
+
+    record RuntimePackage(boolean enabled, int flags) {}
+
+    static boolean hasGmsCompatRuntime(Function<String, RuntimePackage> lookup) {
+        for (String packageName : SandboxedPlayPolicy.REQUIRED_COMPAT_PACKAGES) {
+            RuntimePackage app = lookup.apply(packageName);
+            if (app == null || !app.enabled()
+                || (app.flags() & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Port delegating verified package commits and user-app uninstallation to Android / AlphaPlayInstaller. */
@@ -122,7 +136,6 @@ public final class AlphaPlayBridge {
         return SandboxedPlayPolicy.auditSandbox(
             inspector.isGmsCompatPresent(),
             inspector.isInstallerServicePresent(),
-            inspector.inspect(SandboxedPlayPolicy.PACKAGE_GSF),
             inspector.inspect(SandboxedPlayPolicy.PACKAGE_GMS),
             inspector.inspect(SandboxedPlayPolicy.PACKAGE_VENDING)
         );
@@ -168,7 +181,7 @@ public final class AlphaPlayBridge {
 
     /**
      * Installs one package from a validated release manifest only if it is the exact next
-     * package required in GSF -> GMS -> Play Store order and zero privileged grants exist.
+     * package required in GMS -> Play Store order and zero privileged grants exist.
      */
     public JSONObject installPackage(String packageName, JSONObject manifestJson) throws JSONException {
         if (!operationInFlight.compareAndSet(false, true)) {
@@ -222,7 +235,7 @@ public final class AlphaPlayBridge {
 
     /**
      * Executes the complete fail-closed 1-tap Sandboxed Google Play installation workflow:
-     * {@code verifying -> installing_gsf -> installing_gms -> installing_store -> installed | failed}.
+     * {@code verifying -> installing_gms -> installing_store -> installed | failed}.
      */
     public JSONObject installSuite(JSONObject manifestJson, ProgressListener listener) throws JSONException {
         if (!operationInFlight.compareAndSet(false, true)) {
@@ -711,7 +724,6 @@ public final class AlphaPlayBridge {
 
     private static Set<String> installedPackageSet(SandboxedPlayPolicy.SandboxAudit audit) {
         Set<String> set = new HashSet<>();
-        if (audit.gsf().installed()) set.add(SandboxedPlayPolicy.PACKAGE_GSF);
         if (audit.gms().installed()) set.add(SandboxedPlayPolicy.PACKAGE_GMS);
         if (audit.store().installed()) set.add(SandboxedPlayPolicy.PACKAGE_VENDING);
         return set;
@@ -736,7 +748,6 @@ public final class AlphaPlayBridge {
         String packageName
     ) {
         return switch (packageName) {
-            case SandboxedPlayPolicy.PACKAGE_GSF -> audit.gsf();
             case SandboxedPlayPolicy.PACKAGE_GMS -> audit.gms();
             case SandboxedPlayPolicy.PACKAGE_VENDING -> audit.store();
             default -> null;
@@ -756,7 +767,6 @@ public final class AlphaPlayBridge {
     }
 
     private static String phaseForPackage(String packageName) {
-        if (SandboxedPlayPolicy.PACKAGE_GSF.equals(packageName)) return "installing_gsf";
         if (SandboxedPlayPolicy.PACKAGE_GMS.equals(packageName)) return "installing_gms";
         return "installing_store";
     }
@@ -787,7 +797,6 @@ public final class AlphaPlayBridge {
 
     private static JSONObject serializeAudit(SandboxedPlayPolicy.SandboxAudit audit) throws JSONException {
         JSONObject packages = new JSONObject()
-            .put("gsf", serializePackage(audit.gsf()))
             .put("gms", serializePackage(audit.gms()))
             .put("store", serializePackage(audit.store()));
         return new JSONObject()
@@ -846,19 +855,14 @@ public final class AlphaPlayBridge {
 
         @Override public boolean isGmsCompatPresent() {
             PackageManager pm = context.getPackageManager();
-            try {
-                PackageInfo info = pm.getPackageInfo(
-                    SandboxedPlayPolicy.GMS_COMPAT_PACKAGE,
-                    PackageManager.MATCH_SYSTEM_ONLY
-                );
-                if (info == null || info.applicationInfo == null || !info.applicationInfo.enabled) {
-                    return false;
+            return hasGmsCompatRuntime(packageName -> {
+                try {
+                    ApplicationInfo app = pm.getApplicationInfo(packageName, PackageManager.MATCH_SYSTEM_ONLY);
+                    return app == null ? null : new RuntimePackage(app.enabled, app.flags);
+                } catch (PackageManager.NameNotFoundException missing) {
+                    return null;
                 }
-                int flags = info.applicationInfo.flags;
-                return (flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
-            } catch (PackageManager.NameNotFoundException missing) {
-                return false;
-            }
+            });
         }
 
         @Override public boolean isInstallerServicePresent() {

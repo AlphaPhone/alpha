@@ -1887,6 +1887,7 @@ sys.exit(2)
 
     const script = renderGcpBootstrapScript(planPayload.data.plan);
     expect(script).toContain("fetch-gmscompat.py");
+    expect(script).toContain("apps/app/aosp/sandboxed-play/appsearch.json");
     expect(script).toContain("fetch-heliboard.py");
     expect(script).toContain("fetch-seedvault.py");
     expect(script).toContain("--with-heliboard");

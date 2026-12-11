@@ -19,7 +19,6 @@
     "minTimestampEpochSec": 1792550000
   },
   "installOrder": [
-    "com.google.android.gsf",
     "com.google.android.gms",
     "com.android.vending"
   ],
@@ -44,6 +43,14 @@
         {
           "path": "Android.bp",
           "sha256": "0fe7cce37b40cbb42147bbf447f78158ae2ddbb7dc47d3039d677e34fe553e9e"
+        },
+        {
+          "path": "lib/Android.bp",
+          "sha256": "33fa5e83586831ce2f2d3030389b63286ef93aaa674d806b38e818f85e499ed3"
+        },
+        {
+          "path": "gmscompat_config",
+          "sha256": "696e2af0cfd9ecdbd38266e4e06d182014b1b33b51f1197c8737a9cd1278d2fd"
         }
       ]
     },
@@ -60,6 +67,10 @@
         {
           "path": "Android.bp",
           "sha256": "8804ac522f8d280f30fbacdd95b6cc6bf6b378811f3c44f55ad327f7fd1601c9"
+        },
+        {
+          "path": "prebuilt/app-release.apk",
+          "sha256": "4a6d49e99c7b72b4d780780da40aec87a992fcba810b1aa30cb1ab64b61e5ee4"
         }
       ]
     },

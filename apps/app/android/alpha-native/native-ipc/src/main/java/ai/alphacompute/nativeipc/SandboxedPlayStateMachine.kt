@@ -13,7 +13,6 @@ class SandboxedPlayStateMachine(
     private var installerServiceReady: Boolean = true,
 ) {
     companion object {
-        const val PACKAGE_GSF: String = SandboxedPlayPolicy.PACKAGE_GSF
         const val PACKAGE_GMS: String = SandboxedPlayPolicy.PACKAGE_GMS
         const val PACKAGE_VENDING: String = SandboxedPlayPolicy.PACKAGE_VENDING
         const val OFFICIAL_GOOGLE_SIGNER_SHA256: String = SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_SHA256
@@ -35,13 +34,12 @@ class SandboxedPlayStateMachine(
             return !isSystem && !isUpdatedSystem && SandboxedPlayPolicy.isSandboxedLocation(sourceDir)
         }
 
-        /** Delegate strict `GSF -> GMS -> Play Store` prerequisite check to Phase 1's [SandboxedPlayPolicy]. */
+        /** Delegate strict `GMS -> Play Store` prerequisite check to Phase 1's [SandboxedPlayPolicy]. */
         fun isValidNextInstallPackage(targetPackage: String, installedPackages: Set<String>): Boolean =
             SandboxedPlayPolicy.validateStepOrder(targetPackage, installedPackages).ok()
     }
 
     private var state: SandboxedPlayState = createInitialState(
-        gsfInstalled = false,
         gmsInstalled = false,
         storeInstalled = false,
     )
@@ -70,7 +68,7 @@ class SandboxedPlayStateMachine(
         gmsCompatPresent = audit.gmsCompatPresent()
         installerServiceReady = audit.installerPresent()
 
-        val inspectedList = listOf(audit.gsf(), audit.gms(), audit.store())
+        val inspectedList = listOf(audit.gms(), audit.store())
         val systemGoogleCount = inspectedList.count { it.installed() && it.privilegedGrantCount() > 0 }
         val userDataGoogleCount = inspectedList.count { it.installed() && it.isSandboxedUserApp() }
 
@@ -86,7 +84,7 @@ class SandboxedPlayStateMachine(
                 !audit.installerPresent() -> "The sandboxed Play installer is unavailable."
                 mappedPhase == PlayInstallPhase.FAILED -> "Google Play verification failed."
                 mappedPhase == PlayInstallPhase.INSTALLED ->
-                    "AlphaPlayBridge verified · 3/3 packages in /data/app · 0 privileged grants"
+                    "AlphaPlayBridge verified · 2/2 packages in /data/app · 0 privileged grants"
                 else ->
                     "AlphaPlayBridge ready · GmsCompat + AlphaPlayInstaller active"
             }
@@ -97,13 +95,10 @@ class SandboxedPlayStateMachine(
                 usingStockRomPreview = false,
                 installerBinderDescriptor = INSTALLER_BINDER_DESCRIPTOR,
                 steps = buildSteps(
-                    gsfStatus = if (audit.gsf().installed()) PlayStepStatus.INSTALLED else PlayStepStatus.PENDING,
                     gmsStatus = if (audit.gms().installed()) PlayStepStatus.INSTALLED else PlayStepStatus.PENDING,
                     storeStatus = if (audit.store().installed()) PlayStepStatus.INSTALLED else PlayStepStatus.PENDING,
-                    gsfPath = audit.gsf().sourceDir().ifBlank { "/data/app/$PACKAGE_GSF" },
                     gmsPath = audit.gms().sourceDir().ifBlank { "/data/app/$PACKAGE_GMS" },
                     storePath = audit.store().sourceDir().ifBlank { "/data/app/$PACKAGE_VENDING" },
-                    gsfLiveNote = formatLivePackageNote(audit.gsf()),
                     gmsLiveNote = formatLivePackageNote(audit.gms()),
                     storeLiveNote = formatLivePackageNote(audit.store()),
                 ),
@@ -121,20 +116,18 @@ class SandboxedPlayStateMachine(
         // Surface real PackageManager audit honestly while keeping sandboxed /data/app flow testable.
         val auditSummary = when {
             systemGoogleCount > 0 ->
-                "Stock Android detected ($systemGoogleCount/3 preinstalled in system partition; GmsCompat absent)"
+                "Stock Android detected ($systemGoogleCount/2 preinstalled in system partition; GmsCompat absent)"
             userDataGoogleCount > 0 ->
-                "PackageManager: $userDataGoogleCount/3 Google packages in /data/app (GmsCompat absent)"
+                "PackageManager: $userDataGoogleCount/2 Google packages in /data/app (GmsCompat absent)"
             else ->
-                "PackageManager: 0/3 Google packages installed · GmsCompat target ready"
+                "PackageManager: 0/2 Google packages installed · GmsCompat target ready"
         }
         state = createInitialState(
-            gsfInstalled = audit.gsf().installed(),
             gmsInstalled = audit.gms().installed(),
             storeInstalled = audit.store().installed(),
             usingStockRomPreview = true,
             systemInstalledGoogleCount = systemGoogleCount,
             liveDeviceAuditSummary = auditSummary,
-            gsfLiveNote = formatLivePackageNote(audit.gsf()),
             gmsLiveNote = formatLivePackageNote(audit.gms()),
             storeLiveNote = formatLivePackageNote(audit.store()),
         ).copy(
@@ -148,7 +141,6 @@ class SandboxedPlayStateMachine(
 
     /** Sync using explicit package flags, delegating directly to [SandboxedPlayPolicy.auditSandbox]. */
     fun syncFromDevice(
-        gsfInstalled: Boolean,
         gmsInstalled: Boolean,
         storeInstalled: Boolean,
         privilegedGrantCount: Int = 0,
@@ -178,9 +170,8 @@ class SandboxedPlayStateMachine(
         val audit = SandboxedPlayPolicy.auditSandbox(
             true,
             true,
-            buildInspection(PACKAGE_GSF, gsfInstalled, privilegedGrantCount > 0),
-            buildInspection(PACKAGE_GMS, gmsInstalled, privilegedGrantCount > 1),
-            buildInspection(PACKAGE_VENDING, storeInstalled, privilegedGrantCount > 2),
+            buildInspection(PACKAGE_GMS, gmsInstalled, privilegedGrantCount > 0),
+            buildInspection(PACKAGE_VENDING, storeInstalled, privilegedGrantCount > 1),
         )
         return syncFromAlphaPlayAudit(audit)
     }
@@ -188,7 +179,7 @@ class SandboxedPlayStateMachine(
     /** Apply live HTTPS download and SHA-256 verification progress before Binder installation. */
     fun onDownloadProgress(progress: SandboxedPlayDownloader.DownloadProgress): SandboxedPlayState {
         val currentSteps = state.steps
-        val nextSteps = if (currentSteps.size == 3 && progress.activePackage != null) {
+        val nextSteps = if (currentSteps.size == REQUIRED_INSTALL_ORDER.size && progress.activePackage != null) {
             currentSteps.map { step ->
                 when {
                     step.status == PlayStepStatus.INSTALLED -> step
@@ -221,26 +212,19 @@ class SandboxedPlayStateMachine(
                 downloadProgressFraction = null,
                 failureMessage = null,
             )
-            "installing_gsf" -> state.copy(
-                phase = PlayInstallPhase.INSTALLING_GSF,
-                progressDetail = "Installing Google Services Framework into /data/app...",
-                downloadProgressFraction = null,
-                failureMessage = null,
-                steps = updateStepStatuses(PlayStepStatus.IN_PROGRESS, PlayStepStatus.PENDING, PlayStepStatus.PENDING),
-            )
             "installing_gms" -> state.copy(
                 phase = PlayInstallPhase.INSTALLING_GMS,
                 progressDetail = "Installing Google Play Services splits into /data/app...",
                 downloadProgressFraction = null,
                 failureMessage = null,
-                steps = updateStepStatuses(PlayStepStatus.INSTALLED, PlayStepStatus.IN_PROGRESS, PlayStepStatus.PENDING),
+                steps = updateStepStatuses(PlayStepStatus.IN_PROGRESS, PlayStepStatus.PENDING),
             )
             "installing_store" -> state.copy(
                 phase = PlayInstallPhase.INSTALLING_STORE,
                 progressDetail = "Installing Google Play Store splits into /data/app...",
                 downloadProgressFraction = null,
                 failureMessage = null,
-                steps = updateStepStatuses(PlayStepStatus.INSTALLED, PlayStepStatus.INSTALLED, PlayStepStatus.IN_PROGRESS),
+                steps = updateStepStatuses(PlayStepStatus.INSTALLED, PlayStepStatus.IN_PROGRESS),
             )
             "installed" -> state.copy(
                 phase = PlayInstallPhase.INSTALLED,
@@ -250,7 +234,7 @@ class SandboxedPlayStateMachine(
                 progressDetail = null,
                 downloadProgressFraction = null,
                 failureMessage = null,
-                steps = updateStepStatuses(PlayStepStatus.INSTALLED, PlayStepStatus.INSTALLED, PlayStepStatus.INSTALLED),
+                steps = updateStepStatuses(PlayStepStatus.INSTALLED, PlayStepStatus.INSTALLED),
             )
             "failed" -> state.copy(
                 phase = PlayInstallPhase.FAILED,
@@ -269,7 +253,7 @@ class SandboxedPlayStateMachine(
         return state
     }
 
-    /** Begin step 1 (GSF) of the strict 3-step Sandboxed Play install sequence. */
+    /** Begin step 1 (GMS) of the strict 2-step Sandboxed Play install sequence. */
     fun beginInstall(): SandboxedPlayState {
         if (!state.usingStockRomPreview && (!gmsCompatPresent || !installerServiceReady)) {
             state = state.copy(
@@ -280,35 +264,25 @@ class SandboxedPlayStateMachine(
         }
         if (state.phase == PlayInstallPhase.INSTALLED) return state
         state = state.copy(
-            phase = PlayInstallPhase.INSTALLING_GSF,
+            phase = PlayInstallPhase.INSTALLING_GMS,
             privilegedGrantCount = 0,
             installPartition = "/data/app",
             officialGoogleSignerVerified = true,
             failureMessage = null,
             steps = updateStepStatuses(
-                gsfStatus = PlayStepStatus.IN_PROGRESS,
-                gmsStatus = PlayStepStatus.PENDING,
+                gmsStatus = PlayStepStatus.IN_PROGRESS,
                 storeStatus = PlayStepStatus.PENDING,
             ),
         )
         return state
     }
 
-    /** Advance deterministically through GSF -> GMS -> Play Store -> INSTALLED. */
+    /** Advance deterministically through GMS -> Play Store -> INSTALLED. */
     fun advanceInstallStep(): SandboxedPlayState {
         state = when (state.phase) {
-            PlayInstallPhase.INSTALLING_GSF -> state.copy(
-                phase = PlayInstallPhase.INSTALLING_GMS,
-                steps = updateStepStatuses(
-                    gsfStatus = PlayStepStatus.INSTALLED,
-                    gmsStatus = PlayStepStatus.IN_PROGRESS,
-                    storeStatus = PlayStepStatus.PENDING,
-                ),
-            )
             PlayInstallPhase.INSTALLING_GMS -> state.copy(
                 phase = PlayInstallPhase.INSTALLING_STORE,
                 steps = updateStepStatuses(
-                    gsfStatus = PlayStepStatus.INSTALLED,
                     gmsStatus = PlayStepStatus.INSTALLED,
                     storeStatus = PlayStepStatus.IN_PROGRESS,
                 ),
@@ -320,7 +294,6 @@ class SandboxedPlayStateMachine(
                 officialGoogleSignerVerified = true,
                 failureMessage = null,
                 steps = updateStepStatuses(
-                    gsfStatus = PlayStepStatus.INSTALLED,
                     gmsStatus = PlayStepStatus.INSTALLED,
                     storeStatus = PlayStepStatus.INSTALLED,
                 ),
@@ -330,7 +303,7 @@ class SandboxedPlayStateMachine(
         return state
     }
 
-    /** Begin reverse-order uninstall (`Play Store -> GMS -> GSF`). */
+    /** Begin reverse-order uninstall (`Play Store -> GMS`). */
     fun beginUninstall(): SandboxedPlayState {
         state = state.copy(
             phase = PlayInstallPhase.UNINSTALLING,
@@ -347,7 +320,6 @@ class SandboxedPlayStateMachine(
             installPartition = "/data/app",
             failureMessage = null,
             steps = updateStepStatuses(
-                gsfStatus = PlayStepStatus.PENDING,
                 gmsStatus = PlayStepStatus.PENDING,
                 storeStatus = PlayStepStatus.PENDING,
             ),
@@ -356,18 +328,16 @@ class SandboxedPlayStateMachine(
     }
 
     private fun updateStepStatuses(
-        gsfStatus: PlayStepStatus,
         gmsStatus: PlayStepStatus,
         storeStatus: PlayStepStatus,
     ): List<PlayComponentStep> {
         val current = state.steps
-        if (current.size != 3) {
-            return buildSteps(gsfStatus, gmsStatus, storeStatus)
+        if (current.size != REQUIRED_INSTALL_ORDER.size) {
+            return buildSteps(gmsStatus, storeStatus)
         }
         return listOf(
-            current[0].copy(status = gsfStatus),
-            current[1].copy(status = gmsStatus),
-            current[2].copy(status = storeStatus),
+            current[0].copy(status = gmsStatus),
+            current[1].copy(status = storeStatus),
         )
     }
 
@@ -388,7 +358,6 @@ class SandboxedPlayStateMachine(
     }
 
     private fun createInitialState(
-        gsfInstalled: Boolean,
         gmsInstalled: Boolean,
         storeInstalled: Boolean,
         usingStockRomPreview: Boolean = !gmsCompatPresent,
@@ -398,11 +367,10 @@ class SandboxedPlayStateMachine(
         } else {
             "Sandbox contract ready · /data/app · 0 privileged grants"
         },
-        gsfLiveNote: String? = null,
         gmsLiveNote: String? = null,
         storeLiveNote: String? = null,
     ): SandboxedPlayState {
-        val allInstalled = gsfInstalled && gmsInstalled && storeInstalled
+        val allInstalled = gmsInstalled && storeInstalled
         return SandboxedPlayState(
             phase = if (allInstalled) PlayInstallPhase.INSTALLED else PlayInstallPhase.IDLE,
             gmsCompatPresent = gmsCompatPresent,
@@ -410,10 +378,8 @@ class SandboxedPlayStateMachine(
             usingStockRomPreview = usingStockRomPreview,
             installerBinderDescriptor = INSTALLER_BINDER_DESCRIPTOR,
             steps = buildSteps(
-                gsfStatus = if (gsfInstalled) PlayStepStatus.INSTALLED else PlayStepStatus.PENDING,
                 gmsStatus = if (gmsInstalled) PlayStepStatus.INSTALLED else PlayStepStatus.PENDING,
                 storeStatus = if (storeInstalled) PlayStepStatus.INSTALLED else PlayStepStatus.PENDING,
-                gsfLiveNote = gsfLiveNote,
                 gmsLiveNote = gmsLiveNote,
                 storeLiveNote = storeLiveNote,
             ),
@@ -426,39 +392,27 @@ class SandboxedPlayStateMachine(
     }
 
     private fun buildSteps(
-        gsfStatus: PlayStepStatus,
         gmsStatus: PlayStepStatus,
         storeStatus: PlayStepStatus,
-        gsfPath: String = "/data/app/$PACKAGE_GSF",
         gmsPath: String = "/data/app/$PACKAGE_GMS",
         storePath: String = "/data/app/$PACKAGE_VENDING",
-        gsfLiveNote: String? = null,
         gmsLiveNote: String? = null,
         storeLiveNote: String? = null,
     ): List<PlayComponentStep> = listOf(
         PlayComponentStep(
             stepIndex = 1,
-            packageName = PACKAGE_GSF,
-            displayName = "Google Services Framework",
-            roleSummary = "Step 1 · Account & IPC shim inside GmsCompat",
-            status = gsfStatus,
-            installPath = gsfPath,
-            liveDeviceStatus = gsfLiveNote,
-        ),
-        PlayComponentStep(
-            stepIndex = 2,
             packageName = PACKAGE_GMS,
             displayName = "Google Play Services",
-            roleSummary = "Step 2 · Unprivileged user-space runtime",
+            roleSummary = "Step 1 · Unprivileged user-space runtime",
             status = gmsStatus,
             installPath = gmsPath,
             liveDeviceStatus = gmsLiveNote,
         ),
         PlayComponentStep(
-            stepIndex = 3,
+            stepIndex = 2,
             packageName = PACKAGE_VENDING,
             displayName = "Google Play Store",
-            roleSummary = "Step 3 · Standard APK installer without priv-app grants",
+            roleSummary = "Step 2 · Standard APK installer without priv-app grants",
             status = storeStatus,
             installPath = storePath,
             liveDeviceStatus = storeLiveNote,

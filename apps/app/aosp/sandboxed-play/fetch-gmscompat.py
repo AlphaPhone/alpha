@@ -10,6 +10,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
+import zipfile
 from typing import Any
 
 PIN_FILE_DEFAULT = Path(__file__).resolve().parent / "gmscompat-pin.json"
@@ -58,12 +60,31 @@ def load_pin(pin_path: Path) -> dict[str, Any]:
     return raw
 
 
-def check_no_forbidden_binaries(directory: Path) -> list[str]:
+CONFIG_APK = "prebuilt/app-release.apk"
+
+
+def check_config_apk(apk: Path, source: Path) -> list[str]:
+    try:
+        with zipfile.ZipFile(apk) as archive:
+            names = archive.namelist()
+            if names.count("gmscompat_config") != 1 or any(name.lower().endswith(FORBIDDEN_SUFFIXES) for name in names):
+                return ["GmsCompatConfig must contain exactly one configuration and no executable code"]
+            config = source.read_bytes()
+            if archive.getinfo("gmscompat_config").file_size != len(config) or archive.read("gmscompat_config") != config:
+                return ["GmsCompatConfig payload does not match the pinned GmsCompat source"]
+    except (OSError, zipfile.BadZipFile, RuntimeError) as error:
+        return [f"Unable to verify GmsCompatConfig payload: {error}"]
+    return []
+
+
+def check_no_forbidden_binaries(directory: Path, checked_config: Path | None = None) -> list[str]:
     problems: list[str] = []
     if not directory.is_dir():
         return problems
     for path in directory.rglob("*"):
-        if path.is_file() and path.suffix.lower() in FORBIDDEN_SUFFIXES:
+        if path.is_symlink():
+            problems.append(f"unexpected symbolic link: {path}")
+        elif path != checked_config and path.is_file() and path.suffix.lower() in FORBIDDEN_SUFFIXES:
             problems.append(f"forbidden binary artifact present: {path}")
     return problems
 
@@ -113,7 +134,12 @@ def verify_tree(pin: dict[str, Any], aosp_root: Path) -> dict[str, Any]:
                 {"path": rel_path, "expected": expected_sha, "actual": actual_sha, "ok": matched}
             )
         if key != "frameworksBaseGmsCompat":
-            failures.extend(check_no_forbidden_binaries(target_dir))
+            checked_config = None
+            if key == "GmsCompatConfig" and any(item["path"] == CONFIG_APK and item["ok"] for item in file_checks):
+                checked_config = target_dir / CONFIG_APK
+                source = aosp_root / repos["GmsCompat"]["targetPath"] / "gmscompat_config"
+                failures.extend(check_config_apk(checked_config, source))
+            failures.extend(check_no_forbidden_binaries(target_dir, checked_config))
         results.append(
             {
                 "repository": key,
@@ -139,6 +165,11 @@ def fetch_into_aosp(pin: dict[str, Any], aosp_root: Path) -> None:
             ["git", "-C", str(target_dir), "fetch", "--depth=1", entry["url"], entry["commit"]],
             check=True,
         )
+        if key == "GmsCompat":
+            subprocess.run(
+                ["git", "-C", str(target_dir), "sparse-checkout", "set", "--no-cone", "--stdin"],
+                input="/*\n!/config-holder/gradle/wrapper/gradle-wrapper.jar\n", text=True, check=True,
+            )
         subprocess.run(
             ["git", "-C", str(target_dir), "checkout", "--detach", "FETCH_HEAD"],
             check=True,
@@ -146,26 +177,28 @@ def fetch_into_aosp(pin: dict[str, Any], aosp_root: Path) -> None:
 
     fb = repos["frameworksBaseGmsCompat"]
     fb_target = aosp_root / fb["targetPath"]
-    staging_dir = aosp_root / ".gmscompat-staging" / "frameworks_base"
-    staging_dir.parent.mkdir(parents=True, exist_ok=True)
-    if not (staging_dir / ".git").exists():
-        subprocess.run(["git", "init", str(staging_dir)], check=True)
-    subprocess.run(
-        ["git", "-C", str(staging_dir), "fetch", "--depth=1", fb["url"], fb["commit"]],
-        check=True,
-    )
-    subprocess.run(
-        ["git", "-C", str(staging_dir), "checkout", "--detach", "FETCH_HEAD"],
-        check=True,
-    )
-    for item in fb["verifiedFiles"]:
-        rel_path = item["path"]
-        src = staging_dir / rel_path
-        dst = fb_target / rel_path
-        if not src.is_file():
-            raise FileNotFoundError(f"Pinned frameworks_base file not found after fetch: {src}")
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_bytes(src.read_bytes())
+    with tempfile.TemporaryDirectory(prefix="alpha-gmscompat-") as tmp:
+        git = ["git", "-C", tmp]
+        subprocess.run([*git, "init", "--bare", "--quiet"], check=True)
+        subprocess.run([*git, "remote", "add", "origin", fb["url"]], check=True)
+        subprocess.run([*git, "config", "remote.origin.promisor", "true"], check=True)
+        subprocess.run(
+            [*git, "fetch", "--depth=1", "--no-tags", "--filter=blob:none", "origin", fb["commit"]],
+            check=True,
+        )
+        fetched = subprocess.check_output([*git, "rev-parse", "FETCH_HEAD"], text=True).strip()
+        if fetched != fb["commit"]:
+            raise ValueError("Unexpected GmsCompat framework commit")
+        files: dict[Path, bytes] = {}
+        for item in fb["verifiedFiles"]:
+            rel_path = item["path"]
+            data = subprocess.check_output([*git, "show", f"{fetched}:{rel_path}"])
+            if hashlib.sha256(data).hexdigest() != item["sha256"].lower():
+                raise ValueError(f"Pinned framework hash mismatch for {rel_path}")
+            files[fb_target / rel_path] = data
+        for dst, data in files.items():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(data)
 
 
 def build_plan(pin: dict[str, Any], aosp_root: Path) -> dict[str, Any]:

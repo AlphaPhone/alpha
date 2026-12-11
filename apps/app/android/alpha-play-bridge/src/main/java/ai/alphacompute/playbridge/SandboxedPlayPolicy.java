@@ -15,11 +15,11 @@ import java.util.regex.Pattern;
  * {@code apps/app/aosp/sandboxed-play/gmscompat-pin.json} and {@code PlayPackageVerifier}.
  */
 public final class SandboxedPlayPolicy {
-    /** Legacy official Google LLC APK signing certificate SHA-256 for GSF, GMS, and Play Store. */
+    /** Legacy official Google LLC APK signing certificate SHA-256 for GMS and Play Store. */
     public static final String OFFICIAL_GOOGLE_SIGNER_SHA256 =
         "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83";
 
-    /** Rotated official Google Inc. v3 APK signing certificate SHA-256 for GSF, GMS, and Play Store. */
+    /** Rotated official Google Inc. v3 APK signing certificate SHA-256 for GMS and Play Store. */
     public static final String OFFICIAL_GOOGLE_SIGNER_V3_SHA256 =
         "7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053";
 
@@ -37,15 +37,18 @@ public final class SandboxedPlayPolicy {
     /** Package ID for GrapheneOS GmsCompat runtime. */
     public static final String GMS_COMPAT_PACKAGE = "app.grapheneos.gmscompat";
 
+    static final List<String> REQUIRED_COMPAT_PACKAGES = List.of(
+        GMS_COMPAT_PACKAGE,
+        GMS_COMPAT_PACKAGE + ".config",
+        GMS_COMPAT_PACKAGE + ".lib"
+    );
+
     /** Package ID for Alpha's privileged unprivileged-session Play installer service. */
     public static final String INSTALLER_PACKAGE = "ai.alphacompute.playinstaller";
 
     /** Bound service action exposed by {@code AlphaPlayInstallerService}. */
     public static final String INSTALLER_ACTION =
         "ai.alphacompute.playinstaller.ACTION_INSTALL_SANDBOXED_PLAY";
-
-    /** Package ID for Google Services Framework. */
-    public static final String PACKAGE_GSF = "com.google.android.gsf";
 
     /** Package ID for Google Play Services. */
     public static final String PACKAGE_GMS = "com.google.android.gms";
@@ -55,7 +58,6 @@ public final class SandboxedPlayPolicy {
 
     /** Strict dependency-ordered install sequence. */
     public static final List<String> REQUIRED_INSTALL_ORDER = List.of(
-        PACKAGE_GSF,
         PACKAGE_GMS,
         PACKAGE_VENDING
     );
@@ -63,8 +65,7 @@ public final class SandboxedPlayPolicy {
     /** Strict reverse dependency order for removing sandboxed Google packages. */
     public static final List<String> REQUIRED_UNINSTALL_ORDER = List.of(
         PACKAGE_VENDING,
-        PACKAGE_GMS,
-        PACKAGE_GSF
+        PACKAGE_GMS
     );
 
     /** Supported release manifest schema version. */
@@ -151,13 +152,12 @@ public final class SandboxedPlayPolicy {
         }
     }
 
-    /** Aggregated sandbox audit across GmsCompat, AlphaPlayInstaller, and all three Google packages. */
+    /** Aggregated sandbox audit across GmsCompat, AlphaPlayInstaller, and both Google packages. */
     public record SandboxAudit(
         String phase,
         boolean gmsCompatReady,
         boolean gmsCompatPresent,
         boolean installerPresent,
-        PackageInspection gsf,
         PackageInspection gms,
         PackageInspection store,
         int googlePrivAppGrants,
@@ -224,7 +224,7 @@ public final class SandboxedPlayPolicy {
         }
     }
 
-    /** Release manifest describing the verified GSF, GMS, and Play Store APKs. */
+    /** Release manifest describing the verified GMS and Play Store APKs. */
     public record InstallManifestSpec(
         int schemaVersion,
         String channel,
@@ -270,27 +270,22 @@ public final class SandboxedPlayPolicy {
         return true;
     }
 
-    /** Computes a fail-closed sandbox audit across GmsCompat, installer, and all three Google packages. */
+    /** Computes a fail-closed sandbox audit across GmsCompat, installer, and both Google packages. */
     public static SandboxAudit auditSandbox(
         boolean gmsCompatPresent,
         boolean installerPresent,
-        PackageInspection gsf,
         PackageInspection gms,
         PackageInspection store
     ) {
-        PackageInspection safeGsf = gsf == null ? PackageInspection.absent(PACKAGE_GSF) : gsf;
         PackageInspection safeGms = gms == null ? PackageInspection.absent(PACKAGE_GMS) : gms;
         PackageInspection safeStore = store == null ? PackageInspection.absent(PACKAGE_VENDING) : store;
         boolean gmsCompatReady = gmsCompatPresent && installerPresent;
 
-        int privGrants = safeGsf.privilegedGrantCount()
-            + safeGms.privilegedGrantCount()
+        int privGrants = safeGms.privilegedGrantCount()
             + safeStore.privilegedGrantCount();
-        boolean allInDataApp = safeGsf.isSandboxedUserApp()
-            && safeGms.isSandboxedUserApp()
+        boolean allInDataApp = safeGms.isSandboxedUserApp()
             && safeStore.isSandboxedUserApp();
-        boolean signersOk = safeGsf.hasOfficialGoogleSigner()
-            && safeGms.hasOfficialGoogleSigner()
+        boolean signersOk = safeGms.hasOfficialGoogleSigner()
             && safeStore.hasOfficialGoogleSigner();
 
         if (privGrants > 0) {
@@ -299,7 +294,6 @@ public final class SandboxedPlayPolicy {
                 gmsCompatReady,
                 gmsCompatPresent,
                 installerPresent,
-                safeGsf,
                 safeGms,
                 safeStore,
                 privGrants,
@@ -315,7 +309,6 @@ public final class SandboxedPlayPolicy {
                 gmsCompatReady,
                 gmsCompatPresent,
                 installerPresent,
-                safeGsf,
                 safeGms,
                 safeStore,
                 0,
@@ -331,7 +324,6 @@ public final class SandboxedPlayPolicy {
                 gmsCompatReady,
                 gmsCompatPresent,
                 installerPresent,
-                safeGsf,
                 safeGms,
                 safeStore,
                 0,
@@ -341,29 +333,27 @@ public final class SandboxedPlayPolicy {
                 "Installed Google package does not match pinned official Google certificate"
             );
         }
-        if ((safeGms.installed() && !safeGsf.installed()) || (safeStore.installed() && !safeGms.installed())) {
+        if (safeStore.installed() && !safeGms.installed()) {
             return new SandboxAudit(
                 "failed",
                 gmsCompatReady,
                 gmsCompatPresent,
                 installerPresent,
-                safeGsf,
                 safeGms,
                 safeStore,
                 0,
                 true,
                 true,
                 "INVALID_INSTALL_ORDER",
-                "Installed Google Play components violate GSF -> GMS -> Play Store dependency order"
+                "Installed Google Play components violate GMS -> Play Store dependency order"
             );
         }
-        if (gmsCompatReady && safeGsf.installed() && safeGms.installed() && safeStore.installed()) {
+        if (gmsCompatReady && safeGms.installed() && safeStore.installed()) {
             return new SandboxAudit(
                 "installed",
                 true,
                 gmsCompatPresent,
                 installerPresent,
-                safeGsf,
                 safeGms,
                 safeStore,
                 0,
@@ -382,7 +372,6 @@ public final class SandboxedPlayPolicy {
             gmsCompatReady,
             gmsCompatPresent,
             installerPresent,
-            safeGsf,
             safeGms,
             safeStore,
             0,
@@ -393,7 +382,7 @@ public final class SandboxedPlayPolicy {
         );
     }
 
-    /** Validates a release manifest for schema, strict GSF -> GMS -> Play Store ordering, safe filenames, and Google signer pin. */
+    /** Validates a release manifest for schema, strict GMS -> Play Store ordering, safe filenames, and Google signer pin. */
     public static ValidationOutcome validateManifest(InstallManifestSpec manifest) {
         if (manifest == null) {
             return ValidationOutcome.fail("NULL_MANIFEST", "Manifest is required");
@@ -409,7 +398,7 @@ public final class SandboxedPlayPolicy {
         }
         List<ManifestPackageSpec> entries = manifest.entries();
         if (entries == null || entries.size() != REQUIRED_INSTALL_ORDER.size()) {
-            return ValidationOutcome.fail("INVALID_ENTRY_COUNT", "Manifest must declare GSF, GMS, and Play Store");
+            return ValidationOutcome.fail("INVALID_ENTRY_COUNT", "Manifest must declare GMS and Play Store");
         }
         List<String> declaredOrder = new ArrayList<>(entries.size());
         Set<String> seen = new HashSet<>();
@@ -427,7 +416,7 @@ public final class SandboxedPlayPolicy {
             declaredOrder.add(entry.packageName());
         }
         if (!REQUIRED_INSTALL_ORDER.equals(declaredOrder)) {
-            return ValidationOutcome.fail("INVALID_INSTALL_ORDER", "Install order must be GSF -> GMS -> Play Store");
+            return ValidationOutcome.fail("INVALID_INSTALL_ORDER", "Install order must be GMS -> Play Store");
         }
         return ValidationOutcome.pass();
     }
@@ -447,7 +436,7 @@ public final class SandboxedPlayPolicy {
         return ValidationOutcome.pass();
     }
 
-    /** Returns the next required package in GSF -> GMS -> Play Store order, or {@code null} when all three are present. */
+    /** Returns the next required package in GMS -> Play Store order, or {@code null} when both are present. */
     public static String nextRequiredPackage(Set<String> alreadyInstalled) {
         Set<String> installed = alreadyInstalled == null ? Collections.emptySet() : alreadyInstalled;
         for (String required : REQUIRED_INSTALL_ORDER) {

@@ -22,15 +22,15 @@ import java.util.regex.Pattern;
 /**
  * Verifies Sandboxed Google Play release manifests, Ed25519 metadata signatures,
  * single and multi-split APK SHA-256 digests, official Google signing certificate
- * pinning, and strict GSF -> GMS -> Play Store installation order before any
+ * pinning, and strict GMS -> Play Store installation order before any
  * PackageInstaller session is created.
  */
 public final class PlayPackageVerifier {
-    /** Legacy official Google LLC APK signing certificate SHA-256 for GSF, GMS, and Play Store. */
+    /** Legacy official Google LLC APK signing certificate SHA-256 for GMS and Play Store. */
     public static final String OFFICIAL_GOOGLE_SIGNER_SHA256 =
             "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83";
 
-    /** Rotated official Google Inc. v3 APK signing certificate SHA-256 for GSF, GMS, and Play Store. */
+    /** Rotated official Google Inc. v3 APK signing certificate SHA-256 for GMS and Play Store. */
     public static final String OFFICIAL_GOOGLE_SIGNER_V3_SHA256 =
             "7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053";
 
@@ -44,9 +44,6 @@ public final class PlayPackageVerifier {
             OFFICIAL_GOOGLE_SIGNER_V3_SHA256,
             OFFICIAL_GOOGLE_SIGNER_GMS_V3_SHA256);
 
-    /** Package ID for Google Services Framework. */
-    public static final String PACKAGE_GSF = "com.google.android.gsf";
-
     /** Package ID for Google Play Services. */
     public static final String PACKAGE_GMS = "com.google.android.gms";
 
@@ -55,7 +52,6 @@ public final class PlayPackageVerifier {
 
     /** Strict dependency-ordered installation sequence for Sandboxed Google Play. */
     public static final List<String> REQUIRED_INSTALL_ORDER = List.of(
-            PACKAGE_GSF,
             PACKAGE_GMS,
             PACKAGE_VENDING);
 
@@ -118,7 +114,7 @@ public final class PlayPackageVerifier {
         }
     }
 
-    /** Verified release manifest describing the three official Google Play packages. */
+    /** Verified release manifest describing the two official Google Play packages. */
     public record PlayReleaseManifest(
             int schemaVersion,
             String channel,
@@ -214,7 +210,7 @@ public final class PlayPackageVerifier {
         if (entries == null || entries.size() != REQUIRED_INSTALL_ORDER.size()) {
             return VerificationResult.fail(
                     "INVALID_ENTRY_COUNT",
-                    "Manifest must contain exactly GSF, GMS, and Play Store entries");
+                    "Manifest must contain exactly GMS and Play Store entries");
         }
         final List<String> declaredOrder = new ArrayList<>(entries.size());
         final Set<String> seenPackages = new HashSet<>();
@@ -290,7 +286,7 @@ public final class PlayPackageVerifier {
         return VerificationResult.pass();
     }
 
-    /** Enforces exact GSF -> GMS -> Play Store installation order. */
+    /** Enforces exact GMS -> Play Store installation order. */
     public static VerificationResult validateInstallOrder(List<String> requestedOrder) {
         if (requestedOrder == null || !REQUIRED_INSTALL_ORDER.equals(requestedOrder)) {
             return VerificationResult.fail(
@@ -301,7 +297,7 @@ public final class PlayPackageVerifier {
     }
 
     /**
-     * Returns the next package required in GSF -> GMS -> Play Store order given the
+     * Returns the next package required in GMS -> Play Store order given the
      * set of packages already verified as installed, or {@code null} when complete.
      */
     public static String nextRequiredPackage(Set<String> alreadyInstalled) {

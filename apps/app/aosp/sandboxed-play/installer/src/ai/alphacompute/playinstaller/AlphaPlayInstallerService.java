@@ -40,7 +40,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Privileged installer service that stages user-requested Sandboxed Google Play
- * packages strictly in GSF -> GMS -> Play Store order as unprivileged /data/app
+ * packages strictly in GMS -> Play Store order as unprivileged /data/app
  * user applications via PackageInstaller.Session after cryptographic verification.
  */
 public final class AlphaPlayInstallerService extends Service {
@@ -210,7 +210,7 @@ public final class AlphaPlayInstallerService extends Service {
 
     /**
      * Verifies a single staged APK delivered across process boundaries via a read-only
-     * {@link ParcelFileDescriptor}, enforces strict GSF -> GMS -> Play Store ordering against
+     * {@link ParcelFileDescriptor}, enforces strict GMS -> Play Store ordering against
      * already-installed packages, verifies SHA-256 and pinned official Google signing cert,
      * and commits the package into {@code /data/app} via {@link PackageInstaller.Session}.
      */
@@ -240,7 +240,7 @@ public final class AlphaPlayInstallerService extends Service {
 
     /**
      * Verifies a multi-split staged APK set delivered via read-only {@link ParcelFileDescriptor}s,
-     * enforces strict GSF -> GMS -> Play Store ordering against installed packages, verifies every
+     * enforces strict GMS -> Play Store ordering against installed packages, verifies every
      * split's SHA-256 digest and pinned official Google signing certificate, and commits all splits
      * atomically into {@code /data/app} via a single {@link PackageInstaller.Session}.
      */
@@ -377,7 +377,7 @@ public final class AlphaPlayInstallerService extends Service {
 
     /**
      * Verifies every staged APK against {@code manifest} and commits each package in
-     * strict GSF -> GMS -> Play Store order into {@code /data/app} as an unprivileged user app.
+     * strict GMS -> Play Store order into {@code /data/app} as an unprivileged user app.
      */
     public PlayPackageVerifier.VerificationResult installSandboxedPlaySuite(
             PlayPackageVerifier.PlayReleaseManifest manifest, Path stagingDirectory) {
