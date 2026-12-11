@@ -213,6 +213,21 @@ pure def lawConfiguredMapsAreIncluded(providerConfigured: bool, saved: MapsFundi
   (renderedMapsFunding(providerConfigured, saved) == Included) iff providerConfigured
 ```
 
+### Verified AlphaCompute accounts receive lifetime Pro and valid plans include usage
+
+On sign-in, proof of an email address at exactly `alphacompute.ai` grants
+lifetime Pro to a new or returning account. The owner can verify the address
+by email or sign in with its Google Workspace identity. Enrollment requires
+no payment method or membership code. An active paid or granted plan includes
+usage even when its credit balance and monthly allowance are exhausted.
+The renderer applies Alpha's billing policy to production and staging,
+including operator profiles saved before these settings existed.
+
+```quint
+type SubscriptionPolicy = { lifetimeProEmailDomain: str, planIncludesUsage: bool }
+pure val alphaSubscriptionPolicy: SubscriptionPolicy = { lifetimeProEmailDomain: "alphacompute.ai", planIncludesUsage: true }
+```
+
 ## Story: Serve one reviewed profile from the API Worker
 
 > As the owner, I want the API Worker to serve exactly the profile the
@@ -366,6 +381,7 @@ Workers settle, and succeeds only when every gate of both passes.
 
 The first four are the smoke reads of `./provisioning.md`; the asset links
 and the return page are read on the App Link host, through the web host.
+Both Plus and Pro must advertise included usage on the public plans endpoint.
 
 ```quint
 type Gate = ApiHealth | ServiceDocument | SignInMethods | AssetLinks | EntitlementKeys | SignInConfiguration | Plans | ReturnPage

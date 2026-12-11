@@ -1,6 +1,6 @@
 // spec/app/account/billing.md, "The plans and their prices are read from Cloud, and only the newest reading is taken"; spec/app/settings/index.md, "Each page links to what another area owns there"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"; spec/kit/read.md, "Story: Read from outside"
 import type { CredentialId } from "@elizaos/os-bridges"
-import { type Account as CloudProfile, CloudError, isCredentialInvalid, networkError, type PlanOffer, type SnapshotSubscription, type SubscriptionView, subscriptionView } from "@elizaos/cloud"
+import { type Account as CloudProfile, type BillingSnapshot, CloudError, isCredentialInvalid, networkError, type PlanOffer, type SnapshotSubscription, type SubscriptionView, subscriptionView } from "@elizaos/cloud"
 import * as Billing from "../../gen/app__account__billing.effect.vibe"
 import * as Settings from "../../gen/app__settings.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
@@ -27,6 +27,7 @@ type Plan =
     readonly allowance: { readonly availableMicros: number; readonly resetsAt: number } | null
     readonly expiresAt: number | null
     readonly subscription?: SnapshotSubscription
+    readonly includedUsage?: "lifetime" | "plan"
     readonly complimentaryCompute?: SubscriptionView["complimentaryCompute"]
   }
 
@@ -206,6 +207,14 @@ export const sameBuyer = (one: Buyer, other: Buyer | undefined): boolean => othe
 
 const planUnavailable: Plan = { tag: "PlanUnavailable" }
 
+/** The recurring plan whose Stripe controls remain available alongside any stronger membership grant. */
+export function billingSubscription(snapshot: BillingSnapshot | undefined): SnapshotSubscription | undefined {
+  const sub = snapshot?.subscription
+  if (!sub || snapshot?.account.status !== "active") return undefined
+  return snapshot.plan.source === "subscription" || (snapshot.includedPlanUsage === true && (sub.status === "active" || sub.status === "dunning"))
+    ? sub : undefined
+}
+
 effect function readPlan(cloud: Account, owner: CloudProfile, profile: ReadProfile): Profile!!Time {
   const found = try readForOwner(cloud, owner, profile, (signal) => cloud.client.snapshot({ signal }))
   if (found.tag === "Unconfirmed") return found.profile.tag === "Read" ? { ...found.profile, plan: planUnavailable } : found.profile
@@ -220,20 +229,22 @@ effect function readPlan(cloud: Account, owner: CloudProfile, profile: ReadProfi
   const name = shown.tag === "PlanPaid" ? (view.planKey === "pro_monthly" ? "Pro" : "Plus")
     : shown.tag === "PlanOnCredits" ? "Credits" : "No plan"
   const allowance = view.allowance
+  const subscription = billingSubscription(snapshot)
   return {
     ...profile,
     plan: {
       tag: "PlanRead",
       name,
       ...(view.complimentaryCompute ? { complimentaryCompute: view.complimentaryCompute } : {}),
+      ...(snapshot.includedPlanUsage === true
+        ? { includedUsage: snapshot.plan.source === "grant" && snapshot.plan.effectiveUntil === null ? "lifetime" as const : "plan" as const } : {}),
       paymentDue: shown.tag === "PlanPaid" && shown.warning,
       balanceMicros: view.credit.kind === "funded" ? view.credit.usdMicros : 0,
       allowance: allowance?.state === "open" && allowance.resetsAt > now
         ? { availableMicros: allowance.available, resetsAt: allowance.resetsAt }
         : null,
       expiresAt: view.planEffectiveUntil,
-      ...(snapshot.plan.source === "subscription" && snapshot.subscription !== null && snapshot.subscription.periodEnd > now
-        ? { subscription: snapshot.subscription } : {}),
+      ...(subscription && subscription.periodEnd > now ? { subscription } : {}),
     },
   }
 }

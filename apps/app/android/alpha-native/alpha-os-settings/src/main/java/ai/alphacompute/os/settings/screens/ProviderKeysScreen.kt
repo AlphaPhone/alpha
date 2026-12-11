@@ -104,7 +104,7 @@ internal fun ProviderKeysScreen(
         item(key = "engine_selector") {
             val cloudSummary = when {
                 accountState.plan != null ->
-                    "${accountState.plan.planDisplayName} (${accountState.plan.formattedBalance} balance)"
+                    "${accountState.plan.planDisplayName} (${accountState.plan.usageLabel})"
                 accountState.isSignedIn ->
                     "Signed in to Alpha Cloud"
                 else ->

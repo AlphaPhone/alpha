@@ -60,6 +60,7 @@ data class BillingPlanSummary(
     val balanceUsdMicros: Long,
     val effectiveUntilMs: Long?,
     val subscriptionId: String?,
+    val subscriptionPlanKey: String?,
     val subscriptionStatus: String?,
     val subscriptionRevision: Int,
     val cancelAtPeriodEnd: Boolean,
@@ -67,9 +68,24 @@ data class BillingPlanSummary(
     val allowanceAvailableMicros: Long?,
     val allowanceResetsAtMs: Long?,
     val fundingInference: String,
+    val includedPlanUsage: Boolean,
 ) {
+    val lifetimePro: Boolean
+        get() = includedPlanUsage && planSource == "grant" && planKey == "pro_monthly" && effectiveUntilMs == null
+
+    val subscriptionPlanName: String?
+        get() = when (subscriptionPlanKey) {
+            "pro_monthly" -> "Alpha Pro"
+            "plus_monthly" -> "Alpha Plus"
+            else -> null
+        }
+
+    val usageLabel: String
+        get() = if (includedPlanUsage) "Unlimited usage" else "$formattedBalance balance"
+
     val usagePercent: Int?
         get() {
+            if (includedPlanUsage) return null
             val granted = allowanceGrantedMicros ?: return null
             val available = allowanceAvailableMicros ?: return null
             if (granted <= 0L) return null
@@ -88,9 +104,17 @@ data class PlanOfferItem(
     val currency: String,
     val interval: String,
     val allowanceUsd: String,
+    val includedPlanUsage: Boolean,
 ) {
     val formattedPrice: String
         get() = formatCents(amountCents, currency) + if (interval.isNotBlank()) " / $interval" else ""
+
+    val priceAndUsage: String
+        get() = when {
+            includedPlanUsage -> "$formattedPrice - Unlimited usage"
+            allowanceUsd.isNotBlank() -> "$formattedPrice - \$$allowanceUsd monthly compute allowance"
+            else -> formattedPrice
+        }
 }
 
 data class BillingInvoiceItem(
@@ -184,7 +208,7 @@ data class AccountBillingUiState(
     val hubSummaryLine: String
         get() = when {
             profile != null && plan != null ->
-                "${profile.primaryContact} - ${plan.planDisplayName} (${plan.formattedBalance})"
+                "${profile.primaryContact} - ${plan.planDisplayName} (${plan.usageLabel})"
             profile != null -> {
                 val count = googleAccounts.size
                 val label = if (count == 1) "1 Google account" else "$count Google accounts"
@@ -1481,9 +1505,11 @@ class AccountBillingController(
             val allowanceObj = data.obj("allowance")
             val fundingObj = data.obj("funding")
 
-            val effectiveUntil = planObj.long("effectiveUntil")
-                ?: subscriptionObj?.long("periodEnd")
-                ?: grantObj?.long("effectiveUntil")
+            val effectiveUntil = planObj.long("effectiveUntil") ?: when (planSource) {
+                "subscription" -> subscriptionObj?.long("periodEnd")
+                "grant" -> grantObj?.long("effectiveUntil")
+                else -> null
+            }
 
             val displayName = when {
                 planKey == "pro_monthly" -> "Alpha Pro"
@@ -1501,6 +1527,7 @@ class AccountBillingController(
                 balanceUsdMicros = balanceMicros,
                 effectiveUntilMs = effectiveUntil,
                 subscriptionId = subscriptionObj?.str("id"),
+                subscriptionPlanKey = subscriptionObj?.str("planKey"),
                 subscriptionStatus = subscriptionObj?.str("status"),
                 subscriptionRevision = subscriptionObj?.int("revision") ?: 1,
                 cancelAtPeriodEnd = subscriptionObj?.bool("cancelAtPeriodEnd") == true,
@@ -1508,6 +1535,7 @@ class AccountBillingController(
                 allowanceAvailableMicros = allowanceObj?.long("available"),
                 allowanceResetsAtMs = allowanceObj?.long("resetsAt"),
                 fundingInference = fundingObj?.str("inference") ?: "unknown",
+                includedPlanUsage = data.bool("includedPlanUsage") == true,
             )
         }
 
@@ -1525,6 +1553,7 @@ class AccountBillingController(
                     currency = obj.str("currency") ?: "usd",
                     interval = obj.str("interval") ?: "month",
                     allowanceUsd = obj.obj("allowance")?.str("amountUsd") ?: "",
+                    includedPlanUsage = obj.bool("includedPlanUsage") == true,
                 )
             }.sortedBy { it.amountCents }
         }

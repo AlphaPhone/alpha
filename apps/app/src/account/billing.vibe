@@ -73,6 +73,7 @@ export const paidOf = (answered: CheckoutAnswer | undefined, command: string, se
 
 const offerMatches = (one: PlanOffer, other: PlanOffer): boolean => one.key === other.key && one.name === other.name
   && one.amountCents === other.amountCents && one.currency === other.currency && one.interval === other.interval
+  && one.includedPlanUsage === other.includedPlanUsage
   && one.allowance.amountUsd === other.allowance.amountUsd
 
 /** Recheck the offer, authenticated owner and lack of paid plan before the owner's review creates a visit. */
