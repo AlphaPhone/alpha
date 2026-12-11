@@ -62,6 +62,8 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(character.system).toContain("Being in Browser never blocks opening other apps with `VIEWS`");
     expect(character.system).toContain("Open Contacts with `VIEWS` (`contacts`)");
     expect(character.system).toContain("run `MAPS_PLACE` first and then call `VIEWS` `maps`");
+    expect(character.system).toContain("`MAPS_NAVIGATION_START` (`tool_search`)");
+    expect(character.system).toContain("`MAPS_WHERE_AM_I` (`tool_search`)");
   });
 
   it("declares the GUI back view via withBackNavigationView on a plugin loaded before @elizaos/agent/views", () => {
@@ -86,10 +88,12 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
   });
 
   it("freezes the ASCII-sorted Layer-0 core tool set, top-18 direct device ops, exact 25 provider names, and macOS core parity", () => {
-    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(14);
+    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(15);
     const sorted = [...ALPHA_LAYER0_CORE_TOOLS].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     expect(ALPHA_LAYER0_CORE_TOOLS).toEqual(sorted);
+    expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("MAPS_PLACE");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("DEVICE_CONTROL");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("MAPS_PLACE");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("PROPOSE_DEVICE_ACTION");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("VIEWS");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("WEB_SEARCH");
@@ -116,6 +120,8 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
 
     const phoneTools = selectAlphaCoreTools({ actions: [{ name: "CLOCK_ALARM" }] } as unknown as AgentRuntimeLike);
     expect(phoneTools).toEqual([...ALPHA_LAYER0_DOMAIN_TOOLS]);
+    expect(phoneTools).toContain("MAPS_PLACE");
+    expect(phoneTools).toContain("VIEWS");
 
     const macTools = selectAlphaCoreTools({ actions: [{ name: "CLOCK_ALARM" }, { name: "COMPUTER_USE" }, { name: "SHELL" }] } as unknown as AgentRuntimeLike);
     expect(macTools).toHaveLength(ALPHA_LAYER0_DOMAIN_TOOLS.length + ALPHA_MACOS_LAYER0_DOMAIN_TOOLS.length);
