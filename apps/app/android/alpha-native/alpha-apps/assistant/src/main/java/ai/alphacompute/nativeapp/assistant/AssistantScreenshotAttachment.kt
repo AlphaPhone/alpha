@@ -237,6 +237,24 @@ object AssistantScreenshotCodec {
         return total <= MAX_BATCH_BASE64_CHARS
     }
 
+    internal fun decodeBatch(
+        existing: List<AssistantScreenshotAttachment>,
+        count: Int,
+        read: (index: Int, maxRawBytes: Int) -> AssistantScreenshotAttachment?,
+    ): List<AssistantScreenshotAttachment> {
+        val combined = existing.toMutableList()
+        var remaining = MAX_BATCH_BASE64_CHARS - existing.sumOf { it.base64Data.length }
+        for (index in 0 until count) {
+            if (combined.size >= MAX_ATTACHMENTS || remaining < 4) break
+            val item = read(index, remaining / 4 * 3) ?: continue
+            if (!batchFits(combined, item)) continue
+            if (item.sourceUri != null && combined.any { it.sourceUri == item.sourceUri }) continue
+            combined += item
+            remaining -= item.base64Data.length
+        }
+        return combined.drop(existing.size)
+    }
+
     fun computeTargetDimensions(
         srcWidth: Int,
         srcHeight: Int,
@@ -378,6 +396,7 @@ object AssistantScreenshotCodec {
         uri: Uri,
         fallbackIndex: Int = 1,
         suggestedDisplayName: String? = null,
+        maxRawBytes: Int = MAX_DOCUMENT_RAW_BYTES,
     ): AssistantScreenshotAttachment? {
         val uriText = uri.toString()
         if (!isAllowedAttachmentUri(uriText)) return null
@@ -393,6 +412,7 @@ object AssistantScreenshotCodec {
                 resolvedMimeOverride = docMime,
                 fallbackIndex = fallbackIndex,
                 suggestedDisplayName = candidateName,
+                maxRawBytes = maxRawBytes,
             )
         } else {
             decodeFromContentUri(
@@ -400,6 +420,7 @@ object AssistantScreenshotCodec {
                 uri = uri,
                 fallbackIndex = fallbackIndex,
                 suggestedDisplayName = candidateName,
+                maxRawBytes = minOf(maxRawBytes, MAX_ENCODED_RAW_BYTES),
             )
         }
     }
@@ -410,12 +431,14 @@ object AssistantScreenshotCodec {
         resolvedMimeOverride: String? = null,
         fallbackIndex: Int = 1,
         suggestedDisplayName: String? = null,
+        maxRawBytes: Int = MAX_DOCUMENT_RAW_BYTES,
     ): AssistantScreenshotAttachment? {
         val uriText = uri.toString()
         if (!isAllowedAttachmentUri(uriText)) return null
         val resolver = context.contentResolver
         val metadata = queryOpenableMetadata(context, uri)
-        if (metadata.declaredSize > MAX_DOCUMENT_RAW_BYTES.toLong()) return null
+        val limit = minOf(maxRawBytes, MAX_DOCUMENT_RAW_BYTES)
+        if (limit <= 0 || metadata.declaredSize > limit.toLong()) return null
         val candidateName = metadata.displayName?.takeIf { it.isNotBlank() } ?: suggestedDisplayName
         val rawMime = resolvedMimeOverride ?: runCatching { resolver.getType(uri) }.getOrNull()
         val supportedMime = resolveSupportedDocumentMime(rawMime, candidateName ?: uriText) ?: return null
@@ -429,7 +452,7 @@ object AssistantScreenshotCodec {
                     val read = stream.read(buffer)
                     if (read <= 0) break
                     total += read
-                    if (total > MAX_DOCUMENT_RAW_BYTES) return null
+                    if (total > limit) return null
                     out.write(buffer, 0, read)
                 }
                 out.toByteArray()
@@ -700,11 +723,12 @@ private fun AssistantDocumentChip(
             if (onRemove != null) {
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .size(48.dp)
                         .semantics { contentDescription = "Remove ${attachment.displayName}" }
-                        .clickable(role = Role.Button, onClick = onRemove),
+                        .clickable(role = Role.Button, onClick = onRemove)
+                        .padding(11.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -769,12 +793,12 @@ private fun AssistantScreenshotChip(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.88f))
+                    .size(48.dp)
                     .semantics { contentDescription = "Remove ${attachment.displayName}" }
-                    .clickable(role = Role.Button, onClick = onRemove),
+                    .clickable(role = Role.Button, onClick = onRemove)
+                    .padding(start = 22.dp, top = 4.dp, end = 4.dp, bottom = 22.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.88f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

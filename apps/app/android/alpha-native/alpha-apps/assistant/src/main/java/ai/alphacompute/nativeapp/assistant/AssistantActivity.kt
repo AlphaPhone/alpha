@@ -38,9 +38,14 @@ import androidx.lifecycle.lifecycleScope
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
 class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
@@ -118,25 +123,18 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     ) { saved ->
         picker.deliver(owner.takeIf { isCurrentOwner() }) {
             val (capturedUri, capturedFile) = camera.finish(saved) ?: return@deliver
-            screenshotDecodeJob?.cancel()
-            screenshotDecodeJob = lifecycleScope.launch {
+            readAttachments(cleanup = { capturedFile.delete() }) { ticket ->
                 val decoded = withContext(Dispatchers.IO) {
-                    try {
-                        AssistantScreenshotCodec.decodeFromContentUri(
-                            context = applicationContext,
-                            uri = capturedUri,
-                            fallbackIndex = 1,
-                            suggestedDisplayName = capturedFile.name,
-                        )
-                    } finally {
-                        capturedFile.delete()
-                    }
+                    AssistantScreenshotCodec.decodeFromContentUri(
+                        context = applicationContext,
+                        uri = capturedUri,
+                        fallbackIndex = 1,
+                        suggestedDisplayName = capturedFile.name,
+                    )
                 }
-                if (decoded != null) {
-                    store.attachScreenshots(listOf(decoded))
-                } else {
-                    store.setAttachmentNotice("Could not attach captured photo.")
-                }
+                store.finishAttachmentRead(
+                    ticket, listOfNotNull(decoded), if (decoded == null) "Could not attach captured photo." else null,
+                )
             }
         }
     }
@@ -180,6 +178,9 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             discardAgentOpen()
             voiceEntry.retire()
             requestingMic = false
+            cancelAttachmentRead()
+            picker.begin(null)
+            camera.finish(false)
             store.retireVoice()
             contextPublisher.clear()
         }
@@ -265,7 +266,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         if (!firstConnection) {
             discardAgentOpen()
             activeSendJob?.cancel()
-            screenshotDecodeJob?.cancel()
+            cancelAttachmentRead()
             camera.finish(false)
             voiceEntry.retire()
             requestingMic = false
@@ -288,7 +289,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
     override fun describeScreen(state: AssistantNavigationFrame) = navigation.describe(state)
 
-    private fun canStartScreenThread() = screenshotDecodeJob?.isActive != true
+    private fun canStartScreenThread() = store.uiState.value.attachmentRead == null
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -320,8 +321,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     override fun onStop() {
         discardAgentOpen()
         voiceEntry.retire()
-        screenshotDecodeJob?.cancel()
-        screenshotDecodeJob = null
+        cancelAttachmentRead()
         store.stopReadAloud()
         val shouldHandoffVoice = shouldHandoffVoiceOnStop(
             isVoiceSheetOpen = store.uiState.value.isVoiceSheetOpen && voiceBridge.hasMicPermission() &&
@@ -372,6 +372,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         discardAgentOpen()
         screenOff?.close()
         if (isFinishing) camera.finish(false)
+        cancelAttachmentRead()
         activeSendJob?.cancel()
         activeSendJob = null
         contextPublisher.close()
@@ -382,7 +383,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun submitActivePrompt(explicitPrompt: String? = null, fromVoice: Boolean = false) {
-        if (!requireOwner() || store.uiState.value.isSending) return
+        if (!requireOwner() || store.uiState.value.isSending || !canStartScreenThread()) return
         activeSendJob?.cancel()
         activeSendJob = lifecycleScope.launch {
             try {
@@ -401,7 +402,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun retryActivePrompt() {
-        if (!requireOwner() || store.uiState.value.isSending) return
+        if (!requireOwner() || store.uiState.value.isSending || !canStartScreenThread()) return
         activeSendJob?.cancel()
         activeSendJob = lifecycleScope.launch {
             try {
@@ -413,6 +414,10 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun stopActiveSend() {
+        if (store.uiState.value.attachmentRead != null) {
+            cancelAttachmentRead()
+            return
+        }
         activeSendJob?.cancel()
         activeSendJob = null
         store.cancelSending()
@@ -436,7 +441,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun handleVoiceMicTap() {
-        if (!requireOwner() || !AlphaCrossAppIntents.isUnlocked(this)) return
+        if (!requireOwner() || !canStartScreenThread() || !AlphaCrossAppIntents.isUnlocked(this)) return
         if (!voiceBridge.hasMicPermission()) {
             requestingMic = true
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -453,12 +458,12 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
     private fun launchPhotoLibraryPicker() {
         if (!requireOwner()) return
-        picker.begin(owner)
         store.setAttachSheetOpen(false)
         if (store.uiState.value.remainingAttachmentSlots <= 0) {
             store.setAttachmentNotice("Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files can be attached.")
             return
         }
+        picker.begin(owner)
         val launched = runCatching {
             if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(this)) {
                 photoPickerLauncher.launch(
@@ -470,110 +475,119 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             true
         }.getOrDefault(false)
         if (!launched) {
+            picker.begin(null)
             store.setAttachmentNotice("Photo library is unavailable on this device.")
         }
     }
 
     private fun launchCameraCapture() {
         if (!requireOwner()) return
-        picker.begin(owner)
         store.setAttachSheetOpen(false)
         if (store.uiState.value.remainingAttachmentSlots <= 0) {
             store.setAttachmentNotice("Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files can be attached.")
             return
         }
+        picker.begin(owner)
         if (!camera.launch { takePhotoLauncher.launch(it) }) {
+            picker.begin(null)
+            camera.finish(false)
             store.setAttachmentNotice("Camera app is unavailable on this device.")
         }
     }
 
     private fun launchFilesPicker() {
         if (!requireOwner()) return
-        picker.begin(owner)
         store.setAttachSheetOpen(false)
         if (store.uiState.value.remainingAttachmentSlots <= 0) {
             store.setAttachmentNotice("Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files can be attached.")
             return
         }
+        picker.begin(owner)
         val launched = runCatching {
             filesPickerLauncher.launch(AssistantScreenshotCodec.ACCEPTED_FILE_PICKER_MIMES)
             true
         }.getOrDefault(false)
         if (!launched) {
+            picker.begin(null)
             store.setAttachmentNotice("File picker is unavailable on this device.")
+        }
+    }
+
+    private fun cancelAttachmentRead() {
+        screenshotDecodeJob?.cancel()
+        screenshotDecodeJob = null
+        store.cancelAttachmentRead()
+    }
+
+    private fun readAttachments(cleanup: () -> Unit = {}, read: suspend (Long) -> Unit) {
+        val ticket = store.beginAttachmentRead()
+        if (ticket == null) {
+            cleanup()
+            return
+        }
+        screenshotDecodeJob = lifecycleScope.launch {
+            try {
+                read(ticket)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                store.finishAttachmentRead(ticket, emptyList(), "Could not read the attachment.")
+            } finally {
+                store.cancelAttachmentRead(ticket)
+            }
+        }.also { job -> job.invokeOnCompletion { cleanup() } }
+    }
+
+    private fun canCopyWindow() = isActivityResumed && !isFinishing && !isDestroyed &&
+        isCurrentOwner() && AlphaCrossAppIntents.isUnlocked(this)
+
+    private suspend fun copyWindow(): Bitmap? {
+        val decor = window.decorView
+        if (decor.width <= 0 || decor.height <= 0) return null
+        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
+        return suspendCancellableCoroutine { pending ->
+            try {
+                PixelCopy.request(window, bitmap, { result ->
+                    if (result == PixelCopy.SUCCESS) {
+                        pending.resume(bitmap) { _, value, _ -> value?.recycle() }
+                    } else {
+                        bitmap.recycle()
+                        pending.resume(null)
+                    }
+                }, Handler(Looper.getMainLooper()))
+            } catch (_: RuntimeException) {
+                bitmap.recycle()
+                pending.resume(null)
+            }
         }
     }
 
     private fun captureCurrentScreenshot() {
         store.setAttachSheetOpen(false)
-        if (store.uiState.value.remainingAttachmentSlots <= 0) {
-            store.setAttachmentNotice("Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files can be attached.")
-            return
+        if (!requireOwner() || !canCopyWindow()) return
+        readAttachments { ticket ->
+            delay(220)
+            if (!canCopyWindow()) return@readAttachments
+            val bitmap = copyWindow()
+            if (bitmap == null) {
+                if (canCopyWindow()) launchScreenshotsFolderPicker()
+                return@readAttachments
+            }
+            val encoded = try {
+                if (!canCopyWindow()) return@readAttachments
+                withContext(Dispatchers.IO) {
+                    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                    AssistantScreenshotCodec.encodeBitmap(bitmap = bitmap, displayName = "Screenshot_$stamp.jpg")
+                }
+            } finally {
+                bitmap.recycle()
+            }
+            if (canCopyWindow()) {
+                store.finishAttachmentRead(
+                    ticket, listOfNotNull(encoded), if (encoded == null) "Could not encode captured screenshot." else null,
+                )
+            }
         }
-        if (!requireOwner()) return
-        val session = owner
-        val decorView = window?.decorView
-        if (decorView == null || decorView.width <= 0 || decorView.height <= 0) {
-            launchScreenshotsFolderPicker()
-            return
-        }
-        decorView.postDelayed(
-            {
-                if (session !== owner || !isCurrentOwner() || isFinishing || isDestroyed || decorView.width <= 0 || decorView.height <= 0) {
-                    return@postDelayed
-                }
-                val bitmap = runCatching {
-                    Bitmap.createBitmap(decorView.width, decorView.height, Bitmap.Config.ARGB_8888)
-                }.getOrNull()
-                if (bitmap == null) {
-                    launchScreenshotsFolderPicker()
-                    return@postDelayed
-                }
-                val requested = runCatching {
-                    PixelCopy.request(
-                        window,
-                        bitmap,
-                        { copyResult ->
-                            if (session !== owner || !isCurrentOwner() || isFinishing || isDestroyed) {
-                                bitmap.recycle()
-                            } else if (copyResult == PixelCopy.SUCCESS) {
-                                screenshotDecodeJob?.cancel()
-                                screenshotDecodeJob = lifecycleScope.launch {
-                                    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                                    val encoded = withContext(Dispatchers.IO) {
-                                        try {
-                                            AssistantScreenshotCodec.encodeBitmap(
-                                                bitmap = bitmap,
-                                                displayName = "Screenshot_$stamp.jpg",
-                                            )
-                                        } finally {
-                                            if (!bitmap.isRecycled) {
-                                                bitmap.recycle()
-                                            }
-                                        }
-                                    }
-                                    if (encoded != null) {
-                                        store.attachScreenshots(listOf(encoded))
-                                    } else {
-                                        store.setAttachmentNotice("Could not encode captured screenshot.")
-                                    }
-                                }
-                            } else {
-                                if (!bitmap.isRecycled) bitmap.recycle()
-                                launchScreenshotsFolderPicker()
-                            }
-                        },
-                        Handler(Looper.getMainLooper()),
-                    )
-                    true
-                }.getOrDefault(false)
-                if (!requested) {
-                    if (!bitmap.isRecycled) bitmap.recycle()
-                    launchScreenshotsFolderPicker()
-                }
-            },
-            220L,
-        )
     }
 
     private fun launchScreenshotsFolderPicker() {
@@ -593,6 +607,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             true
         }.getOrDefault(false)
         if (!launched) {
+            picker.begin(null)
             store.setAttachmentNotice("Screenshot capture is unavailable on this device.")
         }
     }
@@ -604,26 +619,27 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             store.setAttachmentNotice("Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files can be attached.")
             return
         }
-        val cappedUris = uris.take(remaining)
-        val overflowed = uris.size > remaining
-        screenshotDecodeJob?.cancel()
-        screenshotDecodeJob = lifecycleScope.launch {
+        val existing = store.uiState.value.attachedScreenshots
+        val capped = uris.take(remaining)
+        readAttachments { ticket ->
             val decoded = withContext(Dispatchers.IO) {
-                cappedUris.mapIndexedNotNull { index, uri ->
+                AssistantScreenshotCodec.decodeBatch(existing, capped.size) { index, limit ->
+                    ensureActive()
                     AssistantScreenshotCodec.decodeAttachmentFromContentUri(
                         context = applicationContext,
-                        uri = uri,
+                        uri = capped[index],
                         fallbackIndex = index + 1,
                         suggestedDisplayName = suggestedDisplayName,
+                        maxRawBytes = limit,
                     )
                 }
             }
-            if (decoded.isNotEmpty()) store.attachScreenshots(decoded)
-            if (decoded.size < cappedUris.size) {
-                store.setAttachmentNotice("Some files could not be attached (unsupported type or over limit).")
-            } else if (overflowed) {
-                store.setAttachmentNotice("Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files can be attached.")
+            val notice = when {
+                decoded.size < capped.size -> "Some files could not be attached (duplicate, unsupported or over limit)."
+                uris.size > remaining -> "Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files can be attached."
+                else -> null
             }
+            store.finishAttachmentRead(ticket, decoded, notice)
         }
     }
 
@@ -639,7 +655,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         if (!isActivityResumed || !isCurrentOwner()) return
         pendingAgentOpen = null
         val verified = AlphaNativeAgentOpenActivity.consumeHandoff(pending, owner) ?: return
-        if (!AlphaCrossAppIntents.isUnlocked(this) || screenshotDecodeJob?.isActive == true || !isCurrentOwner()) {
+        if (!AlphaCrossAppIntents.isUnlocked(this) || !canStartScreenThread() || !isCurrentOwner()) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
         } else {
             AssistantAgentOpenHandler.apply(store, verified)
@@ -663,7 +679,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         val startVoice = !isShare && AlphaCrossAppIntents.isTrustedAsk(this, intent) &&
             (intent.getBooleanExtra(EXTRA_START_VOICE, false) || intent.getBooleanExtra(EXTRA_LEGACY_START_VOICE, false))
         if ((isShare || !explicitPrompt.isNullOrBlank() || startVoice) &&
-            (!store.uiState.value.canChangeThread || screenshotDecodeJob?.isActive == true)
+            !store.uiState.value.canChangeThread
         ) {
             store.setAttachmentNotice("Finish the current message before starting another.")
             return

@@ -27,6 +27,7 @@ enum class ComposerRightAction {
     MIC,
     SEND,
     STOP,
+    CANCEL_ATTACHMENT,
 }
 
 data class AssistantTurn(
@@ -67,6 +68,7 @@ data class AssistantUiState(
     val isSpeakerMuted: Boolean = false,
     val isAttachSheetOpen: Boolean = false,
     val attachmentNotice: String? = null,
+    internal val attachmentRead: Long? = null,
     val selectedTurnId: String? = null,
     val replyingToTurn: AssistantTurn? = null,
     val editingTurn: AssistantTurn? = null,
@@ -99,7 +101,7 @@ data class AssistantUiState(
         get() = canFillVoicePrompt && voiceInput?.transcript == ""
 
     internal val canChangeThread: Boolean
-        get() = !isSending && voiceInput == null && composerText.isEmpty() && attachedScreenshots.isEmpty() &&
+        get() = attachmentRead == null && !isSending && voiceInput == null && composerText.isEmpty() && attachedScreenshots.isEmpty() &&
             editingTurn == null && replyingToTurn == null
 
     val originalThreadId: String?
@@ -115,10 +117,11 @@ data class AssistantUiState(
         get() = threads.firstOrNull { it.id == activeThreadId } ?: threads.firstOrNull()
 
     val canSendPrompt: Boolean
-        get() = !isSending && (composerText.isNotBlank() || attachedScreenshots.isNotEmpty())
+        get() = attachmentRead == null && !isSending && (composerText.isNotBlank() || attachedScreenshots.isNotEmpty())
 
     val composerRightAction: ComposerRightAction
         get() = when {
+            attachmentRead != null -> ComposerRightAction.CANCEL_ATTACHMENT
             isSending -> ComposerRightAction.STOP
             composerText.isNotBlank() || attachedScreenshots.isNotEmpty() -> ComposerRightAction.SEND
             else -> ComposerRightAction.MIC
@@ -264,6 +267,7 @@ class AssistantStore(
     val uiState: StateFlow<AssistantUiState>
 
     private var activeSession = transport.ownerSession.value
+    private var nextAttachmentRead = 0L
     private var epochClock = System.currentTimeMillis() / 1_000L
     private var voiceAutoSubmitCallback: ((Long, String) -> Unit)? = null
     private var handedOffReply: (() -> Unit)? = null
@@ -297,6 +301,7 @@ class AssistantStore(
             voiceVisit = previous.voiceVisit + 1,
             composerText = if (keepDraft) previous.composerText else "",
             attachedScreenshots = if (keepDraft) previous.attachedScreenshots else emptyList(),
+            attachmentRead = if (keepDraft) previous.attachmentRead else null,
         )
         voiceBridge.endCapture()
         speechOutput.stop()
@@ -328,6 +333,32 @@ class AssistantStore(
 
     fun clearAttachmentNotice() {
         _uiState.update { it.copy(attachmentNotice = null) }
+    }
+
+    // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+    internal fun beginAttachmentRead(): Long? {
+        val state = _uiState.value
+        if (state.attachmentRead != null || state.isSending || state.isVoiceSheetOpen || state.remainingAttachmentSlots == 0) return null
+        val ticket = ++nextAttachmentRead
+        _uiState.value = state.copy(attachmentRead = ticket, attachmentNotice = null)
+        return ticket
+    }
+
+    internal fun cancelAttachmentRead(ticket: Long? = _uiState.value.attachmentRead) {
+        if (ticket == null) return
+        _uiState.update { state -> if (state.attachmentRead == ticket) state.copy(attachmentRead = null) else state }
+    }
+
+    internal fun finishAttachmentRead(
+        ticket: Long,
+        decoded: List<AssistantScreenshotAttachment>,
+        notice: String? = null,
+    ) {
+        if (_uiState.value.attachmentRead != ticket) return
+        cancelAttachmentRead(ticket)
+        if (activeSession !== transport.ownerSession.value) return
+        if (decoded.isNotEmpty()) attachScreenshots(decoded)
+        if (notice != null) setAttachmentNotice(notice)
     }
 
     fun attachScreenshots(
@@ -570,6 +601,7 @@ class AssistantStore(
     }
 
     fun openVoiceSheet(onAutoSubmitFinal: ((Long, String) -> Unit)? = null) {
+        if (_uiState.value.attachmentRead != null) return
         stopReadAloud()
         voiceAutoSubmitCallback = onAutoSubmitFinal
         val visit = _uiState.getAndUpdate {
@@ -794,7 +826,7 @@ class AssistantStore(
         fromVoice: Boolean = false,
     ) {
         val currentState = _uiState.value
-        if (currentState.isSending) return
+        if (currentState.isSending || currentState.attachmentRead != null) return
         val sendingPersistence = persistence
         val sendingSession = activeSession
         if (sendingSession !== transport.ownerSession.value) return
