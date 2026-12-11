@@ -20488,69 +20488,73 @@
         "e357e7bd949e"
       ],
       "Story: Change what only Android can change / Each Android page is offered on the Settings page it belongs to": [
-        "129f869dd13c",
-        "5c6be0e552e0",
+        "100c9769a90b",
+        "87e88049d9af",
         "e8587946a136"
+      ],
+      "Story: Change what only Android can change / Home and General offer to enable system updates only on a phone with a qualified updater": [
+        "ebba9ccc3a58",
+        "07fb8c16d7bd"
       ],
       "Story: Change what only Android can change / Alpha's alert, permission and photo pages open for Alpha itself, never for another app, and a channel's page names its channel": [
         "e3b0c44298fc",
         "38550c432cdd",
-        "2dbd5721efd0"
+        "60f0ebe4178f"
       ],
       "Story: Change what only Android can change / Android holds the last start of one of its pages, and what Alpha said about it": [
         "36e9ad2649fb",
         "e0483103ea5d",
-        "6aa4200807cf"
+        "7995a456295f"
       ],
       "Story: Change what only Android can change / One start of an Android page is in flight at a time, from the page that offers it": [
         "f52e74036fbf",
         "059464af4ebb",
-        "a93616024759"
+        "e41c9c64671d"
       ],
       "Story: Change what only Android can change / Android says whether it opened that page, a nearby one, or none": [
         "04d3363c0f79",
         "46e57551c5bb",
-        "03923b222d16"
+        "5fd52a99c22b"
       ],
       "Story: Change what only Android can change / A start not answered within ten seconds is given up, Alpha says Android did not answer, and the owner may try again": [
         "91f5b62f5a1f",
         "fac0a690c4a4",
-        "3057687c973a"
+        "e2ad0d4d3d07"
       ],
       "Story: Change what only Android can change / Every start of an Android page ends, answered or given up": [
         "e3b0c44298fc",
         "380b9405d501",
-        "750405163b23"
+        "4b40c9400d37"
       ],
       "Story: Change what only Android can change / Alpha says a nearby page opened only when Android said so, for a page that has one, and unavailable or no answer only for a start that failed": [
         "e3b0c44298fc",
         "578f76c104a1",
-        "3dccce745b95"
+        "d2be4892600b"
       ],
       "Story: Change what only Android can change / Android is asked to open a page only by its row, alone, for Alpha itself when the page is about Alpha, and never while another start is in flight": [
         "e3b0c44298fc",
         "2bcff3f4fb5f",
-        "750405163b23"
+        "4b40c9400d37"
       ],
       "Story: Change what only Android can change / Android can open a nearby page": [
         "e3b0c44298fc",
         "4aa229f55a19",
-        "750405163b23"
+        "4b40c9400d37"
       ],
       "Story: Change what only Android can change / Android can refuse a page": [
         "e3b0c44298fc",
         "18d63133fdae",
-        "750405163b23"
+        "4b40c9400d37"
       ],
       "Story: Change what only Android can change / A start can go unanswered and be given up": [
         "e3b0c44298fc",
         "ed663f623823",
-        "750405163b23"
+        "4b40c9400d37"
       ],
       "Story: Change what only Android can change / A channel's own page can open": [
         "e3b0c44298fc",
         "17bb3b424457",
-        "750405163b23"
+        "4b40c9400d37"
       ]
     },
     "spec/app/settings/carrier.md": {
