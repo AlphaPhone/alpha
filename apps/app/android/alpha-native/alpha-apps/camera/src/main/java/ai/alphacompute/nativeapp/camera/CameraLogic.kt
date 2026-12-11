@@ -688,15 +688,20 @@ object CameraContextBuilder {
 }
 
 object CameraAgentOpenHandler {
-    fun apply(store: CameraStore, verified: VerifiedAgentOpen): Boolean {
+    fun apply(
+        store: CameraStore,
+        verified: VerifiedAgentOpen,
+        onTriggerPhotoCapture: ((VerifiedAgentOpen) -> Unit)? = null,
+    ): Boolean {
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "camera")) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }
         val first = target.firstSegment()?.lowercase(Locale.ROOT)
+        val isCapture = first == "capture" || first == "take" || first == "shutter"
         when (first) {
-            "photo", "still", "qr" -> store.selectMode(CameraMode.PHOTO)
+            "capture", "take", "shutter", "photo", "still", "qr" -> store.selectMode(CameraMode.PHOTO)
             "video", "record" -> store.selectMode(CameraMode.VIDEO)
             "scan", "document", "doc" -> store.selectMode(CameraMode.SCAN)
             "selfie", "front" -> store.setLens(CameraLens.FRONT)
@@ -720,6 +725,10 @@ object CameraAgentOpenHandler {
         }
         target.queryOrPayload("zoom")?.toFloatOrNull()?.let { zoom ->
             store.setZoomRatio(zoom)
+        }
+        if (isCapture && onTriggerPhotoCapture != null) {
+            onTriggerPhotoCapture(verified)
+            return true
         }
         val current = store.uiState.value
         val resultJson =

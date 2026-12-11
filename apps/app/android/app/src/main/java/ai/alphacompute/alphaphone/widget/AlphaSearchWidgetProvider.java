@@ -45,7 +45,9 @@ public final class AlphaSearchWidgetProvider extends AppWidgetProvider {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.alpha_search_widget);
         AlphaWidgetTheme.WidgetPalette palette = AlphaWidgetTheme.resolve(context);
         views.setInt(R.id.alpha_search_widget_root, "setBackgroundResource", palette.searchBackgroundRes());
-        views.setInt(R.id.alpha_search_widget_mark, "setColorFilter", palette.accentColor());
+        views.setInt(R.id.alpha_search_mark_plate, "setBackgroundResource", palette.searchMarkBackgroundRes());
+        views.setInt(R.id.alpha_search_widget_mic, "setBackgroundResource", palette.iconPlateBackgroundRes());
+        views.setInt(R.id.alpha_search_widget_mark, "setColorFilter", palette.searchMarkTintColor());
         views.setTextColor(R.id.alpha_search_widget_label, palette.mutedColor());
         views.setInt(R.id.alpha_search_widget_mic, "setColorFilter", palette.foregroundColor());
 

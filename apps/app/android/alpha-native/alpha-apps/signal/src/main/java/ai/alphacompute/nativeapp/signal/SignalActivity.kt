@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -277,8 +278,13 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
     private fun readBoundedAttachmentFromUri(uri: Uri, fallbackContentType: String): Result<PendingSignalAttachment> =
         runCatching {
-            val mime = contentResolver.getType(uri)?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackContentType
-            val fileName = resolveDisplayName(uri) ?: if (mime.startsWith("image/", ignoreCase = true)) {
+            val rawName = resolveDisplayName(uri)
+            val resolvedMime = contentResolver.getType(uri)?.trim()?.takeIf { it.isNotEmpty() }
+            val mime = when {
+                resolvedMime != null && !resolvedMime.equals("application/octet-stream", ignoreCase = true) -> resolvedMime
+                else -> inferMimeFromFileName(rawName) ?: resolvedMime ?: fallbackContentType
+            }
+            val fileName = rawName ?: if (mime.startsWith("image/", ignoreCase = true)) {
                 "photo.jpg"
             } else {
                 "attachment"
@@ -331,6 +337,22 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
             }
         }
     }.getOrNull()
+
+    private fun inferMimeFromFileName(fileName: String?): String? {
+        val ext = fileName?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
+        return when (ext) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "pdf" -> "application/pdf"
+            "txt", "md", "csv", "log", "json" -> "text/plain"
+            "mp4" -> "video/mp4"
+            "ogg", "opus" -> "audio/ogg"
+            "aac", "m4a" -> "audio/aac"
+            else -> null
+        }
+    }
 
     private suspend fun handleIntent(intent: Intent?) {
         if (intent == null) return

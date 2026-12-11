@@ -1,6 +1,8 @@
 package ai.alphacompute.nativeapp.inbox
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaGoogleConnect
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import java.util.UUID
 
 internal sealed interface MailJson {
     data class Obj(val map: Map<String, MailJson>) : MailJson
@@ -221,7 +223,9 @@ object InboxJsonCodec {
 
     fun parseThreadMessages(json: String?): List<MailFullMessage> {
         val obj = MailJsonParser.parse(json) as? MailJson.Obj ?: return emptyList()
-        return obj.arr("messages").mapNotNull { parseFullMessageObj(it as? MailJson.Obj) }
+        val list = obj.arr("messages").mapNotNull { parseFullMessageObj(it as? MailJson.Obj) }
+        if (list.isNotEmpty()) return list
+        return listOfNotNull(parseFullMessageObj(obj))
     }
 
     fun parseOperationReceipt(json: String?): MailOperationReceipt? {
@@ -239,16 +243,22 @@ object InboxJsonCodec {
         )
     }
 
-    fun encodeConnectInitiateBody(): String {
-        val caps = listOf(
-            "google.basic_identity",
-            "google.gmail.triage",
-            "google.gmail.mailbox",
-            "google.gmail.manage",
-            "google.gmail.drafts",
-            "google.gmail.send",
-        )
-        return """{"capabilities":[${caps.joinToString(",") { "\"$it\"" }}]}"""
+    val DEFAULT_GOOGLE_CAPABILITIES: List<String> = listOf(
+        "google.basic_identity",
+        "google.calendar.read",
+        "google.calendar.write",
+        "google.gmail.triage",
+        "google.gmail.mailbox",
+        "google.gmail.manage",
+        "google.gmail.drafts",
+        "google.gmail.send",
+    )
+
+    fun encodeConnectInitiateBody(returnState: String = UUID.randomUUID().toString()): String {
+        val safeState = returnState.trim().ifEmpty { UUID.randomUUID().toString() }
+        val redirectUrl = "${AlphaGoogleConnect.RETURN_BASE}?state=$safeState"
+        val capsJson = DEFAULT_GOOGLE_CAPABILITIES.joinToString(",") { "\"$it\"" }
+        return """{"capabilities":[$capsJson],"redirectUrl":"${BinderJsonCodec.escape(redirectUrl)}"}"""
     }
 
     fun encodeRelabelPrepareBody(
@@ -362,10 +372,11 @@ object InboxJsonCodec {
 
     private fun parseFullMessageObj(obj: MailJson.Obj?): MailFullMessage? {
         if (obj == null) return null
-        val card = parseCard(obj.obj("message")) ?: return null
+        val card = parseCard(obj.obj("message") ?: obj) ?: return null
         val attachments = obj.arr("attachments").mapNotNull { parseAttachment(it as? MailJson.Obj) }
-        val rawBody = obj.str("bodyText") ?: ""
-        val rawHtml = obj.str("bodyHtml")
+        val rawBody = obj.str("bodyText") ?: obj.str("body") ?: ""
+        val rawHtml = obj.str("bodyHtml")?.takeIf { it.isNotBlank() }
+            ?: obj.str("htmlBody")?.takeIf { it.isNotBlank() }
         return MailFullMessage(
             summary = card.copy(hasAttachments = card.hasAttachments || attachments.isNotEmpty()),
             bodyText = MailTextUtils.formatReadableBody(rawBody, rawHtml),

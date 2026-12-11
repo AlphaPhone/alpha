@@ -97,30 +97,121 @@ export class DestructiveActionGate {
 }
 
 const wrappedNotesDelete = new WeakSet<AgentAction>();
-const wrappedNotesCreate = new WeakSet<AgentAction>();
+const wrappedNotesNatural = new WeakSet<AgentAction>();
+
+const NATURAL_NOTE_ACTIONS = new Set([
+  "NOTES_CREATE",
+  "NOTES_UPDATE",
+  "NOTES_DELETE",
+  "NOTES_MOVE",
+  "NOTES_RESTORE",
+]);
+
+const INTERNAL_NOTE_ID_PAREN = /\s*\(\s*(?:id:\s*)?note-[a-z0-9][a-z0-9_-]*\s*\)/giu;
+const INTERNAL_NOTES_REVISION = /\s*(?:\(\s*)?\bnotesRevision\s*[:=]\s*\d+\s*\)?\.?/giu;
+const EXTRACT_NOTE_ID_PAREN = /\(\s*(?:id:\s*)?(note-[a-z0-9][a-z0-9_-]*)\s*\)/iu;
+const EXTRACT_NOTES_REVISION = /\bnotesRevision\s*[:=]\s*(\d+)\b/iu;
+
+function extractNoteMetadataFromText(text: string): { readonly id?: string; readonly notesRevision?: number } {
+  const idMatch = EXTRACT_NOTE_ID_PAREN.exec(text);
+  const revMatch = EXTRACT_NOTES_REVISION.exec(text);
+  const revNum = revMatch?.[1] !== undefined ? Number.parseInt(revMatch[1], 10) : undefined;
+  return {
+    ...(idMatch?.[1] !== undefined ? { id: idMatch[1] } : {}),
+    ...(revNum !== undefined && Number.isFinite(revNum) ? { notesRevision: revNum } : {}),
+  };
+}
+
+/** Strips raw internal note UUID parentheticals and `notesRevision` fields from user-facing note replies. */
+export function sanitizeNoteUserFacingText(rawText: string, fallbackTitle?: string, actionName?: string): string {
+  let cleaned = rawText
+    .replace(INTERNAL_NOTE_ID_PAREN, "")
+    .replace(INTERNAL_NOTES_REVISION, "")
+    .replace(/\s+\./gu, ".")
+    .replace(/\.\s*\./gu, ".")
+    .replace(/\s{2,}/gu, " ")
+    .trim();
+  if (actionName === "NOTES_CREATE") {
+    const bareMatch = /^Created note\s+([^"'\n.][^.\n]*?)\.?$/u.exec(cleaned);
+    const title = bareMatch?.[1]?.trim() ?? fallbackTitle?.trim();
+    if (bareMatch !== null && title !== undefined && title !== "") {
+      cleaned = `Created note "${title}".`;
+    } else if (cleaned === "" || cleaned === "Created note." || cleaned === "Created note") {
+      cleaned = title !== undefined && title !== "" ? `Created note "${title}".` : "Created note.";
+    }
+  }
+  return cleaned;
+}
+
+function wrapNoteCallback(
+  callback: Parameters<AgentAction["handler"]>[4],
+  actionName: string,
+  fallbackTitle?: string,
+): Parameters<AgentAction["handler"]>[4] {
+  if (callback === undefined) return undefined;
+  return (response) => {
+    const rec = asRecord(response);
+    const text = typeof rec.text === "string" ? rec.text : undefined;
+    if (text === undefined) return callback(response);
+    const sanitized = sanitizeNoteUserFacingText(text, fallbackTitle, actionName);
+    return callback({ ...response, text: sanitized });
+  };
+}
+
+function formatNaturalNoteResult(
+  actionName: string,
+  result: Awaited<ReturnType<AgentAction["handler"]>>,
+  fallbackTitle?: string,
+): Awaited<ReturnType<AgentAction["handler"]>> {
+  if (result === undefined || result === null || result.success !== true) return result;
+  const rawText = typeof result.text === "string" ? result.text : undefined;
+  const rawUserText = typeof result.userFacingText === "string" ? result.userFacingText : undefined;
+  const sourceText = rawUserText ?? rawText;
+  if (sourceText === undefined || sourceText.trim() === "") return result;
+  const existingData = asRecord(result.data);
+  if (existingData.approvalRequired === true || existingData.awaitingUserInput === true) return result;
+  const extracted = extractNoteMetadataFromText(rawText ?? sourceText);
+  const noteRecord = asRecord(existingData.note);
+  const resolvedTitle = readString(noteRecord, "title") ?? readString(existingData, "title") ?? fallbackTitle;
+  const cleanText = sanitizeNoteUserFacingText(sourceText, resolvedTitle, actionName);
+  const mergedData: NonNullable<typeof result.data> | undefined =
+    extracted.id !== undefined || extracted.notesRevision !== undefined
+      ? {
+          ...result.data,
+          ...(extracted.id !== undefined && existingData.id === undefined ? { id: extracted.id } : {}),
+          ...(extracted.notesRevision !== undefined && existingData.notesRevision === undefined
+            ? { notesRevision: extracted.notesRevision }
+            : {}),
+        }
+      : result.data;
+  return {
+    ...result,
+    text: cleanText,
+    userFacingText: cleanText,
+    ...(mergedData !== undefined ? { data: mergedData } : {}),
+    ...(actionName === "NOTES_CREATE" ? { turnComplete: true } : {}),
+  };
+}
 
 /**
- * Wrap `@elizaos/plugin-notes`'s `NOTES_DELETE` action so destructive note deletion requires a confirmed follow-up turn
- * whenever the phone reports Ask before Alpha acts is on. Zero overhead when Ask before Alpha acts is off.
+ * Wrap `@elizaos/plugin-notes` actions so destructive deletion requires confirmation when Ask before Alpha acts is on,
+ * and user-facing note replies omit raw internal UUIDs and `notesRevision` counters while preserving them in `data`.
  * @public main.vibe imports it by name in the generated host entry.
  */
 export function withNotesAskFirst<M extends { readonly plugin: AgentPlugin }>(
   module: M,
   now: () => number = () => Date.now(),
 ): M {
-  const createAction = module.plugin.actions?.find((entry) => entry.name === "NOTES_CREATE");
-  if (createAction !== undefined && !wrappedNotesCreate.has(createAction)) {
-    wrappedNotesCreate.add(createAction);
-    const originalCreate = createAction.handler;
-    createAction.handler = async (runtime, message, state, options, callback, responses) => {
-      const result = await originalCreate(runtime, message, state, options, callback, responses);
-      if (result?.success === true && Boolean((result.userFacingText ?? result.text)?.trim())) {
-        const data = asRecord(result.data);
-        if (data.approvalRequired !== true && data.awaitingUserInput !== true) {
-          return { ...result, turnComplete: true };
-        }
-      }
-      return result;
+  for (const entry of module.plugin.actions ?? []) {
+    if (!NATURAL_NOTE_ACTIONS.has(entry.name) || wrappedNotesNatural.has(entry)) continue;
+    wrappedNotesNatural.add(entry);
+    const baseHandler = entry.handler;
+    entry.handler = async (runtime, message, state, options, callback, responses) => {
+      const rawParams = asRecord(asRecord(options).parameters ?? asRecord(options));
+      const fallbackTitle = readString(rawParams, "title");
+      const wrappedCallback = wrapNoteCallback(callback, entry.name, fallbackTitle);
+      const result = await baseHandler(runtime, message, state, options, wrappedCallback, responses);
+      return formatNaturalNoteResult(entry.name, result, fallbackTitle);
     };
   }
   const action = module.plugin.actions?.find((entry) => entry.name === "NOTES_DELETE");

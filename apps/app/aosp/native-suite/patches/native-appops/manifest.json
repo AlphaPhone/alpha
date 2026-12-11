@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "project": "frameworks/base",
+  "revision": "94b4c163b7dfe5ce3607f7bb8456f9573f7de57d",
+  "patch": "alpha-native-appops.patch",
+  "patchSha256": "cdc317358aea5346e3e53d5671c7c53c9fffbc5b3a53f2744e9efd64db6ac639",
+  "purpose": "Pre-grant revocable special AppOps defaults (MANAGE_EXTERNAL_STORAGE for Files, SCHEDULE_EXACT_ALARM and USE_FULL_SCREEN_INTENT for Clock and Reminders, WRITE_SETTINGS for OS Settings) once on primary user 0 for preinstalled Alpha native suite packages.",
+  "files": [
+    {
+      "path": "services/core/java/com/android/server/pm/permission/AlphaNativeAppOpsPolicy.java",
+      "beforeSha256": null,
+      "afterSha256": "d005b1b42a3da92151d79a19504d1d0d1a2e31db88870e0b3487b3222bf8c3eb"
+    },
+    {
+      "path": "services/core/java/com/android/server/pm/permission/DefaultPermissionGrantPolicy.java",
+      "beforeSha256": "a18b5046dc1c67ebaa5e655c8c0e1edbef35747ea9ff5a5946088a4526f16aab",
+      "afterSha256": "7400b02003bf8a827b9dd7fe2f2bb7952934ed265b52f5a2eec9aeb0b4c6aef4"
+    }
+  ]
+}

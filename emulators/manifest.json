@@ -2,6 +2,19 @@
   "version": 1,
   "entries": [
     {
+      "service": "alpha-signal-bridge",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "ALPHA_SIGNAL_BRIDGE_URL",
+      "docsUrl": "https://github.com/AlphaPhone/alpha/blob/develop/apps/app/android/app/src/main/java/ai/alphacompute/alphaphone/signal/AlphaSignalBridge.java",
+      "files": [
+        "apps/agent/test/fakes/alpha-signal-bridge.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "73051ca9a86e3fe31e5ce639f211d00eb06642fbccbf2e3a67cb743ec3ada8a9",
+      "notes": "Loopback fake of the launcher's AlphaSignalBridge (GET /status, POST /link/start, GET /chats, GET /chats/:id/messages, GET /search, POST /send, POST /send-media, GET /attachments/:id, POST /disconnect with a scripted wipe failure), enforcing its Bearer token and Origin refusal, for withAlphaSignalAndroidBridge journeys. Unverified: the real bridge runs only inside the Android launcher, so parity is checked by its JVM tests rather than a live capture."
+    },
+    {
       "service": "anthropic",
       "kind": "llm",
       "provider": "vibestack-custom",
@@ -201,6 +214,32 @@
       "status": "unverified",
       "contractHash": "35746f15994381751be1a9c6398e6c7ea597f87a445c834dab42a42402647ebd",
       "notes": "BYOK OpenRouter OpenAI-compatible chat completions preset covered structurally by the local OpenAI-compatible provider routes. Unverified against live OpenRouter API."
+    },
+    {
+      "service": "parallel",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "",
+      "docsUrl": "https://docs.parallel.ai/integrations/mcp/search-mcp",
+      "files": [
+        "apps/agent/test/fakes/parallel-search.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "16b638693f87a1aba0d9dbdadccc3e89a21bbf3690f51b9551c3a1f82ecaa96d",
+      "notes": "Loopback Parallel Search MCP emulator (POST /mcp, JSON-RPC tools/call web_search answered as server-sent events) that @elizaos/plugin-web-search webSearchEdgePlugin calls at its fixed https://mcp.parallel.ai origin; the journey routes that origin to loopback through the fake fetch, which refuses any other origin. Scripted HTTP status (outage, 429 with Retry-After), malformed-body, unsafe-URL (loopback, credentialed, link-local) and dropped-connection faults for WEB_SEARCH tests. Pending a live capture."
+    },
+    {
+      "service": "signal",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "SIGNAL_SERVICE_URL",
+      "docsUrl": "https://github.com/signalapp/Signal-Server",
+      "files": [
+        "packages/eliza-harness/src/providers/signal-provider.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "77c3594733efe97c55bdcfaee013a6bce5236aeaa57ea192ca7564e683fefac0",
+      "notes": "Stateful loopback Signal Service HTTP + RFC 6455 WebSocket emulator built on vibestack/emulate (/v1/verification/session with CAPTCHA & flood-wait, /v1/registration, /v2/keys, /v1/websocket/provisioning/, /v1/provisioning/:uuid, /v1/devices, /v1/svr2/restore with 10-try PIN lockout, /v1/transfer/* SAS relay, /v1/backup/verify, /v1/websocket/, /v1/messages/:destination with 409 safety-number gate, /v2/groups, /v1/attachments, FaultArmory & /__control/*). Unverified against live Signal Server pending live capture."
     },
     {
       "service": "slack",

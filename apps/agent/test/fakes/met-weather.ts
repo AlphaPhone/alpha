@@ -1,6 +1,10 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
-import http from "node:http";
-import type { AddressInfo } from "node:net";
+import {
+  type CommonLoopbackFault,
+  answerJson,
+  applyCommonLoopbackFault,
+  startLoopbackHttpServer,
+} from "./loopback-http.ts";
 
 /** One geocoding entry as OpenStreetMap Nominatim's `/search?format=jsonv2&addressdetails=1` lists it. */
 export interface NominatimPlace {
@@ -54,11 +58,9 @@ export interface RecordedMetRequest {
 
 /** What the next request answers instead of the emulated MET Norway / Nominatim API. */
 export type MetWeatherFault =
-  | { readonly kind: "status"; readonly status: number }
-  | { readonly kind: "body"; readonly body: string }
+  | CommonLoopbackFault
   | { readonly kind: "oversized"; readonly bytes: number }
-  | { readonly kind: "redirect"; readonly location: string }
-  | { readonly kind: "drop" };
+  | { readonly kind: "redirect"; readonly location: string };
 
 /** Loopback MET Norway Locationforecast 2.0 and OpenStreetMap Nominatim emulator. */
 export interface FakeMetWeather {
@@ -109,21 +111,19 @@ export async function startMetWeather(at: {
 }): Promise<FakeMetWeather> {
   const requests: RecordedMetRequest[] = [];
   const faults: MetWeatherFault[] = [];
-  const server = http.createServer((request, response) => {
+  const server = await startLoopbackHttpServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://met-weather");
     const userAgent = typeof request.headers["user-agent"] === "string" ? request.headers["user-agent"] : "";
     const accept = typeof request.headers.accept === "string" ? request.headers.accept : "";
     const acceptLanguage = typeof request.headers["accept-language"] === "string" ? request.headers["accept-language"] : "";
     requests.push({ url, userAgent, accept, acceptLanguage });
 
-    const answer = (status: number, body: string) =>
-      response.writeHead(status, { "content-type": "application/json" }).end(body);
-
     const fault = faults.shift();
-    if (fault?.kind === "drop") return request.socket.destroy();
-    if (fault?.kind === "status") return answer(fault.status, JSON.stringify({ error: "Service Unavailable" }));
-    if (fault?.kind === "body") return answer(200, fault.body);
-    if (fault?.kind === "redirect") return response.writeHead(302, { location: fault.location }).end();
+    if (applyCommonLoopbackFault(request, response, fault, JSON.stringify({ error: "Service Unavailable" }))) return;
+    if (fault?.kind === "redirect") {
+      response.writeHead(302, { location: fault.location }).end();
+      return;
+    }
     if (fault?.kind === "oversized") {
       response.writeHead(200, { "content-type": "application/json" });
       const chunk = "a".repeat(16 * 1024);
@@ -137,16 +137,16 @@ export async function startMetWeather(at: {
       return;
     }
 
-    if (request.method !== "GET") return answer(405, JSON.stringify({ error: "Method not allowed" }));
+    if (request.method !== "GET") return answerJson(response, 405, JSON.stringify({ error: "Method not allowed" }));
     if (!isIdentifyingUserAgent(userAgent)) {
-      return answer(403, JSON.stringify({ error: "Forbidden: identifying User-Agent header is required" }));
+      return answerJson(response, 403, JSON.stringify({ error: "Forbidden: identifying User-Agent header is required" }));
     }
 
     if (url.pathname === "/search") {
       const q = url.searchParams.get("q") ?? "";
       const limit = Math.max(1, Math.min(Number(url.searchParams.get("limit") ?? "8") || 8, 20));
       const matched = at.places.filter((place) => matchesNominatimQuery(place, q)).slice(0, limit);
-      return answer(200, JSON.stringify(matched));
+      return answerJson(response, 200, JSON.stringify(matched));
     }
 
     if (url.pathname === "/weatherapi/locationforecast/2.0/compact") {
@@ -155,9 +155,10 @@ export async function startMetWeather(at: {
       const lat = latRaw === null ? Number.NaN : Number(latRaw);
       const lon = lonRaw === null ? Number.NaN : Number(lonRaw);
       if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
-        return answer(422, JSON.stringify({ error: "Invalid lat/lon coordinates" }));
+        return answerJson(response, 422, JSON.stringify({ error: "Invalid lat/lon coordinates" }));
       }
-      return answer(
+      return answerJson(
+        response,
         200,
         JSON.stringify({
           type: "Feature",
@@ -178,18 +179,7 @@ export async function startMetWeather(at: {
       );
     }
 
-    return answer(404, JSON.stringify({ error: "Not found" }));
+    return answerJson(response, 404, JSON.stringify({ error: "Not found" }));
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  return {
-    base: `http://127.0.0.1:${port}`,
-    requests,
-    faults,
-    stop: () =>
-      new Promise<void>((resolve) => {
-        server.closeAllConnections();
-        server.close(() => resolve());
-      }),
-  };
+  return { base: server.base, requests, faults, stop: () => server.stop() };
 }

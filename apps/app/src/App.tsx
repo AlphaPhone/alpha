@@ -1,4 +1,4 @@
-// spec/app/shell/index.md, "Story: Move between Home and the apps"; spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha at rest, until Ask Alpha rises"; spec/app/shell/gestures.md, "A swipe travels more than 46 points; a sideways one from within 30 points of a side edge, towards the middle, is Back"; spec/app/shell/gestures.md, "On the launcher a swipe up from the bottom bar goes Home; nothing else is a shell swipe"; spec/app/shell/layers.md, "The page under a layer or a hold takes no touch, and a covering layer or a hold takes none for Ask Alpha either"; spec/app/update/page.md, "A page that was not mounted mounts its editors only once no update is pending"; spec/app/assistant/dock.md, "The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again"
+// spec/app/shell/index.md, "Story: Move between Home and the apps"; spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises"; spec/app/shell/gestures.md, "A swipe travels more than 46 points; a sideways one from within 30 points of a side edge, towards the middle, is Back"; spec/app/shell/gestures.md, "On the launcher a swipe up from the bottom bar goes Home; nothing else is a shell swipe"; spec/app/shell/layers.md, "The page under a layer or a hold takes no touch, and a covering layer or a hold takes none for Ask Alpha either"; spec/app/update/page.md, "A page that was not mounted mounts its editors only once no update is pending"; spec/app/assistant/dock.md, "The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again"
 import { Alert, AppHeader, SHEET_EASE, StartupFailureScreen, StartupMark, cn, pageMark } from "@repo/ui";
 import { Effect, Option, Stream } from "effect";
 import { type MouseEvent, type PointerEvent, type ReactNode, type SyntheticEvent, type TouchEvent, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -8,7 +8,7 @@ import type { Comms } from "../gen/app__phone__comms.ts";
 import * as Pages from "../gen/app__settings.effect.vibe";
 import { Machine as ShellMachine } from "../gen/app__shell.effect.vibe";
 import { useMachine } from "../gen/app__shell.react.ts";
-import { type Shell, type View, adjacentAskSheet, askAlphaDrawn } from "../gen/app__shell.ts";
+import { type Shell, type View, adjacentAskSheet } from "../gen/app__shell.ts";
 import { useMachineSelector as useCanvas } from "../gen/app__shell__keyboard.react.ts";
 import type { Canvas } from "../gen/app__shell__keyboard.ts";
 import { useMachineSelector as useLayers } from "../gen/app__shell__layers.react.ts";
@@ -782,7 +782,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
     && adjacentAskSheet(state, canvas?.landscapeInput === true);
   const voiceOverHome = phone && side && canvas?.voice === true;
   const strip = comms && fullScreen;
-  const assistantHidden = signingIn || accessHolding || !askAlphaDrawn({ ...state, trail: showing === undefined ? [] : [showing] });
+  const assistantHidden = signingIn || accessHolding;
   const assistantHeld = shellFailed || (layers !== undefined && layers.assistantInert);
   const frameStyle = preview
     ? { left: preview.left, top: preview.top, width: preview.width, height: preview.height, transform: `scale(${preview.scale})`, transformOrigin: "top left" }
@@ -858,7 +858,8 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
           ref={assistantHidden ? undefined : pageMark("alpha-assistant-shown")}
           className={cn(
             "in-data-[alpha-notes-trash-sheet]:invisible in-data-[alpha-covers-assistant]:invisible",
-            comms && "shrink-0",
+            comms && "absolute inset-x-0 bottom-0 flex flex-col",
+            comms && state.assistant === "Bar" && "pointer-events-none",
             sheetBeside && "[&>[data-alpha-chat-scrim]]:hidden",
             !comms && "[&>:is([data-alpha-detent],[data-alpha-ghost])]:absolute [&>:is([data-alpha-detent],[data-alpha-ghost])]:inset-x-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:bottom-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:max-w-none",
             phone && canvas?.landscape && showing !== undefined && !comms && [

@@ -56,7 +56,7 @@ import androidx.compose.ui.unit.dp
 internal fun ProviderKeysScreen(
     state: ProviderKeysUiState,
     accountState: AccountBillingUiState,
-    localAiState: LocalAiState,
+    @Suppress("UNUSED_PARAMETER") localAiState: LocalAiState,
     onBack: () -> Unit,
     onSelectEngine: (LocalAiMode) -> Unit,
     onSelectLlmProvider: (String) -> Unit,
@@ -73,7 +73,7 @@ internal fun ProviderKeysScreen(
     onTestVoiceKey: () -> Unit,
     onSaveVoiceKey: () -> Unit,
     onRemoveVoiceKey: () -> Unit,
-    onOpenLocalAi: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onOpenLocalAi: () -> Unit = {},
 ) {
     val busy = state.busyAction != null
 
@@ -108,64 +108,36 @@ internal fun ProviderKeysScreen(
                 accountState.isSignedIn ->
                     "Signed in to Alpha Cloud"
                 else ->
-                    "Sign in to Alpha Cloud for hosted inference & plans"
+                    "Hosted models and voice with your Alpha account"
             }
             val byokSummary = state.savedLlm?.let { saved ->
                 "${saved.providerLabel} (${saved.model}) - ${saved.maskedKey}"
             } ?: "Use your own Cerebras, OpenAI, OpenRouter, Anthropic, or custom HTTPS key"
-            val localSummary = when {
-                localAiState.activeModel != null ->
-                    "${localAiState.activeModel?.displayName} active on-device"
-                localAiState.installedCount > 0 ->
-                    "${localAiState.installedCount} on-device model(s) installed"
-                else ->
-                    "Gemma 4 E2B runs privately on-device with zero cloud calls"
-            }
 
             SettingsCardGroup {
                 item {
                     SettingsRadioRow(
                         title = "Alpha Cloud",
                         summary = cloudSummary,
-                        selected = state.activeMode == LocalAiMode.CLOUD,
+                        selected = state.activeMode != LocalAiMode.OWN_KEY,
                         enabled = !busy,
                         onClick = { onSelectEngine(LocalAiMode.CLOUD) },
                     )
                 }
                 item {
                     SettingsRadioRow(
-                        title = "Bring Your Own Keys (BYOK)",
+                        title = "Own API key",
                         summary = byokSummary,
                         selected = state.activeMode == LocalAiMode.OWN_KEY,
                         enabled = !busy,
                         onClick = { onSelectEngine(LocalAiMode.OWN_KEY) },
                     )
                 }
-                item {
-                    SettingsRadioRow(
-                        title = "On-Device Local AI (Gemma 4 E2B)",
-                        summary = localSummary,
-                        selected = state.activeMode == LocalAiMode.LOCAL,
-                        enabled = !busy,
-                        onClick = { onSelectEngine(LocalAiMode.LOCAL) },
-                    )
-                }
-            }
-        }
-
-        if (state.activeMode == LocalAiMode.LOCAL) {
-            item(key = "manage_local_models_btn") {
-                OutlinedButton(
-                    onClick = onOpenLocalAi,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Manage on-device Gemma 4 models")
-                }
             }
         }
 
         item(key = "llm_key_header") {
-            SettingsSectionHeader(title = "LLM API key (BYOK)")
+            SettingsSectionHeader(title = "LLM API key")
         }
 
         item(key = "llm_key_card") {
@@ -209,7 +181,7 @@ internal fun ProviderKeysScreen(
         item(key = "byok_security_banner") {
             SettingsInfoBanner(
                 icon = Icons.Rounded.Shield,
-                text = "API keys are encrypted with a hardware-backed Android Keystore AES-256-GCM key in no-backup storage and verified strictly over HTTPS without redirects.",
+                text = "API keys are encrypted on this device and verified strictly over HTTPS.",
             )
         }
 

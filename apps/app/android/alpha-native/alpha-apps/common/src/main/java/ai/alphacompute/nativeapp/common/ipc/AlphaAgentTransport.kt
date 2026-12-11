@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Binder
+import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
@@ -26,6 +27,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 object AlphaBinderContract {
     const val CORE_PACKAGE = "ai.alphacompute.alphaphone"
+    const val CORE_OVERLAY_SERVICE = "ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService"
+    const val ACTION_CORE_ASK_ALPHA = "ai.alphacompute.alphaphone.action.ASK_ALPHA"
     const val ACTION_AGENT_BROKER = "ai.alphacompute.ipc.ACTION_AGENT_BROKER"
     const val AGENT_BROKER_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaAgentBroker"
     const val REQUEST_CALLBACK_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaRequestCallback"
@@ -35,6 +38,9 @@ object AlphaBinderContract {
     const val EXTRA_SCREENSHOT_SOURCE_PACKAGE = "ai.alphacompute.extra.SCREENSHOT_SOURCE_PACKAGE"
     const val EXTRA_PROMPT = "prompt"
     const val EXTRA_START_VOICE = "start_voice"
+    const val EXTRA_ASSIST_WEB_URI = "assist_web_uri"
+    const val EXTRA_ASSIST_WEB_TITLE = "assist_web_title"
+    const val EXTRA_ASSIST_PACKAGE = "assist_package"
     const val ACTION_SETTINGS = "ai.alphacompute.action.SETTINGS"
     const val DEFAULT_LOCAL_MODEL = "Gemma 4 E2B"
 
@@ -173,6 +179,7 @@ object BinderJsonCodec {
         threadId: String? = null,
         attachments: List<String> = emptyList(),
         images: List<ChatImageAttachment> = emptyList(),
+        askBeforeActing: Boolean = false,
     ): String {
         val safeRefs = attachments
             .map { it.trim() }
@@ -184,6 +191,9 @@ object BinderJsonCodec {
                 append(""","threadId":"""")
                 append(escape(threadId))
                 append('"')
+            }
+            if (askBeforeActing) {
+                append(""","askBeforeActing":true""")
             }
             append('}')
         }
@@ -236,6 +246,7 @@ object BinderJsonCodec {
         threadId: String? = null,
         attachments: List<String> = emptyList(),
         images: List<ChatImageAttachment> = emptyList(),
+        askBeforeActing: Boolean = false,
     ): String {
         val cleanAttachments = attachments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         return buildString {
@@ -265,6 +276,9 @@ object BinderJsonCodec {
                     append(""""}""")
                 }
                 append(']')
+            }
+            if (askBeforeActing) {
+                append(""","metadata":{"askBeforeActing":true}""")
             }
             append(""","source":"native-assistant"}""")
         }
@@ -395,6 +409,10 @@ object AntiSlopGuard {
  */
 interface AlphaAgentTransport {
     val connectionState: StateFlow<AgentConnectionState>
+
+    /** The resident agent's conversation this app's turns join, once one is resolved; Ask Alpha continues it. */
+    val conversationId: String?
+        get() = null
 
     fun connect()
     fun disconnect()
@@ -572,6 +590,7 @@ class LocalFirstAgentBackend(
 class ResilientAlphaAgentTransport(
     private val probe: BinderBrokerProbe,
     private val localBackend: LocalFirstAgentBackend = LocalFirstAgentBackend(),
+    private val askBeforeActingProvider: () -> Boolean = { false },
 ) : AlphaAgentTransport {
     private val _connectionState = MutableStateFlow(
         AgentConnectionState(
@@ -583,6 +602,8 @@ class ResilientAlphaAgentTransport(
     override val connectionState: StateFlow<AgentConnectionState> = _connectionState.asStateFlow()
     @Volatile
     private var cachedConversationId: String? = null
+    override val conversationId: String?
+        get() = cachedConversationId
 
     override fun connect() {
         val bound = runCatching {
@@ -660,12 +681,13 @@ class ResilientAlphaAgentTransport(
         images: List<ChatImageAttachment>,
     ): AssistantAgentReply {
         if (_connectionState.value.mode == TransportMode.BINDER_LIVE) {
-            trySendViaConversations(prompt, threadId, attachments, images)?.let { return it }
+            val askBeforeActing = askBeforeActingProvider()
+            trySendViaConversations(prompt, threadId, attachments, images, askBeforeActing)?.let { return it }
             val frame = BrokerRequestFrame(
                 callId = nextCallId("chat"),
                 method = "POST",
                 path = AlphaBinderContract.PATH_CHAT,
-                bodyJson = BinderJsonCodec.buildChatRequestBody(prompt, threadId, attachments, images),
+                bodyJson = BinderJsonCodec.buildChatRequestBody(prompt, threadId, attachments, images, askBeforeActing),
             )
             val response = runCatching {
                 probe.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
@@ -680,6 +702,7 @@ class ResilientAlphaAgentTransport(
         threadId: String?,
         attachments: List<String>,
         images: List<ChatImageAttachment>,
+        askBeforeActing: Boolean,
     ): AssistantAgentReply? {
         val convId = resolveConversationId() ?: return null
         val encodedId = java.net.URLEncoder.encode(convId, "UTF-8").replace("+", "%20")
@@ -687,7 +710,7 @@ class ResilientAlphaAgentTransport(
             callId = nextCallId("msg"),
             method = "POST",
             path = "${AlphaBinderContract.PATH_CONVERSATIONS}/$encodedId/messages",
-            bodyJson = BinderJsonCodec.buildConversationMessageBody(prompt, threadId, attachments, images),
+            bodyJson = BinderJsonCodec.buildConversationMessageBody(prompt, threadId, attachments, images, askBeforeActing),
         )
         val response = probe.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
         if (response == null) {
@@ -702,7 +725,7 @@ class ResilientAlphaAgentTransport(
                     callId = nextCallId("msg"),
                     method = "POST",
                     path = "${AlphaBinderContract.PATH_CONVERSATIONS}/$retryEncoded/messages",
-                    bodyJson = BinderJsonCodec.buildConversationMessageBody(prompt, threadId, attachments, images),
+                    bodyJson = BinderJsonCodec.buildConversationMessageBody(prompt, threadId, attachments, images, askBeforeActing),
                 )
                 val retryResp = probe.request(retryFrame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
                     ?: throw IllegalStateException("Alpha Core did not respond before timing out.")
@@ -873,30 +896,106 @@ class ResilientAlphaAgentTransport(
  * is absent or denies binding.
  */
 class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe {
+    private val bindLock = Any()
     private var connection: ServiceConnection? = null
     @Volatile
     private var remoteBinder: IBinder? = null
     @Volatile
     private var isBound: Boolean = false
+    @Volatile
+    private var wantsBinding: Boolean = false
+    @Volatile
+    private var onConnectedCallback: ((String?) -> Unit)? = null
+    @Volatile
+    private var onDisconnectedCallback: (() -> Unit)? = null
+    private var connectSignal: CompletableDeferred<IBinder?> = CompletableDeferred()
 
     override val isConnected: Boolean
         get() = isBound && remoteBinder?.isBinderAlive == true
 
     override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+        synchronized(bindLock) {
+            wantsBinding = true
+            onConnectedCallback = onConnected
+            onDisconnectedCallback = onDisconnected
+            if (isBound && connection != null && remoteBinder?.isBinderAlive == true) {
+                return true
+            }
+            if (isBound && connection != null && remoteBinder == null) {
+                return true
+            }
+            if (isBound && connection != null && remoteBinder?.isBinderAlive == false) {
+                releaseDeadBindingLocked()
+            }
+            return bindInternalLocked()
+        }
+    }
+
+    private fun bindInternalLocked(): Boolean {
+        if (connectSignal.isCompleted) {
+            connectSignal = CompletableDeferred()
+        }
         val intent = Intent(AlphaBinderContract.ACTION_AGENT_BROKER).apply {
             setPackage(AlphaBinderContract.CORE_PACKAGE)
         }
         val serviceConnection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                remoteBinder = service
+                val callback: ((String?) -> Unit)?
+                synchronized(bindLock) {
+                    if (!isBound || connection !== this) {
+                        return
+                    }
+                    remoteBinder = service
+                    callback = onConnectedCallback
+                    if (!connectSignal.isCompleted) {
+                        connectSignal.complete(service)
+                    }
+                }
                 val statusJson = service?.let { queryStatusJson(it) }
-                onConnected(statusJson)
+                callback?.invoke(statusJson)
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
-                remoteBinder = null
-                isBound = false
-                onDisconnected()
+                val callback: (() -> Unit)?
+                synchronized(bindLock) {
+                    if (connection !== this) return
+                    remoteBinder = null
+                    connectSignal = CompletableDeferred()
+                    callback = onDisconnectedCallback
+                }
+                callback?.invoke()
+            }
+
+            override fun onBindingDied(name: ComponentName?) {
+                val callback: (() -> Unit)?
+                val shouldRebind: Boolean
+                synchronized(bindLock) {
+                    if (connection !== this) return
+                    releaseDeadBindingLocked()
+                    callback = onDisconnectedCallback
+                    shouldRebind = wantsBinding
+                }
+                callback?.invoke()
+                if (shouldRebind) {
+                    synchronized(bindLock) {
+                        if (wantsBinding && !isBound) {
+                            bindInternalLocked()
+                        }
+                    }
+                }
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                val callback: (() -> Unit)?
+                synchronized(bindLock) {
+                    if (connection !== this) return
+                    releaseDeadBindingLocked()
+                    if (!connectSignal.isCompleted) {
+                        connectSignal.complete(null)
+                    }
+                    callback = onDisconnectedCallback
+                }
+                callback?.invoke()
             }
         }
         return try {
@@ -910,28 +1009,121 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
                 isBound = true
             } else {
                 runCatching { context.applicationContext.unbindService(serviceConnection) }
+                if (!connectSignal.isCompleted) {
+                    connectSignal.complete(null)
+                }
             }
             bound
         } catch (_: SecurityException) {
+            if (!connectSignal.isCompleted) {
+                connectSignal.complete(null)
+            }
             false
         } catch (_: IllegalArgumentException) {
+            if (!connectSignal.isCompleted) {
+                connectSignal.complete(null)
+            }
             false
+        }
+    }
+
+    private fun releaseDeadBindingLocked() {
+        val conn = connection
+        connection = null
+        isBound = false
+        remoteBinder = null
+        if (conn != null) {
+            runCatching { context.applicationContext.unbindService(conn) }
+        }
+        if (connectSignal.isCompleted) {
+            connectSignal = CompletableDeferred()
+        }
+    }
+
+    private suspend fun awaitLiveBinder(waitTimeoutMs: Long = 2_000L): IBinder? {
+        val current = remoteBinder
+        if (current != null && current.isBinderAlive) {
+            return current
+        }
+        val signal: CompletableDeferred<IBinder?>?
+        val callback: (() -> Unit)?
+        synchronized(bindLock) {
+            val fresh = remoteBinder
+            if (fresh != null && fresh.isBinderAlive) {
+                return fresh
+            }
+            if (fresh != null && !fresh.isBinderAlive) {
+                releaseDeadBindingLocked()
+                callback = onDisconnectedCallback
+            } else {
+                callback = null
+            }
+            if (!wantsBinding) {
+                signal = null
+            } else {
+                if (!isBound && !bindInternalLocked()) {
+                    signal = null
+                } else {
+                    signal = connectSignal
+                }
+            }
+        }
+        callback?.invoke()
+        val pending = signal ?: return null
+        val boundBinder = withTimeoutOrNull(waitTimeoutMs) { pending.await() }
+        return boundBinder?.takeIf { it.isBinderAlive }
+    }
+
+    private fun recoverDeadBinder(deadBinder: IBinder) {
+        val callback: (() -> Unit)?
+        val shouldRebind: Boolean
+        synchronized(bindLock) {
+            if (remoteBinder !== deadBinder) return
+            releaseDeadBindingLocked()
+            callback = onDisconnectedCallback
+            shouldRebind = wantsBinding
+        }
+        callback?.invoke()
+        if (shouldRebind) {
+            synchronized(bindLock) {
+                if (wantsBinding && !isBound) {
+                    bindInternalLocked()
+                }
+            }
         }
     }
 
     override fun unbind() {
-        val conn = connection ?: return
-        if (isBound) {
-            runCatching { context.applicationContext.unbindService(conn) }
+        synchronized(bindLock) {
+            wantsBinding = false
+            onConnectedCallback = null
+            onDisconnectedCallback = null
+            releaseDeadBindingLocked()
         }
-        remoteBinder = null
-        isBound = false
-        connection = null
     }
 
     override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame? {
-        val binder = remoteBinder ?: return null
-        if (!binder.isBinderAlive) return null
+        val binder = awaitLiveBinder(minOf(timeoutMs, 2_000L)) ?: return null
+        val firstAttempt = executeTransact(binder, frame, timeoutMs)
+        if (firstAttempt != null || !wantsBinding) {
+            return firstAttempt
+        }
+        if (binder.isBinderAlive) {
+            return null
+        }
+        val rebound = awaitLiveBinder(minOf(timeoutMs, 2_000L)) ?: return null
+        return executeTransact(rebound, frame, timeoutMs)
+    }
+
+    private suspend fun executeTransact(
+        binder: IBinder,
+        frame: BrokerRequestFrame,
+        timeoutMs: Long,
+    ): BrokerResponseFrame? {
+        if (!binder.isBinderAlive) {
+            recoverDeadBinder(binder)
+            return null
+        }
 
         val deferred = CompletableDeferred<BrokerResponseFrame?>()
         val callbackStub = object : Binder() {
@@ -1028,6 +1220,9 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
                 val ok = binder.transact(AlphaBinderContract.TRANSACTION_REQUEST, data, reply, 0)
                 if (ok) reply.readException()
                 ok
+            } catch (_: DeadObjectException) {
+                recoverDeadBinder(binder)
+                false
             } catch (_: RemoteException) {
                 false
             } catch (_: SecurityException) {
@@ -1090,9 +1285,11 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
  */
 object AlphaAgentTransportFactory {
     fun create(context: Context): AlphaAgentTransport {
+        val appContext = context.applicationContext
         return ResilientAlphaAgentTransport(
-            probe = AndroidBinderBrokerProbe(context.applicationContext),
+            probe = AndroidBinderBrokerProbe(appContext),
             localBackend = LocalFirstAgentBackend(),
+            askBeforeActingProvider = { AlphaShareChoices.readAskBeforeActing(appContext) },
         )
     }
 }
@@ -1110,26 +1307,111 @@ object AlphaCrossAppIntents {
         val action: String,
         val initialPrompt: String?,
         val startVoice: Boolean,
+        val webUri: String? = null,
+        val webTitle: String? = null,
+        val sourcePackage: String? = null,
+        val attachmentUriStrings: List<String> = emptyList(),
+        val attachmentMimeType: String? = null,
     )
 
     fun buildAskAlphaLaunchSpecs(
         initialPrompt: String? = null,
         startVoice: Boolean = false,
+        webUri: String? = null,
+        webTitle: String? = null,
+        sourcePackage: String? = null,
+        attachmentUriStrings: List<String> = emptyList(),
+        attachmentMimeType: String? = null,
     ): List<AskAlphaLaunchSpec> {
         val cleaned = initialPrompt?.trim()?.takeIf { it.isNotEmpty() }
-        val voice = cleaned == null && startVoice
+        val cleanWebUri = webUri?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanWebTitle = webTitle?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanPkg = sourcePackage?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanUris = attachmentUriStrings.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val cleanMime = attachmentMimeType?.trim()?.takeIf { it.isNotEmpty() }
+        val voice = cleaned == null && cleanWebUri == null && cleanUris.isEmpty() && startVoice
         return listOf(
-            AskAlphaLaunchSpec(AlphaBinderContract.ACTION_ASK_ALPHA, cleaned, voice),
-            AskAlphaLaunchSpec(AlphaBinderContract.ACTION_TEXT_ASK, cleaned, voice),
+            AskAlphaLaunchSpec(
+                action = AlphaBinderContract.ACTION_ASK_ALPHA,
+                initialPrompt = cleaned,
+                startVoice = voice,
+                webUri = cleanWebUri,
+                webTitle = cleanWebTitle,
+                sourcePackage = cleanPkg,
+                attachmentUriStrings = cleanUris,
+                attachmentMimeType = cleanMime,
+            ),
+            AskAlphaLaunchSpec(
+                action = AlphaBinderContract.ACTION_TEXT_ASK,
+                initialPrompt = cleaned,
+                startVoice = voice,
+                webUri = cleanWebUri,
+                webTitle = cleanWebTitle,
+                sourcePackage = cleanPkg,
+                attachmentUriStrings = cleanUris,
+                attachmentMimeType = cleanMime,
+            ),
         )
+    }
+
+    /** The intent that asks Core's floating overlay to open Ask Alpha over this app, the same sheet its pill opens. */
+    fun buildCoreAskAlphaIntent(
+        initialPrompt: String? = null,
+        startVoice: Boolean = false,
+        webUri: String? = null,
+        webTitle: String? = null,
+        sourcePackage: String? = null,
+    ): Intent {
+        val cleaned = initialPrompt?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanWebUri = webUri?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanWebTitle = webTitle?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanPkg = sourcePackage?.trim()?.takeIf { it.isNotEmpty() }
+        return Intent(AlphaBinderContract.ACTION_CORE_ASK_ALPHA)
+            .setClassName(AlphaBinderContract.CORE_PACKAGE, AlphaBinderContract.CORE_OVERLAY_SERVICE)
+            .apply {
+                if (cleaned != null) putExtra(AlphaBinderContract.EXTRA_PROMPT, cleaned)
+                if (cleaned == null && cleanWebUri == null && startVoice) putExtra(AlphaBinderContract.EXTRA_START_VOICE, true)
+                if (cleanWebUri != null) putExtra(AlphaBinderContract.EXTRA_ASSIST_WEB_URI, cleanWebUri)
+                if (cleanWebTitle != null) putExtra(AlphaBinderContract.EXTRA_ASSIST_WEB_TITLE, cleanWebTitle)
+                if (cleanPkg != null) putExtra(AlphaBinderContract.EXTRA_ASSIST_PACKAGE, cleanPkg)
+            }
     }
 
     fun launchAskAlpha(
         context: Context,
         initialPrompt: String? = null,
         startVoice: Boolean = false,
+        webUri: String? = null,
+        webTitle: String? = null,
+        sourcePackage: String? = null,
+        attachmentUris: List<android.net.Uri> = emptyList(),
+        attachmentMimeType: String? = null,
     ): Boolean {
-        for (spec in buildAskAlphaLaunchSpecs(initialPrompt, startVoice)) {
+        val resolvedPkg = sourcePackage?.trim()?.takeIf { it.isNotEmpty() } ?: context.packageName
+        if (attachmentUris.isEmpty()) {
+            val core = runCatching {
+                context.startService(
+                    buildCoreAskAlphaIntent(
+                        initialPrompt = initialPrompt,
+                        startVoice = startVoice,
+                        webUri = webUri,
+                        webTitle = webTitle,
+                        sourcePackage = resolvedPkg,
+                    ),
+                ) != null
+            }.getOrDefault(false)
+            if (core) return true
+        }
+        val uriStrings = attachmentUris.map { it.toString() }
+        for (spec in buildAskAlphaLaunchSpecs(
+            initialPrompt = initialPrompt,
+            startVoice = startVoice,
+            webUri = webUri,
+            webTitle = webTitle,
+            sourcePackage = resolvedPkg,
+            attachmentUriStrings = uriStrings,
+            attachmentMimeType = attachmentMimeType,
+        )) {
             val intent = Intent(spec.action).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 if (spec.initialPrompt != null) {
@@ -1137,6 +1419,26 @@ object AlphaCrossAppIntents {
                 }
                 if (spec.startVoice) {
                     putExtra(AlphaBinderContract.EXTRA_START_VOICE, true)
+                }
+                if (spec.webUri != null) {
+                    putExtra(AlphaBinderContract.EXTRA_ASSIST_WEB_URI, spec.webUri)
+                }
+                if (spec.webTitle != null) {
+                    putExtra(AlphaBinderContract.EXTRA_ASSIST_WEB_TITLE, spec.webTitle)
+                }
+                if (spec.sourcePackage != null) {
+                    putExtra(AlphaBinderContract.EXTRA_ASSIST_PACKAGE, spec.sourcePackage)
+                }
+                if (attachmentUris.isNotEmpty()) {
+                    if (spec.attachmentMimeType != null) {
+                        type = spec.attachmentMimeType
+                    }
+                    if (attachmentUris.size == 1) {
+                        putExtra(Intent.EXTRA_STREAM, attachmentUris.first())
+                    } else {
+                        putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(attachmentUris))
+                    }
+                    AlphaIntentUriGrants.attachReadUris(this, attachmentUris)
                 }
             }
             val started = runCatching {

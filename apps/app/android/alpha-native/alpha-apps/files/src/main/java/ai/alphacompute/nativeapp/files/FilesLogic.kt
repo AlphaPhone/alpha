@@ -133,6 +133,17 @@ sealed interface QuickPreviewState {
     ) : QuickPreviewState
 }
 
+enum class FilesLayoutMode {
+    LIST,
+    GRID,
+}
+
+data class FilesHomeOverview(
+    val categoryCounts: Map<FilesSection, Int> = emptyMap(),
+    val trashCount: Int = 0,
+    val recentFiles: List<FileEntry> = emptyList(),
+)
+
 data class FilesUiState(
     val section: FilesSection = FilesSection.RECENTS,
     val rootPath: String = "/storage/emulated/0",
@@ -152,6 +163,11 @@ data class FilesUiState(
     val hasMediaPermissions: Boolean = false,
     val storageSummary: StorageSummary? = null,
     val statusMessage: String? = null,
+    val isHomeScreen: Boolean = true,
+    val layoutMode: FilesLayoutMode = FilesLayoutMode.LIST,
+    val categoryCounts: Map<FilesSection, Int> = emptyMap(),
+    val trashCount: Int = 0,
+    val recentFiles: List<FileEntry> = emptyList(),
 ) {
     val visibleEntries: List<FileEntry>
         get() = FilesOrganizer.filterAndSort(
@@ -320,6 +336,9 @@ object FilesOrganizer {
         }
     }
 
+    fun formatFreeSpace(summary: StorageSummary): String =
+        "${formatSize(summary.availableBytes)} free of ${formatSize(summary.totalBytes)}"
+
     fun formatDate(epochMs: Long): String {
         if (epochMs <= 0L) return "Unknown date"
         val formatter = SimpleDateFormat("MMM d, yyyy", Locale.US)
@@ -394,13 +413,53 @@ class FilesStore(
     }
 
     fun setOpenDocumentMode(enabled: Boolean) {
-        _uiState.update { it.copy(isOpenDocumentMode = enabled) }
+        _uiState.update {
+            it.copy(
+                isOpenDocumentMode = enabled,
+                isHomeScreen = if (enabled) false else it.isHomeScreen,
+            )
+        }
+    }
+
+    fun applyHomeOverview(overview: FilesHomeOverview) {
+        _uiState.update {
+            it.copy(
+                categoryCounts = overview.categoryCounts,
+                trashCount = overview.trashCount,
+                recentFiles = overview.recentFiles,
+            )
+        }
+    }
+
+    fun returnToHome() {
+        _uiState.update {
+            it.copy(
+                isHomeScreen = true,
+                searchQuery = "",
+                selectedInfoEntry = null,
+                statusMessage = null,
+            )
+        }
+    }
+
+    fun openNewFolderFromHome() {
+        _uiState.update { state ->
+            state.copy(
+                section = FilesSection.BROWSE,
+                isHomeScreen = false,
+                currentDirectoryPath = state.rootPath,
+                searchQuery = "",
+                selectedInfoEntry = null,
+                isNewFolderDialogOpen = true,
+            )
+        }
     }
 
     fun selectSection(section: FilesSection) {
         _uiState.update { state ->
             state.copy(
                 section = section,
+                isHomeScreen = false,
                 selectedInfoEntry = null,
                 statusMessage = null,
             )
@@ -412,6 +471,7 @@ class FilesStore(
         _uiState.update {
             it.copy(
                 section = FilesSection.BROWSE,
+                isHomeScreen = false,
                 currentDirectoryPath = clean,
                 searchQuery = "",
                 selectedInfoEntry = null,
@@ -444,6 +504,22 @@ class FilesStore(
                 val defaultDir = if (field == FileSortField.NAME) SortDirection.ASC else SortDirection.DESC
                 state.copy(sortField = field, sortDirection = defaultDir)
             }
+        }
+    }
+
+    fun setSort(field: FileSortField, direction: SortDirection) {
+        _uiState.update { it.copy(sortField = field, sortDirection = direction) }
+    }
+
+    fun toggleLayoutMode() {
+        _uiState.update { state ->
+            state.copy(
+                layoutMode = if (state.layoutMode == FilesLayoutMode.LIST) {
+                    FilesLayoutMode.GRID
+                } else {
+                    FilesLayoutMode.LIST
+                },
+            )
         }
     }
 
@@ -490,7 +566,7 @@ class FilesStore(
                 deleteTarget = null,
                 selectedInfoEntry = state.selectedInfoEntry?.takeUnless { it.id == entryId },
                 previewState = state.previewState?.takeUnless { it.entry.id == entryId },
-                statusMessage = "Deleted",
+                statusMessage = null,
             )
         }
     }
@@ -501,7 +577,7 @@ class FilesStore(
                 entries = state.entries.map { if (it.id == oldId) updated else it },
                 renameTarget = null,
                 selectedInfoEntry = if (state.selectedInfoEntry?.id == oldId) updated else state.selectedInfoEntry,
-                statusMessage = "Renamed to ${updated.name}",
+                statusMessage = null,
             )
         }
     }
@@ -549,20 +625,33 @@ object FilesContextBuilder {
         } else {
             "/files/${state.section.wireId}"
         }
+        val visibleItems = state.visibleEntries.take(15).map { entry ->
+            if (entry.isDirectory) "${entry.name}/" else entry.name
+        }
+        val overflowCount = (state.visibleEntries.size - visibleItems.size).coerceAtLeast(0)
+        val summaryText = if (visibleItems.isEmpty()) {
+            "${state.visibleEntries.size} items in ${state.section.label}"
+        } else {
+            val suffix = if (overflowCount > 0) " (+$overflowCount more)" else ""
+            "${state.visibleEntries.size} items in ${state.section.label}: ${visibleItems.joinToString(", ")}$suffix"
+        }
         return ForegroundContextSnapshot(
             view = "files",
             route = route,
             screen = state.section.wireId,
             focusedEntityId = if (state.section == FilesSection.BROWSE) state.currentDirectoryPath else null,
-            summary = "${state.visibleEntries.size} items in ${state.section.label}",
+            summary = summaryText,
             sensitive = false,
-            metadata = mapOf(
-                "section" to state.section.wireId,
-                "sortField" to state.sortField.wireId,
-                "itemCount" to state.visibleEntries.size.toString(),
-                "searchActive" to state.searchQuery.isNotBlank().toString(),
-                "openDocumentMode" to state.isOpenDocumentMode.toString(),
-            ),
+            metadata = buildMap {
+                put("section", state.section.wireId)
+                put("sortField", state.sortField.wireId)
+                put("itemCount", state.visibleEntries.size.toString())
+                put("searchActive", state.searchQuery.isNotBlank().toString())
+                put("openDocumentMode", state.isOpenDocumentMode.toString())
+                if (visibleItems.isNotEmpty()) {
+                    put("visibleItems", visibleItems.joinToString("\n"))
+                }
+            },
         )
     }
 }
@@ -572,6 +661,8 @@ object FilesAgentOpenHandler {
         store: FilesStore,
         verified: VerifiedAgentOpen,
         onLaunchDocumentScan: () -> Boolean = { false },
+        onOpenEntry: ((FileEntry) -> Boolean)? = null,
+        onCreateFolder: ((String) -> Boolean)? = null,
     ): Boolean {
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "files")) {
@@ -589,6 +680,62 @@ object FilesAgentOpenHandler {
                 if (launched) null else AlphaAgentOpenContract.FAIL_NOT_READY,
             )
             return launched
+        }
+        if (first == "open") {
+            val rawPath = target.queryOrPayload("path")
+            val shownIndex = target.queryOrPayload("shown")?.toIntOrNull()
+            val entries = store.uiState.value.visibleEntries
+            val match = when {
+                !rawPath.isNullOrBlank() -> entries.firstOrNull { entry ->
+                    entry.path?.equals(rawPath, ignoreCase = true) == true ||
+                        entry.name.equals(rawPath, ignoreCase = true) ||
+                        entry.displayLocation.equals(rawPath, ignoreCase = true)
+                }
+                shownIndex != null && shownIndex in 1..entries.size -> entries[shownIndex - 1]
+                else -> null
+            }
+            if (match == null) {
+                verified.reply(false, null, "NotFound")
+                return false
+            }
+            val opened = onOpenEntry?.invoke(match) ?: run {
+                store.openInfo(match)
+                true
+            }
+            verified.reply(
+                opened,
+                """{"view":"files","action":"open","name":"${BinderJsonCodec.escape(match.name)}"}""",
+                if (opened) null else AlphaAgentOpenContract.FAIL_NOT_READY,
+            )
+            return opened
+        }
+        if (first == "mkdir") {
+            val folderName = target.queryOrPayload("name")?.trim()
+            if (folderName.isNullOrEmpty() || folderName.contains("/") || folderName.contains("..")) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return false
+            }
+            val rawParent = target.queryOrPayload("parent")?.trim()
+            if (!rawParent.isNullOrEmpty()) {
+                if (rawParent.contains("..")) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                    return false
+                }
+                val root = store.uiState.value.rootPath.trimEnd('/')
+                val resolvedParent = if (rawParent.startsWith("/")) {
+                    rawParent
+                } else {
+                    "$root/${rawParent.trimStart('/')}"
+                }
+                store.navigateToDirectory(resolvedParent)
+            }
+            val created = onCreateFolder?.invoke(folderName) ?: false
+            verified.reply(
+                created,
+                """{"view":"files","action":"mkdir","name":"${BinderJsonCodec.escape(folderName)}"}""",
+                if (created) null else AlphaAgentOpenContract.FAIL_NOT_READY,
+            )
+            return created
         }
         FilesSection.fromWire(first)?.let { section ->
             store.closePreview()

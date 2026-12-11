@@ -812,6 +812,7 @@ public final class AlphaOgCoreSheetParityTest {
             controller.expandFromAssist("launcher", "", false);
             advanceAnimFrames(25);
             assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            int heightBeforeScrollDrag = controller.currentSheetHeightPx();
 
             long t3 = 4000L;
             MotionEvent d3 = MotionEvent.obtain(t3, t3, MotionEvent.ACTION_DOWN, 200f, 260f, 0);
@@ -824,7 +825,9 @@ public final class AlphaOgCoreSheetParityTest {
             m3.recycle();
             u3.recycle();
             advanceAnimFrames(25);
-            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            assertFalse(controller.isSheetDismissing());
+            assertEquals(heightBeforeScrollDrag, controller.currentSheetHeightPx());
         } finally {
             Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
             controller.collapseToPill();

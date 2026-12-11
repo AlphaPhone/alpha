@@ -15,11 +15,15 @@ import ai.alphacompute.os.settings.bridge.AndroidSettingsPlatformBridge
 import ai.alphacompute.os.settings.byok.AlphaByokKeyStore
 import ai.alphacompute.os.settings.byok.ProviderKeysController
 import ai.alphacompute.os.settings.byok.ProviderKeysUiState
+import ai.alphacompute.os.settings.notifications.BridgeCrossAppNotificationsAdapter
+import ai.alphacompute.os.settings.notifications.CrossAppNotificationsController
+import ai.alphacompute.os.settings.notifications.CrossAppNotificationsUiState
 import ai.alphacompute.os.settings.oobe.AlphaOobeContract
 import ai.alphacompute.os.settings.oobe.AndroidOobePreferences
 import ai.alphacompute.os.settings.oobe.AndroidOobeSystemAdapter
 import ai.alphacompute.os.settings.oobe.OobeAiOption
 import ai.alphacompute.os.settings.oobe.OobeController
+import ai.alphacompute.os.settings.oobe.OobeNavigationMode
 import ai.alphacompute.os.settings.oobe.OobeStep
 import ai.alphacompute.os.settings.oobe.OobeUiState
 import ai.alphacompute.os.settings.updates.AndroidSystemUpdatesDeviceAdapter
@@ -138,6 +142,9 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         onSelectLocalAiMode = { mode -> client.setLocalAiMode(mode) },
         onByokConfiguredChanged = { configured -> oobeController.syncDeviceConfigured(configured) },
     )
+    private val crossAppNotificationsController = CrossAppNotificationsController(
+        adapter = BridgeCrossAppNotificationsAdapter(appContext, platformBridge),
+    )
     private val _seeScreenEnabled = MutableStateFlow(
         AlphaThemeProvider.resolvePersistedSeeScreenEnabled(settingsPrefs),
     )
@@ -151,6 +158,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     val updatesState: StateFlow<SystemUpdatesUiState> = updatesController.state
     val vaultState: StateFlow<PasswordVaultUiState> = vaultController.state
     val providerKeysState: StateFlow<ProviderKeysUiState> = providerKeysController.state
+    val crossAppNotificationsState: StateFlow<CrossAppNotificationsUiState> = crossAppNotificationsController.state
     val oobeState: StateFlow<OobeUiState> = oobeController.state
     val seeScreenEnabled: StateFlow<Boolean> = _seeScreenEnabled.asStateFlow()
     val askBeforeActingEnabled: StateFlow<Boolean> = _askBeforeActingEnabled.asStateFlow()
@@ -169,7 +177,16 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
                 AlphaThemeMode.InkDark
             },
         )
-        providerKeysController.start(initialMode = client.state.value.localAi.mode ?: LocalAiMode.CLOUD)
+        val initialEngineMode = if (client.state.value.localAi.mode == LocalAiMode.OWN_KEY) {
+            LocalAiMode.OWN_KEY
+        } else {
+            LocalAiMode.CLOUD
+        }
+        providerKeysController.start(initialMode = initialEngineMode)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            _askBeforeActingEnabled.value = AlphaAskFirstChoice.resolve(choicesStore)
+        }
 
         viewModelScope.launch {
             accountController.state.collect { account ->
@@ -182,7 +199,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
             client.state.collect { osState ->
                 if (osState.localAi.loaded) {
                     osState.localAi.mode?.let { mode ->
-                        providerKeysController.syncExternalMode(mode)
+                        val effectiveMode = if (mode == LocalAiMode.OWN_KEY) LocalAiMode.OWN_KEY else LocalAiMode.CLOUD
+                        providerKeysController.syncExternalMode(effectiveMode)
                     }
                     if (osState.localAi.installedCount > 0) {
                         oobeController.syncDeviceConfigured(true)
@@ -229,6 +247,22 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun setAppNotificationSummarize(packageName: String, enabled: Boolean) =
         client.setAppNotificationSummarize(packageName, enabled)
+
+    fun refreshCrossAppNotifications() = crossAppNotificationsController.refresh()
+
+    fun setCrossAppCollectionEnabled(enabled: Boolean) =
+        crossAppNotificationsController.setCollectionEnabled(enabled)
+
+    fun setCrossAppHistoryEnabled(enabled: Boolean) =
+        crossAppNotificationsController.setHistoryEnabled(enabled)
+
+    fun resumeCrossAppCollection() = crossAppNotificationsController.resumeCollection()
+
+    fun clearCrossAppNotificationHistory() = crossAppNotificationsController.clearHistory()
+
+    fun openNotificationAccessSettings() {
+        crossAppNotificationsController.openNotificationAccessSettings()
+    }
 
     fun startSandboxedPlayInstall() = client.startSandboxedPlayInstall()
 
@@ -305,6 +339,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
             _askBeforeActingEnabled.value = AlphaAskFirstChoice.resolve(choicesStore)
         }
         accountController.onActivityResumed()
+        crossAppNotificationsController.refresh()
     }
 
     fun reconnectResidentAgent() = accountController.reconnectResidentAgent()
@@ -458,7 +493,11 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun resetOobeToWelcomePreview() = oobeController.resetToWelcomePreview()
 
+    fun setOobeProvisionMode(enabled: Boolean) = oobeController.setProvisionMode(enabled)
+
     fun beginOobeSetup() = oobeController.beginSetup()
+
+    fun skipOobeScreenLock() = oobeController.skipScreenLock()
 
     fun nextOobeStep() = oobeController.nextStep()
 
@@ -474,6 +513,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         oobeController.selectTheme(mode)
         client.selectThemeMode(mode)
     }
+
+    fun selectOobeNavigationMode(mode: OobeNavigationMode) = oobeController.selectNavigationMode(mode)
 
     fun refreshOobePermissions() {
         oobeController.refreshPermissions()
@@ -493,21 +534,39 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun refreshOobeDeviceBasics() = oobeController.refreshDeviceBasics()
 
+    fun refreshOobeSecurityStatus() = oobeController.refreshSecurityStatus()
+
     fun openOobeLanguageSettings() = oobeController.openLanguageSettings()
 
     fun openOobeDateTimeSettings() = oobeController.openDateTimeSettings()
 
     fun openOobeWifiSettings() = oobeController.openWifiSettings()
 
+    fun openOobeAccessibilitySettings() = oobeController.openAccessibilitySettings()
+
+    fun openOobeSimSettings() = oobeController.openSimSettings()
+
+    fun openOobeScreenLockSetup() = oobeController.openScreenLockSetup()
+
+    fun openOobeBiometricEnroll() = oobeController.openBiometricEnroll()
+
     fun openOobeOverlaySettings() = oobeController.openOverlayPermissionSettings()
+
+    fun buildOobeProvisionResultExtras(): Pair<String, String> = oobeController.buildProvisionResultExtras()
 
     fun completeOobeAndGoHome(): Boolean {
         client.selectThemeMode(oobeController.state.value.selectedTheme)
-        return oobeController.completeOnboarding()
+        return oobeController.completeOnboarding(launchHome = true)
+    }
+
+    fun completeOobeForProvision(): Boolean {
+        client.selectThemeMode(oobeController.state.value.selectedTheme)
+        return oobeController.completeOnboarding(launchHome = false)
     }
 
     fun markAlreadyConfiguredAndSuppressFirstBoot() {
         oobePreferences.setDeviceConfiguredFlag(true)
+        oobePreferences.setUpgradePromptedV1(true)
         oobePreferences.setOobeCompleted(completed = true, completedAtMs = System.currentTimeMillis())
         oobeSystemAdapter.disableFirstBootReceiver()
     }
@@ -521,6 +580,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     override fun onCleared() {
         providerKeysController.close()
+        crossAppNotificationsController.close()
         accountController.close()
         updatesController.close()
         vaultController.close()

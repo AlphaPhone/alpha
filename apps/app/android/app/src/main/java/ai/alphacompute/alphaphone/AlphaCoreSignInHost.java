@@ -207,6 +207,11 @@ public final class AlphaCoreSignInHost {
             }
         }
         if ("signInSettled".equals(eventName)) {
+            try {
+                String verdict = data == null ? null : data.optString("verdict", null);
+                AlphaAgentService.onCloudSignInSettled(appContext, verdict);
+            } catch (RuntimeException ignored) {
+            }
             String callerPkg = pendingBrowserCaller.getAndSet(null);
             if (callerPkg != null && AlphaIpcContract.hasCoreSignature(appContext, callerPkg)) {
                 restoreCallerPackage(callerPkg);

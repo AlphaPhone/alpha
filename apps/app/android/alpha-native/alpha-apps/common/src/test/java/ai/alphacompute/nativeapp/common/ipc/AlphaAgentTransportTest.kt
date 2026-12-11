@@ -321,6 +321,21 @@ class AlphaAgentTransportTest {
         assertEquals(AlphaBinderContract.ACTION_ASK_ALPHA, plainSpecs[0].action)
         assertEquals(null, plainSpecs[0].initialPrompt)
         assertFalse(plainSpecs[0].startVoice)
+
+        val mediaSpecs = AlphaCrossAppIntents.buildAskAlphaLaunchSpecs(
+            webUri = "https://example.com/",
+            webTitle = "Example Domain",
+            sourcePackage = "ai.alphacompute.native.browser",
+            attachmentUriStrings = listOf("content://media/external/images/media/42"),
+            attachmentMimeType = "image/jpeg",
+            startVoice = true,
+        )
+        assertEquals("https://example.com/", mediaSpecs[0].webUri)
+        assertEquals("Example Domain", mediaSpecs[0].webTitle)
+        assertEquals("ai.alphacompute.native.browser", mediaSpecs[0].sourcePackage)
+        assertEquals(listOf("content://media/external/images/media/42"), mediaSpecs[0].attachmentUriStrings)
+        assertEquals("image/jpeg", mediaSpecs[0].attachmentMimeType)
+        assertFalse(mediaSpecs[0].startVoice)
     }
 
     @Test
@@ -355,5 +370,70 @@ class AlphaAgentTransportTest {
         transport.refreshRuntimeStatus()
         assertTrue(probe.capturedRequests.isNotEmpty())
         assertTrue(probe.capturedRequests.all { it.headersJson == "{}" })
+    }
+
+    @Test
+    fun askBeforeActingPreferenceDecodesAndPropagatesThroughNativeAssistantTransport() = runTest {
+        assertFalse(AlphaShareChoices.askBeforeActing(null))
+        assertFalse(AlphaShareChoices.askBeforeActing("""{"askFirst":false,"images":true,"shares":[]}"""))
+        assertTrue(AlphaShareChoices.askBeforeActing("""{"askFirst":true,"images":false,"shares":[]}"""))
+        assertTrue(AlphaShareChoices.askBeforeActing("""{"images":true}"""))
+        assertTrue(AlphaShareChoices.askBeforeActing("not json"))
+        assertTrue(AlphaShareChoices.askBeforeActing("""{"askFirst":false,"""))
+        assertTrue(AlphaShareChoices.askBeforeActing("""{"shares":[}"askFirst":false}"""))
+
+        val onConv = BinderJsonCodec.buildConversationMessageBody(
+            prompt = "Delete alarm",
+            threadId = "t-ask",
+            askBeforeActing = true,
+        )
+        assertTrue(onConv.contains("\"askBeforeActing\":true"))
+        val offConv = BinderJsonCodec.buildConversationMessageBody(
+            prompt = "Delete alarm",
+            threadId = "t-ask",
+            askBeforeActing = false,
+        )
+        assertFalse(offConv.contains("askBeforeActing"))
+
+        val onChat = BinderJsonCodec.buildChatRequestBody(
+            prompt = "Delete alarm",
+            askBeforeActing = true,
+        )
+        assertTrue(onChat.contains("\"metadata\":{\"askBeforeActing\":true}"))
+        val offChat = BinderJsonCodec.buildChatRequestBody(
+            prompt = "Delete alarm",
+            askBeforeActing = false,
+        )
+        assertFalse(offChat.contains("askBeforeActing"))
+
+        var askFlag = true
+        val probe = FakeBinderProbe(
+            bindSucceeds = true,
+            statusJson = """{"ready":true}""",
+            handler = { req ->
+                when (req.path) {
+                    AlphaBinderContract.PATH_CONVERSATIONS -> BrokerResponseFrame(
+                        callId = req.callId,
+                        status = 200,
+                        bodyJson = """{"conversations":[{"id":"conv-ask"}]}""",
+                    )
+                    else -> BrokerResponseFrame(
+                        callId = req.callId,
+                        status = 200,
+                        bodyJson = """{"reply":"Please confirm before deleting."}""",
+                    )
+                }
+            },
+        )
+        val transport = ResilientAlphaAgentTransport(probe = probe, askBeforeActingProvider = { askFlag })
+        transport.connect()
+        transport.sendAssistantPrompt("Delete my 7am alarm")
+        val firstTurn = probe.capturedRequests.last { it.path.contains("/messages") }
+        assertTrue(firstTurn.bodyJson.orEmpty().contains("\"askBeforeActing\":true"))
+
+        askFlag = false
+        transport.sendAssistantPrompt("Delete my 8am alarm")
+        val secondTurn = probe.capturedRequests.last { it.path.contains("/messages") }
+        assertFalse(secondTurn.bodyJson.orEmpty().contains("askBeforeActing"))
     }
 }

@@ -17,6 +17,8 @@
     <item type="id" name="alpha_overlay_grabber" />
     <item type="id" name="alpha_overlay_expand" />
     <item type="id" name="alpha_overlay_minimize" />
+    <item type="id" name="alpha_overlay_new_chat" />
+    <item type="id" name="alpha_overlay_history" />
     <item type="id" name="alpha_overlay_privacy_badge" />
     <item type="id" name="alpha_overlay_attach" />
     <item type="id" name="alpha_overlay_attach_sheet" />

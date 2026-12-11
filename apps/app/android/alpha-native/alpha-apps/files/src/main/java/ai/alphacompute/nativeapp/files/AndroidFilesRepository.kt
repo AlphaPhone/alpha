@@ -62,6 +62,33 @@ object AndroidFilesRepository {
         )
     }.getOrNull()
 
+    suspend fun loadHomeOverview(context: Context): FilesHomeOverview = withContext(Dispatchers.IO) {
+        val downloads = runCatching { loadDownloads(context) }.getOrDefault(emptyList())
+        val images = runCatching {
+            queryMediaCollection(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, limit = 500)
+        }.getOrDefault(emptyList())
+        val videos = runCatching {
+            queryMediaCollection(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, limit = 500)
+        }.getOrDefault(emptyList())
+        val audio = runCatching {
+            queryMediaCollection(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, limit = 500)
+        }.getOrDefault(emptyList())
+        val documents = runCatching { loadDocuments(context) }.getOrDefault(emptyList())
+        val trash = runCatching { loadTrash(context) }.getOrDefault(emptyList())
+        val recents = runCatching { loadRecents(context).take(8) }.getOrDefault(emptyList())
+        FilesHomeOverview(
+            categoryCounts = mapOf(
+                FilesSection.DOWNLOADS to downloads.size,
+                FilesSection.IMAGES to images.size,
+                FilesSection.VIDEOS to videos.size,
+                FilesSection.AUDIO to audio.size,
+                FilesSection.DOCUMENTS to documents.size,
+            ),
+            trashCount = trash.size,
+            recentFiles = recents,
+        )
+    }
+
     suspend fun loadSection(
         context: Context,
         section: FilesSection,

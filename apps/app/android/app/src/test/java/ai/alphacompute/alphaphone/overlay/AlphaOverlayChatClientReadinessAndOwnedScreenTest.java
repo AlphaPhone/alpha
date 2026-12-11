@@ -450,6 +450,36 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     }
 
     @Test
+    public void signedOutUnconfiguredDeviceFailsFastWithNoAiProviderError() throws Exception {
+        assertFalse(AlphaOverlayChatClient.hasConfiguredAiEngine(app));
+        AgentChannel closedChannel = newTestChannel("Never reached.");
+        AtomicInteger startCalls = new AtomicInteger();
+        RecordingListener listener = new RecordingListener();
+
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(
+                () -> closedChannel,
+                startCalls::incrementAndGet,
+                cb -> () -> {},
+                15_000L,
+                200L
+            );
+            client.setAiEngineConfiguredSupplierForTest(null);
+
+            client.sendPrompt("Open notes", null, false, false, null, null);
+            assertTrue(listener.settled.await(2, TimeUnit.SECONDS));
+
+            assertEquals(0, startCalls.get());
+            assertTrue(listener.replies.isEmpty());
+            assertEquals(List.of(AlphaOverlayChatClient.NO_AI_PROVIDER_ERROR), listener.errors);
+            assertEquals(
+                AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_AI,
+                AlphaOverlayChatClient.classifyErrorMessage(AlphaOverlayChatClient.NO_AI_PROVIDER_ERROR).action()
+            );
+        }
+    }
+
+    @Test
     public void restartDuringConversationCreationIsFinalWithoutRetry() throws Exception {
         ChannelPolicy policy = new ChannelPolicy();
         assertTrue(policy.loadRouteTable(

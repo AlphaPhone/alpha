@@ -460,15 +460,95 @@ async function fetchBoundedJson(
   }
 }
 
+function requireBestGeocodeHit(hits: readonly GeocodeHit[], regionHint: string | undefined, rawLocation: string): GeocodeHit {
+  const best = selectBestGeocodeHit(hits, regionHint);
+  if (best === undefined) {
+    throw new WeatherError("LOCATION_NOT_FOUND", `No matching location found for ${JSON.stringify(rawLocation)}.`);
+  }
+  return best;
+}
+
+interface ResolvedWeatherLocation {
+  readonly latitude: number;
+  readonly longitude: number;
+  readonly locationLabel: string;
+  readonly countryCode: string;
+}
+
+interface WeatherForecastPayload {
+  readonly timeZone: string;
+  readonly current: WeatherCurrent;
+  readonly daily: readonly WeatherDayForecast[];
+  readonly attribution: string | null;
+}
+
+abstract class GeocodingWeatherBackend implements WeatherBackend {
+  protected abstract searchGeocodeHits(
+    parsed: ReturnType<typeof parseLocationQuery>,
+    signal?: AbortSignal,
+  ): Promise<readonly GeocodeHit[]>;
+
+  protected abstract fetchForecast(
+    latitude: number,
+    longitude: number,
+    maxDays: number,
+    signal?: AbortSignal,
+  ): Promise<WeatherForecastPayload>;
+
+  private async geocode(rawLocation: string, signal?: AbortSignal): Promise<GeocodeHit> {
+    const parsed = parseLocationQuery(rawLocation);
+    if (parsed.place === "") {
+      throw new WeatherError("LOCATION_NOT_FOUND", "No location was provided.");
+    }
+    const hits = await this.searchGeocodeHits(parsed, signal);
+    return requireBestGeocodeHit(hits, parsed.regionHint, rawLocation);
+  }
+
+  async lookup(query: WeatherLookupQuery, signal?: AbortSignal): Promise<WeatherReport> {
+    let resolved: ResolvedWeatherLocation;
+    if (query.latitude !== undefined && query.longitude !== undefined) {
+      resolved = {
+        latitude: query.latitude,
+        longitude: query.longitude,
+        locationLabel: query.location?.trim() || `${query.latitude.toFixed(2)}, ${query.longitude.toFixed(2)}`,
+        countryCode: "",
+      };
+    } else if (query.location !== undefined && query.location.trim() !== "") {
+      const hit = await this.geocode(query.location, signal);
+      resolved = {
+        latitude: hit.latitude,
+        longitude: hit.longitude,
+        locationLabel: formatLocationLabel(hit),
+        countryCode: hit.countryCode,
+      };
+    } else {
+      throw new WeatherError("INVALID_LOCATION", "A location name or coordinates are required.");
+    }
+    const maxDays = Math.max(1, Math.min(Math.trunc(query.days), WEATHER_MAX_DAYS));
+    const forecast = await this.fetchForecast(resolved.latitude, resolved.longitude, maxDays, signal);
+    const preferredUnits: WeatherUnits = query.units
+      ?? (resolved.countryCode === "" || FAHRENHEIT_COUNTRIES.has(resolved.countryCode) ? "fahrenheit" : "celsius");
+    return {
+      ...resolved,
+      timeZone: forecast.timeZone,
+      preferredUnits,
+      current: forecast.current,
+      daily: forecast.daily,
+      attribution: forecast.attribution,
+    };
+  }
+}
+
 /**
  * Fail-closed client of an Open-Meteo-shaped weather service (`/v1/search` and `/v1/forecast`) at one origin
  * that holds any provider key itself, so no key and no direct call to Open-Meteo's free API leaves the phone.
  */
-class OpenMeteoWeatherBackend implements WeatherBackend {
+class OpenMeteoWeatherBackend extends GeocodingWeatherBackend {
   private readonly origin: string;
   private readonly timeoutMs: number;
 
   constructor(options: { readonly baseUrl: string; readonly timeoutMs?: number }) {
+    super();
     this.origin = parseWeatherOrigin(options.baseUrl, "ALPHA_WEATHER_BASE_URL");
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
@@ -483,11 +563,10 @@ class OpenMeteoWeatherBackend implements WeatherBackend {
     return asRecord(decoded);
   }
 
-  private async geocode(rawLocation: string, signal?: AbortSignal): Promise<GeocodeHit> {
-    const parsed = parseLocationQuery(rawLocation);
-    if (parsed.place === "") {
-      throw new WeatherError("LOCATION_NOT_FOUND", "No location was provided.");
-    }
+  protected async searchGeocodeHits(
+    parsed: ReturnType<typeof parseLocationQuery>,
+    signal?: AbortSignal,
+  ): Promise<readonly GeocodeHit[]> {
     const params = new URLSearchParams({
       name: parsed.place,
       count: "8",
@@ -513,33 +592,15 @@ class OpenMeteoWeatherBackend implements WeatherBackend {
         population: readNumber(rec, "population") ?? 0,
       });
     }
-    const best = selectBestGeocodeHit(hits, parsed.regionHint);
-    if (best === undefined) {
-      throw new WeatherError("LOCATION_NOT_FOUND", `No matching location found for ${JSON.stringify(rawLocation)}.`);
-    }
-    return best;
+    return hits;
   }
 
-  async lookup(query: WeatherLookupQuery, signal?: AbortSignal): Promise<WeatherReport> {
-    let latitude: number;
-    let longitude: number;
-    let locationLabel: string;
-    let countryCode = "";
-
-    if (query.latitude !== undefined && query.longitude !== undefined) {
-      latitude = query.latitude;
-      longitude = query.longitude;
-      locationLabel = query.location?.trim() || `${latitude.toFixed(2)}, ${longitude.toFixed(2)}`;
-    } else if (query.location !== undefined && query.location.trim() !== "") {
-      const hit = await this.geocode(query.location, signal);
-      latitude = hit.latitude;
-      longitude = hit.longitude;
-      locationLabel = formatLocationLabel(hit);
-      countryCode = hit.countryCode;
-    } else {
-      throw new WeatherError("INVALID_LOCATION", "A location name or coordinates are required.");
-    }
-
+  protected async fetchForecast(
+    latitude: number,
+    longitude: number,
+    maxDays: number,
+    signal?: AbortSignal,
+  ): Promise<WeatherForecastPayload> {
     const params = new URLSearchParams({
       latitude: String(latitude),
       longitude: String(longitude),
@@ -548,7 +609,7 @@ class OpenMeteoWeatherBackend implements WeatherBackend {
       temperature_unit: "fahrenheit",
       wind_speed_unit: "mph",
       timezone: "auto",
-      forecast_days: String(Math.max(1, Math.min(Math.trunc(query.days), WEATHER_MAX_DAYS))),
+      forecast_days: String(maxDays),
     });
     const body = await this.fetchJson("/v1/forecast", params, signal);
     const currentObj = asRecord(body.current);
@@ -603,16 +664,8 @@ class OpenMeteoWeatherBackend implements WeatherBackend {
       });
     }
 
-    const preferredUnits: WeatherUnits = query.units
-      ?? (countryCode === "" || FAHRENHEIT_COUNTRIES.has(countryCode) ? "fahrenheit" : "celsius");
-
     return {
-      locationLabel,
-      countryCode,
-      latitude,
-      longitude,
       timeZone: readString(body, "timezone") ?? "UTC",
-      preferredUnits,
       current,
       daily,
       attribution: null,
@@ -668,22 +721,22 @@ function parseFiniteCoord(rec: Record<string, unknown>, key: string): number | u
  * Commercial-safe, keyless live weather backend powered by MET Norway Locationforecast 2.0
  * (CC BY 4.0 / NLOD 2.0) and OpenStreetMap Nominatim place geocoding.
  */
-class MetNoWeatherBackend implements WeatherBackend {
+class MetNoWeatherBackend extends GeocodingWeatherBackend {
   private readonly forecastOrigin: string;
   private readonly geocodeOrigin: string;
   private readonly timeoutMs: number;
 
   constructor(options: { readonly forecastBaseUrl?: string; readonly geocodeBaseUrl?: string; readonly timeoutMs?: number } = {}) {
+    super();
     this.forecastOrigin = parseWeatherOrigin(options.forecastBaseUrl ?? DEFAULT_MET_ORIGIN, "MET_BASE_URL");
     this.geocodeOrigin = parseWeatherOrigin(options.geocodeBaseUrl ?? DEFAULT_NOMINATIM_ORIGIN, "NOMINATIM_BASE_URL");
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
-  private async geocode(rawLocation: string, signal?: AbortSignal): Promise<GeocodeHit> {
-    const parsed = parseLocationQuery(rawLocation);
-    if (parsed.place === "") {
-      throw new WeatherError("LOCATION_NOT_FOUND", "No location was provided.");
-    }
+  protected async searchGeocodeHits(
+    parsed: ReturnType<typeof parseLocationQuery>,
+    signal?: AbortSignal,
+  ): Promise<readonly GeocodeHit[]> {
     const queryText = parsed.regionHint === undefined ? parsed.place : `${parsed.place}, ${parsed.regionHint}`;
     const params = new URLSearchParams({
       format: "jsonv2",
@@ -735,33 +788,15 @@ class MetNoWeatherBackend implements WeatherBackend {
         population: Math.round(importance * 1_000_000),
       });
     }
-    const best = selectBestGeocodeHit(hits, parsed.regionHint);
-    if (best === undefined) {
-      throw new WeatherError("LOCATION_NOT_FOUND", `No matching location found for ${JSON.stringify(rawLocation)}.`);
-    }
-    return best;
+    return hits;
   }
 
-  async lookup(query: WeatherLookupQuery, signal?: AbortSignal): Promise<WeatherReport> {
-    let latitude: number;
-    let longitude: number;
-    let locationLabel: string;
-    let countryCode = "";
-
-    if (query.latitude !== undefined && query.longitude !== undefined) {
-      latitude = query.latitude;
-      longitude = query.longitude;
-      locationLabel = query.location?.trim() || `${latitude.toFixed(2)}, ${longitude.toFixed(2)}`;
-    } else if (query.location !== undefined && query.location.trim() !== "") {
-      const hit = await this.geocode(query.location, signal);
-      latitude = hit.latitude;
-      longitude = hit.longitude;
-      locationLabel = formatLocationLabel(hit);
-      countryCode = hit.countryCode;
-    } else {
-      throw new WeatherError("INVALID_LOCATION", "A location name or coordinates are required.");
-    }
-
+  protected async fetchForecast(
+    latitude: number,
+    longitude: number,
+    maxDays: number,
+    signal?: AbortSignal,
+  ): Promise<WeatherForecastPayload> {
     const params = new URLSearchParams({
       lat: formatMetCoordinate(latitude),
       lon: formatMetCoordinate(longitude),
@@ -834,7 +869,6 @@ class MetNoWeatherBackend implements WeatherBackend {
       condition: currentSymbol.condition,
     };
 
-    const maxDays = Math.max(1, Math.min(Math.trunc(query.days), WEATHER_MAX_DAYS));
     const dayBuckets = new Map<string, ParsedEntry[]>();
     for (const entry of entries) {
       let bucket = dayBuckets.get(entry.date);
@@ -892,16 +926,8 @@ class MetNoWeatherBackend implements WeatherBackend {
       });
     }
 
-    const preferredUnits: WeatherUnits = query.units
-      ?? (countryCode === "" || FAHRENHEIT_COUNTRIES.has(countryCode) ? "fahrenheit" : "celsius");
-
     return {
-      locationLabel,
-      countryCode,
-      latitude,
-      longitude,
       timeZone: formatUtcOffset(offsetHours),
-      preferredUnits,
       current,
       daily,
       attribution: MET_NO_ATTRIBUTION,

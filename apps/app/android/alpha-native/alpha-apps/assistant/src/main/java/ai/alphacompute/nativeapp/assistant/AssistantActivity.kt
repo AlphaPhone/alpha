@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.assistant
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
@@ -17,6 +18,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import android.util.Log
 import android.view.PixelCopy
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
@@ -90,7 +92,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private val takePhotoLauncher = registerForActivityResult(
-        ActivityResultContracts.TakePicture(),
+        AlphaIntentUriGrants.ExplicitGrantTakePicture(),
     ) { saved ->
         val capturedUri = pendingCameraUri
         val capturedFile = pendingCameraFile
@@ -242,6 +244,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
     override fun onStart() {
         super.onStart()
+        store.keepHandedOffReply()
         transport.connect()
         contextPublisher.connect()
     }
@@ -266,15 +269,42 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             isFinishing = isFinishing,
             isChangingConfigurations = isChangingConfigurations,
         )
-        store.closeVoiceSheet()
-        if (shouldHandoffVoice) {
-            runCatching {
-                startForegroundService(buildVoiceHandoffIntent("native-assistant"))
-            }
+        var handedConversation = transport.conversationId
+        val handoff = if (shouldHandoffVoice) {
+            store.handOffVoice { handOffVoice(transport.conversationId ?: handedConversation, "") }
+        } else {
+            null
+        }
+        if (handoff == null) {
+            store.closeVoiceSheet()
+        } else if (!handoff.replyPending) {
+            handOffVoice(handedConversation, handoff.heard)
         }
         contextPublisher.disconnect()
-        transport.disconnect()
+        val sending = activeSendJob
+        if (sending?.isActive == true) {
+            sending.invokeOnCompletion {
+                runOnUiThread {
+                    handedConversation = transport.conversationId ?: handedConversation
+                    if (!isActivityStarted()) transport.disconnect()
+                }
+            }
+        } else {
+            transport.disconnect()
+        }
         super.onStop()
+    }
+
+    private fun isActivityStarted() = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+
+    private fun handOffVoice(conversation: String?, heard: String) {
+        val handoff = buildVoiceHandoffIntent("native-assistant", conversation, heard)
+        runCatching { startForegroundService(handoff) }
+            .recoverCatching { refused ->
+                Log.w(TAG, "Voice hand-off refused as a foreground start; asking the running overlay", refused)
+                startService(handoff)
+            }
+            .onFailure { Log.w(TAG, "Voice hand-off to Core failed", it) }
     }
 
     override fun onDestroy() {
@@ -654,12 +684,15 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     companion object {
+        private const val TAG = "AlphaAssistant"
         const val EXTRA_PROMPT: String = "prompt"
         const val EXTRA_LEGACY_INITIAL_QUERY: String = "alpha.overlay.initialQuery"
         const val EXTRA_START_VOICE: String = "start_voice"
         const val EXTRA_LEGACY_START_VOICE: String = "alpha.overlay.startVoice"
         const val ACTION_HANDOFF_VOICE: String = "ai.alphacompute.alphaphone.action.HANDOFF_VOICE"
         const val EXTRA_HANDOFF_SOURCE: String = "handoff_source"
+        const val EXTRA_HANDOFF_CONVERSATION: String = "handoff_conversation"
+        const val EXTRA_HANDOFF_HEARD: String = "handoff_heard"
         const val CORE_PACKAGE: String = "ai.alphacompute.alphaphone"
         const val CORE_OVERLAY_SERVICE: String = "ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService"
 
@@ -669,9 +702,11 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             isChangingConfigurations: Boolean,
         ): Boolean = isVoiceSheetOpen && !isFinishing && !isChangingConfigurations
 
-        internal fun buildVoiceHandoffIntent(source: String): Intent =
+        internal fun buildVoiceHandoffIntent(source: String, conversation: String?, heard: String): Intent =
             Intent(ACTION_HANDOFF_VOICE)
                 .setClassName(CORE_PACKAGE, CORE_OVERLAY_SERVICE)
                 .putExtra(EXTRA_HANDOFF_SOURCE, source)
+                .putExtra(EXTRA_HANDOFF_CONVERSATION, conversation.orEmpty())
+                .putExtra(EXTRA_HANDOFF_HEARD, heard)
     }
 }

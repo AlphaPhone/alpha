@@ -7,6 +7,7 @@ import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Shader;
+import android.text.Layout;
 import android.view.View;
 import android.view.animation.LinearInterpolator;
 import android.widget.TextView;
@@ -26,7 +27,7 @@ final class AlphaShimmerLabelView extends TextView {
     private float shimmerProgress;
     private int baseColor = 0xFF8F8F8F;
     private int highlightColor = 0xFFFFFFFF;
-    private int dotColor = 0xFF8A93FF;
+    private int dotColor = 0xFF9A9A9A;
 
     AlphaShimmerLabelView(Context context) {
         super(context);
@@ -57,6 +58,17 @@ final class AlphaShimmerLabelView extends TextView {
 
     boolean isShimmerActive() {
         return shimmerActive;
+    }
+
+    int getDotColorForTest() {
+        return dotColor;
+    }
+
+    static float computeOpticalDotCenterY(float baseline, float ascent, float viewHeight) {
+        if (baseline > 0f && ascent < 0f) {
+            return baseline + (ascent * 0.34f);
+        }
+        return viewHeight / 2f;
     }
 
     static float computeBlinkDotAlpha(int dotIndex, float progress, boolean reducedMotion) {
@@ -157,11 +169,18 @@ final class AlphaShimmerLabelView extends TextView {
 
         if (showBlinkDots && getText() != null) {
             float density = getResources().getDisplayMetrics().density;
-            float textWidth = getPaint().measureText(getText().toString());
+            Layout layout = getLayout();
+            float textWidth = layout != null && layout.getLineCount() > 0
+                ? layout.getLineWidth(0)
+                : getPaint().measureText(getText().toString());
             float dotRadius = 2.6f * density;
             float dotGap = 4.5f * density;
             float startX = getPaddingLeft() + textWidth + 7f * density + dotRadius;
-            float centerY = getHeight() / 2f;
+            float baseline = layout != null && layout.getLineCount() > 0
+                ? getTotalPaddingTop() + layout.getLineBaseline(0)
+                : getBaseline();
+            Paint.FontMetrics fm = getPaint().getFontMetrics();
+            float centerY = computeOpticalDotCenterY(baseline, fm.ascent, getHeight());
             if (startX + 2 * (dotRadius * 2 + dotGap) <= getWidth() - getPaddingRight()) {
                 dotPaint.setColor(dotColor);
                 for (int i = 0; i < 3; i++) {

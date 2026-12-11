@@ -260,19 +260,19 @@ class NotesLogicTest {
         assertFalse(perform(assistant, filteredList.layoutTarget().id, ScreenInput.Press))
         store.closeEditor()
         assertFalse(perform(assistant, filteredList.layoutTarget().id, ScreenInput.Press))
-        assertTrue(store.uiState.value.isGridMode)
+        assertFalse(store.uiState.value.isGridMode)
 
         store.openNote("note-groceries")
         assertNull(offer())
         store.closeEditor()
         val reopened = requireNotNull(offer())
         assertTrue(perform(assistant, reopened.layoutTarget().id, ScreenInput.Press))
-        assertFalse(store.uiState.value.isGridMode)
-        val singleColumn = requireNotNull(offer())
-        assertEquals("Grid view", singleColumn.layoutTarget().label)
-        assertFalse(perform(assistant, reopened.layoutTarget().id, ScreenInput.Press))
-        assertTrue(perform(assistant, singleColumn.layoutTarget().id, ScreenInput.Press))
         assertTrue(store.uiState.value.isGridMode)
+        val gridView = requireNotNull(offer())
+        assertEquals("Single column view", gridView.layoutTarget().label)
+        assertFalse(perform(assistant, reopened.layoutTarget().id, ScreenInput.Press))
+        assertTrue(perform(assistant, gridView.layoutTarget().id, ScreenInput.Press))
+        assertFalse(store.uiState.value.isGridMode)
 
         val beforePause = requireNotNull(offer())
         actions.invalidate()
@@ -1060,5 +1060,60 @@ class NotesLogicTest {
         assertEquals(trips.id, editorCtx.metadata["folderId"])
         assertEquals("Trips", editorCtx.metadata["folderName"])
         assertFalse(editorCtx.toBoundedSnapshotJson().contains("Passport"))
+    }
+
+    @Test
+    fun agentOpenSupportsFolderCreateMoveRestoreAndTitleLookup() = runTest {
+        val store = createStore(initialSeedNotes = fixtureNotes())
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+
+        val createFolder = VerifiedAgentOpen(
+            uri = "alpha://notes/folder-create?name=Travel",
+            claimId = "og-1",
+            ticket = 1,
+            nonce = "nog-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(NotesAgentOpenHandler.apply(store, createFolder))
+        val travelFolder = store.resolveFolderByIdOrName("Travel")
+        assertNotNull(travelFolder)
+        assertEquals(true to null, replies.last())
+
+        val moveNote = VerifiedAgentOpen(
+            uri = "alpha://notes/move?title=Flight%20Checklist&folder=Travel",
+            claimId = "og-2",
+            ticket = 2,
+            nonce = "nog-2",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(NotesAgentOpenHandler.apply(store, moveNote))
+        assertEquals(travelFolder?.id, store.uiState.value.notes.first { it.id == "note-packing" }.folderId)
+
+        val openByTitle = VerifiedAgentOpen(
+            uri = "alpha://notes/open?title=Flight%20Checklist",
+            claimId = "og-3",
+            ticket = 3,
+            nonce = "nog-3",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(NotesAgentOpenHandler.apply(store, openByTitle))
+        assertEquals("note-packing", store.uiState.value.editingNoteId)
+
+        store.deleteNote("note-packing")
+        assertFalse(store.uiState.value.notes.any { it.id == "note-packing" })
+
+        val restoreNote = VerifiedAgentOpen(
+            uri = "alpha://notes/restore?title=Flight%20Checklist",
+            claimId = "og-4",
+            ticket = 4,
+            nonce = "nog-4",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(NotesAgentOpenHandler.apply(store, restoreNote))
+        assertTrue(store.uiState.value.notes.any { it.id == "note-packing" })
     }
 }

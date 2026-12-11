@@ -36,6 +36,8 @@ data class AssistTurn(
     val attachments: List<ScreenshotAttachment> = emptyList(),
     val isLocal: Boolean = false,
     val quotedText: String? = null,
+    val errorAction: AlphaOverlayBrokerProtocol.ChatFailureAction = AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+    val showErrorRecovery: Boolean = false,
 )
 
 /** OG Alpha dock presentation mode for the overlay bar and expanded sheet. */
@@ -411,6 +413,16 @@ object AssistSheetReducer {
         else if (newLaunch && state.contexts.isNotEmpty()) state.copy(contexts = emptyList(), activeContextIndex = 0)
         else state
 
+    fun clearActiveWebContext(state: AssistSheetState): AssistSheetState {
+        val current = state.activeContext ?: return state
+        if (current.webUri.isNullOrBlank()) return state
+        val remaining = state.contexts.filterIndexed { index, _ -> index != state.activeContextIndex }
+        return state.copy(
+            contexts = remaining,
+            activeContextIndex = 0,
+        )
+    }
+
     fun applySharedPayload(
         state: AssistSheetState,
         payload: AlphaOverlayBrokerProtocol.SharedPromptPayload,
@@ -495,10 +507,12 @@ object AssistSheetReducer {
         val editIndex = state.editingTurnId?.let { targetId ->
             state.turns.indexOfFirst { it.id == targetId }
         } ?: -1
-        val baseTurns = if (editIndex >= 0) {
+        val baseTurns = (if (editIndex >= 0) {
             state.turns.subList(0, editIndex).toList()
         } else {
             state.turns
+        }).map { turn ->
+            if (turn.showErrorRecovery) turn.copy(showErrorRecovery = false) else turn
         }
         val nextId = if (editIndex >= 0) {
             state.turns[editIndex].id
@@ -574,8 +588,14 @@ object AssistSheetReducer {
         state: AssistSheetState,
         turnId: Int,
         errorMessage: String,
+        errorAction: AlphaOverlayBrokerProtocol.ChatFailureAction = AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
     ): AssistSheetState {
         val message = errorMessage.trim().ifEmpty { "Alpha Core is unavailable." }
+        val resolvedAction = if (errorAction != AlphaOverlayBrokerProtocol.ChatFailureAction.NONE) {
+            errorAction
+        } else {
+            AlphaOverlayBrokerProtocol.classifyChatFailureAction(0, "", message)
+        }
         var failedAttachments: List<ScreenshotAttachment> = emptyList()
         val updatedTurns = state.turns.map { turn ->
             if (turn.id == turnId) {
@@ -585,9 +605,11 @@ object AssistSheetReducer {
                     answer = message,
                     isPending = false,
                     isError = true,
+                    errorAction = resolvedAction,
+                    showErrorRecovery = true,
                 )
             } else {
-                turn
+                if (turn.showErrorRecovery) turn.copy(showErrorRecovery = false) else turn
             }
         }
         val restoredScreenshots = if (state.attachedScreenshots.isEmpty() && failedAttachments.isNotEmpty()) {
@@ -606,6 +628,33 @@ object AssistSheetReducer {
             },
             statusMessage = message,
         )
+    }
+
+    /** Removes a failed turn and restores its prompt, quote, and screenshots for 1-tap retry. */
+    fun prepareRetryTurn(
+        state: AssistSheetState,
+        turnId: Int,
+    ): Pair<AssistSheetState, String>? {
+        if (state.isSending) return null
+        val target = state.turns.firstOrNull { it.id == turnId && it.isError } ?: return null
+        val remainingTurns = state.turns
+            .filterNot { it.id == turnId }
+            .map { if (it.showErrorRecovery) it.copy(showErrorRecovery = false) else it }
+        val restoredAttachments = if (target.attachments.isNotEmpty()) {
+            target.attachments
+        } else {
+            state.attachedScreenshots
+        }
+        val nextState = state.copy(
+            turns = remainingTurns,
+            attachedScreenshots = restoredAttachments,
+            replyQuoteText = target.quotedText,
+            editingTurnId = null,
+            selectedActionMessageKey = null,
+            attachSheetOpen = false,
+            statusMessage = null,
+        )
+        return nextState to target.userPrompt
     }
 
     /** Runs a full Ask Alpha chat turn over [transport], returning the settled state. */
@@ -650,7 +699,7 @@ object AssistSheetReducer {
             is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable ->
                 failSubmission(pendingState, turnId, outcome.reason)
             is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed ->
-                failSubmission(pendingState, turnId, outcome.message)
+                failSubmission(pendingState, turnId, outcome.message, outcome.action)
         }
     }
 }

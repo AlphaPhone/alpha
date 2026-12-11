@@ -5,7 +5,10 @@ import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -41,32 +45,140 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.abs
 
-private data class AvatarTone(
-    val containerLight: Color,
-    val contentLight: Color,
-    val containerDark: Color,
-    val contentDark: Color,
-)
+val AlphaBrandBlue: Color = Color(0xFF0000FF)
 
-/**
- * Restrained Android 16 Material You pastel avatar tones matching stock Pixel Contacts/Phone/Messages.
- */
-private val StockAvatarTones = listOf(
-    AvatarTone(Color(0xFFD3E3FD), Color(0xFF041E49), Color(0xFF1F3A60), Color(0xFFD3E3FD)),
-    AvatarTone(Color(0xFFC4EED0), Color(0xFF072711), Color(0xFF1B452A), Color(0xFFC4EED0)),
-    AvatarTone(Color(0xFFFFE0B2), Color(0xFF3E2200), Color(0xFF543514), Color(0xFFFFE0B2)),
-    AvatarTone(Color(0xFFEADDFF), Color(0xFF21005D), Color(0xFF423163), Color(0xFFEADDFF)),
-    AvatarTone(Color(0xFFFFD8E4), Color(0xFF370B1E), Color(0xFF5A293C), Color(0xFFFFD8E4)),
-    AvatarTone(Color(0xFFC2E7FF), Color(0xFF001D35), Color(0xFF1B3E54), Color(0xFFC2E7FF)),
-)
+@Composable
+fun AlphaEditorialTitle(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = text,
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 19.sp,
+        lineHeight = 24.sp,
+        letterSpacing = (-0.2).sp,
+        color = MaterialTheme.colorScheme.onBackground,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun AlphaSearchTriggerPill(
+    placeholder: String,
+    containerColor: Color,
+    contentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    accessibilityLabel: String = placeholder,
+) {
+    Row(
+        modifier = modifier
+            .height(42.dp)
+            .clip(CircleShape)
+            .background(containerColor)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp)
+            .semantics { contentDescription = accessibilityLabel },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Search,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = placeholder,
+            fontSize = 15.sp,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+fun <T> AlphaSegmentedFilterRail(
+    items: List<T>,
+    selected: T,
+    labelOf: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    badgeOf: (T) -> Int = { 0 },
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 0.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            items.forEach { item ->
+                val isSelected = item == selected
+                val badge = badgeOf(item)
+                Surface(
+                    onClick = { onSelect(item) },
+                    shape = CircleShape,
+                    color = if (isSelected) MaterialTheme.colorScheme.onBackground else Color.Transparent,
+                    tonalElevation = 0.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = labelOf(item),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.background
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                        )
+                        if (badge > 0) {
+                            Text(
+                                text = badge.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.background.copy(alpha = 0.85f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 /**
  * Computes 1-2 clean uppercase initials from a display name or fallback digit.
@@ -94,9 +206,8 @@ fun ContactMonogramAvatar(
     darkTheme: Boolean = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme(),
 ) {
     val initials = computeMonogramInitials(name)
-    val tone = StockAvatarTones[abs(name.hashCode()) % StockAvatarTones.size]
-    val bg = if (darkTheme) tone.containerDark else tone.containerLight
-    val fg = if (darkTheme) tone.contentDark else tone.contentLight
+    val bg = MaterialTheme.colorScheme.surfaceContainerHigh
+    val fg = MaterialTheme.colorScheme.onSurface
     val fontSize = when {
         size >= 56.dp -> 20.sp
         size >= 44.dp -> 15.sp
@@ -114,14 +225,14 @@ fun ContactMonogramAvatar(
             text = initials,
             color = fg,
             fontSize = fontSize,
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
         )
     }
 }
 
 /**
- * Stock Android 16 Material 3 pill search bar (`52.dp` height, `surfaceContainerHigh`, zero clutter).
+ * OG Alpha borderless pill search bar (`46.dp` height, `surfaceContainerHigh`, zero clutter).
  */
 @Composable
 fun MaterialPillSearchBar(
@@ -143,7 +254,7 @@ fun MaterialPillSearchBar(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp),
+            .height(46.dp),
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 0.dp,

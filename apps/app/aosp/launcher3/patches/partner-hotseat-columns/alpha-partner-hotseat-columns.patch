@@ -1,0 +1,13 @@
+diff --git a/src/com/android/launcher3/InvariantDeviceProfile.java b/src/com/android/launcher3/InvariantDeviceProfile.java
+index 5c3bfb6..2c54f54 100644
+--- a/src/com/android/launcher3/InvariantDeviceProfile.java
++++ b/src/com/android/launcher3/InvariantDeviceProfile.java
+@@ -640,6 +640,8 @@ public class InvariantDeviceProfile {
+             if (numRows > 0 && numColumns > 0) {
+                 this.numRows = numRows;
+                 this.numColumns = numColumns;
++                this.numShownHotseatIcons = numColumns;
++                this.numDatabaseHotseatIcons = numColumns;
+             }
+             if (iconSizePx > 0) {
+                 this.iconSize[INDEX_DEFAULT] = Utilities.dpiFromPx(iconSizePx, dm.densityDpi);

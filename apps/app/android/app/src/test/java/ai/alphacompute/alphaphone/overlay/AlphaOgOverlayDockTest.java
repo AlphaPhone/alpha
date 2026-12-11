@@ -229,7 +229,7 @@ public final class AlphaOgOverlayDockTest {
             true,
             false
         );
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, tuckedHome.placement());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, tuckedHome.placement());
         assertTrue(tuckedHome.compactPill());
         assertFalse(tuckedHome.wideBar());
 
@@ -267,9 +267,20 @@ public final class AlphaOgOverlayDockTest {
         assertTrue(AlphaDockLayoutPolicy.isSwipeUpToOpenSheet(6f, -90f, 72f));
         assertFalse(AlphaDockLayoutPolicy.isSwipeUpToOpenSheet(120f, -80f, 72f));
         assertFalse(AlphaDockLayoutPolicy.isSwipeUpToOpenSheet(0f, 80f, 72f));
-        assertTrue(AlphaDockLayoutPolicy.isSwipeDownToTuckPill(6f, 84f, 72f));
-        assertFalse(AlphaDockLayoutPolicy.isSwipeDownToTuckPill(120f, 80f, 72f));
-        assertFalse(AlphaDockLayoutPolicy.isSwipeDownToTuckPill(0f, -80f, 72f));
+        assertTrue(AlphaDockLayoutPolicy.isSwipeDownToStow(6f, 84f, 72f));
+        AlphaDockLayoutPolicy.ResolvedPlacement stowedHome = AlphaDockLayoutPolicy.resolvePlacement(
+            AlphaFloatingOverlayController.AppMode.STANDARD, "com.android.launcher3", false,
+            AlphaDockLayoutPolicy.PersistedPosition.DEFAULT, true, false);
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, stowedHome.placement());
+        assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, stowedHome.gravity());
+        assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, stowedHome.yMarginDp());
+        AlphaDockLayoutPolicy.ResolvedPlacement stowedOverAppBar = AlphaDockLayoutPolicy.resolvePlacement(
+            AlphaFloatingOverlayController.AppMode.NATIVE_APP, "ai.alphacompute.native.messages", false,
+            AlphaDockLayoutPolicy.PersistedPosition.DEFAULT, true, true);
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, stowedOverAppBar.placement());
+        assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, stowedOverAppBar.yMarginDp());
+        assertFalse(AlphaDockLayoutPolicy.isSwipeDownToStow(120f, 80f, 72f));
+        assertFalse(AlphaDockLayoutPolicy.isSwipeDownToStow(0f, -80f, 72f));
     }
 
     @Test
@@ -290,6 +301,18 @@ public final class AlphaOgOverlayDockTest {
         float quiet = AlphaDockWaveformView.computeBarScale(AlphaDockWaveformView.Phase.LISTENING, 2, 0.25f, 0f, false);
         float loud = AlphaDockWaveformView.computeBarScale(AlphaDockWaveformView.Phase.LISTENING, 2, 0.25f, 1f, false);
         assertTrue(loud > quiet);
+    }
+
+    @Test
+    public void shimmerThinkingDotsUseOpticalCenteringAndMonochromeDefaultColor() {
+        AlphaShimmerLabelView label = new AlphaShimmerLabelView(app);
+        assertEquals(0xFF9A9A9A, label.getDotColorForTest());
+        assertNotEquals(0xFF8A93FF, label.getDotColorForTest());
+        float opticalCenter = AlphaShimmerLabelView.computeOpticalDotCenterY(36f, -30f, 60f);
+        assertEquals(25.8f, opticalCenter, 0.001f);
+        assertNotEquals(30f, opticalCenter, 0.5f);
+        assertEquals(30f, AlphaShimmerLabelView.computeOpticalDotCenterY(0f, -30f, 60f), 0.001f);
+        assertEquals(30f, AlphaShimmerLabelView.computeOpticalDotCenterY(36f, 0f, 60f), 0.001f);
     }
 
     @Test
@@ -628,6 +651,14 @@ public final class AlphaOgOverlayDockTest {
             assertTrue(controller.isSensitiveHidden());
             assertFalse(controller.isRootVisible());
 
+            controller.onForegroundWindowChanged("com.x8bit.bitwarden", "", false, false);
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
+            controller.onForegroundWindowChanged("", "", false, false);
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
+            assertFalse(controller.isRootVisible());
+
             controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
             drainFrame();
             assertFalse(controller.isSensitiveHidden());
@@ -739,6 +770,11 @@ public final class AlphaOgOverlayDockTest {
             assertFalse(controller.isRootVisible());
 
             controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            assertFalse(controller.isSensitiveHidden());
+            assertTrue(controller.isRootVisible());
+
+            controller.onForegroundWindowChanged("", "", false, false);
             drainFrame();
             assertFalse(controller.isSensitiveHidden());
             assertTrue(controller.isRootVisible());
@@ -986,12 +1022,13 @@ public final class AlphaOgOverlayDockTest {
             assertEquals(View.GONE, kbBtn.getVisibility());
             assertEquals(View.VISIBLE, micBtn.getVisibility());
 
-            controller.tuckBarToCompactPillForTest();
+            controller.stowDockForTest();
             drainFrame();
-            assertTrue(controller.isPillTucked());
-            assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
-            assertEquals(View.VISIBLE, kbBtn.getVisibility());
-            assertEquals(View.VISIBLE, micBtn.getVisibility());
+            assertTrue(controller.isPillStowed());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
+            assertEquals(View.GONE, kbBtn.getVisibility());
+            assertEquals(View.GONE, micBtn.getVisibility());
+            assertEquals("Show Ask Alpha", String.valueOf(root.findViewById(R.id.alpha_floating_pill).getContentDescription()));
 
             controller.onVoiceState(true, "Listening...");
             drainFrame();
@@ -1016,8 +1053,8 @@ public final class AlphaOgOverlayDockTest {
             controller.onVoiceState(false, "");
             drainFrame();
             assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
-            assertTrue(controller.isPillTucked());
-            assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
+            assertTrue(controller.isPillStowed());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
 
             controller.onForegroundWindowChanged(
                 "com.google.android.googlequicksearchbox",
@@ -1028,8 +1065,8 @@ public final class AlphaOgOverlayDockTest {
             drainFrame();
             ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(220));
             drainFrame();
-            assertTrue(controller.isPillTucked());
-            assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
+            assertTrue(controller.isPillStowed());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
 
             controller.onForegroundWindowChanged(
                 "ai.alphacompute.native.notes",
@@ -1040,9 +1077,10 @@ public final class AlphaOgOverlayDockTest {
             drainFrame();
             ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(220));
             drainFrame();
-            assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
-            assertEquals(View.VISIBLE, kbBtn.getVisibility());
-            assertEquals(View.VISIBLE, micBtn.getVisibility());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
+            assertEquals(View.GONE, kbBtn.getVisibility());
+            assertEquals(View.GONE, micBtn.getVisibility());
+            assertEquals("Show Ask Alpha", String.valueOf(root.findViewById(R.id.alpha_floating_pill).getContentDescription()));
 
             controller.onForegroundWindowChanged(
                 "com.google.android.apps.nexuslauncher",
@@ -1053,15 +1091,17 @@ public final class AlphaOgOverlayDockTest {
             drainFrame();
             ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(220));
             drainFrame();
-            assertTrue(controller.isPillTucked());
-            assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
+            assertTrue(controller.isPillStowed());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
 
-            controller.untuckCompactPillToBarForTest();
+            controller.unstowDockForTest();
             drainFrame();
-            assertFalse(controller.isPillTucked());
+            assertFalse(controller.isPillStowed());
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
 
             controller.onOverlayEnvironmentChanged(true, false, false);
+            drainFrame();
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(160));
             drainFrame();
             assertTrue(controller.isSystemOverlayHidden());
             assertFalse(controller.isRootVisible());
@@ -1074,6 +1114,8 @@ public final class AlphaOgOverlayDockTest {
             assertTrue(controller.isRootVisible());
 
             controller.onOverlayEnvironmentChanged(false, true, false);
+            drainFrame();
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(160));
             drainFrame();
             assertTrue(controller.isExternalImeVisible());
             assertFalse(controller.isRootVisible());
@@ -1093,7 +1135,7 @@ public final class AlphaOgOverlayDockTest {
             controller.collapseToPill();
             drainFrame();
             assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
-            assertFalse(controller.isPillTucked());
+            assertFalse(controller.isPillStowed());
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
         } finally {
             controller.onOverlayEnvironmentChanged(false, false, false);
@@ -1210,7 +1252,7 @@ public final class AlphaOgOverlayDockTest {
             assertTrue(wideW > 200);
             pill.layout(0, 0, wideW, 120);
 
-            controller.tuckBarToCompactPillForTest();
+            controller.stowDockForTest();
             assertTrue(controller.isPillWidthAnimating());
             assertEquals(1f, pill.getAlpha(), 0.001f);
             assertEquals(1f, pill.getScaleX(), 0.001f);
@@ -1292,7 +1334,7 @@ public final class AlphaOgOverlayDockTest {
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
             assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
 
-            controller.tuckBarToCompactPillForTest();
+            controller.stowDockForTest();
             drainFrame();
             assertFalse(controller.currentPlacement().wideBar());
 
@@ -1306,6 +1348,25 @@ public final class AlphaOgOverlayDockTest {
             d2.recycle();
             m2.recycle();
             u2.recycle();
+            drainFrame();
+            assertTrue(controller.isPillStowed());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
+            assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
+
+            controller.saveCustomPosition(new AlphaDockLayoutPolicy.PersistedPosition(true, AlphaDockLayoutPolicy.SnappedEdge.END, 160));
+            drainFrame();
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.USER_DRAGGED_EDGE, controller.currentPlacement().placement());
+
+            long t3 = 7000L;
+            MotionEvent d3 = MotionEvent.obtain(t3, t3, MotionEvent.ACTION_DOWN, 900f, 600f, 0);
+            MotionEvent m3 = MotionEvent.obtain(t3, t3 + 20L, MotionEvent.ACTION_MOVE, 120f, 520f, 0);
+            MotionEvent u3 = MotionEvent.obtain(t3, t3 + 40L, MotionEvent.ACTION_UP, 40f, 500f, 0);
+            pill.dispatchTouchEvent(d3);
+            pill.dispatchTouchEvent(m3);
+            pill.dispatchTouchEvent(u3);
+            d3.recycle();
+            m3.recycle();
+            u3.recycle();
             drainFrame();
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.USER_DRAGGED_EDGE, controller.currentPlacement().placement());
             assertEquals(Gravity.BOTTOM | Gravity.START, controller.currentWindowGravity());
@@ -1558,10 +1619,10 @@ public final class AlphaOgOverlayDockTest {
             controller.onForegroundWindowChanged("com.google.android.apps.nexuslauncher", "NexusLauncherActivity", false, false);
             drainPlacementSettle();
 
-            controller.tuckBarToCompactPillForTest();
+            controller.stowDockForTest();
             drainFrame();
-            assertTrue(controller.isPillTucked());
-            assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
+            assertTrue(controller.isPillStowed());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
 
             View dock = controller.debugDockView();
             View pill = dock.findViewById(R.id.alpha_floating_pill);
@@ -1588,7 +1649,7 @@ public final class AlphaOgOverlayDockTest {
             u1.recycle();
             drainFrame();
             assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
-            assertTrue(controller.isPillTucked());
+            assertTrue(controller.isPillStowed());
 
             long t2 = 8000L;
             MotionEvent d2 = MotionEvent.obtain(t2, t2, MotionEvent.ACTION_DOWN, micX, micY, 0);
@@ -1602,7 +1663,7 @@ public final class AlphaOgOverlayDockTest {
             u2.recycle();
             drainFrame();
             assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
-            assertFalse(controller.isPillTucked());
+            assertFalse(controller.isPillStowed());
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
 
             long t3 = 9000L;
@@ -1724,10 +1785,10 @@ public final class AlphaOgOverlayDockTest {
                 )
             );
             drainFrame();
-            assertEquals("Looking Carson up in your contacts...", controller.activeAssistantBubbleTextForTest());
+            assertEquals("Using Messages", controller.activeAssistantBubbleTextForTest());
             assertTrue(controller.isActiveAssistantShimmerActive());
-            assertEquals(2, controller.activeAssistantProgressRowCountForTest());
-            assertEquals(List.of("Using Contacts", "Using Messages"), controller.activeAssistantProgressLabelsForTest());
+            assertEquals(0, controller.activeAssistantProgressRowCountForTest());
+            assertEquals(List.of(), controller.activeAssistantProgressLabelsForTest());
 
             controller.onAssistantDelta("Sent to Carson.");
             drainFrame();
@@ -1805,6 +1866,110 @@ public final class AlphaOgOverlayDockTest {
             ShadowBinder.reset();
             AlphaContextRegistryService.clearForPackage(AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE);
             registryHost.destroy();
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void stowedWhitePillIgnoresHorizontalDragDownSwipeAndTrailingMovesWhileAnimatingCleanly() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.google.android.apps.nexuslauncher", "NexusLauncherActivity", false, false);
+            drainPlacementSettle();
+
+            View dock = controller.debugDockView();
+            View pill = dock.findViewById(R.id.alpha_floating_pill);
+            assertNotNull(pill);
+            pill.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.AT_MOST)
+            );
+            pill.layout(0, 0, pill.getMeasuredWidth(), pill.getMeasuredHeight());
+
+            long tDown = 11_000L;
+            MotionEvent d1 = MotionEvent.obtain(tDown, tDown, MotionEvent.ACTION_DOWN, 180f, 20f, 0);
+            MotionEvent m1 = MotionEvent.obtain(tDown, tDown + 32L, MotionEvent.ACTION_MOVE, 182f, 56f, 0);
+            MotionEvent m1Trail = MotionEvent.obtain(tDown, tDown + 48L, MotionEvent.ACTION_MOVE, 182f, 80f, 0);
+            MotionEvent u1 = MotionEvent.obtain(tDown, tDown + 64L, MotionEvent.ACTION_UP, 182f, 80f, 0);
+            pill.dispatchTouchEvent(d1);
+            pill.dispatchTouchEvent(m1);
+            pill.dispatchTouchEvent(m1Trail);
+            pill.dispatchTouchEvent(u1);
+            d1.recycle();
+            m1.recycle();
+            m1Trail.recycle();
+            u1.recycle();
+            drainPlacementSettle();
+            assertTrue(controller.isPillStowed());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
+            assertTrue(pill.getBackground() instanceof android.graphics.drawable.LayerDrawable);
+            android.graphics.drawable.LayerDrawable stowedLayer =
+                (android.graphics.drawable.LayerDrawable) pill.getBackground();
+            assertEquals(Gravity.CENTER, stowedLayer.getLayerGravity(0));
+            assertTrue(stowedLayer.getLayerWidth(0) < 200);
+            assertEquals(0f, dock.getTranslationY(), 0.01f);
+
+            long tHoriz = 12_000L;
+            MotionEvent d2 = MotionEvent.obtain(tHoriz, tHoriz, MotionEvent.ACTION_DOWN, 40f, 20f, 0);
+            MotionEvent m2 = MotionEvent.obtain(tHoriz, tHoriz + 32L, MotionEvent.ACTION_MOVE, 140f, 28f, 0);
+            MotionEvent u2 = MotionEvent.obtain(tHoriz, tHoriz + 64L, MotionEvent.ACTION_UP, 160f, 30f, 0);
+            pill.dispatchTouchEvent(d2);
+            pill.dispatchTouchEvent(m2);
+            pill.dispatchTouchEvent(u2);
+            d2.recycle();
+            m2.recycle();
+            u2.recycle();
+            drainPlacementSettle();
+            assertTrue(controller.isPillStowed());
+            assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
+            assertFalse(AlphaDockLayoutPolicy.load(app).hasCustom());
+
+            long tDownAgain = 13_000L;
+            MotionEvent d3 = MotionEvent.obtain(tDownAgain, tDownAgain, MotionEvent.ACTION_DOWN, 40f, 16f, 0);
+            MotionEvent m3 = MotionEvent.obtain(tDownAgain, tDownAgain + 32L, MotionEvent.ACTION_MOVE, 40f, 25f, 0);
+            MotionEvent u3 = MotionEvent.obtain(tDownAgain, tDownAgain + 64L, MotionEvent.ACTION_UP, 40f, 26f, 0);
+            pill.dispatchTouchEvent(d3);
+            pill.dispatchTouchEvent(m3);
+            pill.dispatchTouchEvent(u3);
+            d3.recycle();
+            m3.recycle();
+            u3.recycle();
+            drainPlacementSettle();
+            assertTrue(controller.isPillStowed());
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+
+            long tUp = 14_000L;
+            MotionEvent d4 = MotionEvent.obtain(tUp, tUp, MotionEvent.ACTION_DOWN, 40f, 20f, 0);
+            MotionEvent m4 = MotionEvent.obtain(tUp, tUp + 32L, MotionEvent.ACTION_MOVE, 42f, -36f, 0);
+            MotionEvent m4Trail = MotionEvent.obtain(tUp, tUp + 48L, MotionEvent.ACTION_MOVE, 42f, -64f, 0);
+            MotionEvent u4 = MotionEvent.obtain(tUp, tUp + 64L, MotionEvent.ACTION_UP, 42f, -64f, 0);
+            pill.dispatchTouchEvent(d4);
+            pill.dispatchTouchEvent(m4);
+            pill.dispatchTouchEvent(m4Trail);
+            pill.dispatchTouchEvent(u4);
+            d4.recycle();
+            m4.recycle();
+            m4Trail.recycle();
+            u4.recycle();
+            drainPlacementSettle();
+            assertFalse(controller.isPillStowed());
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
+            assertEquals(0f, dock.getTranslationY(), 0.01f);
+            assertEquals(1f, dock.findViewById(R.id.alpha_overlay_mic).getAlpha(), 0.01f);
+        } finally {
             controller.collapseToPill();
             controller.resetCustomPosition();
             controller.detachFallbackService(app);

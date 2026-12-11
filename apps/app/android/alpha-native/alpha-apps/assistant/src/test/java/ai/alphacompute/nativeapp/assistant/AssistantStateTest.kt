@@ -17,6 +17,7 @@ import ai.alphacompute.nativeapp.common.ipc.ToolReceiptCategory
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -568,6 +569,58 @@ class AssistantStateTest {
         assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(false, false, false))
         assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(true, true, false))
         assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(true, false, true))
+    }
+
+    @Test
+    fun handingOffVoiceMidTurnSpeaksTheReplyHereBeforeAskAlphaListensInTheSameConversation() = runTest {
+        val reply = CompletableDeferred<Unit>()
+        val liveProbe = object : BinderBrokerProbe {
+            override val isConnected: Boolean = true
+            override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+                onConnected(null)
+                return true
+            }
+            override fun unbind() = Unit
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                if (frame.path == AlphaBinderContract.PATH_CONVERSATIONS) {
+                    return BrokerResponseFrame(frame.callId, 200, """{"conversations":[{"id":"conv-shared","roomId":"room-shared"}]}""")
+                }
+                reply.await()
+                return BrokerResponseFrame(frame.callId, 200, """{"reply":"Signal is open."}""")
+            }
+        }
+        val spoken = mutableListOf<String>()
+        val speech = object : AssistantSpeechOutput {
+            override fun speak(utteranceId: String, text: String, onDone: () -> Unit, onError: () -> Unit) {
+                spoken += text
+                onDone()
+            }
+            override fun stop() = Unit
+            override fun release() = Unit
+        }
+        val voice = FakeVoiceBridge()
+        val transport = ResilientAlphaAgentTransport(probe = liveProbe).apply { connect() }
+        val store = AssistantStore(transport, InMemoryAssistantPersistence(), voice, speechOutput = speech)
+
+        store.openVoiceSheet { _, _ -> }
+        val sending = async(start = CoroutineStart.UNDISPATCHED) {
+            store.submitPrompt(explicitPrompt = "Open Signal", fromVoice = true)
+        }
+        var handedOver = 0
+        assertEquals(AssistantVoiceHandoff("", true), store.handOffVoice { handedOver += 1 })
+        assertFalse(store.uiState.value.isVoiceSheetOpen)
+        assertEquals("conv-shared", transport.conversationId)
+        assertEquals(0, handedOver)
+        reply.complete(Unit)
+        sending.await()
+        assertEquals(listOf("Signal is open."), spoken)
+        assertEquals(1, handedOver)
+
+        store.openVoiceSheet { _, _ -> }
+        voice.partialCallback?.invoke("Remind me to call")
+        assertEquals(AssistantVoiceHandoff("Remind me to call", false), store.handOffVoice { handedOver += 1 })
+        assertEquals(1, handedOver)
+        assertNull(store.handOffVoice { handedOver += 1 })
     }
 
     @Test

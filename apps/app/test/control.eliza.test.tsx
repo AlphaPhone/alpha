@@ -169,12 +169,12 @@ it('keeps the external screen private before approving Phone Use and verifies th
   await vi.waitFor(async () => {
     const afterGrantState = await mine.agentSays<ControlStatePayload>("/api/alpha/control/state");
     expect(afterGrantState).toMatchObject({
-      lease: { packageName: "org.mozilla.firefox", maxOps: 6, usedOps: 0, status: "LeaseActive" },
+      lease: { packageName: "org.mozilla.firefox", maxOps: 40, usedOps: 0, status: "LeaseActive" },
       leaseRequest: null,
       pending: null,
     });
     await drawn(() => undefined);
-    expect(document.querySelector("[data-alpha-control-banner]")?.textContent).toContain("0/6");
+    expect(document.querySelector("[data-alpha-control-banner]")?.textContent).toContain("0/40");
   }, { timeout: 10_000, interval: 100 });
 
   const prompt2 = "Go ahead and click the fixture link in Firefox now.";

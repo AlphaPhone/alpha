@@ -19,6 +19,7 @@ export const ALPHA_LAYER0_DOMAIN_TOOLS = [
   "PROPOSE_DEVICE_ACTION",
   "REMINDERS_MANAGE",
   "VIEWS",
+  "WEB_SEARCH",
   "WORKFLOW",
 ] as const;
 
@@ -167,7 +168,7 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "address book",
       "phone number"
     ],
-    "content": "Contacts: New contact; open a contact for Delete; Contacts has no search field: scroll its A to Z list or ask Alpha for the person."
+    "content": "Contacts: Search contacts, New contact, or open a contact for Delete; ask Alpha to look up or search contacts using CONTACTS_SEARCH."
   },
   {
     "id": "guide.messages",

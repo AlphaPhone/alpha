@@ -9,7 +9,7 @@ public final class AlphaSmsComposeActivity extends Activity {
  @Override protected void onCreate(Bundle state) {
   super.onCreate(state);
   try {
-   if (state != null || !AlphaImageCapability.verified(this) || !AlphaAssistActivity.unlocked(this)) return;
+   if (AlphaTelephonyRoles.handedToNativeApps(this) || state != null || !AlphaImageCapability.verified(this) || !AlphaAssistActivity.unlocked(this)) return;
    SmsDraftOpenRequest.Draft draft = SmsDraftOpenRequest.parse(getIntent(), Intent.ACTION_SENDTO);
    if (draft == null) return;
    SmsDraftOpenRequest.Offer offer = SmsDraftOpenRequest.offer(draft);

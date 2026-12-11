@@ -134,19 +134,23 @@ internal fun PhoneUseScreen(
         listState = choices.listState,
     ) {
         item(key = "tier_header") {
-            SettingsSectionHeader(title = "Control tier")
+            SettingsSectionHeader(title = "Control")
         }
 
         item(key = CONTROL_TIER) {
             SettingsCardGroup {
                 item {
                     SettingsActionRow(
-                        title = "Active control stack",
-                        summary = state.controlTierLabel,
+                        title = "Control status",
+                        summary = if (state.controlBridgeV2Connected) {
+                            "Background control ready"
+                        } else {
+                            "Standard screen control active"
+                        },
                         leadingIcon = Icons.Rounded.Layers,
                         trailingContent = {
                             StatusPill(
-                                label = if (state.controlBridgeV2Connected) "Bridge v2" else "Tier 1 + 2",
+                                label = if (state.controlBridgeV2Connected) "Connected" else "Ready",
                                 tone = StatusTone.Active,
                             )
                         },
@@ -173,7 +177,7 @@ internal fun PhoneUseScreen(
                 item {
                     SettingsSwitchRow(
                         title = NativeSettingsScreen.ACCESSIBILITY_FALLBACK,
-                        summary = "Inspect app view hierarchy when AppFunctions are unavailable",
+                        summary = "Inspect the screen when direct app actions are unavailable",
                         leadingIcon = Icons.Rounded.AccessibilityNew,
                         checked = state.accessibilityActive,
                         onCheckedChange = onAccessibilityToggle,
@@ -378,7 +382,7 @@ internal fun PhoneUseScreen(
         }
 
         item(key = "appfunctions_header") {
-            SettingsSectionHeader(title = "Discovered Android 17 AppFunctions")
+            SettingsSectionHeader(title = "Supported app actions")
         }
 
         item(key = "appfunctions_group") {
@@ -387,11 +391,8 @@ internal fun PhoneUseScreen(
                     item {
                         SettingsActionRow(
                             title = fn.displayName,
-                            summary = "${fn.appLabel} (${fn.packageName}) · ${fn.parameters.size} params",
+                            summary = fn.appLabel,
                             leadingIcon = Icons.Rounded.Extension,
-                            trailingContent = {
-                                StatusPill(label = "Schema", tone = StatusTone.Neutral)
-                            },
                         )
                     }
                 }

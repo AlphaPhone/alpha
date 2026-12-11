@@ -249,7 +249,7 @@ class AndroidSettingsPlatformBridge(
             ?: return@withContext SettingsBrokerReply(
                 status = 0,
                 errorCode = "disconnected",
-                errorMessage = "Resident agent broker is not connected.",
+                errorMessage = "Alpha service is not connected.",
             )
         try {
             val raw = broker.lifecycleCommand(command).orEmpty()
@@ -297,7 +297,7 @@ class AndroidSettingsPlatformBridge(
                 status = 0,
                 body = "",
                 errorCode = "disconnected",
-                errorMessage = "Resident agent broker is not connected.",
+                errorMessage = "Alpha service is not connected.",
             )
         } else {
             SettingsBrokerReply(
@@ -322,7 +322,7 @@ class AndroidSettingsPlatformBridge(
             ?: return@withContext SettingsBrokerReply(
                 status = 0,
                 errorCode = "disconnected",
-                errorMessage = "Alpha Core platform broker is not connected.",
+                errorMessage = "Alpha service is not connected.",
             )
         val callId = "settings-cloud-${UUID.randomUUID()}"
         val deferred = CompletableDeferred<SettingsBrokerReply>()
@@ -413,7 +413,7 @@ class AndroidSettingsPlatformBridge(
             ?: return@withContext CorePluginReply(
                 ok = false,
                 errorCode = "DISCONNECTED",
-                errorMessage = "Alpha Core platform broker is not connected.",
+                errorMessage = "Alpha service is not connected.",
                 disconnected = true,
             )
         val raw = runCatching { broker.corePluginCall(pluginName, method, argsJson) }.getOrElse { error ->

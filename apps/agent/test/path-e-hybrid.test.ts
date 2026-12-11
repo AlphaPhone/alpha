@@ -55,15 +55,17 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(character.system).toContain("DECIDE_PENDING_REVIEW");
     expect(character.system).toContain("Wallet transfers are NEVER voice-approvable");
     expect(character.system).toContain("cannot block a number yet");
+    expect(character.system).toContain("`back` for go back/previous screen");
   });
 
   it("freezes the ASCII-sorted Layer-0 core tool set, top-18 direct device ops, exact 25 provider names, and macOS core parity", () => {
-    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(13);
+    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(14);
     const sorted = [...ALPHA_LAYER0_CORE_TOOLS].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     expect(ALPHA_LAYER0_CORE_TOOLS).toEqual(sorted);
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("DEVICE_CONTROL");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("PROPOSE_DEVICE_ACTION");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("VIEWS");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("WEB_SEARCH");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("WORKFLOW");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("tool_search");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("run_action");

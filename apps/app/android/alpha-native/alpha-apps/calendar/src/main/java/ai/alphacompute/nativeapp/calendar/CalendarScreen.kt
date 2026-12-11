@@ -1,20 +1,33 @@
 package ai.alphacompute.nativeapp.calendar
 
-import androidx.compose.foundation.BorderStroke
+import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -25,69 +38,151 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Notes
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.AccessTime
-import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarToday
-import androidx.compose.material.icons.outlined.CloudSync
-import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Today
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.YearMonth
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
+import kotlinx.coroutines.delay
 
-private val AlphaCobalt = Color(0xFF0000FF)
-private val AlphaAccentInk = Color(0xFF8A93FF)
-private val AlphaObsidianCard = Color(0xFF0B0B0B)
-private val AlphaObsidianRaised = Color(0xFF141414)
-private val AlphaHairline = Color(0xFF262626)
+internal val CALENDAR_ASK_ALPHA_DOCK_CLEARANCE: Dp = 112.dp
+
+internal fun formatCalendarEventCount(count: Int): String = when (count) {
+    0 -> "No events"
+    1 -> "1 event"
+    else -> "$count events"
+}
+
+private val WeekdayLabelsMondayFirst = listOf("M", "T", "W", "T", "F", "S", "S")
+private val TimelineHourHeight = 68.dp
+private val TimelineTopOffset = 16.dp
+private val TimelineGutterWidth = 56.dp
+private val TimelineLineStart = 64.dp
+private val TimelineRightPadding = 16.dp
+private val QuickDateDayFormatter = DateTimeFormatter.ofPattern("EEE", Locale.US)
+
+private data class OgCalendarPalette(
+    val isDark: Boolean,
+    val canvas: Color,
+    val surface: Color,
+    val surfaceElevated: Color,
+    val divider: Color,
+    val hairlineStrong: Color,
+    val foreground: Color,
+    val secondary: Color,
+    val muted: Color,
+    val alphaBlue: Color,
+    val onAlphaBlue: Color,
+    val pillActiveBg: Color,
+    val pillActiveFg: Color,
+    val pillInactiveBg: Color,
+    val pillInactiveFg: Color,
+    val stripeDefault: Color,
+    val danger: Color,
+)
+
+private val OgDarkPalette = OgCalendarPalette(
+    isDark = true,
+    canvas = Color(0xFF000000),
+    surface = Color(0xFF161616),
+    surfaceElevated = Color(0xFF242424),
+    divider = Color(0xFF222222),
+    hairlineStrong = Color(0xFF333333),
+    foreground = Color(0xFFFFFFFF),
+    secondary = Color(0xFFB5B5B5),
+    muted = Color(0xFF888888),
+    alphaBlue = Color(0xFF0000FF),
+    onAlphaBlue = Color(0xFFFFFFFF),
+    pillActiveBg = Color(0xFFFFFFFF),
+    pillActiveFg = Color(0xFF000000),
+    pillInactiveBg = Color(0xFF161616),
+    pillInactiveFg = Color(0xFF9A9A9A),
+    stripeDefault = Color(0xFFFFFFFF),
+    danger = Color(0xFFFF5A52),
+)
+
+private val OgLightPalette = OgCalendarPalette(
+    isDark = false,
+    canvas = Color(0xFFFFFFFF),
+    surface = Color(0xFFF3F3F3),
+    surfaceElevated = Color(0xFFFFFFFF),
+    divider = Color(0xFFEBEBEB),
+    hairlineStrong = Color(0xFFD8D8D8),
+    foreground = Color(0xFF000000),
+    secondary = Color(0xFF3F3F3F),
+    muted = Color(0xFF6B6B6B),
+    alphaBlue = Color(0xFF0000FF),
+    onAlphaBlue = Color(0xFFFFFFFF),
+    pillActiveBg = Color(0xFF000000),
+    pillActiveFg = Color(0xFFFFFFFF),
+    pillInactiveBg = Color(0xFFF3F3F3),
+    pillInactiveFg = Color(0xFF555555),
+    stripeDefault = Color(0xFF000000),
+    danger = Color(0xFFC5221F),
+)
 
 @Composable
-internal fun CalendarScreen(
+private fun rememberOgCalendarPalette(): OgCalendarPalette {
+    val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
+    return if (isDark) OgDarkPalette else OgLightPalette
+}
+
+@Composable
+fun CalendarScreen(
     uiState: CalendarUiState,
     onSelectViewMode: (CalendarViewMode) -> Unit,
     onSelectDate: (LocalDate) -> Unit,
@@ -110,976 +205,251 @@ internal fun CalendarScreen(
     onRequestDelete: (String) -> Unit,
     onCancelDelete: () -> Unit,
     onConfirmDelete: (String) -> Unit,
-    onAskAlpha: (String) -> Unit,
     onRequestPermissions: () -> Unit,
     onDismissStatusBanner: () -> Unit,
 ) {
+    val palette = rememberOgCalendarPalette()
     val zone = remember { ZoneId.systemDefault() }
     val today = remember { LocalDate.now(zone) }
-    val snackbarHostState = remember { SnackbarHostState() }
-
-    LaunchedEffect(uiState.statusBanner) {
-        val message = uiState.statusBanner ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(message)
-        onDismissStatusBanner()
-    }
-
-    val pendingDelete = uiState.pendingDeleteEvent
-    if (pendingDelete != null) {
-        AlertDialog(
-            onDismissRequest = onCancelDelete,
-            containerColor = AlphaObsidianRaised,
-            titleContentColor = MaterialTheme.colorScheme.onSurface,
-            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            title = { Text("Delete event?") },
-            text = {
-                Text("Remove \"${pendingDelete.title}\" from ${pendingDelete.calendarName}?")
-            },
-            confirmButton = {
-                Button(
-                    onClick = { onConfirmDelete(pendingDelete.id) },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onCancelDelete) {
-                    Text("Cancel", color = MaterialTheme.colorScheme.onSurface)
-                }
-            },
-        )
-    }
-
     val draft = uiState.draft
-    val selected = uiState.selectedEvent
+    val selectedEvent = uiState.selectedEvent
+    val pendingDelete = uiState.pendingDeleteEventId?.let { id ->
+        uiState.events.firstOrNull { it.id == id }
+    }
 
-    when {
-        draft != null -> CalendarEditorScreen(
+    if (draft != null) {
+        CalendarFormPage(
+            palette = palette,
             draft = draft,
+            today = today,
             writableCalendars = uiState.writableCalendars,
             onFieldChange = { field, value -> onDraftFieldChange(draft.visit, field, value) },
             onAllDayChange = { onDraftAllDayChange(draft.visit, it) },
-            onShiftDate = { onDraftShiftDate(draft.visit, it) },
+            onSelectDate = { target ->
+                val delta = ChronoUnit.DAYS.between(draft.startDate, target)
+                if (delta != 0L) onDraftShiftDate(draft.visit, delta)
+            },
             onAdjustStartTime = { onDraftAdjustStartTime(draft.visit, it) },
             onAdjustDuration = { onDraftAdjustDuration(draft.visit, it) },
             onSelectCalendar = { onDraftSelectCalendar(draft.visit, it) },
             onClose = { onCloseDraft(draft.visit) },
             onSave = { onSaveDraft(draft.visit) },
         )
-        selected != null -> CalendarEventDetailScreen(
-            event = selected,
-            zone = zone,
-            snackbarHostState = snackbarHostState,
-            onBack = onCloseEventDetail,
-            onEdit = { onEditEvent(selected.id) },
-            onRequestDelete = { onRequestDelete(selected.id) },
-            onAskAlpha = {
-                onAskAlpha("Help me prepare for calendar event \"${selected.title}\"")
-            },
-        )
-        else -> CalendarHomeScreen(
-            uiState = uiState,
-            zone = zone,
-            today = today,
-            snackbarHostState = snackbarHostState,
-            onSelectViewMode = onSelectViewMode,
-            onSelectDate = onSelectDate,
-            onJumpToToday = onJumpToToday,
-            onNavigatePeriod = onNavigatePeriod,
-            onSyncNow = onSyncNow,
-            onOpenEvent = onOpenEvent,
-            onNewEvent = onNewEvent,
-            onNewEventAtHour = onNewEventAtHour,
-            onAskAlpha = {
-                onAskAlpha("What is on my schedule for ${CalendarDateMath.shortDate(uiState.selectedDate)}?")
-            },
-            onRequestPermissions = onRequestPermissions,
-        )
+        return
     }
-}
 
-internal val CALENDAR_ASK_ALPHA_DOCK_CLEARANCE = 84.dp
-
-@Composable
-private fun CalendarHomeScreen(
-    uiState: CalendarUiState,
-    zone: ZoneId,
-    today: LocalDate,
-    snackbarHostState: SnackbarHostState,
-    onSelectViewMode: (CalendarViewMode) -> Unit,
-    onSelectDate: (LocalDate) -> Unit,
-    onJumpToToday: () -> Unit,
-    onNavigatePeriod: (Int) -> Unit,
-    onSyncNow: () -> Unit,
-    onOpenEvent: (String) -> Unit,
-    onNewEvent: () -> Unit,
-    onNewEventAtHour: (LocalDate, Int) -> Unit,
-    onAskAlpha: () -> Unit,
-    onRequestPermissions: () -> Unit,
-) {
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .padding(bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE),
+    if (selectedEvent != null) {
+        CalendarEventPage(
+            palette = palette,
+            event = selectedEvent,
+            zone = zone,
+            onBack = onCloseEventDetail,
+            onEdit = { onEditEvent(selectedEvent.id) },
+            onRequestDelete = { onRequestDelete(selectedEvent.id) },
+        )
+        if (pendingDelete != null) {
+            DeleteEventDialog(
+                palette = palette,
+                event = pendingDelete,
+                onDismiss = onCancelDelete,
+                onConfirm = { onConfirmDelete(pendingDelete.id) },
             )
-        },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = onNewEvent,
-                containerColor = AlphaCobalt,
-                contentColor = Color.White,
-                shape = CircleShape,
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .padding(bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = NEW_EVENT_LABEL,
-                )
-            }
-        },
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .statusBarsPadding(),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = CalendarDateMath.monthTitle(uiState.visibleMonth),
-                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Light),
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val syncSummary = uiState.syncStatus.lastSyncedLabel ?: if (uiState.permissions.readCalendar) {
-                        "On-device Calendar"
-                    } else {
-                        "Calendar access required"
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (uiState.syncStatus.agentConnected || uiState.syncStatus.cloudConnected) {
-                            Icon(
-                                imageVector = Icons.Outlined.CloudSync,
-                                contentDescription = null,
-                                tint = AlphaAccentInk,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                        }
-                        Text(
-                            text = syncSummary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                IconButton(onClick = onSyncNow) {
-                    Icon(
-                        imageVector = Icons.Outlined.Refresh,
-                        contentDescription = "Refresh calendar",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Surface(
-                    onClick = onJumpToToday,
-                    shape = CircleShape,
-                    color = AlphaObsidianRaised,
-                    border = BorderStroke(1.dp, AlphaHairline),
-                ) {
-                    Text(
-                        text = TODAY_LABEL,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = AlphaAccentInk,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    )
-                }
-                Spacer(modifier = Modifier.width(6.dp))
-                IconButton(onClick = onAskAlpha) {
-                    Icon(
-                        imageVector = Icons.Outlined.AutoAwesome,
-                        contentDescription = "Ask Alpha",
-                        tint = AlphaAccentInk,
-                    )
-                }
-            }
+        }
+        return
+    }
 
-            if (uiState.syncStatus.isSyncing) {
-                LinearProgressIndicator(
-                    color = AlphaAccentInk,
-                    trackColor = AlphaObsidianRaised,
-                    modifier = Modifier.fillMaxWidth().height(2.dp),
-                )
-            }
+    var monthPanelOpen by rememberSaveable { mutableStateOf(uiState.viewMode == CalendarViewMode.MONTH) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                for (mode in CalendarViewMode.entries) {
-                    val active = uiState.viewMode == mode
-                    Surface(
-                        onClick = { onSelectViewMode(mode) },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (active) AlphaCobalt else AlphaObsidianCard,
-                        border = BorderStroke(1.dp, if (active) AlphaCobalt else AlphaHairline),
-                        modifier = Modifier.weight(1f).height(38.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = mode.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            if (!uiState.permissions.readCalendar && uiState.events.isEmpty()) {
-                CalendarPermissionCard(
-                    onGrantClick = onRequestPermissions,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-            }
-
-            when (uiState.viewMode) {
-                CalendarViewMode.MONTH -> MonthCalendarView(
-                    uiState = uiState,
-                    zone = zone,
-                    today = today,
-                    onSelectDate = onSelectDate,
-                    onNavigatePeriod = onNavigatePeriod,
-                    onOpenEvent = onOpenEvent,
-                    onNewEvent = onNewEvent,
-                    modifier = Modifier.weight(1f),
-                )
-                CalendarViewMode.AGENDA -> AgendaCalendarView(
-                    uiState = uiState,
-                    zone = zone,
-                    today = today,
-                    onNavigatePeriod = onNavigatePeriod,
-                    onOpenEvent = onOpenEvent,
-                    onNewEvent = onNewEvent,
-                    modifier = Modifier.weight(1f),
-                )
-                CalendarViewMode.DAY -> DayTimelineView(
-                    uiState = uiState,
-                    zone = zone,
-                    today = today,
-                    onNavigatePeriod = onNavigatePeriod,
-                    onOpenEvent = onOpenEvent,
-                    onNewEventAtHour = onNewEventAtHour,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+    LaunchedEffect(uiState.viewMode) {
+        if (uiState.viewMode == CalendarViewMode.MONTH) {
+            monthPanelOpen = true
         }
     }
-}
 
-@Composable
-private fun MonthCalendarView(
-    uiState: CalendarUiState,
-    zone: ZoneId,
-    today: LocalDate,
-    onSelectDate: (LocalDate) -> Unit,
-    onNavigatePeriod: (Int) -> Unit,
-    onOpenEvent: (String) -> Unit,
-    onNewEvent: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val gridDays = remember(uiState.visibleMonth) { CalendarDateMath.buildMonthGrid(uiState.visibleMonth) }
-    val daysWithEvents = remember(uiState.events, uiState.visibleMonth, zone) {
+    val activeView = if (uiState.viewMode == CalendarViewMode.AGENDA) {
+        CalendarViewMode.AGENDA
+    } else {
+        CalendarViewMode.DAY
+    }
+
+    val eventDatesInMonth = remember(uiState.events, uiState.visibleMonth, zone) {
         CalendarDateMath.datesWithEventsInMonth(uiState.events, uiState.visibleMonth, zone)
     }
     val selectedDayEvents = remember(uiState.events, uiState.selectedDate, zone) {
         CalendarDateMath.eventsOnDate(uiState.events, uiState.selectedDate, zone)
     }
-
-    LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 168.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        item(key = "month-card") {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = AlphaObsidianCard,
-                border = BorderStroke(1.dp, AlphaHairline),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = { onNavigatePeriod(-1) }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                                contentDescription = PREV_PERIOD_LABEL,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                        Text(
-                            text = CalendarDateMath.monthTitle(uiState.visibleMonth),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(onClick = { onNavigatePeriod(1) }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                contentDescription = NEXT_PERIOD_LABEL,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-
-                    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        for (dow in listOf("S", "M", "T", "W", "T", "F", "S")) {
-                            Text(
-                                text = dow,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-
-                    val weeks = gridDays.chunked(7)
-                    for (week in weeks) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            for (day in week) {
-                                val inMonth = day.month == uiState.visibleMonth.month
-                                val isSelected = day == uiState.selectedDate
-                                val isToday = day == today
-                                val hasEvents = day in daysWithEvents
-
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(42.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { onSelectDate(day) },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(30.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (isSelected) AlphaCobalt else Color.Transparent,
-                                                )
-                                                .then(
-                                                    if (isToday && !isSelected) {
-                                                        Modifier.border(1.5.dp, AlphaAccentInk, CircleShape)
-                                                    } else {
-                                                        Modifier
-                                                    },
-                                                ),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = day.dayOfMonth.toString(),
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    fontWeight = if (isSelected || isToday) FontWeight.SemiBold else FontWeight.Normal,
-                                                ),
-                                                color = when {
-                                                    isSelected -> Color.White
-                                                    isToday -> AlphaAccentInk
-                                                    inMonth -> MaterialTheme.colorScheme.onSurface
-                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                                                },
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Box(
-                                            modifier = Modifier
-                                                .size(4.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (hasEvents) {
-                                                        if (isSelected) Color.White else AlphaAccentInk
-                                                    } else {
-                                                        Color.Transparent
-                                                    },
-                                                ),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item(key = "selected-day-header") {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, start = 4.dp, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = CalendarDateMath.dayHeader(uiState.selectedDate, today),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "${selectedDayEvents.size} event(s)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        if (selectedDayEvents.isEmpty()) {
-            item(key = "empty-day") {
-                EmptyDayCard(
-                    dateLabel = CalendarDateMath.shortDate(uiState.selectedDate),
-                    onNewEvent = onNewEvent,
-                )
-            }
+    val searchResults = remember(uiState.events, searchQuery) {
+        val q = searchQuery.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) {
+            emptyList()
         } else {
-            items(selectedDayEvents, key = { it.id }) { event ->
-                CalendarEventCard(
-                    event = event,
-                    zone = zone,
-                    onClick = { onOpenEvent(event.id) },
-                )
-            }
+            uiState.events.filter { ev ->
+                ev.title.lowercase(Locale.ROOT).contains(q) ||
+                    ev.location.lowercase(Locale.ROOT).contains(q) ||
+                    ev.description.lowercase(Locale.ROOT).contains(q)
+            }.sortedBy { it.startEpochMs }
         }
-    }
-}
-
-@Composable
-private fun AgendaCalendarView(
-    uiState: CalendarUiState,
-    zone: ZoneId,
-    today: LocalDate,
-    onNavigatePeriod: (Int) -> Unit,
-    onOpenEvent: (String) -> Unit,
-    onNewEvent: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val grouped = remember(uiState.events, uiState.selectedDate, zone) {
-        CalendarDateMath.groupAgendaEvents(uiState.events, uiState.selectedDate, 60, zone)
-    }
-
-    Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = { onNavigatePeriod(-1) }) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                    contentDescription = PREV_PERIOD_LABEL,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-            Text(
-                text = "From ${CalendarDateMath.shortDate(uiState.selectedDate)}",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(onClick = { onNavigatePeriod(1) }) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = NEXT_PERIOD_LABEL,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-        }
-
-        if (grouped.isEmpty()) {
-            Box(
-                modifier = Modifier.fillMaxSize().padding(20.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                EmptyDayCard(
-                    dateLabel = "the next 60 days",
-                    onNewEvent = onNewEvent,
-                )
-            }
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 168.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                for ((date, dayEvents) in grouped) {
-                    item(key = "agenda-hdr-$date") {
-                        Text(
-                            text = CalendarDateMath.dayHeader(date, today),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (date == today) AlphaAccentInk else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 4.dp, top = 10.dp, bottom = 2.dp),
-                        )
-                    }
-                    items(dayEvents, key = { "agenda-${date}-${it.id}" }) { event ->
-                        CalendarEventCard(
-                            event = event,
-                            zone = zone,
-                            onClick = { onOpenEvent(event.id) },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DayTimelineView(
-    uiState: CalendarUiState,
-    zone: ZoneId,
-    today: LocalDate,
-    onNavigatePeriod: (Int) -> Unit,
-    onOpenEvent: (String) -> Unit,
-    onNewEventAtHour: (LocalDate, Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val dayEvents = remember(uiState.events, uiState.selectedDate, zone) {
-        CalendarDateMath.eventsOnDate(uiState.events, uiState.selectedDate, zone)
-    }
-    val allDayEvents = remember(dayEvents) { dayEvents.filter { it.isAllDay } }
-    val timedEvents = remember(dayEvents) { dayEvents.filterNot { it.isAllDay } }
-    val nowHour = remember(zone) { LocalTime.now(zone).hour }
-    val isToday = uiState.selectedDate == today
-
-    Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = { onNavigatePeriod(-1) }) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                    contentDescription = PREV_PERIOD_LABEL,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-            Text(
-                text = CalendarDateMath.dayHeader(uiState.selectedDate, today),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(onClick = { onNavigatePeriod(1) }) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = NEXT_PERIOD_LABEL,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-        }
-
-        if (allDayEvents.isNotEmpty()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(allDayEvents, key = { "allday-${it.id}" }) { event ->
-                    Surface(
-                        onClick = { onOpenEvent(event.id) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF141736),
-                        border = BorderStroke(1.dp, AlphaAccentInk.copy(alpha = 0.55f)),
-                    ) {
-                        Text(
-                            text = "All day - ${event.title}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        LazyColumn(
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            items((0..23).toList(), key = { hour -> "hour-$hour" }) { hour ->
-                val startingHere = timedEvents.filter { ev ->
-                    Instant.ofEpochMilli(ev.startEpochMs).atZone(zone).hour == hour
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onNewEventAtHour(uiState.selectedDate, hour) }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Text(
-                        text = CalendarDateMath.formatHourMinute(hour, 0),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isToday && hour == nowHour) AlphaAccentInk else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.width(64.dp).padding(top = 6.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        HorizontalDivider(
-                            color = if (isToday && hour == nowHour) AlphaAccentInk else AlphaHairline,
-                            thickness = if (isToday && hour == nowHour) 2.dp else 1.dp,
-                        )
-                        if (startingHere.isEmpty()) {
-                            Spacer(modifier = Modifier.height(42.dp))
-                        } else {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            startingHere.forEach { ev ->
-                                CalendarEventCard(
-                                    event = ev,
-                                    zone = zone,
-                                    onClick = { onOpenEvent(ev.id) },
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CalendarEventCard(
-    event: CalendarEvent,
-    zone: ZoneId,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = AlphaObsidianCard,
-        border = BorderStroke(1.dp, AlphaHairline),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Box(
-                modifier = Modifier
-                    .padding(top = 4.dp)
-                    .width(4.dp)
-                    .height(36.dp)
-                    .clip(CircleShape)
-                    .background(
-                        when (event.source) {
-                            CalendarSource.DEVICE -> AlphaCobalt
-                            CalendarSource.AGENT -> AlphaAccentInk
-                            CalendarSource.GOOGLE_CLOUD -> Color.White
-                        },
-                    ),
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = event.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = CalendarDateMath.formatEventTimeRange(event, zone),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AlphaAccentInk,
-                )
-                if (event.location.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = event.location,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = AlphaObsidianRaised,
-                border = BorderStroke(1.dp, AlphaHairline),
-            ) {
-                Text(
-                    text = event.source.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun EmptyDayCard(
-    dateLabel: String,
-    onNewEvent: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = AlphaObsidianCard,
-        border = BorderStroke(1.dp, AlphaHairline),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(22.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Event,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(26.dp),
-            )
-            Text(
-                text = "Clear schedule for $dateLabel",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            OutlinedButton(
-                onClick = onNewEvent,
-                border = BorderStroke(1.dp, AlphaHairline),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Text("Add event", color = AlphaAccentInk)
-            }
-        }
-    }
-}
-
-@Composable
-private fun CalendarPermissionCard(
-    onGrantClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = AlphaObsidianCard,
-        border = BorderStroke(1.dp, AlphaHairline),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = "Allow Calendar Access",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = "Alpha Calendar reads and writes your real Android calendars on device and refreshes your Alpha Day widget when events change.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Button(
-                onClick = onGrantClick,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = AlphaCobalt,
-                    contentColor = Color.White,
-                ),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Text("Grant permission")
-            }
-        }
-    }
-}
-
-@Composable
-private fun CalendarEventDetailScreen(
-    event: CalendarEvent,
-    zone: ZoneId,
-    snackbarHostState: SnackbarHostState,
-    onBack: () -> Unit,
-    onEdit: () -> Unit,
-    onRequestDelete: () -> Unit,
-    onAskAlpha: () -> Unit,
-) {
-    val startDate = remember(event, zone) {
-        Instant.ofEpochMilli(event.startEpochMs).atZone(zone).toLocalDate()
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        containerColor = palette.canvas,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(palette.canvas)
                 .padding(innerPadding)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState()),
+                .statusBarsPadding(),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = CLOSE_EVENT_LABEL,
-                        tint = MaterialTheme.colorScheme.onBackground,
-                    )
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                if (event.editable) {
-                    IconButton(onClick = onEdit) {
-                        Icon(
-                            imageVector = Icons.Outlined.Edit,
-                            contentDescription = EDIT_EVENT_LABEL,
-                            tint = MaterialTheme.colorScheme.onBackground,
-                        )
+            OgCalendarHeader(
+                palette = palette,
+                visibleMonth = uiState.visibleMonth,
+                selectedDate = uiState.selectedDate,
+                today = today,
+                monthPanelOpen = monthPanelOpen,
+                onToggleMonthPanel = {
+                    val opening = !monthPanelOpen
+                    monthPanelOpen = opening
+                    if (opening) {
+                        searchOpen = false
+                    } else if (uiState.viewMode == CalendarViewMode.MONTH) {
+                        onSelectViewMode(CalendarViewMode.DAY)
                     }
-                    IconButton(onClick = onRequestDelete) {
-                        Icon(
-                            imageVector = Icons.Outlined.Delete,
-                            contentDescription = "Delete event",
-                            tint = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-            }
+                },
+                onJumpToToday = onJumpToToday,
+                onNewEvent = onNewEvent,
+            )
 
-            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = AlphaObsidianRaised,
-                    border = BorderStroke(1.dp, AlphaHairline),
-                ) {
-                    Text(
-                        text = "${event.calendarName} | ${event.source.label}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AlphaAccentInk,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = event.title,
-                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Light),
-                    color = MaterialTheme.colorScheme.onBackground,
+            AnimatedVisibility(
+                visible = searchOpen,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                OgSearchBar(
+                    palette = palette,
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    onClose = {
+                        searchQuery = ""
+                        searchOpen = false
+                    },
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = AlphaObsidianCard,
-                border = BorderStroke(1.dp, AlphaHairline),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            AnimatedVisibility(
+                visible = monthPanelOpen && !searchOpen,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    EventDetailRow(
-                        icon = Icons.Outlined.AccessTime,
-                        label = CalendarDateMath.shortDate(startDate),
-                        value = CalendarDateMath.formatEventTimeRange(event, zone),
-                    )
-                    if (event.location.isNotBlank()) {
-                        HorizontalDivider(color = AlphaHairline, thickness = 1.dp)
-                        EventDetailRow(
-                            icon = Icons.Outlined.LocationOn,
-                            label = "Location",
-                            value = event.location,
-                        )
-                    }
-                    if (event.description.isNotBlank()) {
-                        HorizontalDivider(color = AlphaHairline, thickness = 1.dp)
-                        EventDetailRow(
-                            icon = Icons.AutoMirrored.Outlined.Notes,
-                            label = "Notes",
-                            value = event.description,
-                        )
-                    }
-                    if (!event.recurrenceRule.isNullOrBlank()) {
-                        HorizontalDivider(color = AlphaHairline, thickness = 1.dp)
-                        EventDetailRow(
-                            icon = Icons.Outlined.CalendarToday,
-                            label = "Repeat",
-                            value = event.recurrenceRule,
-                        )
-                    }
-                }
+                OgCalendarMonthPanel(
+                    palette = palette,
+                    visibleMonth = uiState.visibleMonth,
+                    selectedDate = uiState.selectedDate,
+                    today = today,
+                    activeView = activeView,
+                    eventDates = eventDatesInMonth,
+                    isSyncing = uiState.syncStatus.isSyncing,
+                    onSelectView = { mode ->
+                        onSelectViewMode(mode)
+                        monthPanelOpen = false
+                    },
+                    onJumpToToday = {
+                        onJumpToToday()
+                        if (uiState.viewMode == CalendarViewMode.MONTH) {
+                            onSelectViewMode(CalendarViewMode.DAY)
+                        }
+                        monthPanelOpen = false
+                    },
+                    onOpenSearch = {
+                        monthPanelOpen = false
+                        searchOpen = true
+                    },
+                    onSyncNow = onSyncNow,
+                    onPrevMonth = {
+                        onSelectDate(uiState.selectedDate.minusMonths(1))
+                    },
+                    onNextMonth = {
+                        onSelectDate(uiState.selectedDate.plusMonths(1))
+                    },
+                    onSelectDate = { date ->
+                        onSelectDate(date)
+                        if (uiState.viewMode == CalendarViewMode.MONTH) {
+                            onSelectViewMode(CalendarViewMode.DAY)
+                        }
+                        monthPanelOpen = false
+                    },
+                )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            uiState.statusBanner?.let { message ->
+                OgCalendarStatusPill(
+                    palette = palette,
+                    message = message,
+                    onDismiss = onDismissStatusBanner,
+                )
+            }
 
-            Surface(
-                onClick = onAskAlpha,
-                shape = RoundedCornerShape(16.dp),
-                color = AlphaObsidianCard,
-                border = BorderStroke(1.dp, AlphaHairline),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.AutoAwesome,
-                        contentDescription = null,
-                        tint = AlphaAccentInk,
-                        modifier = Modifier.size(20.dp),
+            if (!uiState.permissions.readCalendar && uiState.events.isEmpty() && !searchOpen) {
+                OgCalendarPermissionPill(
+                    palette = palette,
+                    onGrant = onRequestPermissions,
+                )
+            }
+
+            if (searchOpen) {
+                OgCalendarSearchResults(
+                    palette = palette,
+                    query = searchQuery,
+                    results = searchResults,
+                    zone = zone,
+                    onOpenEvent = onOpenEvent,
+                )
+            } else {
+                if (activeView == CalendarViewMode.DAY && !monthPanelOpen) {
+                    OgCalendarWeekStrip(
+                        palette = palette,
+                        selectedDate = uiState.selectedDate,
+                        today = today,
+                        eventDates = eventDatesInMonth,
+                        onSelectDate = onSelectDate,
+                        onShiftWeek = { deltaWeeks ->
+                            onSelectDate(uiState.selectedDate.plusWeeks(deltaWeeks.toLong()))
+                        },
                     )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Ask Alpha about this event",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Prep notes, check conflicts, or draft a follow-up",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
+                }
+
+                when (activeView) {
+                    CalendarViewMode.DAY -> OgCalendarTimelineView(
+                        palette = palette,
+                        selectedDate = uiState.selectedDate,
+                        today = today,
+                        events = selectedDayEvents,
+                        zone = zone,
+                        onOpenEvent = onOpenEvent,
+                        onTapEmptyHour = { hour -> onNewEventAtHour(uiState.selectedDate, hour) },
+                    )
+                    CalendarViewMode.AGENDA -> OgCalendarScheduleView(
+                        palette = palette,
+                        selectedDate = uiState.selectedDate,
+                        today = today,
+                        events = uiState.events,
+                        zone = zone,
+                        onOpenEvent = onOpenEvent,
+                        onSwitchToDay = { onSelectViewMode(CalendarViewMode.DAY) },
+                    )
+                    CalendarViewMode.MONTH -> OgCalendarTimelineView(
+                        palette = palette,
+                        selectedDate = uiState.selectedDate,
+                        today = today,
+                        events = selectedDayEvents,
+                        zone = zone,
+                        onOpenEvent = onOpenEvent,
+                        onTapEmptyHour = { hour -> onNewEventAtHour(uiState.selectedDate, hour) },
+                    )
                 }
             }
         }
@@ -1087,291 +457,1074 @@ private fun CalendarEventDetailScreen(
 }
 
 @Composable
-private fun EventDetailRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    value: String,
+private fun OgCalendarHeader(
+    palette: OgCalendarPalette,
+    visibleMonth: YearMonth,
+    selectedDate: LocalDate,
+    today: LocalDate,
+    monthPanelOpen: Boolean,
+    onToggleMonthPanel: () -> Unit,
+    onJumpToToday: () -> Unit,
+    onNewEvent: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(16.dp),
-        verticalAlignment = Alignment.Top,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onToggleMonthPanel,
+                )
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = CalendarDateMath.monthHeaderLabel(visibleMonth, today),
+                fontFamily = FontFamily.Default,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 20.sp,
+                lineHeight = 26.sp,
+                letterSpacing = (-0.25).sp,
+                color = palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = if (monthPanelOpen) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                contentDescription = if (monthPanelOpen) "Close month picker" else "Open month picker",
+                tint = palette.secondary,
+                modifier = Modifier
+                    .size(22.dp)
+                    .offset(y = 3.dp),
+            )
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (!monthPanelOpen && selectedDate != today) {
+                IconButton(
+                    onClick = onJumpToToday,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Today,
+                        contentDescription = TODAY_LABEL,
+                        tint = palette.foreground,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+            if (!monthPanelOpen) {
+                IconButton(
+                    onClick = onNewEvent,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = NEW_EVENT_LABEL,
+                        tint = palette.foreground,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OgCalendarPill(
+    palette: OgCalendarPalette,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (selected) palette.pillActiveBg else palette.pillInactiveBg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (selected) palette.pillActiveFg else palette.pillInactiveFg,
+        )
+    }
+}
+
+@Composable
+private fun OgSearchBar(
+    palette: OgCalendarPalette,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.surface)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            imageVector = icon,
+            imageVector = Icons.Outlined.Search,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp).padding(top = 2.dp),
+            tint = palette.muted,
+            modifier = Modifier.size(18.dp),
         )
-        Spacer(modifier = Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Spacer(Modifier.width(10.dp))
+        Box(modifier = Modifier.weight(1f)) {
+            if (query.isEmpty()) {
+                Text(
+                    text = "Search events",
+                    fontSize = 15.sp,
+                    color = palette.muted,
+                )
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                cursorBrush = SolidColor(palette.alphaBlue),
+                textStyle = TextStyle(
+                    color = palette.foreground,
+                    fontSize = 15.sp,
+                    fontFamily = FontFamily.SansSerif,
+                ),
+                modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = value,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
+        }
+        IconButton(
+            onClick = onClose,
+            modifier = Modifier.size(28.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Close,
+                contentDescription = "Close search",
+                tint = palette.muted,
+                modifier = Modifier.size(18.dp),
             )
         }
     }
 }
 
 @Composable
-private fun CalendarEditorScreen(
-    draft: CalendarDraft,
-    writableCalendars: List<CalendarAccount>,
-    onFieldChange: (CalendarDraftField, String) -> Unit,
-    onAllDayChange: (Boolean) -> Unit,
-    onShiftDate: (Long) -> Unit,
-    onAdjustStartTime: (Int) -> Unit,
-    onAdjustDuration: (Int) -> Unit,
-    onSelectCalendar: (CalendarAccount) -> Unit,
-    onClose: () -> Unit,
-    onSave: () -> Unit,
+private fun OgCalendarStatusPill(
+    palette: OgCalendarPalette,
+    message: String,
+    onDismiss: () -> Unit,
 ) {
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = AlphaAccentInk,
-        unfocusedBorderColor = AlphaHairline,
-        focusedContainerColor = AlphaObsidianCard,
-        unfocusedContainerColor = AlphaObsidianCard,
-        focusedTextColor = MaterialTheme.colorScheme.onSurface,
-        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-        focusedLabelColor = AlphaAccentInk,
-        unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        cursorColor = AlphaAccentInk,
-    )
-
-    Scaffold(containerColor = MaterialTheme.colorScheme.background) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding(),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(palette.surface)
+            .padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = message,
+            fontSize = 14.sp,
+            color = palette.foreground,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.size(36.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onClose) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = CANCEL_EVENT_DRAFT_LABEL,
-                        tint = MaterialTheme.colorScheme.onBackground,
-                    )
-                }
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (draft.isEditing) "Edit event" else "New event",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.weight(1f),
+            Icon(
+                imageVector = Icons.Outlined.Close,
+                contentDescription = "Dismiss",
+                tint = palette.foreground,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun OgCalendarPermissionPill(
+    palette: OgCalendarPalette,
+    onGrant: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(palette.surface)
+            .padding(start = 18.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Calendar access",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.foreground,
+            )
+            Text(
+                text = "Allow access to view your events.",
+                fontSize = 13.sp,
+                color = palette.muted,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(palette.alphaBlue)
+                .clickable(onClick = onGrant)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = "Allow",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.onAlphaBlue,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OgCalendarMonthPanel(
+    palette: OgCalendarPalette,
+    visibleMonth: YearMonth,
+    selectedDate: LocalDate,
+    today: LocalDate,
+    activeView: CalendarViewMode,
+    eventDates: Set<LocalDate>,
+    isSyncing: Boolean,
+    onSelectView: (CalendarViewMode) -> Unit,
+    onJumpToToday: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onSyncNow: () -> Unit,
+    onPrevMonth: () -> Unit,
+    onNextMonth: () -> Unit,
+    onSelectDate: (LocalDate) -> Unit,
+) {
+    val grid = remember(visibleMonth) { CalendarDateMath.buildMonthGridMondayFirst(visibleMonth) }
+    val weeks = remember(grid, visibleMonth) {
+        val rows = grid.chunked(7)
+        if (rows.size == 6 && rows.last().all { YearMonth.from(it) != visibleMonth }) {
+            rows.dropLast(1)
+        } else {
+            rows
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.canvas),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OgCalendarPill(
+                    palette = palette,
+                    label = "Day",
+                    selected = activeView == CalendarViewMode.DAY,
+                    onClick = { onSelectView(CalendarViewMode.DAY) },
                 )
-                Button(
-                    onClick = onSave,
-                    enabled = draft.canSave,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AlphaCobalt,
-                        contentColor = Color.White,
-                        disabledContainerColor = AlphaObsidianRaised,
-                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save")
-                }
+                OgCalendarPill(
+                    palette = palette,
+                    label = "Schedule",
+                    selected = activeView == CalendarViewMode.AGENDA,
+                    onClick = { onSelectView(CalendarViewMode.AGENDA) },
+                )
             }
 
-            HorizontalDivider(color = AlphaHairline, thickness = 1.dp)
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                draft.errorMessage?.let { error ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = error,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
-                }
-
-                OutlinedTextField(
-                    value = draft.title,
-                    onValueChange = { onFieldChange(CalendarDraftField.TITLE, it) },
-                    label = { Text(CalendarDraftField.TITLE.label) },
-                    singleLine = true,
-                    colors = fieldColors,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = AlphaObsidianCard,
-                    border = BorderStroke(1.dp, AlphaHairline),
-                    modifier = Modifier.fillMaxWidth(),
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.pillInactiveBg)
+                        .clickable(onClick = onJumpToToday)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "All day",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Switch(
-                                checked = draft.isAllDay,
-                                onCheckedChange = onAllDayChange,
-                                colors = SwitchDefaults.colors(
-                                    checkedTrackColor = AlphaCobalt,
-                                    checkedThumbColor = Color.White,
-                                    uncheckedTrackColor = AlphaObsidianRaised,
-                                    uncheckedBorderColor = AlphaHairline,
-                                ),
-                            )
-                        }
-
-                        HorizontalDivider(color = AlphaHairline, thickness = 1.dp)
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Date",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                            )
-                            StepperChip("-1d") { onShiftDate(-1) }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = CalendarDateMath.shortDate(draft.startDate),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            StepperChip("+1d") { onShiftDate(1) }
-                        }
-
-                        if (!draft.isAllDay) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "Start",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                StepperChip("-30m") { onAdjustStartTime(-30) }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = CalendarDateMath.formatHourMinute(draft.startHour, draft.startMinute),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                StepperChip("+30m") { onAdjustStartTime(30) }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "End",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                StepperChip("-30m") { onAdjustDuration(-30) }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = CalendarDateMath.formatHourMinute(draft.endHour, draft.endMinute),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                StepperChip("+30m") { onAdjustDuration(30) }
-                            }
-                        }
-                    }
+                    Text(
+                        text = TODAY_LABEL,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.foreground,
+                    )
                 }
+                IconButton(
+                    onClick = onOpenSearch,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = "Search events",
+                        tint = palette.secondary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                IconButton(
+                    onClick = onSyncNow,
+                    enabled = !isSyncing,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = "Refresh",
+                        tint = if (isSyncing) palette.foreground else palette.secondary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
+        }
 
-                if (writableCalendars.isNotEmpty() && !draft.isEditing) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "CALENDAR",
-                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 4.dp),
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(writableCalendars, key = { it.id }) { cal ->
-                                val selected = draft.targetCalendarId == cal.id
-                                Surface(
-                                    onClick = { onSelectCalendar(cal) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (selected) AlphaCobalt else AlphaObsidianCard,
-                                    border = BorderStroke(1.dp, if (selected) AlphaCobalt else AlphaHairline),
-                                ) {
-                                    Text(
-                                        text = cal.displayName,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            IconButton(
+                onClick = onPrevMonth,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ChevronLeft,
+                    contentDescription = PREV_PERIOD_LABEL,
+                    tint = palette.secondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Text(
+                text = CalendarDateMath.monthTitle(visibleMonth),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.secondary,
+            )
+            IconButton(
+                onClick = onNextMonth,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ChevronRight,
+                    contentDescription = NEXT_PERIOD_LABEL,
+                    tint = palette.secondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            WeekdayLabelsMondayFirst.forEach { label ->
+                Text(
+                    text = label,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.muted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            weeks.forEach { week ->
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    week.forEach { date ->
+                        val inMonth = YearMonth.from(date) == visibleMonth
+                        val isSelected = date == selectedDate
+                        val isToday = date == today
+                        val hasEvents = date in eventDates
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelectDate(date) }
+                                .padding(vertical = 3.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSelected) palette.alphaBlue else Color.Transparent)
+                                    .then(
+                                        if (isToday && !isSelected) {
+                                            Modifier.border(1.5.dp, palette.foreground, CircleShape)
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = date.dayOfMonth.toString(),
+                                    fontSize = 14.sp,
+                                    fontWeight = if (isSelected || isToday) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = when {
+                                        isSelected -> palette.onAlphaBlue
+                                        !inMonth -> palette.muted.copy(alpha = 0.4f)
+                                        else -> palette.foreground
+                                    },
+                                )
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Box(
+                                modifier = Modifier.height(4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (hasEvents) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(4.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isSelected) palette.alphaBlue else palette.muted),
                                     )
                                 }
                             }
                         }
                     }
                 }
+            }
+        }
 
-                OutlinedTextField(
-                    value = draft.location,
-                    onValueChange = { onFieldChange(CalendarDraftField.LOCATION, it) },
-                    label = { Text(CalendarDraftField.LOCATION.label) },
-                    singleLine = true,
-                    colors = fieldColors,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+        Spacer(Modifier.height(6.dp))
+        HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
+    }
+}
+
+@Composable
+private fun OgCalendarWeekStrip(
+    palette: OgCalendarPalette,
+    selectedDate: LocalDate,
+    today: LocalDate,
+    eventDates: Set<LocalDate>,
+    onSelectDate: (LocalDate) -> Unit,
+    onShiftWeek: (Int) -> Unit,
+) {
+    val weekDays = remember(selectedDate) { CalendarDateMath.buildWeekDays(selectedDate) }
+    var dragAccumulated by remember { mutableFloatStateOf(0f) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerInput(selectedDate) {
+                detectHorizontalDragGestures(
+                    onDragStart = { dragAccumulated = 0f },
+                    onHorizontalDrag = { _, dragAmount ->
+                        dragAccumulated += dragAmount
+                    },
+                    onDragEnd = {
+                        if (dragAccumulated < -60f) {
+                            onShiftWeek(1)
+                        } else if (dragAccumulated > 60f) {
+                            onShiftWeek(-1)
+                        }
+                        dragAccumulated = 0f
+                    },
                 )
+            }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        weekDays.forEachIndexed { index, date ->
+            val isSelected = date == selectedDate
+            val isToday = date == today
+            val hasEvents = date in eventDates
 
-                OutlinedTextField(
-                    value = draft.description,
-                    onValueChange = { onFieldChange(CalendarDraftField.NOTES, it) },
-                    label = { Text(CalendarDraftField.NOTES.label) },
-                    minLines = 3,
-                    maxLines = 5,
-                    colors = fieldColors,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { onSelectDate(date) },
+                    ),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = WeekdayLabelsMondayFirst[index],
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.muted,
+                )
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(if (isSelected) palette.alphaBlue else Color.Transparent)
+                        .then(
+                            if (isToday && !isSelected) {
+                                Modifier.border(1.5.dp, palette.foreground, CircleShape)
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = date.dayOfMonth.toString(),
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isSelected) palette.onAlphaBlue else palette.foreground,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier.height(5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (hasEvents) {
+                        Box(
+                            modifier = Modifier
+                                .size(4.dp)
+                                .clip(CircleShape)
+                                .background(if (isSelected) palette.alphaBlue else palette.muted),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OgCalendarTimelineView(
+    palette: OgCalendarPalette,
+    selectedDate: LocalDate,
+    today: LocalDate,
+    events: List<CalendarEvent>,
+    zone: ZoneId,
+    onOpenEvent: (String) -> Unit,
+    onTapEmptyHour: (Int) -> Unit,
+) {
+    val allDayEvents = remember(events) { events.filter { it.isAllDay } }
+    val timedEvents = remember(events) { events.filterNot { it.isAllDay } }
+    val blocks = remember(timedEvents, selectedDate, zone) {
+        CalendarTimelineLayout.assignLanes(timedEvents, selectedDate, zone)
+    }
+
+    var nowMinutes by remember {
+        val now = LocalTime.now(zone)
+        mutableIntStateOf(now.hour * 60 + now.minute)
+    }
+    LaunchedEffect(zone) {
+        while (true) {
+            val now = LocalTime.now(zone)
+            nowMinutes = now.hour * 60 + now.minute
+            delay(30_000L)
+        }
+    }
+
+    val scrollState = rememberScrollState()
+    val density = LocalDensity.current
+    val initialScrollHour = remember(selectedDate, blocks, today, nowMinutes) {
+        val earliestEventHour = blocks.minOfOrNull { it.startHours.toInt() }
+        when {
+            selectedDate == today -> {
+                val nowHour = nowMinutes / 60
+                val preferred = when {
+                    nowHour in 7..18 -> 7
+                    nowHour < 7 -> (nowHour - 1).coerceAtLeast(0)
+                    else -> (nowHour - 8).coerceAtLeast(7)
+                }
+                if (earliestEventHour != null && earliestEventHour < preferred) {
+                    (earliestEventHour - 1).coerceAtLeast(0)
+                } else {
+                    preferred
+                }
+            }
+            earliestEventHour != null -> (earliestEventHour - 1).coerceIn(0, 17)
+            else -> 7
+        }
+    }
+
+    LaunchedEffect(selectedDate, initialScrollHour) {
+        val targetPx = with(density) { (TimelineHourHeight * initialScrollHour).roundToPx() }
+        scrollState.scrollTo(targetPx)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (allDayEvents.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                allDayEvents.forEach { ev ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.surface)
+                            .clickable { onOpenEvent(ev.id) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .height(18.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(eventAccentColor(palette, ev)),
+                        )
+                        Text(
+                            text = ev.title,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "All day",
+                            fontSize = 12.sp,
+                            color = palette.muted,
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .navigationBarsPadding(),
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(TimelineTopOffset + TimelineHourHeight * 24 + 16.dp),
+            ) {
+                val trackWidth = (maxWidth - TimelineLineStart - TimelineRightPadding).coerceAtLeast(120.dp)
+
+                for (hour in 0 until 24) {
+                    val rowTop = TimelineTopOffset + TimelineHourHeight * hour
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .offset(y = rowTop)
+                            .height(TimelineHourHeight)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { onTapEmptyHour(hour) },
+                            ),
+                    ) {
+                        HorizontalDivider(
+                            color = palette.divider,
+                            thickness = 0.5.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = TimelineLineStart, end = TimelineRightPadding),
+                        )
+                    }
+
+                    Text(
+                        text = CalendarDateMath.formatTimelineHour(hour),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Normal,
+                        color = palette.muted,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier
+                            .offset(x = 0.dp, y = rowTop - 8.dp)
+                            .width(TimelineGutterWidth)
+                            .padding(end = 6.dp),
+                    )
+                }
+
+                if (blocks.isEmpty() && allDayEvents.isEmpty()) {
+                    val emptyTop = TimelineTopOffset + TimelineHourHeight * (initialScrollHour + 2.15f)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .offset(y = emptyTop)
+                            .padding(horizontal = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CalendarToday,
+                            contentDescription = null,
+                            tint = palette.muted,
+                            modifier = Modifier.size(26.dp),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = if (selectedDate == today) "Nothing scheduled today" else "Nothing scheduled",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                            color = palette.muted,
+                        )
+                    }
+                } else {
+                    blocks.forEach { block ->
+                        val topDp = TimelineTopOffset + TimelineHourHeight * block.startHours
+                        val heightDp = (TimelineHourHeight * block.durationHours).coerceAtLeast(56.dp)
+                        val laneGap = 6.dp
+                        val laneWidth = (trackWidth - laneGap * (block.laneCount - 1)) / block.laneCount
+                        val laneStart = TimelineLineStart + (laneWidth + laneGap) * block.lane
+
+                        OgTimelineEventCard(
+                            palette = palette,
+                            event = block.event,
+                            zone = zone,
+                            onClick = { onOpenEvent(block.event.id) },
+                            modifier = Modifier
+                                .offset(x = laneStart, y = topDp)
+                                .width(laneWidth)
+                                .height(heightDp),
+                        )
+                    }
+                }
+
+                if (selectedDate == today) {
+                    val nowTop = TimelineTopOffset + TimelineHourHeight * (nowMinutes / 60f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .offset(y = nowTop - 5.dp)
+                            .height(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .offset(x = TimelineLineStart - 5.dp)
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(palette.alphaBlue),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = TimelineLineStart, end = TimelineRightPadding)
+                                .align(Alignment.CenterStart)
+                                .height(2.dp)
+                                .background(palette.alphaBlue),
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(CALENDAR_ASK_ALPHA_DOCK_CLEARANCE))
+        }
+    }
+}
+
+@Composable
+private fun OgTimelineEventCard(
+    palette: OgCalendarPalette,
+    event: CalendarEvent,
+    zone: ZoneId,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val subtitle = event.location.takeIf { it.isNotBlank() }
+        ?: event.description.takeIf { it.isNotBlank() }
+        ?: event.calendarName
+
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.surface)
+            .clickable(onClick = onClick)
+            .padding(start = 10.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(2.dp))
+                .background(eventAccentColor(palette, event)),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = event.title,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Normal,
+                    color = palette.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = CalendarDateMath.formatCompactTime(event.startEpochMs, zone),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Normal,
+            color = palette.muted,
+        )
+    }
+}
+
+@Composable
+private fun OgCalendarScheduleView(
+    palette: OgCalendarPalette,
+    selectedDate: LocalDate,
+    today: LocalDate,
+    events: List<CalendarEvent>,
+    zone: ZoneId,
+    onOpenEvent: (String) -> Unit,
+    onSwitchToDay: () -> Unit,
+) {
+    val grouped = remember(events, selectedDate, zone) {
+        CalendarDateMath.groupAgendaEvents(events, selectedDate, 30, zone)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Schedule  -  From ${CalendarDateMath.shortDate(selectedDate)}",
+                fontSize = 13.sp,
+                color = palette.muted,
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.surface)
+                    .clickable(onClick = onSwitchToDay)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = "Day",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.foreground,
+                )
+            }
+        }
+        HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
+
+        if (grouped.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+                    .padding(bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = Icons.Outlined.CalendarToday,
+                        contentDescription = null,
+                        tint = palette.muted,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Nothing scheduled",
+                        fontSize = 15.sp,
+                        color = palette.muted,
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 14.dp,
+                    bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE,
+                ),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                items(grouped, key = { it.first.toString() }) { (date, dayEvents) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = CalendarDateMath.dayHeader(date, today),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (date == today) palette.foreground else palette.muted,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                        dayEvents.forEach { ev ->
+                            OgCalendarAgendaRow(
+                                palette = palette,
+                                event = ev,
+                                zone = zone,
+                                onClick = { onOpenEvent(ev.id) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OgCalendarAgendaRow(
+    palette: OgCalendarPalette,
+    event: CalendarEvent,
+    zone: ZoneId,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.surface)
+            .clickable(onClick = onClick)
+            .padding(start = 10.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(34.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(eventAccentColor(palette, event)),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = event.title,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (event.location.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = event.location,
+                    fontSize = 13.sp,
+                    color = palette.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = if (event.isAllDay) "All day" else CalendarDateMath.formatTime(event.startEpochMs, zone),
+            fontSize = 13.sp,
+            color = palette.muted,
+        )
+    }
+}
+
+@Composable
+private fun OgCalendarSearchResults(
+    palette: OgCalendarPalette,
+    query: String,
+    results: List<CalendarEvent>,
+    zone: ZoneId,
+    onOpenEvent: (String) -> Unit,
+) {
+    HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
+    if (query.isBlank()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .padding(bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "Search by title, location, or notes",
+                fontSize = 14.sp,
+                color = palette.muted,
+            )
+        }
+    } else if (results.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .padding(bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "No matching events",
+                fontSize = 14.sp,
+                color = palette.muted,
+            )
+        }
+    } else {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 14.dp,
+                bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE,
+            ),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(results, key = { it.id }) { ev ->
+                OgCalendarAgendaRow(
+                    palette = palette,
+                    event = ev,
+                    zone = zone,
+                    onClick = { onOpenEvent(ev.id) },
                 )
             }
         }
@@ -1379,21 +1532,688 @@ private fun CalendarEditorScreen(
 }
 
 @Composable
-private fun StepperChip(
-    label: String,
+private fun CalendarEventPage(
+    palette: OgCalendarPalette,
+    event: CalendarEvent,
+    zone: ZoneId,
+    onBack: () -> Unit,
+    onEdit: () -> Unit,
+    onRequestDelete: () -> Unit,
+) {
+    val eventDate = remember(event, zone) {
+        java.time.Instant.ofEpochMilli(event.startEpochMs).atZone(zone).toLocalDate()
+    }
+    Scaffold(
+        containerColor = palette.canvas,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.canvas)
+                .padding(innerPadding)
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ChevronLeft,
+                        contentDescription = CLOSE_EVENT_LABEL,
+                        tint = palette.foreground,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (event.editable) {
+                        IconButton(
+                            onClick = onEdit,
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = EDIT_EVENT_LABEL,
+                                tint = palette.foreground,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = onRequestDelete,
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = "Delete event",
+                                tint = palette.danger,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(4.dp)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(eventAccentColor(palette, event)),
+                    )
+                    Text(
+                        text = event.title,
+                        fontFamily = FontFamily.Default,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 22.sp,
+                        lineHeight = 28.sp,
+                        letterSpacing = (-0.2).sp,
+                        color = palette.foreground,
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(palette.surface)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    EventDetailMetaRow(
+                        palette = palette,
+                        icon = Icons.Outlined.Schedule,
+                        primary = CalendarDateMath.shortDate(eventDate),
+                        secondary = CalendarDateMath.formatEventTimeRange(event, zone),
+                    )
+                    if (event.location.isNotBlank()) {
+                        HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
+                        EventDetailMetaRow(
+                            palette = palette,
+                            icon = Icons.Outlined.LocationOn,
+                            primary = event.location,
+                            secondary = null,
+                        )
+                    }
+                    if (event.calendarName.isNotBlank()) {
+                        HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
+                        EventDetailMetaRow(
+                            palette = palette,
+                            icon = Icons.Outlined.CalendarToday,
+                            primary = event.calendarName,
+                            secondary = null,
+                        )
+                    }
+                    if (event.description.isNotBlank()) {
+                        HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
+                        EventDetailMetaRow(
+                            palette = palette,
+                            icon = Icons.AutoMirrored.Outlined.Notes,
+                            primary = event.description,
+                            secondary = null,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EventDetailMetaRow(
+    palette: OgCalendarPalette,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    primary: String,
+    secondary: String?,
+) {
+    Row(
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = palette.muted,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(20.dp),
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = primary,
+                fontSize = 15.sp,
+                color = palette.foreground,
+            )
+            if (!secondary.isNullOrBlank()) {
+                Text(
+                    text = secondary,
+                    fontSize = 14.sp,
+                    color = palette.muted,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalendarFormPage(
+    palette: OgCalendarPalette,
+    draft: CalendarDraft,
+    today: LocalDate,
+    writableCalendars: List<CalendarAccount>,
+    onFieldChange: (CalendarDraftField, String) -> Unit,
+    onAllDayChange: (Boolean) -> Unit,
+    onSelectDate: (LocalDate) -> Unit,
+    onAdjustStartTime: (Int) -> Unit,
+    onAdjustDuration: (Int) -> Unit,
+    onSelectCalendar: (CalendarAccount) -> Unit,
+    onClose: () -> Unit,
+    onSave: () -> Unit,
+) {
+    val canSave = draft.canSave
+    val quickDates = remember(today, draft.startDate) {
+        val base = if (draft.startDate.isBefore(today)) draft.startDate else today
+        (0L until 14L).map { base.plusDays(it) }
+    }
+    val durationLabel = remember(draft.startHour, draft.startMinute, draft.endHour, draft.endMinute) {
+        val mins = ((draft.endHour * 60 + draft.endMinute) - (draft.startHour * 60 + draft.startMinute))
+            .coerceAtLeast(15)
+        val h = mins / 60
+        val m = mins % 60
+        when {
+            h > 0 && m > 0 -> "${h} h ${m} m"
+            h > 0 -> "$h h"
+            else -> "$m m"
+        }
+    }
+
+    Scaffold(
+        containerColor = palette.canvas,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.canvas)
+                .padding(innerPadding)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ChevronLeft,
+                        contentDescription = CANCEL_EVENT_DRAFT_LABEL,
+                        tint = palette.foreground,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (canSave) palette.alphaBlue else palette.surface)
+                        .clickable(enabled = canSave, onClick = onSave)
+                        .padding(horizontal = 22.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Save",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (canSave) palette.onAlphaBlue else palette.muted,
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, bottom = 4.dp),
+                ) {
+                    if (draft.title.isEmpty()) {
+                        Text(
+                            text = "Title",
+                            fontFamily = FontFamily.Default,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 22.sp,
+                            letterSpacing = (-0.2).sp,
+                            color = palette.muted,
+                        )
+                    }
+                    BasicTextField(
+                        value = draft.title,
+                        onValueChange = { onFieldChange(CalendarDraftField.TITLE, it) },
+                        singleLine = true,
+                        cursorBrush = SolidColor(palette.alphaBlue),
+                        textStyle = TextStyle(
+                            fontFamily = FontFamily.Default,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 22.sp,
+                            letterSpacing = (-0.2).sp,
+                            color = palette.foreground,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                draft.errorMessage?.let { err ->
+                    Text(
+                        text = err,
+                        fontSize = 13.sp,
+                        color = palette.danger,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Text(
+                        text = "Date",
+                        fontSize = 15.sp,
+                        color = palette.foreground,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(palette.surface)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = CalendarDateMath.numericDate(draft.startDate),
+                            fontSize = 15.sp,
+                            color = palette.foreground,
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = palette.muted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    items(quickDates, key = { it.toString() }) { date ->
+                        val isSelected = date == draft.startDate
+                        val dayLabel = if (date == today) {
+                            "Today"
+                        } else {
+                            date.format(QuickDateDayFormatter)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 58.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (isSelected) palette.alphaBlue else palette.surface)
+                                .clickable { onSelectDate(date) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = dayLabel,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isSelected) palette.onAlphaBlue else palette.secondary,
+                            )
+                            Text(
+                                text = date.dayOfMonth.toString(),
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isSelected) palette.onAlphaBlue else palette.foreground,
+                            )
+                        }
+                    }
+                }
+
+                if (!draft.isAllDay) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(palette.surface)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Schedule,
+                                contentDescription = null,
+                                tint = palette.muted,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Start",
+                                    fontSize = 13.sp,
+                                    color = palette.muted,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = CalendarDateMath.formatHourMinute(draft.startHour, draft.startMinute),
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.foreground,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OgCircleStepperButton(
+                                    palette = palette,
+                                    icon = Icons.Outlined.Remove,
+                                    contentDescription = "Earlier start",
+                                    onClick = { onAdjustStartTime(-15) },
+                                )
+                                OgCircleStepperButton(
+                                    palette = palette,
+                                    icon = Icons.Outlined.Add,
+                                    contentDescription = "Later start",
+                                    onClick = { onAdjustStartTime(15) },
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Spacer(Modifier.width(34.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "End - $durationLabel",
+                                    fontSize = 13.sp,
+                                    color = palette.muted,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = CalendarDateMath.formatHourMinute(draft.endHour, draft.endMinute),
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.foreground,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OgCircleStepperButton(
+                                    palette = palette,
+                                    icon = Icons.Outlined.Remove,
+                                    contentDescription = "Shorter duration",
+                                    onClick = { onAdjustDuration(-15) },
+                                )
+                                OgCircleStepperButton(
+                                    palette = palette,
+                                    icon = Icons.Outlined.Add,
+                                    contentDescription = "Longer duration",
+                                    onClick = { onAdjustDuration(15) },
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Text(
+                                text = "Ends on",
+                                fontSize = 14.sp,
+                                color = palette.secondary,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(palette.surfaceElevated)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                            ) {
+                                Text(
+                                    text = CalendarDateMath.numericDate(draft.endDate),
+                                    fontSize = 15.sp,
+                                    color = palette.foreground,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                OgFormSurfaceField(
+                    palette = palette,
+                    icon = Icons.Outlined.LocationOn,
+                    value = draft.location,
+                    placeholder = "Location",
+                    singleLine = true,
+                    onValueChange = { onFieldChange(CalendarDraftField.LOCATION, it) },
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.surface)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CalendarToday,
+                        contentDescription = null,
+                        tint = palette.muted,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        text = "All day",
+                        fontSize = 15.sp,
+                        color = palette.foreground,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = draft.isAllDay,
+                        onCheckedChange = onAllDayChange,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = palette.onAlphaBlue,
+                            checkedTrackColor = palette.alphaBlue,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = palette.hairlineStrong,
+                            uncheckedBorderColor = Color.Transparent,
+                        ),
+                    )
+                }
+
+                OgFormSurfaceField(
+                    palette = palette,
+                    icon = Icons.AutoMirrored.Outlined.Notes,
+                    value = draft.description,
+                    placeholder = "Notes",
+                    singleLine = false,
+                    onValueChange = { onFieldChange(CalendarDraftField.NOTES, it) },
+                )
+
+                if (writableCalendars.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(palette.surface)
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CalendarToday,
+                            contentDescription = null,
+                            tint = palette.muted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(writableCalendars, key = { it.id }) { cal ->
+                                OgCalendarPill(
+                                    palette = palette,
+                                    label = cal.displayName,
+                                    selected = draft.targetCalendarId == cal.id,
+                                    onClick = { onSelectCalendar(cal) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OgCircleStepperButton(
+    palette: OgCalendarPalette,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
     onClick: () -> Unit,
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = AlphaObsidianRaised,
-        border = BorderStroke(1.dp, AlphaHairline),
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(palette.surfaceElevated)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = AlphaAccentInk,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = palette.foreground,
+            modifier = Modifier.size(20.dp),
         )
+    }
+}
+
+@Composable
+private fun OgFormSurfaceField(
+    palette: OgCalendarPalette,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    value: String,
+    placeholder: String,
+    singleLine: Boolean,
+    onValueChange: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.surface)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = palette.muted,
+            modifier = Modifier
+                .padding(top = if (singleLine) 0.dp else 2.dp)
+                .size(20.dp),
+        )
+        Spacer(Modifier.width(14.dp))
+        Box(modifier = Modifier.weight(1f)) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    fontSize = 15.sp,
+                    color = palette.muted,
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = singleLine,
+                cursorBrush = SolidColor(palette.alphaBlue),
+                textStyle = TextStyle(
+                    color = palette.foreground,
+                    fontSize = 15.sp,
+                    fontFamily = FontFamily.SansSerif,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeleteEventDialog(
+    palette: OgCalendarPalette,
+    event: CalendarEvent,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        titleContentColor = palette.foreground,
+        textContentColor = palette.secondary,
+        title = { Text("Delete event?") },
+        text = { Text("Remove '${event.title}' from your calendar?") },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text("Delete", color = palette.danger)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = palette.foreground)
+            }
+        },
+    )
+}
+
+private fun eventAccentColor(palette: OgCalendarPalette, event: CalendarEvent): Color {
+    return when (event.source) {
+        CalendarSource.AGENT, CalendarSource.GOOGLE_CLOUD -> palette.alphaBlue
+        CalendarSource.DEVICE -> palette.stripeDefault
     }
 }

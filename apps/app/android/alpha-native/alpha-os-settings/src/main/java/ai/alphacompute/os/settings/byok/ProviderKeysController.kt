@@ -198,7 +198,7 @@ object ByokPresets {
             label = "Cerebras",
             defaultBaseUrl = "https://api.cerebras.ai/v1",
             defaultModel = "qwen-3.8-27b",
-            suggestedModels = listOf("qwen-3.8-27b", "gemma-4-31b", "gpt-oss-120b"),
+            suggestedModels = listOf("qwen-3.8-27b", "gpt-oss-120b"),
             keyPlaceholder = "csk-...",
             authStyle = LlmAuthHeaderStyle.BEARER,
         ),
@@ -319,9 +319,8 @@ data class ProviderKeysUiState(
 
     val hubStatusPill: String
         get() = when (activeMode) {
-            LocalAiMode.OWN_KEY -> if (savedLlm != null) "BYOK" else "Setup"
-            LocalAiMode.LOCAL -> "Local"
-            LocalAiMode.CLOUD -> "Cloud"
+            LocalAiMode.OWN_KEY -> if (savedLlm != null) "Own key" else "Setup"
+            else -> "Cloud"
         }
 
     val hubSummaryLine: String
@@ -329,9 +328,9 @@ data class ProviderKeysUiState(
             activeMode == LocalAiMode.OWN_KEY && savedLlm != null ->
                 "${savedLlm.providerLabel} (${savedLlm.model}) - ${savedLlm.maskedKey}"
             savedLlm != null ->
-                "${activeMode.title} active - ${savedLlm.providerLabel} key saved"
+                "Alpha Cloud active - ${savedLlm.providerLabel} key saved"
             else ->
-                "${activeMode.title} - Bring your own LLM & voice API keys"
+                "Alpha Cloud - Or bring your own API keys"
         }
 
     override fun toString(): String =
@@ -588,11 +587,11 @@ class ProviderKeysController(
             val fullCoreSync = directReply.ok && modeSynced
             val statusMsg = when {
                 fullCoreSync ->
-                    "Saved ${summary.providerLabel} key (${summary.maskedKey}) and synced BYOK mode with Alpha Core."
+                    "Saved ${summary.providerLabel} key (${summary.maskedKey}) and synced with Alpha."
                 modeSynced ->
-                    "Saved ${summary.providerLabel} key (${summary.maskedKey}) in Android Keystore and selected BYOK mode; direct Core key forwarding is not yet registered on this build."
+                    "Saved ${summary.providerLabel} key (${summary.maskedKey}) in Android Keystore; direct key forwarding is not yet registered on this build."
                 else ->
-                    "Saved ${summary.providerLabel} key (${summary.maskedKey}) in Android Keystore; start Alpha Core to sync BYOK routing."
+                    "Saved ${summary.providerLabel} key (${summary.maskedKey}) in Android Keystore; reconnect Alpha to sync routing."
             }
             _state.update {
                 it.copy(
@@ -769,9 +768,9 @@ class ProviderKeysController(
             val voiceReply = bridge.corePluginCall("ElizaDirectVoice", "saveVoiceConfig", payload)
             val summary = creds.toSummary()
             val voiceStatus = if (voiceReply.ok) {
-                "Saved ${summary.providerLabel} voice key (${summary.maskedKey}) and synced with Alpha Core."
+                "Saved ${summary.providerLabel} voice key (${summary.maskedKey}) and synced with Alpha."
             } else {
-                "Saved ${summary.providerLabel} voice key (${summary.maskedKey}) in Android Keystore; direct Core voice forwarding is not yet registered on this build."
+                "Saved ${summary.providerLabel} voice key (${summary.maskedKey}) in Android Keystore; direct voice forwarding is not yet registered on this build."
             }
             _state.update {
                 it.copy(

@@ -3,6 +3,8 @@ package ai.alphacompute.nativeapp.common.ipc
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import org.json.JSONException
+import org.json.JSONObject
 
 /** The owner's saved sharing choices, read from AlphaCore's signature-protected preferences provider. */
 object AlphaShareChoices {
@@ -26,6 +28,22 @@ object AlphaShareChoices {
         if (choices == null) return true
         if (!choices.trimStart().startsWith("{")) return false
         return IMAGES.find(choices)?.groupValues?.get(1) == "true"
+    }
+
+    /** Whether the phone read that Ask before Alpha acts is enabled; an unanswered or unreadable read asks first. */
+    fun readAskBeforeActing(context: Context): Boolean {
+        val snapshot = readSnapshot(context) ?: return true
+        return askBeforeActing(snapshot.getString(KEY_CHOICES))
+    }
+
+    /** Decodes Ask before Alpha acts as Core does: a new phone acts without asking, an unreadable document asks first. */
+    fun askBeforeActing(choices: String?): Boolean {
+        if (choices == null) return false
+        return try {
+            JSONObject(choices).opt("askFirst") != false
+        } catch (unreadable: JSONException) {
+            true
+        }
     }
 
     /** Whether the phone read that the owner allows the open Browser page with a chat turn; an unanswered read allows nothing. */

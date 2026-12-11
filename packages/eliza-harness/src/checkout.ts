@@ -54,9 +54,12 @@ const preparedPackages = [
   { name: "@elizaos/plugin-maps-client", entry: "packages/plugin-maps-client/dist/src/index.js" },
   { name: "@elizaos/plugin-notes-client", entry: "packages/plugin-notes-client/dist/src/index.js" },
   { name: "@elizaos/plugin-notes", entry: "packages/plugin-notes/dist/src/agent.js" },
+  { name: "@elizaos/plugin-signal", entry: "packages/plugin-signal/dist/src/index.js" },
+  { name: "@elizaos/plugin-signal-client", entry: "packages/plugin-signal-client/dist/src/index.js" },
   { name: "@elizaos/plugin-slack-client", entry: "packages/plugin-slack-client/dist/src/index.js" },
   { name: "@elizaos/plugin-telegram-client", entry: "packages/plugin-telegram-client/dist/src/index.js" },
   { name: "@elizaos/plugin-wallet-client", entry: "packages/plugin-wallet-client/dist/src/index.js" },
+  { name: "@elizaos/plugin-web-search", entry: "packages/plugin-web-search/dist/src/index.js" },
   { name: "@elizaos/plugin-workflow-client", entry: "packages/plugin-workflow-client/dist/src/index.js" },
   { name: "@elizaos/plugin-workflow-worker", entry: "packages/plugin-workflow-worker/dist/src/index.js" },
 ];
@@ -95,7 +98,11 @@ export function headCommit(root: string): string | undefined {
 /** Check whether a git checkout already contains the given commit object. */
 export function hasCommit(root: string, commit: string): boolean {
   try {
-    execFileSync("git", ["cat-file", "-e", `${commit}^{commit}`], { cwd: root, stdio: "ignore" });
+    execFileSync("git", ["cat-file", "-e", `${commit}^{commit}`], {
+      cwd: root,
+      stdio: "ignore",
+      env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+    });
     return true;
   } catch {
     return false;

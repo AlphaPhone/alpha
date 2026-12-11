@@ -92,6 +92,53 @@ public final class AlphaWidgetTheme {
         public boolean isCuratedPack() {
             return id != null && !id.isEmpty();
         }
+
+        public boolean isAlphaDefaultPalette() {
+            return id == null || id.isEmpty() || "ink-dark".equals(id) || "crisp-light".equals(id);
+        }
+
+        public int iconPlateBackgroundRes() {
+            return isDark ? R.drawable.alpha_widget_icon_plate_dark : R.drawable.alpha_widget_icon_plate_light;
+        }
+
+        public int iconTintColor() {
+            return isAlphaDefaultPalette() ? foregroundColor : accentColor;
+        }
+
+        public int dayTileBackgroundRes() {
+            if (isAlphaDefaultPalette()) {
+                return R.drawable.alpha_widget_tile_alpha;
+            }
+            return isDark ? R.drawable.alpha_widget_tile_dark : R.drawable.alpha_widget_tile_light;
+        }
+
+        public int agendaBackgroundRes() {
+            return isAlphaDefaultPalette() ? R.drawable.alpha_agenda_widget_bg_alpha : dayBackgroundRes();
+        }
+
+        public int agendaPrimaryColor() {
+            return isAlphaDefaultPalette() ? 0xFFFFFFFF : foregroundColor;
+        }
+
+        public int agendaSecondaryColor() {
+            return isAlphaDefaultPalette() ? 0xD9FFFFFF : mutedColor;
+        }
+
+        public int dayTilePrimaryColor() {
+            return isAlphaDefaultPalette() ? 0xFFFFFFFF : foregroundColor;
+        }
+
+        public int dayTileSecondaryColor() {
+            return isAlphaDefaultPalette() ? 0xCCFFFFFF : accentColor;
+        }
+
+        public int searchMarkBackgroundRes() {
+            return isAlphaDefaultPalette() ? R.drawable.alpha_widget_mark_plate_alpha : iconPlateBackgroundRes();
+        }
+
+        public int searchMarkTintColor() {
+            return isAlphaDefaultPalette() ? 0xFFFFFFFF : accentColor;
+        }
     }
 
     /** Resolved Activity launch target for a Home widget tap, or null when falling back to Core overlay. */
@@ -109,8 +156,8 @@ public final class AlphaWidgetTheme {
         R.drawable.alpha_day_widget_bg_ink_dark,
         R.drawable.alpha_search_widget_bg_ink_dark,
         0xFFFFFFFF,
-        0xFF8F8F8F,
-        0xFF8A93FF
+        0xFF9A9A9A,
+        0xFFFFFFFF
     );
 
     public static final WidgetPalette CRISP_LIGHT = new WidgetPalette(
@@ -179,8 +226,8 @@ public final class AlphaWidgetTheme {
         R.drawable.alpha_day_widget_bg,
         R.drawable.alpha_search_widget_bg,
         0xFFFFFFFF,
-        0xFF8F8F8F,
-        0xFF8A93FF
+        0xFF9A9A9A,
+        0xFFFFFFFF
     );
 
     private static final Map<String, WidgetPalette> CURATED_BY_ID = Map.of(

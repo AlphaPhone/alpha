@@ -330,10 +330,10 @@ class InboxLogicTest {
     // spec/app/inbox/message.md, "Story: Stay safe with what a message carries"
     @Test
     fun showImagesIsPerMessageUnsavedAndNeverOfferedForASavedCopy() = runTest {
-        assertTrue(InboxRemoteImageLoader.isAllowedRasterMime("image/png"))
-        assertTrue(InboxRemoteImageLoader.isAllowedRasterMime("image/webp"))
-        assertFalse(InboxRemoteImageLoader.isAllowedRasterMime("image/svg+xml"))
-        assertFalse(InboxRemoteImageLoader.isAllowedRasterMime("text/html"))
+        assertTrue(InboxRemoteImageFetcher.isAllowedRasterMime("image/png"))
+        assertTrue(InboxRemoteImageFetcher.isAllowedRasterMime("image/webp"))
+        assertFalse(InboxRemoteImageFetcher.isAllowedRasterMime("image/svg+xml"))
+        assertFalse(InboxRemoteImageFetcher.isAllowedRasterMime("text/html"))
 
         assertTrue(AlphaShareChoices.imagesAllowed("""{"askFirst":false,"images":true,"shares":[]}"""))
         assertFalse(AlphaShareChoices.imagesAllowed("""{"askFirst":true,"images":false,"shares":[]}"""))
@@ -394,5 +394,46 @@ class InboxLogicTest {
         assertTrue(MailRemoteImageParser.extractRemoteImages(savedCopy.bodyHtml).isEmpty())
         offline.showImages("g8")
         assertTrue(offline.uiState.value.shownImageMessageIds.isEmpty())
+    }
+
+    @Test
+    fun googleConnectInitiateRequestsAllGmailAndCalendarCapabilitiesWithReturnRedirect() {
+        val body = InboxJsonCodec.encodeConnectInitiateBody("state-42")
+        for (capability in listOf(
+            "google.basic_identity",
+            "google.calendar.read",
+            "google.calendar.write",
+            "google.gmail.triage",
+            "google.gmail.mailbox",
+            "google.gmail.manage",
+            "google.gmail.drafts",
+            "google.gmail.send",
+        )) {
+            assertTrue(body.contains("\"$capability\""))
+        }
+        assertTrue(body.contains("\"redirectUrl\":\"https://cloud.alphaphone.dev/alphaphone/connect/return?state=state-42\""))
+        assertEquals("ai.alphacompute.os.settings", InboxActivity.OS_SETTINGS_PACKAGE)
+        assertEquals("ai.alphacompute.os.settings.OPEN", InboxActivity.ACTION_OS_SETTINGS_OPEN)
+        assertEquals("account", InboxActivity.OS_SETTINGS_ROUTE_ACCOUNT)
+    }
+
+    @Test
+    fun decodeHtmlEntitiesDecodesNamedDecimalAndHexGmailEntities() {
+        assertEquals(
+            "Google Cloud Platform & APIs",
+            MailTextUtils.decodeHtmlEntities("Google Cloud Platform &amp; APIs"),
+        )
+        assertEquals(
+            "Don't miss \"Alpha\" <v2> today",
+            MailTextUtils.decodeHtmlEntities("Don&#39;t miss &quot;Alpha&quot; &lt;v2&gt;&nbsp;today"),
+        )
+        assertEquals(
+            "It's live",
+            MailTextUtils.decodeHtmlEntities("It&#x27;s live"),
+        )
+        assertEquals(
+            "Literal &lt;tag&gt;",
+            MailTextUtils.decodeHtmlEntities("Literal &amp;lt;tag&amp;gt;"),
+        )
     }
 }

@@ -1,6 +1,8 @@
 package ai.alphacompute.os.settings
 
 import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.os.settings.bridge.SettingsJson
+import ai.alphacompute.os.settings.bridge.SettingsJsonValue
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
@@ -41,16 +43,39 @@ object AlphaAskFirstChoice {
     /** A new phone acts without asking; a document that cannot be read asks first. */
     fun askFirst(document: String?): Boolean {
         if (document == null) return false
-        if (!document.trimStart().startsWith("{")) return true
-        return ASK_FIRST.find(document)?.groupValues?.get(1) != "false"
+        val parsed = SettingsJson.parseObject(document) ?: return true
+        return parsed.bool("askFirst") != false
     }
 
     /** The document with only `askFirst` changed, a new phone's choices when none is saved, or null when it cannot be read. */
     fun withAskFirst(document: String?, enabled: Boolean): String? {
         if (document == null) return """{"askFirst":$enabled,$NEW_PHONE_REST}"""
-        if (!document.trimStart().startsWith("{")) return null
-        val field = ASK_FIRST.find(document) ?: return null
-        return document.replaceRange(field.range, """"askFirst":$enabled""")
+        val parsed = SettingsJson.parseObject(document) ?: return null
+        val field = ASK_FIRST.find(document)
+        if (field != null) {
+            return document.replaceRange(field.range, """"askFirst":$enabled""")
+        }
+        val updated = LinkedHashMap<String, SettingsJsonValue>(parsed.entries.size + 1)
+        updated["askFirst"] = SettingsJsonValue.Bool(enabled)
+        for ((key, value) in parsed.entries) {
+            if (key != "askFirst") {
+                updated[key] = value
+            }
+        }
+        return encodeCompact(SettingsJsonValue.Obj(updated))
+    }
+
+    private fun encodeCompact(value: SettingsJsonValue): String = when (value) {
+        is SettingsJsonValue.Null -> "null"
+        is SettingsJsonValue.Bool -> if (value.value) "true" else "false"
+        is SettingsJsonValue.Num -> value.raw
+        is SettingsJsonValue.Str -> SettingsJson.quote(value.value)
+        is SettingsJsonValue.Arr -> value.items.joinToString(separator = ",", prefix = "[", postfix = "]") {
+            encodeCompact(it)
+        }
+        is SettingsJsonValue.Obj -> value.entries.entries.joinToString(separator = ",", prefix = "{", postfix = "}") { (k, v) ->
+            "${SettingsJson.quote(k)}:${encodeCompact(v)}"
+        }
     }
 
     /** What Core reads now; an unanswered read asks first. */

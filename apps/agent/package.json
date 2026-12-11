@@ -20,6 +20,7 @@
     "@elizaos/plugin-calendar-client": "link:../../.eliza/packages/plugin-calendar-client",
     "@elizaos/plugin-notes": "link:../../.eliza/packages/plugin-notes",
     "@elizaos/plugin-notes-client": "link:../../.eliza/packages/plugin-notes-client",
+    "@elizaos/plugin-signal": "link:../../.eliza/packages/plugin-signal",
     "@elizaos/plugin-workflow-worker": "link:../../.eliza/packages/plugin-workflow-worker",
     "@repo/deployment": "workspace:*",
     "@repo/eliza-harness": "workspace:*",
@@ -29,6 +30,7 @@
   },
   "devDependencies": {
     "@effect/vitest": "4.1.1",
+    "@elizaos/plugin-web-search": "link:../../.eliza/packages/plugin-web-search",
     "@types/node": "catalog:",
     "typescript": "catalog:",
     "vibelang": "0.0.13",

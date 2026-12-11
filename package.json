@@ -133,7 +133,20 @@
   },
   "packageManager": "pnpm@10.24.0",
   "vibestack": {
-    "signOff": true
+    "signOff": true,
+    "remote": {
+      "commands": {
+        "check": { "memoryGb": 14 },
+        "verify": { "memoryGb": 14 },
+        "accept": { "memoryGb": 14 },
+        "build": { "memoryGb": 12 },
+        "android": { "memoryGb": 12 },
+        "eliza": { "memoryGb": 10 },
+        "lint:js": { "memoryGb": 10 },
+        "turbo": { "memoryGb": 12 },
+        "typecheck": { "memoryGb": 10 }
+      }
+    }
   },
   "exports": {
     "./alchemy": "./vibestack/alchemy.ts",

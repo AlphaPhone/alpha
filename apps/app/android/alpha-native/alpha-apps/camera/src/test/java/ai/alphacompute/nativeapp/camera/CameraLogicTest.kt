@@ -207,4 +207,37 @@ class CameraLogicTest {
         assertTrue(CameraFormatters.createMediaDisplayName(isVideo = true, nowMs = 1_700_000_000_000L).startsWith("VID_"))
         assertTrue(CameraFormatters.createMediaDisplayName(isVideo = true, nowMs = 1_700_000_000_000L).endsWith(".mp4"))
     }
+
+    @Test
+    fun agentOpenCaptureRouteSwitchesToPhotoLensAndTriggersCaptureCallback() {
+        val store = CameraStore()
+        store.updateHardwareCapabilities(
+            hasBackCamera = true,
+            hasFrontCamera = true,
+            hasFlashUnit = true,
+            minZoomRatio = 1.0f,
+            maxZoomRatio = 4.0f,
+            currentZoomRatio = 1.0f,
+        )
+        store.selectMode(CameraMode.VIDEO)
+        var capturedRef: VerifiedAgentOpen? = null
+        val verified = VerifiedAgentOpen(
+            uri = "alpha://camera/capture?lens=front",
+            claimId = "cam-cap-1",
+            ticket = 1,
+            nonce = "n-cam-1",
+            payload = null,
+        )
+
+        assertTrue(
+            CameraAgentOpenHandler.apply(
+                store = store,
+                verified = verified,
+                onTriggerPhotoCapture = { capturedRef = it },
+            ),
+        )
+        assertEquals(CameraMode.PHOTO, store.uiState.value.mode)
+        assertEquals(CameraLens.FRONT, store.uiState.value.lens)
+        assertEquals(verified, capturedRef)
+    }
 }

@@ -2,6 +2,7 @@ package ai.alphacompute.alphaphone;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -207,6 +208,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         List<String> full = AlphaHeadlessViewOpenHandler.computeAvailableUiViews(policy, pkg -> true);
         assertTrue(full.size() <= 64);
         assertTrue(full.contains("home"));
+        assertTrue(full.contains("back"));
         assertTrue(full.contains("slack"));
         assertTrue(full.contains("timers"));
         assertTrue(full.contains("alarms"));
@@ -225,10 +227,10 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             policy,
             Set.of("ai.alphacompute.native.slack", "ai.alphacompute.native.clock")::contains
         );
-        assertEquals(List.of("home", "slack", "clock", "world", "alarms", "timers", "stopwatch"), subset);
+        assertEquals(List.of("home", "back", "slack", "clock", "world", "alarms", "timers", "stopwatch"), subset);
 
         List<String> empty = AlphaHeadlessViewOpenHandler.computeAvailableUiViews(policy, pkg -> false);
-        assertEquals(List.of("home"), empty);
+        assertEquals(List.of("home", "back"), empty);
     }
 
     @Test public void enrichesTurnPayloadAndBrokerBodiesWithoutClobberingExistingMetadata() throws Exception {
@@ -493,7 +495,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             "America/Los_Angeles",
             "2026-12-08",
             fix,
-            false
+            false,
+            null
         ));
 
         JSONObject meta = payload.getJSONObject("metadata");
@@ -526,7 +529,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             "America/Los_Angeles",
             "2026-12-08",
             fix,
-            true
+            true,
+            null
         ));
         JSONObject sensitiveMeta = sensitivePayload.getJSONObject("metadata");
         assertEquals("America/Los_Angeles", sensitiveMeta.getString("timezone"));
@@ -543,7 +547,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             "America/New_York",
             "2026-12-08",
             null,
-            false
+            false,
+            null
         ));
         JSONObject noFixMeta = noFixPayload.getJSONObject("metadata");
         assertEquals("America/New_York", noFixMeta.getString("timezone"));
@@ -564,7 +569,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             "America/Los_Angeles",
             "2026-12-08",
             fix,
-            false
+            false,
+            null
         );
         JSONObject preservedObs = existingObsPayload.getJSONObject("metadata").getJSONObject("observation");
         assertEquals("notes", preservedObs.getString("view"));
@@ -760,7 +766,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             "America/Los_Angeles",
             "2026-12-09",
             null,
-            false
+            false,
+            null
         );
 
         JSONObject meta = payload.getJSONObject("metadata");
@@ -796,7 +803,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             policy,
             Set.of("ai.alphacompute.native.assistant")::contains
         );
-        assertEquals(List.of("home", "assistant", "chats"), onlyAssistant);
+        assertEquals(List.of("home", "back", "assistant", "chats"), onlyAssistant);
 
         assertEquals("alpha://assistant/", AlphaHeadlessViewOpenHandler.resolveViewRoute("chats").buildAlphaUri());
         assertEquals("assistant", AlphaHeadlessViewOpenHandler.resolveAppKeyForView("chats"));
@@ -1195,6 +1202,318 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             );
         assertNull(missingApp.status());
         assertEquals("MAPS_DEVICE_UNAVAILABLE", missingApp.failureCode());
+    }
+
+    @Test public void resolvesRealForegroundObservationViewAcrossLauncherNativeAppsAndExternalApps() throws Exception {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+
+        assertEquals(
+            "home",
+            AlphaHeadlessViewOpenHandler.resolveForegroundObservationView(
+                null,
+                null,
+                "com.android.launcher3",
+                policy,
+                null
+            )
+        );
+        assertEquals(
+            "home",
+            AlphaHeadlessViewOpenHandler.resolveForegroundObservationView(
+                null,
+                "{\"packageName\":\"ai.alphacompute.native.notes\",\"view\":\"notes\"}",
+                "com.google.android.apps.nexuslauncher",
+                policy,
+                null
+            )
+        );
+        assertEquals(
+            "home",
+            AlphaHeadlessViewOpenHandler.resolveForegroundObservationView(
+                null,
+                null,
+                "com.custom.device.home",
+                policy,
+                "com.custom.device.home"
+            )
+        );
+        assertEquals(
+            "home",
+            AlphaHeadlessViewOpenHandler.resolveForegroundObservationView(
+                null,
+                null,
+                null,
+                policy,
+                null
+            )
+        );
+
+        Map<String, String> nativeAppPackages = new LinkedHashMap<>();
+        nativeAppPackages.put("ai.alphacompute.native.notes", "notes");
+        nativeAppPackages.put("ai.alphacompute.native.calendar", "calendar");
+        nativeAppPackages.put("ai.alphacompute.native.inbox", "inbox");
+        nativeAppPackages.put("ai.alphacompute.native.clock", "clock");
+        nativeAppPackages.put("ai.alphacompute.native.contacts", "contacts");
+        nativeAppPackages.put("ai.alphacompute.native.messages", "messages");
+        nativeAppPackages.put("ai.alphacompute.native.phone", "phone");
+        nativeAppPackages.put("ai.alphacompute.native.maps", "maps");
+        nativeAppPackages.put("ai.alphacompute.native.browser", "browser");
+        nativeAppPackages.put("ai.alphacompute.native.photos", "photos");
+        nativeAppPackages.put("ai.alphacompute.native.camera", "camera");
+        nativeAppPackages.put("ai.alphacompute.native.files", "files");
+        nativeAppPackages.put("ai.alphacompute.native.wallet", "wallet");
+        nativeAppPackages.put("ai.alphacompute.native.reminders", "reminders");
+        nativeAppPackages.put("ai.alphacompute.native.slack", "slack");
+        nativeAppPackages.put("ai.alphacompute.native.telegram", "telegram");
+        nativeAppPackages.put("ai.alphacompute.native.signal", "signal");
+        nativeAppPackages.put("ai.alphacompute.native.workflows", "workflows");
+        nativeAppPackages.put("ai.alphacompute.native.assistant", "assistant");
+        nativeAppPackages.put("ai.alphacompute.os.settings", "settings");
+        nativeAppPackages.put("com.android.settings", "settings");
+
+        for (Map.Entry<String, String> entry : nativeAppPackages.entrySet()) {
+            String resolved = AlphaHeadlessViewOpenHandler.resolveForegroundObservationView(
+                null,
+                null,
+                entry.getKey(),
+                policy,
+                "com.android.launcher3"
+            );
+            assertEquals("Package " + entry.getKey(), entry.getValue(), resolved);
+            assertNotEquals("home", resolved);
+        }
+
+        assertEquals(
+            "files-trash",
+            AlphaHeadlessViewOpenHandler.resolveForegroundObservationView(
+                null,
+                "{\"packageName\":\"ai.alphacompute.native.files\",\"view\":\"files-trash\"}",
+                "ai.alphacompute.native.files",
+                policy,
+                "com.android.launcher3"
+            )
+        );
+        assertEquals(
+            "timers",
+            AlphaHeadlessViewOpenHandler.resolveForegroundObservationView(
+                new JSONObject().put("overlayContext", new JSONObject().put("packageName", "ai.alphacompute.native.clock")),
+                "{\"packageName\":\"ai.alphacompute.native.clock\",\"view\":\"timers\"}",
+                "ai.alphacompute.native.clock",
+                policy,
+                "com.android.launcher3"
+            )
+        );
+        assertEquals(
+            "notes",
+            AlphaHeadlessViewOpenHandler.resolveForegroundObservationView(
+                new JSONObject().put("overlayContext", new JSONObject().put("packageName", "ai.alphacompute.native.notes")),
+                "{\"packageName\":\"ai.alphacompute.native.clock\",\"view\":\"timers\"}",
+                "ai.alphacompute.native.clock",
+                policy,
+                "com.android.launcher3"
+            )
+        );
+        assertEquals(
+            "notes",
+            AlphaHeadlessViewOpenHandler.resolveForegroundObservationView(
+                new JSONObject().put("overlayContext", new JSONObject().put("packageName", "ai.alphacompute.alphaphone")),
+                null,
+                "ai.alphacompute.native.notes",
+                policy,
+                "com.android.launcher3"
+            )
+        );
+        assertEquals(
+            "home",
+            AlphaHeadlessViewOpenHandler.resolveForegroundObservationView(
+                new JSONObject().put("overlayContext", new JSONObject().put("packageName", "ai.alphacompute.alphaphone")),
+                "{\"packageName\":\"ai.alphacompute.native.notes\",\"view\":\"notes\"}",
+                "ai.alphacompute.native.notes",
+                policy,
+                "ai.alphacompute.alphaphone"
+            )
+        );
+        assertEquals(
+            "clock",
+            AlphaHeadlessViewOpenHandler.resolveForegroundObservationView(
+                null,
+                "{\"packageName\":\"ai.alphacompute.native.clock\",\"view\":\"clock\"}",
+                "com.android.systemui",
+                policy,
+                "com.android.launcher3"
+            )
+        );
+
+        String chromeView = AlphaHeadlessViewOpenHandler.resolveForegroundObservationView(
+            null,
+            null,
+            "com.android.chrome",
+            policy,
+            "com.android.launcher3"
+        );
+        assertEquals("external", chromeView);
+        assertNotEquals("home", chromeView);
+
+        String spotifyView = AlphaHeadlessViewOpenHandler.resolveForegroundObservationView(
+            new JSONObject().put("overlayContext", new JSONObject().put("packageName", "com.spotify.music")),
+            "{\"packageName\":\"ai.alphacompute.native.notes\",\"view\":\"notes\"}",
+            "ai.alphacompute.native.notes",
+            policy,
+            "com.android.launcher3"
+        );
+        assertEquals("external", spotifyView);
+        assertNotEquals("home", spotifyView);
+    }
+
+    @Test public void enrichTurnPayloadUsesForegroundViewAndPreservesBrowserObservation() throws Exception {
+        String clientId = AlphaHeadlessViewOpenHandler.newClientId();
+
+        JSONObject notesTurn = new JSONObject()
+            .put("text", "Now go homwe")
+            .put("metadata", new JSONObject()
+                .put("overlayContext", new JSONObject().put("packageName", "ai.alphacompute.native.notes")));
+        assertTrue(AlphaHeadlessViewOpenHandler.enrichTurnPayload(
+            notesTurn,
+            clientId,
+            List.of("home", "notes"),
+            "America/Los_Angeles",
+            "2026-12-09",
+            null,
+            false,
+            null
+        ));
+        assertEquals("notes", notesTurn.getJSONObject("metadata").getJSONObject("observation").getString("view"));
+
+        JSONObject clockTurn = new JSONObject().put("text", "Go home pls");
+        assertTrue(AlphaHeadlessViewOpenHandler.enrichTurnPayload(
+            clockTurn,
+            clientId,
+            List.of("home", "clock"),
+            "America/Los_Angeles",
+            "2026-12-09",
+            null,
+            false,
+            "clock"
+        ));
+        assertEquals("clock", clockTurn.getJSONObject("metadata").getJSONObject("observation").getString("view"));
+
+        JSONObject externalTurn = new JSONObject()
+            .put("text", "Go home")
+            .put("metadata", new JSONObject()
+                .put("overlayContext", new JSONObject().put("packageName", "com.android.chrome")));
+        assertTrue(AlphaHeadlessViewOpenHandler.enrichTurnPayload(
+            externalTurn,
+            clientId,
+            List.of("home", "browser"),
+            "America/Los_Angeles",
+            "2026-12-09",
+            null,
+            false,
+            null
+        ));
+        JSONObject externalObs = externalTurn.getJSONObject("metadata").getJSONObject("observation");
+        assertEquals("external", externalObs.getString("view"));
+        assertEquals("America/Los_Angeles", externalObs.getString("timeZone"));
+
+        JSONObject launcherTurn = new JSONObject()
+            .put("text", "Open Slack")
+            .put("metadata", new JSONObject()
+                .put("overlayContext", new JSONObject().put("packageName", "com.google.android.apps.nexuslauncher")));
+        assertTrue(AlphaHeadlessViewOpenHandler.enrichTurnPayload(
+            launcherTurn,
+            clientId,
+            List.of("home", "slack"),
+            "America/Los_Angeles",
+            "2026-12-09",
+            null,
+            false,
+            null
+        ));
+        assertEquals("home", launcherTurn.getJSONObject("metadata").getJSONObject("observation").getString("view"));
+
+        byte[] rawBrokerTurn = new JSONObject()
+            .put("text", "Go home pls")
+            .toString()
+            .getBytes(StandardCharsets.UTF_8);
+        AlphaHeadlessViewOpenHandler.EnrichedTurnBody brokerEnriched =
+            AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
+                "POST",
+                "/api/conversations/conv-9/messages/stream",
+                rawBrokerTurn,
+                clientId,
+                List.of("home", "slack"),
+                "America/Los_Angeles",
+                "2026-12-09",
+                null,
+                false,
+                "slack"
+            );
+        JSONObject parsedBroker = new JSONObject(new String(brokerEnriched.body(), StandardCharsets.UTF_8));
+        assertEquals("slack", parsedBroker.getJSONObject("metadata").getJSONObject("observation").getString("view"));
+
+        JSONObject existingBrowserTurn = new JSONObject()
+            .put("text", "Summarize this page")
+            .put("metadata", new JSONObject()
+                .put("overlayContext", new JSONObject().put("packageName", "ai.alphacompute.native.notes"))
+                .put("observation", new JSONObject()
+                    .put("view", "browser")
+                    .put("revision", 9)
+                    .put("sensitive", false)
+                    .put("selectedObject", new JSONObject()
+                        .put("kind", "browser-tab")
+                        .put("id", "tab-7")
+                        .put("revision", "9"))));
+        AlphaHeadlessViewOpenHandler.enrichTurnPayload(
+            existingBrowserTurn,
+            clientId,
+            List.of("home", "browser", "notes"),
+            "America/Los_Angeles",
+            "2026-12-09",
+            null,
+            false,
+            "notes"
+        );
+        JSONObject browserObs = existingBrowserTurn.getJSONObject("metadata").getJSONObject("observation");
+        assertEquals("browser", browserObs.getString("view"));
+        assertEquals(9, browserObs.getInt("revision"));
+        assertEquals("tab-7", browserObs.getJSONObject("selectedObject").getString("id"));
+        assertEquals("America/Los_Angeles", browserObs.getString("timeZone"));
+    }
+
+    @Test
+    public void enrichTurnBodyBytesInjectsAskBeforeActingWhenEnabledAndPreservesCallerWhenOff() throws Exception {
+        byte[] raw = "{\"text\":\"Delete note\",\"metadata\":{\"source\":\"os-overlay\"}}".getBytes(StandardCharsets.UTF_8);
+        AlphaHeadlessViewOpenHandler.EnrichedTurnBody withAsk = AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
+            "POST",
+            "/api/conversations/conv-1/messages",
+            raw,
+            "alpha-headless-ask1",
+            List.of("home", "notes"),
+            "America/Los_Angeles",
+            "2026-12-09",
+            null,
+            false,
+            "notes",
+            true
+        );
+        JSONObject withAskJson = new JSONObject(new String(withAsk.body(), StandardCharsets.UTF_8));
+        assertTrue(withAskJson.getJSONObject("metadata").getBoolean("askBeforeActing"));
+
+        AlphaHeadlessViewOpenHandler.EnrichedTurnBody withoutAsk = AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
+            "POST",
+            "/api/conversations/conv-1/messages",
+            raw,
+            "alpha-headless-ask2",
+            List.of("home", "notes"),
+            "America/Los_Angeles",
+            "2026-12-09",
+            null,
+            false,
+            "notes",
+            false
+        );
+        JSONObject withoutAskJson = new JSONObject(new String(withoutAsk.body(), StandardCharsets.UTF_8));
+        assertFalse(withoutAskJson.getJSONObject("metadata").has("askBeforeActing"));
     }
 
     private static JSONObject browserOpenResult(

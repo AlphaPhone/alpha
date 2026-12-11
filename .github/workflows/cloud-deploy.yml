@@ -294,13 +294,17 @@ jobs:
         if: github.event_name == 'push' || inputs.action == 'deploy'
         timeout-minutes: 25
         run: |
+          ready() {
+            node apps/cloud/dist/src/main.js smoke --environment "$E" &&
+              node apps/cloud/dist/src/main.js smoke --environment "$E" --messaging
+          }
           for ((attempt = 1; attempt < 8; attempt++)); do
-            if node apps/cloud/dist/src/main.js smoke --environment "$E"; then
+            if ready; then
               exit 0
             fi
             sleep 30
           done
-          node apps/cloud/dist/src/main.js smoke --environment "$E"
+          ready
       - name: Remove the private inputs
         if: always()
         run: rm -f "$RUNNER_TEMP/alpha-cloud.env" "$RUNNER_TEMP/alpha-cloud-profile.json" "$RUNNER_TEMP/alpha-cloud-db.env" "$RUNNER_TEMP/alpha-cloud-db-ca.pem"

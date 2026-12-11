@@ -229,6 +229,10 @@ public final class AlphaNotesPlugin extends Plugin {
           next.setDataSource(file.getAbsolutePath());
           next.setOnPreparedListener(ready -> {
             if (player != ready || !playRequests.current(generation)) return;
+            if (!front || locked() || inCall()) {
+              endedPlayback(false);
+              return;
+            }
             try {
               int from = Math.max(0, call.getInt("offsetMs", 0));
               if (from > 0) ready.seekTo(Math.min(ready.getDuration(), from));

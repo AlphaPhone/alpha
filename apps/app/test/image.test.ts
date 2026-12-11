@@ -314,7 +314,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
   });
 
   it("refuses an unreviewed or half-configured stage, naming every problem, before it reads any APK or source", async () => {
-    // spec/app/image/index.md, "A production stage, and every listener image, needs a reviewed launcher descriptor and a product with no field unset": the Cuttlefish product's host packages are still UNSET.
+    // spec/app/image/index.md, "A production stage, and every listener image, needs a reviewed launcher descriptor and a product with no field unset": the Cuttlefish product's platform certificate is still UNSET.
     expect(await stage("--target", "cuttlefish")).toMatchObject({ ok: false, tag: "StageRefused", problems: ["NoReviewedDescriptor", "ProductIncomplete"] });
     // spec/app/image/index.md, "A listener image is a Pixel 10a stage with the listener, its qualification record and the chip, ops, protected power and Sense policy patches"
     expect(await stage("--target", "pixel10a", "--factory-image", "factory.zip", "--development", "--listener-apk", "sense.apk", "--listener-qualification", "q.json", "--patch", "chip"))
@@ -561,6 +561,31 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     core("");
     stock("");
     await refused("after setup the built product's Home would not fall to StockLauncher3 alone", tools.aapt);
+    stock(home(-1));
+    const nativeMarker = join(held.root, "alpha-next-suite/native-suite/native-suite.mk");
+    const nativeRolesXml = join(held.root, "alpha-next-suite/roles/res/values/config.xml");
+    const legacyTelephonyConfig = join(held.root, "features/telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml");
+    const legacyTelephonyBackup = readFileSync(legacyTelephonyConfig, "utf8");
+    rmSync(legacyTelephonyConfig);
+    mkdirSync(dirname(nativeMarker), { recursive: true });
+    writeFileSync(nativeMarker, "# native suite\n");
+    mkdirSync(dirname(nativeRolesXml), { recursive: true });
+    writeFileSync(nativeRolesXml, [
+      '<?xml version="1.0" encoding="utf-8"?>',
+      "<resources>",
+      '    <string name="config_defaultDialer" translatable="false">ai.alphacompute.native.phone</string>',
+      '    <string name="config_defaultSms" translatable="false">ai.alphacompute.native.messages</string>',
+      "</resources>",
+      "",
+    ].join("\n"));
+    const nativeRolesApk = "product/overlay/AlphaNextRolesOverlay.apk";
+    resourceApk(nativeRolesApk, overlay("roles", "android", 1000), { config_defaultDialer: "ai.alphacompute.native.phone", config_defaultSms: "ai.alphacompute.native.messages" });
+    expect(await built(tools.aapt)).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    resourceApk(nativeRolesApk, overlay("roles", "android", 1000), { config_defaultDialer: ALPHA, config_defaultSms: "ai.alphacompute.native.messages" });
+    await refused(`the built product's string/config_defaultDialer is "${ALPHA}" from /product/overlay/AlphaNextRolesOverlay.apk, not ai.alphacompute.native.phone`, tools.aapt);
+    rmSync(join(out, nativeRolesApk));
+    rmSync(join(held.root, "alpha-next-suite"), { recursive: true });
+    writeFileSync(legacyTelephonyConfig, legacyTelephonyBackup);
     rmSync(headlessConfig);
     core(activity(".Home", home()));
     stock(home(-1));
@@ -2771,15 +2796,27 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(overlayConfig).toContain('package="com.android.internal.systemui.navbar.gestural" mutable="true" enabled="true"');
     expect(overlayConfig).toContain('package="com.android.internal.systemui.navbar.threebutton" mutable="true" enabled="false"');
     expect(partnerLayout).not.toContain("xmlns:launcher");
-    expect((partnerLayout.match(/container="-101"/g) ?? []).length).toBe(4);
-    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(18);
-    expect((partnerLayout.match(/<appwidget\b/g) ?? []).length).toBe(5);
+    expect((partnerLayout.match(/container="-101"/g) ?? []).length).toBe(5);
+    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(20);
+    expect((partnerLayout.match(/<appwidget\b/g) ?? []).length).toBe(4);
     expect(partnerLayout).toContain('className="ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"');
     expect(partnerLayout).not.toContain("AlphaSearchWidgetProvider");
     expect(launcherOverlayConfig).toContain('<bool name="config_alpha_qsb_ask_bar">false</bool>');
     expect(existsSync(join(output, "branding/overlay/frameworks/base/core/res/res/drawable-nodpi/default_wallpaper.png"))).toBe(true);
+    const brandingMk = readFileSync(join(output, "branding/branding.mk"), "utf8");
+    const audioMk = readFileSync(join(output, "branding/alpha-audio.mk"), "utf8");
+    expect(brandingMk).toContain("$(call inherit-product, $(alpha_branding_dir)/alpha-audio.mk)");
+    expect(audioMk).toContain("$(alpha_audio_dir)/audio/Alpha_Ringtone.ogg:$(TARGET_COPY_OUT_PRODUCT)/media/audio/ringtones/Alpha_Ringtone.ogg");
+    expect(audioMk).toContain("$(alpha_audio_dir)/audio/Alpha_Notification.ogg:$(TARGET_COPY_OUT_PRODUCT)/media/audio/notifications/Alpha_Notification.ogg");
+    expect(audioMk).toContain("$(alpha_audio_dir)/audio/Alpha_Alarm.ogg:$(TARGET_COPY_OUT_PRODUCT)/media/audio/alarms/Alpha_Alarm.ogg");
+    expect(audioMk).toContain("ro.config.ringtone=Alpha_Ringtone.ogg");
+    expect(audioMk).toContain("ro.config.notification_sound=Alpha_Notification.ogg");
+    expect(audioMk).toContain("ro.config.alarm_alert=Alpha_Alarm.ogg");
+    for (const tone of ["Alpha_Ringtone.ogg", "Alpha_Notification.ogg", "Alpha_Alarm.ogg"]) {
+      expect(readFileSync(join(output, "branding/audio", tone)).subarray(0, 4).toString("ascii")).toBe("OggS");
+    }
     expect(partnerGridConfig).toContain('<integer name="grid_num_rows">5</integer>');
-    expect(partnerGridConfig).toContain('<integer name="grid_num_columns">4</integer>');
+    expect(partnerGridConfig).toContain('<integer name="grid_num_columns">5</integer>');
     expect(partnerGridConfig).toContain('<dimen name="grid_icon_size_dp">48dp</dimen>');
     for (const filtered of [
       "com.android.settings/com.android.settings.Settings",
@@ -2843,6 +2880,8 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(readFileSync(join(output, "launcher/Android.bp"), "utf8")).toContain("prebuilt_priv_app_native {");
     const coreDefaults = readFileSync(join(output, "launcher-features/core-provisioning/overlay/frameworks/base/core/res/res/values/config.xml"), "utf8");
     expect([coreDefaults.includes(`<string name="config_defaultAssistant" translatable="false">${ALPHA}</string>`), coreDefaults.includes(`<string name="config_defaultAutofillService" translatable="false">${ALPHA}/${ALPHA}.AlphaAutofillService</string>`)]).toEqual([true, true]);
+    const telephonyDefaults = readFileSync(join(output, "launcher-features/telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml"), "utf8");
+    expect([telephonyDefaults.includes(`<string name="config_defaultDialer" translatable="false">${ALPHA}</string>`), telephonyDefaults.includes(`<string name="config_defaultSms" translatable="false">${ALPHA}</string>`)]).toEqual([true, true]);
     const stagedRoles = (JSON.parse(readFileSync(join(output, "suite-stage-manifest.json"), "utf8")) as { apps: { id: string; defaultRoles: string[] }[] }).apps.filter(({ defaultRoles }) => defaultRoles.length > 0);
     expect(Object.fromEntries(stagedRoles.map(({ id, defaultRoles }) => [id, defaultRoles]))).toEqual({
       core: ["ROLE_ASSISTANT", "ROLE_DIALER", "ROLE_SMS", "ROLE_CREDENTIAL_MANAGER"], browser: ["ROLE_BROWSER"], notes: ["ROLE_NOTES"],
@@ -2914,7 +2953,10 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     const fakeApksigner = join(directory, "fake-apksigner");
     writeFileSync(fakeApksigner, `#!${process.execPath}\nprocess.stdout.write("Signer #1 certificate SHA-256 digest: ${sharedSigner}\\n");\n`, { mode: 0o755 });
 
-    const validated = await run("suite", "validate", "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes", "--with-native-ui");
+    const validated = await run(
+      "suite", "validate", "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play",
+      "--with-themes", "--with-heliboard", "--with-seedvault", "--with-native-ui",
+    );
     expect(validated).toMatchObject({
       ok: true,
       value: {
@@ -2922,7 +2964,11 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
         thinAppCount: 0,
         nativeAppCount: 21,
         skippedThinAppIds: allThinIds,
-        modules: { nativeSuite: { enabled: true, present: true } },
+        modules: {
+          heliboard: { enabled: true, present: true },
+          seedvault: { enabled: true, present: true },
+          nativeSuite: { enabled: true, present: true },
+        },
       },
     });
     const releaseSignerSha256 = (validated.ok ? (validated.value as { signerSha256?: string }).signerSha256 : undefined) ?? "";
@@ -2932,13 +2978,19 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     const staged = await run(
       "suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--native-apks-dir", nativeDir,
       "--aosp-source", source, "--aapt", fakeAapt, "--apksigner", fakeApksigner,
-      "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes", "--with-native-ui",
+      "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes",
+      "--with-heliboard", "--with-seedvault", "--with-native-ui",
     );
     expect(staged).toMatchObject({
       ok: true,
       value: {
         skippedThinAppIds: allThinIds,
-        roleOverrides: { BROWSER: "ai.alphacompute.native.browser", NOTES: "ai.alphacompute.native.notes" },
+        roleOverrides: {
+          BROWSER: "ai.alphacompute.native.browser",
+          NOTES: "ai.alphacompute.native.notes",
+          DIALER: "ai.alphacompute.native.phone",
+          SMS: "ai.alphacompute.native.messages",
+        },
       },
     });
 
@@ -2949,10 +3001,14 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     const partnerLayout = readFileSync(join(output, "launcher3/partner/res/xml/partner_default_layout.xml"), "utf8");
     const manifestJson = JSON.parse(readFileSync(join(output, "suite-stage-manifest.json"), "utf8")) as {
       nativeApps: { moduleName: string; matchesCoreSigner: boolean; matchesReleaseSigner: boolean; certificateSha256: string }[];
-      apps: { id: string }[];
+      apps: { id: string; defaultRoles: string[] }[];
     };
 
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/heliboard/heliboard.mk)");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/seedvault/seedvault.mk)");
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/native-suite/native-suite.mk)");
+    expect(existsSync(join(output, "heliboard/heliboard-pin.json"))).toBe(true);
+    expect(existsSync(join(output, "seedvault/seedvault-pin.json"))).toBe(true);
     for (const skippedModule of ["AlphaPhoneApp", "AlphaMessagesApp", "AlphaNotesApp", "AlphaSettingsApp", "AlphaBrowserApp", "AlphaWalletApp"]) {
       expect(suiteMk).not.toContain(skippedModule);
       expect(bp).not.toContain(`name: "${skippedModule}"`);
@@ -2964,12 +3020,34 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(nativeBp).toContain('name: "AlphaNativePhone"');
     expect(nativeBp).toContain('name: "AlphaSignal"');
     expect(nativeBp).toContain('name: "AlphaWallet"');
+    expect(nativeBp).toContain('name: "AlphaNativeSuiteDefaultPermissions"');
+    const nativeDefaultPerms = readFileSync(join(output, "native-suite/default-permissions-alpha-native-suite.xml"), "utf8");
+    expect(nativeDefaultPerms).toContain('<exception package="ai.alphacompute.native.files">');
+    expect(nativeDefaultPerms).not.toContain('fixed="true"');
+    expect(nativeDefaultPerms).not.toContain("REQUEST_INSTALL_PACKAGES");
+    for (const [patchName, expectedProject, expectedCount] of [
+      ["provision-oobe", "packages/apps/Provision", 3],
+      ["provision-privapp", "frameworks/base", 1],
+    ] as const) {
+      const meta = JSON.parse(readFileSync(place(`aosp/native-suite/patches/${patchName}/manifest.json`), "utf8")) as {
+        project: string; patch: string; patchSha256: string; files: unknown[];
+      };
+      expect(meta.project).toBe(expectedProject);
+      expect(meta.files).toHaveLength(expectedCount);
+      expect(digestOf(readFileSync(place(`aosp/native-suite/patches/${patchName}/${meta.patch}`)))).toBe(meta.patchSha256);
+    }
+    if (existsSync("/usr/bin/xmllint")) execFileSync("/usr/bin/xmllint", ["--noout", join(output, "native-suite/default-permissions-alpha-native-suite.xml")]);
     for (const apkName of allNativeApkNames) {
       expect(existsSync(join(output, "native-suite/apks", apkName))).toBe(true);
     }
     expect(existsSync(join(output, "permissions/privapp-permissions-alpha-suite.xml"))).toBe(false);
+    expect(existsSync(join(output, "launcher-features/telephony-defaults"))).toBe(false);
     expect(rolesConfig).toContain('<string name="config_defaultBrowser" translatable="false">ai.alphacompute.native.browser</string>');
     expect(rolesConfig).toContain('<string name="config_defaultNotes" translatable="false">ai.alphacompute.native.notes</string>');
+    expect(rolesConfig).toContain('<bool name="config_enableDefaultNotes">true</bool>');
+    expect(rolesConfig).toContain('<string name="config_defaultDialer" translatable="false">ai.alphacompute.native.phone</string>');
+    expect(rolesConfig).toContain('<string name="config_defaultSms" translatable="false">ai.alphacompute.native.messages</string>');
+    expect(rolesConfig).toContain('<string name="config_systemGallery" translatable="false">ai.alphacompute.native.photos</string>');
     const stagedSecureCamera = readFileSync(
       join(output, "branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-secure-camera.xml"),
       "utf8",
@@ -2979,11 +3057,24 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(manifestJson.nativeApps).toHaveLength(21);
     expect(manifestJson.nativeApps.every((row) => row.matchesCoreSigner && !row.matchesReleaseSigner && row.certificateSha256 === sharedSigner)).toBe(true);
     expect(manifestJson.apps).toHaveLength(1);
+    expect(manifestJson.apps[0]?.defaultRoles).toEqual(["ROLE_ASSISTANT", "ROLE_CREDENTIAL_MANAGER"]);
+    const nativeChecked = await run("launcher-check", "--staged", output, "--apk", join(apksDir, "core-debug.apk"), "--aosp-source", source, "--aapt", fakeAapt);
+    expect(nativeChecked).toMatchObject({ ok: true, value: { problems: [] } });
+    const staleTelephony = join(output, "launcher-features/telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml");
+    mkdirSync(dirname(staleTelephony), { recursive: true });
+    writeFileSync(staleTelephony, `<resources><string name="config_defaultDialer" translatable="false">${ALPHA}</string></resources>\n`);
+    const staleChecked = await run("launcher-check", "--staged", output, "--apk", join(apksDir, "core-debug.apk"), "--aosp-source", source, "--aapt", fakeAapt);
+    expect(staleChecked).toMatchObject({ ok: false });
+    expect(staleChecked.ok ? [] : staleChecked.problems).toContainEqual(expect.stringContaining("config_defaultDialer"));
+    rmSync(join(output, "launcher-features/telephony-defaults"), { recursive: true });
 
-    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(18);
-    expect((partnerLayout.match(/container="-101"/g) ?? []).length).toBe(4);
-    expect((partnerLayout.match(/<appwidget\b/g) ?? []).length).toBe(5);
-    expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.assistant"[\s\S]*?container="-101"[\s\S]*?screen="2"[\s\S]*?x="2"[\s\S]*?y="0"/);
+    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(20);
+    expect((partnerLayout.match(/container="-101"/g) ?? []).length).toBe(5);
+    expect((partnerLayout.match(/<appwidget\b/g) ?? []).length).toBe(4);
+    expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.browser"[\s\S]*?container="-101"[\s\S]*?screen="2"[\s\S]*?x="2"[\s\S]*?y="0"/);
+    expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.signal"[\s\S]*?container="-101"[\s\S]*?screen="3"[\s\S]*?x="3"[\s\S]*?y="0"/);
+    expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.camera"[\s\S]*?container="-101"[\s\S]*?screen="4"[\s\S]*?x="4"[\s\S]*?y="0"/);
+    expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.assistant"[\s\S]*?screen="0"[\s\S]*?x="2"[\s\S]*?y="2"/);
     for (const nativePkg of [
       'packageName="ai.alphacompute.native.phone"',
       'packageName="ai.alphacompute.native.messages"',
@@ -2993,6 +3084,8 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       'packageName="ai.alphacompute.native.camera"',
       'packageName="ai.alphacompute.os.settings"',
       'packageName="ai.alphacompute.native.assistant"',
+      'packageName="ai.alphacompute.native.wallet"',
+      'packageName="ai.alphacompute.native.contacts"',
     ]) {
       expect(partnerLayout).toContain(nativePkg);
     }
@@ -3001,8 +3094,6 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       'packageName="ai.alphacompute.messages"',
       'packageName="ai.alphacompute.notes"',
       'packageName="ai.alphacompute.settings"',
-      'packageName="ai.alphacompute.native.wallet"',
-      'packageName="ai.alphacompute.native.contacts"',
     ]) {
       expect(partnerLayout).not.toContain(omittedPkg);
     }

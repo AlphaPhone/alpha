@@ -145,9 +145,11 @@ class FilesLogicTest {
         store.applyRenamedEntry("file:notes", renamed)
         assertTrue(store.uiState.value.entries.any { it.name == "guide.md" })
         assertFalse(store.uiState.value.entries.any { it.name == "readme.md" })
+        assertNull(store.uiState.value.statusMessage)
 
         store.removeEntry("file:guide")
         assertFalse(store.uiState.value.entries.any { it.id == "file:guide" })
+        assertNull(store.uiState.value.statusMessage)
     }
 
     @Test
@@ -333,5 +335,111 @@ class FilesLogicTest {
         )
         assertTrue(FilesAgentOpenHandler.apply(store, aliasOpen))
         assertEquals(FilesSection.TRASH, store.uiState.value.section)
+    }
+
+    @Test
+    fun homeNavigationLayoutSortExplicitAndFreeSpaceFormattingWork() {
+        val store = FilesStore()
+        assertTrue(store.uiState.value.isHomeScreen)
+        assertEquals(FilesLayoutMode.LIST, store.uiState.value.layoutMode)
+
+        store.applyHomeOverview(
+            FilesHomeOverview(
+                categoryCounts = mapOf(FilesSection.DOCUMENTS to 3, FilesSection.DOWNLOADS to 2),
+                trashCount = 1,
+                recentFiles = sampleEntries.drop(1),
+            ),
+        )
+        assertEquals(3, store.uiState.value.categoryCounts[FilesSection.DOCUMENTS])
+        assertEquals(1, store.uiState.value.trashCount)
+        assertEquals(3, store.uiState.value.recentFiles.size)
+
+        store.selectSection(FilesSection.DOCUMENTS)
+        assertFalse(store.uiState.value.isHomeScreen)
+
+        store.toggleLayoutMode()
+        assertEquals(FilesLayoutMode.GRID, store.uiState.value.layoutMode)
+        store.toggleLayoutMode()
+        assertEquals(FilesLayoutMode.LIST, store.uiState.value.layoutMode)
+
+        store.setSort(FileSortField.SIZE, SortDirection.ASC)
+        assertEquals(FileSortField.SIZE, store.uiState.value.sortField)
+        assertEquals(SortDirection.ASC, store.uiState.value.sortDirection)
+
+        store.returnToHome()
+        assertTrue(store.uiState.value.isHomeScreen)
+
+        store.openNewFolderFromHome()
+        assertFalse(store.uiState.value.isHomeScreen)
+        assertEquals(FilesSection.BROWSE, store.uiState.value.section)
+        assertTrue(store.uiState.value.isNewFolderDialogOpen)
+
+        val summary = StorageSummary(totalBytes = 64_000_000_000L, availableBytes = 48_000_000_000L)
+        assertTrue(FilesOrganizer.formatFreeSpace(summary).contains("free of"))
+    }
+
+    @Test
+    fun filesContextPublishesVisibleItemNamesAndAgentRoutesSupportOpenAndMkdir() {
+        val store = FilesStore()
+        store.setRootPath("/storage/emulated/0")
+        store.selectSection(FilesSection.DOCUMENTS)
+        store.replaceEntries(sampleEntries)
+
+        val ctx = FilesContextBuilder.fromState(store.uiState.value)
+        assertTrue(ctx.summary.contains("readme.md"))
+        assertTrue(ctx.metadata["visibleItems"].orEmpty().contains("readme.md"))
+
+        var openedEntry: FileEntry? = null
+        val openVerified = VerifiedAgentOpen(
+            uri = "alpha://files/open?path=readme.md",
+            claimId = "f-open-1",
+            ticket = 1,
+            nonce = "n-f-open-1",
+            payload = null,
+        )
+        assertTrue(
+            FilesAgentOpenHandler.apply(
+                store = store,
+                verified = openVerified,
+                onOpenEntry = {
+                    openedEntry = it
+                    true
+                },
+            ),
+        )
+        assertEquals("readme.md", openedEntry?.name)
+
+        var createdFolder: String? = null
+        val mkdirVerified = VerifiedAgentOpen(
+            uri = "alpha://files/mkdir?name=Receipts&parent=Documents",
+            claimId = "f-mkdir-1",
+            ticket = 2,
+            nonce = "n-f-mkdir-1",
+            payload = null,
+        )
+        assertTrue(
+            FilesAgentOpenHandler.apply(
+                store = store,
+                verified = mkdirVerified,
+                onCreateFolder = {
+                    createdFolder = it
+                    true
+                },
+            ),
+        )
+        assertEquals("Receipts", createdFolder)
+        assertEquals("/storage/emulated/0/Documents", store.uiState.value.currentDirectoryPath)
+
+        var refusedErr: String? = null
+        val badMkdir = VerifiedAgentOpen(
+            uri = "alpha://files/mkdir?name=../escape",
+            claimId = "f-mkdir-bad",
+            ticket = 3,
+            nonce = "n-f-mkdir-bad",
+            payload = null,
+            replySink = { _, _, _, err -> refusedErr = err },
+        )
+        assertFalse(FilesAgentOpenHandler.apply(store, badMkdir))
+        assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, refusedErr)
     }
 }

@@ -211,8 +211,13 @@ object AlarmScheduleCalculator {
 
     private val shortDayNames = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
     private val time12Formatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+    private val time12DigitsFormatter = DateTimeFormatter.ofPattern("h:mm", Locale.US)
+    private val time12SecondsDigitsFormatter = DateTimeFormatter.ofPattern("h:mm:ss", Locale.US)
+    private val periodFormatter = DateTimeFormatter.ofPattern("a", Locale.US)
     private val worldTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
     private val fullDateFormatter = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.US)
+    private val heroDateFormatter = DateTimeFormatter.ofPattern("EEEE, MMMM d", Locale.US)
+    private val zoneAbbrFormatter = DateTimeFormatter.ofPattern("zzz", Locale.US)
 
     fun dayBitForCalendarDay(calendarDayOfWeek: Int): Int {
         return when (calendarDayOfWeek) {
@@ -272,6 +277,38 @@ object AlarmScheduleCalculator {
     fun formatAlarmTime(hour: Int, minute: Int): String {
         val time = LocalTime.of(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
         return time.format(time12Formatter)
+    }
+
+    fun formatAlarmTimeParts(hour: Int, minute: Int): Pair<String, String> {
+        val time = LocalTime.of(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+        return time.format(time12DigitsFormatter) to time.format(periodFormatter)
+    }
+
+    fun formatLocalHeroTimeParts(epochMs: Long, zone: ZoneId): Pair<String, String> {
+        val localTime = Instant.ofEpochMilli(epochMs).atZone(zone).toLocalTime()
+        return localTime.format(time12SecondsDigitsFormatter) to localTime.format(periodFormatter)
+    }
+
+    fun formatLocalHeroDateAndZone(epochMs: Long, zone: ZoneId): String {
+        val zoned = Instant.ofEpochMilli(epochMs).atZone(zone)
+        return "${zoned.format(heroDateFormatter)} \u00B7 ${zoned.format(zoneAbbrFormatter)}"
+    }
+
+    fun formatWorldTimeParts(epochMs: Long, zoneId: String): Pair<String, String> {
+        val zone = runCatching { ZoneId.of(zoneId) }.getOrElse { ZoneId.systemDefault() }
+        val localTime = Instant.ofEpochMilli(epochMs).atZone(zone).toLocalTime()
+        return localTime.format(time12DigitsFormatter) to localTime.format(periodFormatter)
+    }
+
+    fun isDaytimeInZone(epochMs: Long, zoneId: String): Boolean {
+        val zone = runCatching { ZoneId.of(zoneId) }.getOrElse { ZoneId.systemDefault() }
+        val hour = Instant.ofEpochMilli(epochMs).atZone(zone).hour
+        return hour in 6..17
+    }
+
+    fun formatWorldZoneAbbr(epochMs: Long, zoneId: String): String {
+        val zone = runCatching { ZoneId.of(zoneId) }.getOrElse { ZoneId.systemDefault() }
+        return Instant.ofEpochMilli(epochMs).atZone(zone).format(zoneAbbrFormatter)
     }
 
     fun formatRepeatSummary(daysMask: Int): String {
@@ -665,16 +702,15 @@ class ClockStore(
 
     private fun loadInitialState(): ClockUiState {
         val now = wallClockMs()
-        val loadedAlarms = persistence.loadAlarms().sortedWith(compareBy<AlarmRecord> { it.hour }.thenBy { it.minute })
-        val loadedTimers = persistence.loadTimers().map { timer ->
-            if (timer.status == TimerStatus.RUNNING && timer.endEpochMs > 0L) {
-                val rem = (timer.endEpochMs - now).coerceAtLeast(0L)
-                if (rem == 0L) timer.copy(remainingMs = 0L, status = TimerStatus.RINGING)
-                else timer.copy(remainingMs = rem)
-            } else {
-                timer
-            }
-        }
+        val zone = zoneProvider()
+        val loadedAlarms = persistence.loadAlarms()
+            .map { alarm -> settleStaleLoadedAlarm(alarm, now, zone) }
+            .sortedWith(compareBy<AlarmRecord> { it.hour }.thenBy { it.minute })
+        val storedTimers = persistence.loadTimers()
+        val loadedTimers = storedTimers.map { timer -> settleStaleLoadedTimer(timer, now) }
+        val missedTimers = storedTimers.zip(loadedTimers)
+            .filter { (stored, loaded) -> stored.status == TimerStatus.RUNNING && loaded.status == TimerStatus.IDLE }
+            .map { (_, loaded) -> loaded }
         val loadedCities = persistence.loadWorldCities()
         val loadedStopwatch = ClockJsonCodec.parseStopwatch(persistence.loadMeta(META_STOPWATCH_STATE))
             ?.let { fromRemoteStopwatch(it, now, monotonicClockMs()) }
@@ -687,7 +723,93 @@ class ClockStore(
             worldCities = loadedCities,
             canScheduleExactAlarms = scheduler.canScheduleExactAlarms(),
             nowEpochMs = now,
+            statusBanner = missedTimersBanner(missedTimers),
         )
+    }
+
+    private fun missedTimersBanner(timers: List<TimerRecord>): String? {
+        if (timers.isEmpty()) return null
+        val names = timers.joinToString(", ") { timer ->
+            timer.label.ifBlank { AlarmScheduleCalculator.formatTimerDuration(timer.durationMs) }
+        }
+        return "Missed timer: $names finished while Clock was closed"
+    }
+
+    private fun settleStaleLoadedAlarm(alarm: AlarmRecord, now: Long, zone: ZoneId): AlarmRecord {
+        if (!alarm.isRinging) return alarm
+        if (!alarm.enabled) {
+            val cleaned = alarm.copy(isRinging = false, nextTriggerEpochMs = 0L)
+            persistence.upsertAlarm(cleaned)
+            scheduler.cancelAlarm(cleaned.id)
+            return cleaned
+        }
+        val staleByTrigger = alarm.nextTriggerEpochMs > 0L && now - alarm.nextTriggerEpochMs > MAX_RINGING_AGE_MS
+        val staleWithoutTrigger = alarm.nextTriggerEpochMs <= 0L &&
+            (alarm.createdAtMs <= 0L || now - alarm.createdAtMs > MAX_RINGING_AGE_MS)
+        if (staleByTrigger || staleWithoutTrigger) {
+            val settled = if (alarm.daysMask != 0) {
+                val next = AlarmScheduleCalculator.computeNextTriggerEpochMs(
+                    hour = alarm.hour,
+                    minute = alarm.minute,
+                    daysMask = alarm.daysMask,
+                    afterEpochMs = now,
+                    zone = zone,
+                )
+                alarm.copy(isRinging = false, enabled = true, nextTriggerEpochMs = next)
+            } else {
+                alarm.copy(isRinging = false, enabled = false, nextTriggerEpochMs = 0L)
+            }
+            persistence.upsertAlarm(settled)
+            scheduler.cancelAlarm(settled.id)
+            if (settled.enabled) scheduler.scheduleAlarm(settled)
+            return settled
+        }
+        return alarm
+    }
+
+    private fun settleStaleLoadedTimer(timer: TimerRecord, now: Long): TimerRecord {
+        if (timer.status == TimerStatus.RUNNING && timer.endEpochMs > 0L) {
+            val rem = (timer.endEpochMs - now).coerceAtLeast(0L)
+            if (rem == 0L) {
+                return if (now - timer.endEpochMs > STALE_EXPIRED_TIMER_GRACE_MS) {
+                    val settled = timer.copy(
+                        remainingMs = timer.durationMs,
+                        endEpochMs = 0L,
+                        status = TimerStatus.IDLE,
+                    )
+                    persistence.upsertTimer(settled)
+                    scheduler.cancelTimer(settled.id)
+                    settled
+                } else {
+                    val ringing = timer.copy(
+                        remainingMs = 0L,
+                        endEpochMs = timer.endEpochMs,
+                        status = TimerStatus.RINGING,
+                    )
+                    persistence.upsertTimer(ringing)
+                    ringing
+                }
+            }
+            return timer.copy(remainingMs = rem)
+        }
+        if (timer.status == TimerStatus.RINGING) {
+            val ringStartedAt = when {
+                timer.endEpochMs > 0L -> timer.endEpochMs
+                timer.createdAtMs > 0L -> timer.createdAtMs + timer.durationMs
+                else -> 0L
+            }
+            if (ringStartedAt <= 0L || now - ringStartedAt > MAX_RINGING_AGE_MS) {
+                val settled = timer.copy(
+                    remainingMs = timer.durationMs,
+                    endEpochMs = 0L,
+                    status = TimerStatus.IDLE,
+                )
+                persistence.upsertTimer(settled)
+                scheduler.cancelTimer(settled.id)
+                return settled
+            }
+        }
+        return timer
     }
 
     private fun loadPersistedTab(): ClockTab {
@@ -852,6 +974,16 @@ class ClockStore(
         return true
     }
 
+    fun setAlarmDraftDaysMask(visit: Long, daysMask: Int): Boolean {
+        val draft = _uiState.value.alarmDraft ?: return false
+        if (draft.visit != visit) return false
+        val normalized = daysMask and AlarmScheduleCalculator.MASK_EVERY_DAY
+        _uiState.update {
+            it.copy(alarmDraft = draft.copy(daysMask = normalized))
+        }
+        return true
+    }
+
     fun updateAlarmDraftLabel(visit: Long, label: String): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
         if (draft.visit != visit) return false
@@ -962,7 +1094,8 @@ class ClockStore(
             current.copy(enabled = false, nextTriggerEpochMs = 0L, isRinging = false)
         }
         persistence.upsertAlarm(updated)
-        if (updated.enabled) scheduler.scheduleAlarm(updated) else scheduler.cancelAlarm(updated.id)
+        if (current.isRinging || !updated.enabled) scheduler.cancelAlarm(updated.id)
+        if (updated.enabled) scheduler.scheduleAlarm(updated)
         markAlarmDirty(updated.id)
         _uiState.update { state ->
             state.copy(
@@ -1026,6 +1159,7 @@ class ClockStore(
             nextTriggerEpochMs = nextTrigger,
         )
         persistence.upsertAlarm(snoozed)
+        if (target.isRinging) scheduler.cancelAlarm(snoozed.id)
         scheduler.scheduleAlarm(snoozed)
         markAlarmDirty(snoozed.id)
         _uiState.update { state ->
@@ -1064,7 +1198,8 @@ class ClockStore(
             target.copy(isRinging = false, enabled = false, nextTriggerEpochMs = 0L)
         }
         persistence.upsertAlarm(updated)
-        if (updated.enabled) scheduler.scheduleAlarm(updated) else scheduler.cancelAlarm(updated.id)
+        if (target.isRinging || !updated.enabled) scheduler.cancelAlarm(updated.id)
+        if (updated.enabled) scheduler.scheduleAlarm(updated)
         markAlarmDirty(updated.id)
         _uiState.update { state ->
             state.copy(
@@ -1203,6 +1338,7 @@ class ClockStore(
             )
         }
         persistence.upsertTimer(updated)
+        if (current.status == TimerStatus.RINGING) scheduler.cancelTimer(timerId)
         if (updated.status == TimerStatus.RUNNING) scheduler.scheduleTimer(updated)
         markTimerDirty(timerId)
         _uiState.update { state ->
@@ -1245,7 +1381,7 @@ class ClockStore(
 
     fun triggerTimerRinging(timerId: String): Boolean {
         val current = _uiState.value.timers.firstOrNull { it.id == timerId } ?: return false
-        val ringing = current.copy(remainingMs = 0L, endEpochMs = 0L, status = TimerStatus.RINGING)
+        val ringing = current.copy(remainingMs = 0L, endEpochMs = wallClockMs(), status = TimerStatus.RINGING)
         persistence.upsertTimer(ringing)
         persistSelectedTab(ClockTab.TIMER)
         _uiState.update { state ->
@@ -1417,17 +1553,30 @@ class ClockStore(
         val now = wallClockMs()
         val mono = monotonicClockMs()
         var newlyFinishedTimers: List<TimerRecord> = emptyList()
+        var staleExpiredTimerIds: List<String> = emptyList()
+        var missedTimers: List<TimerRecord> = emptyList()
         _uiState.update { state ->
             val updatedTimers = state.timers.map { timer ->
                 if (timer.status == TimerStatus.RUNNING && timer.endEpochMs > 0L) {
                     val rem = (timer.endEpochMs - now).coerceAtLeast(0L)
                     if (rem == 0L) {
-                        val finished = timer.copy(remainingMs = 0L, endEpochMs = 0L, status = TimerStatus.RINGING)
-                        newlyFinishedTimers = newlyFinishedTimers + finished
-                        finished
+                        val settled = if (now - timer.endEpochMs > STALE_EXPIRED_TIMER_GRACE_MS) {
+                            staleExpiredTimerIds = staleExpiredTimerIds + timer.id
+                            timer.copy(remainingMs = timer.durationMs, endEpochMs = 0L, status = TimerStatus.IDLE)
+                                .also { missedTimers = missedTimers + it }
+                        } else {
+                            timer.copy(remainingMs = 0L, endEpochMs = timer.endEpochMs, status = TimerStatus.RINGING)
+                        }
+                        newlyFinishedTimers = newlyFinishedTimers + settled
+                        settled
                     } else {
                         timer.copy(remainingMs = rem)
                     }
+                } else if (timer.status == TimerStatus.RINGING && timer.endEpochMs > 0L && now - timer.endEpochMs > MAX_RINGING_AGE_MS) {
+                    staleExpiredTimerIds = staleExpiredTimerIds + timer.id
+                    val silenced = timer.copy(remainingMs = timer.durationMs, endEpochMs = 0L, status = TimerStatus.IDLE)
+                    newlyFinishedTimers = newlyFinishedTimers + silenced
+                    silenced
                 } else {
                     timer
                 }
@@ -1444,10 +1593,14 @@ class ClockStore(
                 stopwatch = updatedSw,
                 nowEpochMs = now,
                 canScheduleExactAlarms = scheduler.canScheduleExactAlarms(),
+                statusBanner = missedTimersBanner(missedTimers) ?: state.statusBanner,
             )
         }
         for (finished in newlyFinishedTimers) {
             persistence.upsertTimer(finished)
+        }
+        for (staleId in staleExpiredTimerIds) {
+            scheduler.cancelTimer(staleId)
         }
     }
 
@@ -1804,14 +1957,34 @@ class ClockStore(
         for (remoteAlarm in remote.alarms) {
             if (remoteAlarm.id in pendingDelAlarms || remoteAlarm.id in remoteDeletedAlarms) continue
             val local = existingAlarmsById[remoteAlarm.id]
-            val resolved = if (local != null && remoteAlarm.id in dirtyAlarms) {
+            val merged = if (local != null && remoteAlarm.id in dirtyAlarms) {
                 local
             } else {
                 fromRemoteAlarm(remoteAlarm, local, now, zone)
             }
+            val resolved = if (merged.enabled && !merged.isRinging && merged.nextTriggerEpochMs <= now) {
+                merged.copy(
+                    nextTriggerEpochMs = AlarmScheduleCalculator.computeNextTriggerEpochMs(
+                        hour = merged.hour,
+                        minute = merged.minute,
+                        daysMask = merged.daysMask,
+                        afterEpochMs = now,
+                        zone = zone,
+                    ),
+                )
+            } else {
+                merged
+            }
             mergedAlarms[resolved.id] = resolved
             persistence.upsertAlarm(resolved)
-            if (resolved.enabled) scheduler.scheduleAlarm(resolved) else scheduler.cancelAlarm(resolved.id)
+            if (local?.isRinging == true && !resolved.isRinging) {
+                scheduler.cancelAlarm(resolved.id)
+            }
+            when {
+                resolved.isRinging -> Unit
+                resolved.enabled -> scheduler.scheduleAlarm(resolved)
+                else -> scheduler.cancelAlarm(resolved.id)
+            }
         }
         for (local in currentState.alarms) {
             if (local.id in mergedAlarms) continue
@@ -1835,10 +2008,12 @@ class ClockStore(
             }
             mergedTimers[resolved.id] = resolved
             persistence.upsertTimer(resolved)
-            if (resolved.status == TimerStatus.RUNNING && resolved.endEpochMs > now) {
-                scheduler.scheduleTimer(resolved)
-            } else {
+            if (local?.status == TimerStatus.RINGING && resolved.status != TimerStatus.RINGING) {
                 scheduler.cancelTimer(resolved.id)
+            }
+            when {
+                resolved.status == TimerStatus.RUNNING && resolved.endEpochMs > now -> scheduler.scheduleTimer(resolved)
+                resolved.status != TimerStatus.RINGING -> scheduler.cancelTimer(resolved.id)
             }
         }
         for (local in currentState.timers) {
@@ -1972,9 +2147,24 @@ class ClockStore(
         now: Long,
         zone: ZoneId,
     ): AlarmRecord {
-        val ringing = remote.enabled && remote.phase == "ringing"
+        val staleRemoteRing = remote.phase == "ringing" &&
+            (remote.fireAtMs?.takeIf { it > 0L } ?: remote.updatedAtMs.takeIf { it > 0L })
+                ?.let { now - it > MAX_RINGING_AGE_MS } == true
+        val ringing = remote.enabled && remote.phase == "ringing" && !staleRemoteRing
+        val effectiveEnabled = when {
+            !remote.enabled -> false
+            staleRemoteRing && remote.daysMask == 0 -> false
+            else -> true
+        }
         val nextTrigger = when {
-            !remote.enabled -> 0L
+            !effectiveEnabled -> 0L
+            staleRemoteRing -> AlarmScheduleCalculator.computeNextTriggerEpochMs(
+                hour = remote.hour,
+                minute = remote.minute,
+                daysMask = remote.daysMask,
+                afterEpochMs = now,
+                zone = zone,
+            )
             remote.phase == "snoozed" && remote.snoozeUntilMs != null && remote.snoozeUntilMs > 0L -> remote.snoozeUntilMs
             remote.fireAtMs != null && remote.fireAtMs > 0L -> remote.fireAtMs
             else -> AlarmScheduleCalculator.computeNextTriggerEpochMs(
@@ -1994,7 +2184,7 @@ class ClockStore(
             ringtoneUri = existingLocal?.ringtoneUri,
             ringtoneTitle = existingLocal?.ringtoneTitle ?: "Default alarm",
             vibrate = remote.vibrate,
-            enabled = remote.enabled,
+            enabled = effectiveEnabled,
             snoozeMinutes = remote.snoozeMinutes,
             nextTriggerEpochMs = nextTrigger,
             isRinging = ringing,
@@ -2016,13 +2206,14 @@ class ClockStore(
                 val endAt = remote.endAtMs?.takeIf { it > 0L } ?: (now + remote.remainingMs.coerceAtLeast(0L))
                 val rem = (endAt - now).coerceAtLeast(0L)
                 if (rem == 0L) {
+                    val staleExpired = now - endAt > STALE_EXPIRED_TIMER_GRACE_MS
                     TimerRecord(
                         id = remote.id,
                         label = remote.label,
                         durationMs = remote.durationMs,
-                        remainingMs = 0L,
-                        endEpochMs = 0L,
-                        status = TimerStatus.RINGING,
+                        remainingMs = if (staleExpired) remote.durationMs else 0L,
+                        endEpochMs = if (staleExpired) 0L else endAt,
+                        status = if (staleExpired) TimerStatus.IDLE else TimerStatus.RINGING,
                         createdAtMs = remote.updatedAtMs.takeIf { it > 0L } ?: now,
                     )
                 } else {
@@ -2046,15 +2237,19 @@ class ClockStore(
                 status = TimerStatus.PAUSED,
                 createdAtMs = remote.updatedAtMs.takeIf { it > 0L } ?: now,
             )
-            TimerStatus.RINGING -> TimerRecord(
-                id = remote.id,
-                label = remote.label,
-                durationMs = remote.durationMs,
-                remainingMs = 0L,
-                endEpochMs = 0L,
-                status = TimerStatus.RINGING,
-                createdAtMs = remote.updatedAtMs.takeIf { it > 0L } ?: now,
-            )
+            TimerStatus.RINGING -> {
+                val ringRef = remote.ringStartedAtMs?.takeIf { it > 0L } ?: remote.updatedAtMs.takeIf { it > 0L }
+                val staleRinging = ringRef != null && now - ringRef > MAX_RINGING_AGE_MS
+                TimerRecord(
+                    id = remote.id,
+                    label = remote.label,
+                    durationMs = remote.durationMs,
+                    remainingMs = if (staleRinging) remote.durationMs else 0L,
+                    endEpochMs = if (staleRinging) 0L else (ringRef ?: now),
+                    status = if (staleRinging) TimerStatus.IDLE else TimerStatus.RINGING,
+                    createdAtMs = remote.updatedAtMs.takeIf { it > 0L } ?: now,
+                )
+            }
             TimerStatus.IDLE -> TimerRecord(
                 id = remote.id,
                 label = remote.label,
@@ -2247,6 +2442,8 @@ class ClockStore(
     }
 
     companion object {
+        const val STALE_EXPIRED_TIMER_GRACE_MS = 120_000L
+        const val MAX_RINGING_AGE_MS = 600_000L
         private const val META_SYNCED_ALARMS = "clock_synced_alarms"
         private const val META_SYNCED_TIMERS = "clock_synced_timers"
         private const val META_SYNCED_WORLD = "clock_synced_world"
@@ -2293,12 +2490,12 @@ object ClockContextBuilder {
                 route = "alpha://clock/${state.selectedTab.name.lowercase(Locale.ROOT)}",
                 screen = state.selectedTab.name.lowercase(Locale.ROOT),
                 summary = buildString {
-                    append("${activeAlarmCount} active alarm(s)")
+                    append(if (activeAlarmCount == 1) "1 active alarm" else "$activeAlarmCount active alarms")
                     if (nextAlarm != null) {
                         append(", next ${AlarmScheduleCalculator.formatAlarmTime(nextAlarm.hour, nextAlarm.minute)}")
                     }
                     if (runningTimerCount > 0) {
-                        append(", $runningTimerCount running timer(s)")
+                        append(if (runningTimerCount == 1) ", 1 running timer" else ", $runningTimerCount running timers")
                     }
                 },
                 sensitive = false,

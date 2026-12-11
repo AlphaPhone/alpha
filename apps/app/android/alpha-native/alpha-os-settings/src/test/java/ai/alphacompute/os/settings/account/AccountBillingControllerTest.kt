@@ -38,6 +38,7 @@ class AccountBillingControllerTest {
         var agentStatusHandler: () -> String? = { """{"state":"running"}""" }
         val recordedCloudCalls = mutableListOf<Triple<String, String, String?>>()
         val recordedCloudCreds = mutableListOf<String?>()
+        val recordedCloudCredPairs = mutableListOf<Pair<String, String?>>()
         val recordedSignInCalls = mutableListOf<Pair<String, String>>()
         val recordedAgentCalls = mutableListOf<Pair<String, String>>()
         val recordedLifecycleCalls = mutableListOf<String>()
@@ -86,6 +87,7 @@ class AccountBillingControllerTest {
         ): SettingsBrokerReply {
             recordedCloudCalls.add(Triple(method, path, bodyJson))
             recordedCloudCreds.add(expectedCredentialId)
+            recordedCloudCredPairs.add(path to expectedCredentialId)
             return cloudHandler(method, path, queryJson, headersJson, bodyJson)
         }
 
@@ -97,12 +99,14 @@ class AccountBillingControllerTest {
         override suspend fun corePluginCall(pluginName: String, method: String, argsJson: String): CorePluginReply =
             corePluginHandler(pluginName, method, argsJson)
 
+        var diagnosticsFactsHandler: () -> String? = { null }
+
         override suspend fun setAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean): Boolean {
             recordedConsentCalls.add(gmailChanges to calendarEdits)
             return googleConsentResult
         }
 
-        override suspend fun diagnosticsFactsJson(): String? = null
+        override suspend fun diagnosticsFactsJson(): String? = diagnosticsFactsHandler()
 
         override fun openExternalUrl(url: String): Boolean {
             openedUrls.add(url)
@@ -399,6 +403,61 @@ class AccountBillingControllerTest {
     }
 
     @Test
+    fun refreshLoadsSavedGoogleConsentFromCoreAndPreservesPeerSwitchOnToggle() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var persistedGmail = false
+        var persistedCalendar = true
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, _ ->
+                if (method == "status") {
+                    """{"ok":true,"signedIn":true,"credentialId":"cred-consent"}"""
+                } else {
+                    """{"ok":true}"""
+                }
+            }
+            diagnosticsFactsHandler = {
+                """{"appVersion":"1.0","agentGoogleConsent":{"saved":true,"gmailChanges":$persistedGmail,"calendarEdits":$persistedCalendar}}"""
+            }
+            cloudHandler = { _, path, _, _, _ ->
+                when (path) {
+                    AccountBillingController.PATH_USER -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"id":"u-1","email":"owner@alpha.test","name":"Owner"}}""",
+                    )
+                    AccountBillingController.PATH_GOOGLE_ACCOUNTS -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"accounts":[{"grantId":"g-1","email":"owner@gmail.com","connected":true}]}""",
+                    )
+                    else -> SettingsBrokerReply(status = 200, body = "{}")
+                }
+            }
+        }
+
+        val firstController = AccountBillingController(bridge = bridge, dispatcher = dispatcher, retryDelayMs = 0L)
+        firstController.start()
+        advanceUntilIdle()
+        assertFalse(firstController.state.value.agentGmailChangesAllowed)
+        assertTrue(firstController.state.value.agentCalendarEditsAllowed)
+
+        firstController.updateAgentGoogleConsent(
+            gmailChanges = true,
+            calendarEdits = firstController.state.value.agentCalendarEditsAllowed,
+        )
+        advanceUntilIdle()
+        assertEquals(listOf(true to true), bridge.recordedConsentCalls)
+        persistedGmail = true
+        persistedCalendar = true
+        firstController.close()
+
+        val reopenedController = AccountBillingController(bridge = bridge, dispatcher = dispatcher, retryDelayMs = 0L)
+        reopenedController.start()
+        advanceUntilIdle()
+        assertTrue(reopenedController.state.value.agentGmailChangesAllowed)
+        assertTrue(reopenedController.state.value.agentCalendarEditsAllowed)
+        reopenedController.close()
+    }
+
+    @Test
     fun multipleGoogleAccountsConnectRedirectResumeLeaseUpgradeAndPerAccountDisconnectWork() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val serverAccounts = mutableListOf(
@@ -633,7 +692,15 @@ class AccountBillingControllerTest {
         assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
         assertEquals(listOf("new@gmail.com"), controller.state.value.googleAccounts.map { it.email })
         assertTrue(bridge.recordedLifecycleCalls.contains("restart"))
-        assertTrue(bridge.recordedCloudCreds.last() == "cred-b")
+        assertEquals(
+            "cred-b",
+            bridge.recordedCloudCredPairs.last { !it.first.startsWith("/api/v1/eliza/google/") }.second,
+        )
+        assertTrue(
+            bridge.recordedCloudCredPairs
+                .filter { it.first.startsWith("/api/v1/eliza/google/") }
+                .all { it.second == null },
+        )
         controller.close()
     }
 
@@ -1015,6 +1082,167 @@ class AccountBillingControllerTest {
         assertFalse(controller.state.value.emailSignIn.active)
         assertEquals("owner@alpha.test", controller.state.value.profile?.email)
         assertTrue(bridge.recordedSignInCalls.all { it.first in allowedMethods })
+        controller.close()
+    }
+
+    @Test
+    fun billingReturnConfirmsCheckoutSessionExactlyOnceAndFallsBackOnResume() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var activePlan = "free"
+        var checkoutCounter = 0
+        val confirmBodies = mutableListOf<String>()
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, _ ->
+                if (method == "status") {
+                    """{"ok":true,"signedIn":true,"credentialId":"cred-bill","account":{"signedIn":true,"userId":"u1","organizationId":"o1","credentialId":"cred-bill"}}"""
+                } else {
+                    """{"ok":true}"""
+                }
+            }
+            corePluginHandler = { plugin, method, args ->
+                when (plugin to method) {
+                    "ElizaCloud" to "openExternal" -> {
+                        val url = SettingsJson.parseObject(args)?.str("url")
+                        if (url != null) openedUrls.add(url)
+                        CorePluginReply(ok = true, result = SettingsJson.parseObject("""{"opened":true}"""))
+                    }
+                    "AlphaDevice" to "takeBillingReturn" -> CorePluginReply(
+                        ok = true,
+                        result = SettingsJson.parseObject("""{"session":null}"""),
+                    )
+                    else -> CorePluginReply(ok = false)
+                }
+            }
+            cloudHandler = { method, path, _, _, body ->
+                when (method to path) {
+                    "GET" to "/api/v1/user" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"id":"u1","email":"bill@alpha.test","name":"Bill","organization_id":"o1"}}""",
+                    )
+                    "GET" to "/api/v1/billing/limits" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"account":{"status":"active"},"balance":{"usdMicros":0},"plan":{"key":"$activePlan","source":"subscription"}}}""",
+                    )
+                    "POST" to "/api/v1/subscriptions/checkout" -> {
+                        checkoutCounter += 1
+                        val sid = if (checkoutCounter == 1) "cs_test_event_123" else "cs_test_resume_456"
+                        SettingsBrokerReply(
+                            status = 200,
+                            body = """{"status":"open","sessionId":"$sid","checkoutUrl":"https://checkout.stripe.test/$sid"}""",
+                        )
+                    }
+                    "POST" to "/api/v1/subscriptions/checkout/confirm" -> {
+                        confirmBodies.add(body.orEmpty())
+                        activePlan = if (checkoutCounter == 1) "plus_monthly" else "pro_monthly"
+                        SettingsBrokerReply(status = 200, body = """{"status":"paid"}""")
+                    }
+                    else -> SettingsBrokerReply(status = 200, body = "{}")
+                }
+            }
+        }
+
+        val controller = AccountBillingController(bridge = bridge, dispatcher = dispatcher, retryDelayMs = 0L)
+        controller.start()
+        advanceUntilIdle()
+        assertEquals("free", controller.state.value.plan?.planKey)
+
+        controller.startPlanCheckout("plus_monthly")
+        advanceUntilIdle()
+        bridge.emitPlatformEvent("billingReturned", """{"session":"cs_test_event_123"}""")
+        advanceUntilIdle()
+        controller.onActivityResumed()
+        advanceUntilIdle()
+
+        assertEquals(1, confirmBodies.size)
+        assertTrue(confirmBodies[0].contains("cs_test_event_123"))
+        assertEquals("plus_monthly", controller.state.value.plan?.planKey)
+
+        controller.startPlanCheckout("pro_monthly")
+        advanceUntilIdle()
+        controller.onActivityResumed()
+        advanceUntilIdle()
+
+        assertEquals(2, confirmBodies.size)
+        assertTrue(confirmBodies[1].contains("cs_test_resume_456"))
+        assertEquals("pro_monthly", controller.state.value.plan?.planKey)
+        controller.close()
+    }
+
+    @Test
+    fun googleMailLeaseRoutesOmitDeviceCredentialAndParseFallbackShapes() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, _ ->
+                if (method == "status") {
+                    """{"ok":true,"signedIn":true,"credentialId":"cred-device-only","account":{"signedIn":true,"userId":"u1","organizationId":"o1","credentialId":"cred-device-only"}}"""
+                } else {
+                    """{"ok":true}"""
+                }
+            }
+            cloudHandler = { method, path, _, _, _ ->
+                when (method to path) {
+                    "GET" to "/api/v1/user" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"id":"u1","email":"nubs@elizaresearch.ai","name":"Nubs","organization_id":"o1"}}""",
+                    )
+                    "GET" to "/api/v1/eliza/google/accounts" -> SettingsBrokerReply(
+                        status = 200,
+                        body = "[]",
+                    )
+                    "GET" to "/api/v1/eliza/google/status" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"connected":true,"connectionId":"conn-1","identity":{"email":"nubs@elizaresearch.ai"},"grantedCapabilities":["google.gmail.mailbox","google.calendar.read"]}}""",
+                    )
+                    "POST" to "/api/v1/eliza/google/connect/initiate" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"authUrl":"https://accounts.google.com/o/oauth2/v2/auth?client_id=alpha"}""",
+                    )
+                    "POST" to "/api/v1/eliza/google/disconnect" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"ok":true}""",
+                    )
+                    else -> SettingsBrokerReply(status = 200, body = "{}")
+                }
+            }
+        }
+
+        val controller = AccountBillingController(
+            bridge = bridge,
+            dispatcher = dispatcher,
+            idempotencyKeyProvider = { "state-1" },
+            retryDelayMs = 0L,
+        )
+        controller.start()
+        advanceUntilIdle()
+
+        assertEquals(listOf("nubs@elizaresearch.ai"), controller.state.value.googleAccounts.map { it.email })
+        assertTrue(controller.state.value.googleAccounts.first().canReadMail)
+        assertTrue(controller.state.value.googleAccounts.first().canUseCalendar)
+
+        controller.connectGoogleAccount()
+        advanceUntilIdle()
+        controller.disconnectGoogleAccount("conn-1")
+        advanceUntilIdle()
+
+        val googleCreds = bridge.recordedCloudCredPairs.filter { it.first.startsWith("/api/v1/eliza/google/") }
+        assertTrue(googleCreds.map { it.first }.containsAll(
+            listOf(
+                "/api/v1/eliza/google/accounts",
+                "/api/v1/eliza/google/status",
+                "/api/v1/eliza/google/connect/initiate",
+                "/api/v1/eliza/google/disconnect",
+            ),
+        ))
+        assertTrue(googleCreds.all { it.second == null })
+        val userCred = bridge.recordedCloudCredPairs.first { it.first == "/api/v1/user" }.second
+        assertEquals("cred-device-only", userCred)
+
+        val wrappedAccounts = AccountBillingController.parseGoogleAccounts(
+            """{"data":{"connections":[{"connected":true,"connectionId":"c-2","email":"team@alpha.test","grantedCapabilities":["google.gmail.send"]}]}}""",
+        )
+        assertEquals(1, wrappedAccounts.size)
+        assertEquals("team@alpha.test", wrappedAccounts.first().email)
+        assertTrue(wrappedAccounts.first().canSendMail)
         controller.close()
     }
 }

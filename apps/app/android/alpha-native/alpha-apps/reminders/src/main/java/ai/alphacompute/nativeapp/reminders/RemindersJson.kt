@@ -313,6 +313,9 @@ object RemindersJsonCodec {
     fun encodeCreateListBody(list: ReminderList): String =
         """{"id":"${BinderJsonCodec.escape(list.id)}","name":"${BinderJsonCodec.escape(list.name)}","color":"${BinderJsonCodec.escape(list.color)}","icon":"${BinderJsonCodec.escape(list.icon)}"}"""
 
+    fun encodeUpdateListBody(list: ReminderList): String =
+        """{"name":"${BinderJsonCodec.escape(list.name)}","color":"${BinderJsonCodec.escape(list.color)}","icon":"${BinderJsonCodec.escape(list.icon)}"}"""
+
     private fun parseList(obj: RJsonValue.Obj?): ReminderList? {
         if (obj == null) return null
         val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return null

@@ -1,0 +1,418 @@
+package ai.alphacompute.alphaphone.overlay;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
+import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.R;
+import ai.eliza.os.agent.AgentChannel;
+import ai.eliza.os.agent.AgentSocketClient;
+import ai.eliza.os.agent.ChannelPolicy;
+import android.app.Application;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ResolveInfo;
+import android.provider.Settings;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.TextView;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.junit.Assume;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowChoreographer;
+import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowPackageManager;
+import org.robolectric.shadows.ShadowSettings;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 35)
+public final class AlphaOverlayErrorUxTest {
+    private Application app;
+
+    @Before
+    public void setUp() {
+        app = RuntimeEnvironment.getApplication();
+        Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
+    }
+
+    @Test
+    public void errorNoticeUsesCalmSecondaryColorWithTryAgainRecoveryAndZeroDangerRed() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        AtomicInteger streamCalls = new AtomicInteger();
+        List<String> receivedPrompts = new CopyOnWriteArrayList<>();
+        CountDownLatch failedAttemptDone = new CountDownLatch(2);
+        CountDownLatch retryAttemptDone = new CountDownLatch(1);
+        AgentChannel channel = newControlledChannel(prompt -> {
+            receivedPrompts.add(prompt);
+            int call = streamCalls.incrementAndGet();
+            if (call <= 2) {
+                failedAttemptDone.countDown();
+                return new TurnResponse(
+                    200,
+                    "data: " + new JSONObject().put("type", "done").put("fullText", "").put("failureKind", "provider_issue").put("planAction", "retry") + "\n\n"
+                );
+            }
+            retryAttemptDone.countDown();
+            return new TurnResponse(
+                200,
+                "data: " + new JSONObject().put("type", "done").put("fullText", "Alarm set for 7:00 AM.") + "\n\n"
+            );
+        });
+        assertTrue(channel.open(1L, "err-ux-1", Path.of("/tmp/err-ux-1.sock")));
+
+        try {
+            controller.chatClientForTest().configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            controller.chatClientForTest().setTransientRetryBackoffMsForTest(5L);
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+
+            View root = controller.debugRootView();
+            EditText input = root.findViewById(R.id.alpha_overlay_input);
+            View send = root.findViewById(R.id.alpha_overlay_send);
+            assertNotNull(input);
+            assertNotNull(send);
+            input.setText("Set an alarm for 7am");
+            send.performClick();
+
+            assertTrue(failedAttemptDone.await(5, TimeUnit.SECONDS));
+            waitForMainCondition(() -> findTextView(root, AlphaOverlayChatClient.PROVIDER_ISSUE_ERROR) != null);
+
+            TextView noticeView = findTextView(root, AlphaOverlayChatClient.PROVIDER_ISSUE_ERROR);
+            assertNotNull(noticeView);
+            assertEquals(controller.activeSecondaryColorForTest(), noticeView.getCurrentTextColor());
+            assertNotEquals(controller.activeDangerColorForTest(), noticeView.getCurrentTextColor());
+
+            View tryAgainPill = findByContentDescription(root, "Try again");
+            assertNotNull(tryAgainPill);
+            assertNull(findByContentDescription(root, "Open Settings"));
+
+            tryAgainPill.performClick();
+            assertTrue(retryAttemptDone.await(5, TimeUnit.SECONDS));
+            waitForMainCondition(() -> findTextView(root, "Alarm set for 7:00 AM.") != null);
+
+            assertEquals(List.of("Set an alarm for 7am", "Set an alarm for 7am", "Set an alarm for 7am"), receivedPrompts);
+            assertNull(findByContentDescription(root, "Try again"));
+            assertNotNull(findTextView(root, "Alarm set for 7:00 AM."));
+        } finally {
+            controller.chatClientForTest().configureAgentForTest(null, null, null, 15_000L, 200L);
+            controller.chatClientForTest().setTransientRetryBackoffMsForTest(1_500L);
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void configErrorsSurfaceOpenSettingsPillAndNextMessageClearsStalePills() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        AtomicInteger turnNum = new AtomicInteger();
+        CountDownLatch firstSettled = new CountDownLatch(1);
+        CountDownLatch secondSettled = new CountDownLatch(1);
+        AgentChannel channel = newControlledChannel(prompt -> {
+            int call = turnNum.incrementAndGet();
+            if (call == 1) {
+                firstSettled.countDown();
+                return new TurnResponse(
+                    200,
+                    "data: " + new JSONObject()
+                        .put("type", "done")
+                        .put("fullText", "")
+                        .put("failureKind", "credential_invalid")
+                        .put("planAction", "sign-in")
+                        + "\n\n"
+                );
+            }
+            secondSettled.countDown();
+            return new TurnResponse(
+                200,
+                "data: " + new JSONObject().put("type", "done").put("fullText", "All set now.") + "\n\n"
+            );
+        });
+        assertTrue(channel.open(1L, "err-ux-2", Path.of("/tmp/err-ux-2.sock")));
+
+        try {
+            controller.chatClientForTest().configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            controller.chatClientForTest().setTransientRetryBackoffMsForTest(5L);
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+
+            View root = controller.debugRootView();
+            EditText input = root.findViewById(R.id.alpha_overlay_input);
+            View send = root.findViewById(R.id.alpha_overlay_send);
+            input.setText("Check my inbox");
+            send.performClick();
+
+            assertTrue(firstSettled.await(5, TimeUnit.SECONDS));
+            waitForMainCondition(() -> findTextView(root, AlphaOverlayChatClient.AUTH_REQUIRED_ERROR) != null);
+
+            TextView authNotice = findTextView(root, AlphaOverlayChatClient.AUTH_REQUIRED_ERROR);
+            assertNotNull(authNotice);
+            assertEquals(controller.activeSecondaryColorForTest(), authNotice.getCurrentTextColor());
+            assertNotEquals(controller.activeDangerColorForTest(), authNotice.getCurrentTextColor());
+            assertNotNull(findByContentDescription(root, "Try again"));
+            assertNotNull(findByContentDescription(root, "Open Settings"));
+
+            input.setText("Try something else");
+            send.performClick();
+            assertTrue(secondSettled.await(5, TimeUnit.SECONDS));
+            waitForMainCondition(() -> findTextView(root, "All set now.") != null);
+
+            assertNull(findByContentDescription(root, "Try again"));
+            assertNull(findByContentDescription(root, "Open Settings"));
+            assertNotNull(findTextView(root, AlphaOverlayChatClient.AUTH_REQUIRED_ERROR));
+        } finally {
+            controller.chatClientForTest().configureAgentForTest(null, null, null, 15_000L, 200L);
+            controller.chatClientForTest().setTransientRetryBackoffMsForTest(1_500L);
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void signedOutUnconfiguredTurnImmediatelySurfacesNoAiProviderAndOpenSettingsPill() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        AgentChannel closedChannel = newControlledChannel(prompt -> new TurnResponse(200, ""));
+        AtomicInteger startCalls = new AtomicInteger();
+
+        try {
+            controller.chatClientForTest().configureAgentForTest(
+                () -> closedChannel,
+                startCalls::incrementAndGet,
+                cb -> () -> {},
+                15_000L,
+                200L
+            );
+            controller.chatClientForTest().setAiEngineConfiguredSupplierForTest(null);
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+
+            View root = controller.debugRootView();
+            EditText input = root.findViewById(R.id.alpha_overlay_input);
+            View send = root.findViewById(R.id.alpha_overlay_send);
+            input.setText("Open notes");
+            send.performClick();
+
+            waitForMainCondition(() -> findTextView(root, AlphaOverlayChatClient.NO_AI_PROVIDER_ERROR) != null);
+
+            assertEquals(0, startCalls.get());
+            TextView notice = findTextView(root, AlphaOverlayChatClient.NO_AI_PROVIDER_ERROR);
+            assertNotNull(notice);
+            assertEquals(controller.activeSecondaryColorForTest(), notice.getCurrentTextColor());
+            assertNotNull(findByContentDescription(root, "Try again"));
+            assertNotNull(findByContentDescription(root, "Open Settings"));
+        } finally {
+            controller.chatClientForTest().configureAgentForTest(null, null, null, 15_000L, 200L);
+            controller.chatClientForTest().setAiEngineConfiguredSupplierForTest(null);
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void buildSettingsIntentTargetsAlphaSettingsRoutesWithSystemFallback() {
+        Intent fallback = AlphaFloatingOverlayController.buildSettingsIntent(
+            app,
+            AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_ACCOUNT
+        );
+        assertEquals(Settings.ACTION_SETTINGS, fallback.getAction());
+
+        ShadowPackageManager shadowPm = Shadows.shadowOf(app.getPackageManager());
+        ResolveInfo resolved = new ResolveInfo();
+        resolved.activityInfo = new ActivityInfo();
+        resolved.activityInfo.packageName = AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE;
+        resolved.activityInfo.name = "ai.alphacompute.os.settings.AlphaSettingsHubActivity";
+        Intent filterIntent = new Intent(AlphaHeadlessViewOpenHandler.OS_SETTINGS_OPEN_ACTION)
+            .setPackage(AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE);
+        shadowPm.addResolveInfoForIntent(filterIntent, resolved);
+
+        Intent accountIntent = AlphaFloatingOverlayController.buildSettingsIntent(
+            app,
+            AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_ACCOUNT
+        );
+        assertEquals(AlphaHeadlessViewOpenHandler.OS_SETTINGS_OPEN_ACTION, accountIntent.getAction());
+        assertEquals(AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE, accountIntent.getPackage());
+        assertEquals("account", accountIntent.getStringExtra(AlphaHeadlessViewOpenHandler.OS_SETTINGS_EXTRA_ROUTE));
+
+        Intent aiIntent = AlphaFloatingOverlayController.buildSettingsIntent(
+            app,
+            AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_AI
+        );
+        assertEquals("provider-keys", aiIntent.getStringExtra(AlphaHeadlessViewOpenHandler.OS_SETTINGS_EXTRA_ROUTE));
+    }
+
+    private record TurnResponse(int status, String sseBody) {}
+
+    @FunctionalInterface
+    private interface TurnResponder {
+        TurnResponse respond(String promptText) throws JSONException;
+    }
+
+    private static AgentChannel newControlledChannel(TurnResponder responder) throws Exception {
+        ChannelPolicy policy = new ChannelPolicy();
+        assertTrue(policy.loadRouteTable(
+            ChannelPolicy.CallerKind.RENDERER,
+            "[{\"method\":\"POST\",\"path\":\"/api/conversations\",\"stream\":false},"
+                + "{\"method\":\"POST\",\"path\":\"/api/conversations/conv-ux/messages/stream\",\"stream\":true}]"
+        ));
+        AgentSocketClient socket = new AgentSocketClient(path -> new AgentSocketClient.Link() {
+            private final ByteArrayOutputStream request = new ByteArrayOutputStream();
+
+            @Override public OutputStream output() {
+                return request;
+            }
+
+            @Override public InputStream input() throws IOException {
+                try {
+                    JSONObject req = new JSONObject(request.toString(StandardCharsets.UTF_8));
+                    String id = req.getString("id");
+                    JSONObject payload = req.getJSONObject("payload");
+                    String reqPath = payload.getString("path");
+                    if ("/api/conversations".equals(reqPath)) {
+                        String body = "{\"conversation\":{\"id\":\"conv-ux\",\"roomId\":\"room-ux\"}}";
+                        JSONObject result = new JSONObject()
+                            .put("status", 200)
+                            .put("bodyBase64", Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8)));
+                        return new ByteArrayInputStream((new JSONObject().put("id", id).put("ok", true).put("result", result) + "\n").getBytes(StandardCharsets.UTF_8));
+                    }
+                    String reqBodyJson = new String(
+                        Base64.getDecoder().decode(payload.optString("bodyBase64", "")),
+                        StandardCharsets.UTF_8
+                    );
+                    String promptText = new JSONObject(reqBodyJson).optString("text", "");
+                    TurnResponse resp = responder.respond(promptText);
+                    StringBuilder frames = new StringBuilder();
+                    frames.append(new JSONObject().put("id", id).put("stream", "response").put("status", resp.status())).append('\n');
+                    if (resp.sseBody() != null) {
+                        frames.append(new JSONObject()
+                            .put("id", id)
+                            .put("stream", "chunk")
+                            .put("dataBase64", Base64.getEncoder().encodeToString(resp.sseBody().getBytes(StandardCharsets.UTF_8)))).append('\n');
+                    }
+                    frames.append(new JSONObject().put("id", id).put("stream", "end")).append('\n');
+                    return new ByteArrayInputStream(frames.toString().getBytes(StandardCharsets.UTF_8));
+                } catch (JSONException invalid) {
+                    throw new IOException(invalid);
+                }
+            }
+
+            @Override public void close() {}
+        }, System::nanoTime);
+        return new AgentChannel(policy, socket);
+    }
+
+    private static void drainFrame() {
+        ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
+        ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
+    }
+
+    private static void waitForMainCondition(java.util.function.BooleanSupplier condition) throws InterruptedException {
+        for (int i = 0; i < 150; i++) {
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(20));
+            if (condition.getAsBoolean()) return;
+            Thread.sleep(20L);
+        }
+    }
+
+    private static TextView findTextView(View root, String exactText) {
+        if (root == null) return null;
+        for (TextView tv : collectTextViews(root)) {
+            if (tv.getVisibility() == View.VISIBLE && exactText.contentEquals(tv.getText())) {
+                return tv;
+            }
+        }
+        return null;
+    }
+
+    private static List<TextView> collectTextViews(View root) {
+        List<TextView> out = new ArrayList<>();
+        if (root == null) return out;
+        if (root instanceof TextView tv) {
+            out.add(tv);
+        }
+        if (root instanceof ViewGroup vg) {
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                out.addAll(collectTextViews(vg.getChildAt(i)));
+            }
+        }
+        return out;
+    }
+
+    private static View findByContentDescription(View root, String description) {
+        if (root == null || description == null) return null;
+        if (root.getVisibility() != View.VISIBLE) return null;
+        CharSequence contentDesc = root.getContentDescription();
+        if (contentDesc != null && description.contentEquals(contentDesc)) return root;
+        if (root instanceof ViewGroup vg) {
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                View found = findByContentDescription(vg.getChildAt(i), description);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+}

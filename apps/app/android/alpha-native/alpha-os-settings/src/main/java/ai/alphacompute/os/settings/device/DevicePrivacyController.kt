@@ -1,0 +1,803 @@
+package ai.alphacompute.os.settings.device
+
+import android.Manifest
+import android.app.KeyguardManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.provider.Settings
+import android.telephony.TelephonyManager
+import android.view.Display
+import androidx.core.content.ContextCompat
+import java.io.File
+import java.util.Locale
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlin.math.roundToInt
+
+object DevicePrivacyRoute {
+    const val ROUTE = "device-privacy"
+
+    fun matches(raw: String?): Boolean {
+        val normalized = raw?.trim()?.lowercase(Locale.ROOT) ?: return false
+        return normalized == ROUTE || normalized == "privacy" || normalized == "hardware"
+    }
+}
+
+enum class AutoRebootInterval(
+    val hours: Int,
+    val label: String,
+    val shortLabel: String,
+) {
+    OFF(0, "Off", "Off"),
+    HOURS_12(12, "12 hours", "12h"),
+    HOURS_18(18, "18 hours", "18h"),
+    HOURS_24(24, "24 hours", "24h"),
+    HOURS_72(72, "72 hours", "72h"),
+    ;
+
+    val timeoutMs: Long
+        get() = hours * 3_600_000L
+
+    companion object {
+        fun fromHours(hours: Int): AutoRebootInterval {
+            return entries.firstOrNull { it.hours == hours } ?: OFF
+        }
+
+        fun fromTimeoutMs(ms: Long): AutoRebootInterval {
+            if (ms <= 0L) return OFF
+            val hours = (ms / 3_600_000L).toInt()
+            return fromHours(hours)
+        }
+    }
+}
+
+enum class HardwareControlCapability {
+    ENFORCED,
+    NEEDS_WRITE_SETTINGS,
+    SYSTEM_MANAGED,
+}
+
+enum class CellularSimStatus {
+    READY,
+    PIN_LOCKED,
+    PUK_LOCKED,
+    ABSENT,
+    UNKNOWN,
+}
+
+object CellularSecurityPolicy {
+    const val REASON_ENABLE_2G_FALLBACK: Int = 3
+    private const val BITMASK_CDMA: Long = 1L shl 3
+    private const val BITMASK_IDEN: Long = 1L shl 10
+    val NETWORK_TYPE_BITMASK_2G: Long =
+        TelephonyManager.NETWORK_TYPE_BITMASK_GSM or
+            TelephonyManager.NETWORK_TYPE_BITMASK_GPRS or
+            TelephonyManager.NETWORK_TYPE_BITMASK_EDGE or
+            BITMASK_CDMA or
+            TelephonyManager.NETWORK_TYPE_BITMASK_1xRTT or
+            BITMASK_IDEN
+
+    fun is2gDisabledInBitmask(allowedBitmask: Long): Boolean {
+        return (allowedBitmask and NETWORK_TYPE_BITMASK_2G) == 0L
+    }
+
+    fun applyDisable2gBitmask(currentAllowedBitmask: Long, disable2g: Boolean): Long {
+        return if (disable2g) {
+            currentAllowedBitmask and NETWORK_TYPE_BITMASK_2G.inv()
+        } else {
+            currentAllowedBitmask or NETWORK_TYPE_BITMASK_2G
+        }
+    }
+
+    fun mapSimState(simState: Int): CellularSimStatus = when (simState) {
+        TelephonyManager.SIM_STATE_READY -> CellularSimStatus.READY
+        TelephonyManager.SIM_STATE_PIN_REQUIRED -> CellularSimStatus.PIN_LOCKED
+        TelephonyManager.SIM_STATE_PUK_REQUIRED -> CellularSimStatus.PUK_LOCKED
+        TelephonyManager.SIM_STATE_ABSENT -> CellularSimStatus.ABSENT
+        else -> CellularSimStatus.UNKNOWN
+    }
+}
+
+data class DevicePrivacySnapshot(
+    val canWriteSystemSettings: Boolean = false,
+    val maxRefreshRateHz: Float = 60f,
+    val peakRefreshRateHz: Float = 60f,
+    val adaptiveBrightnessEnabled: Boolean = false,
+    val isDeviceSecure: Boolean = false,
+    val usbProtectionCapability: HardwareControlCapability = HardwareControlCapability.SYSTEM_MANAGED,
+    val usbProtectionEnabled: Boolean = false,
+    val batteryLevelPercent: Int = -1,
+    val isCharging: Boolean = false,
+    val batteryLimitCapability: HardwareControlCapability = HardwareControlCapability.SYSTEM_MANAGED,
+    val batteryLimitEnabled: Boolean = false,
+    val hasTelephonyHardware: Boolean = false,
+    val disable2gCapability: HardwareControlCapability = HardwareControlCapability.SYSTEM_MANAGED,
+    val disable2gEnabled: Boolean = false,
+    val cellularSecuritySupported: Boolean = false,
+    val simStatus: CellularSimStatus = CellularSimStatus.UNKNOWN,
+    val autoRebootEnforceable: Boolean = false,
+    val autoRebootInterval: AutoRebootInterval = AutoRebootInterval.OFF,
+    val lockedSinceEpochMs: Long? = null,
+)
+
+data class DevicePrivacyUiState(
+    val loaded: Boolean = false,
+    val canWriteSystemSettings: Boolean = false,
+    val maxRefreshRateHz: Float = 60f,
+    val peakRefreshRateHz: Float = 60f,
+    val smoothDisplayEnabled: Boolean = false,
+    val adaptiveBrightnessEnabled: Boolean = false,
+    val isDeviceSecure: Boolean = false,
+    val usbProtectionCapability: HardwareControlCapability = HardwareControlCapability.SYSTEM_MANAGED,
+    val usbProtectionEnabled: Boolean = false,
+    val batteryLevelPercent: Int = -1,
+    val isCharging: Boolean = false,
+    val batteryLimitCapability: HardwareControlCapability = HardwareControlCapability.SYSTEM_MANAGED,
+    val batteryLimitEnabled: Boolean = false,
+    val hasTelephonyHardware: Boolean = false,
+    val disable2gCapability: HardwareControlCapability = HardwareControlCapability.SYSTEM_MANAGED,
+    val disable2gEnabled: Boolean = false,
+    val cellularSecuritySupported: Boolean = false,
+    val simStatus: CellularSimStatus = CellularSimStatus.UNKNOWN,
+    val autoRebootEnforceable: Boolean = false,
+    val autoRebootInterval: AutoRebootInterval = AutoRebootInterval.OFF,
+    val lockedSinceEpochMs: Long? = null,
+    val statusNote: String? = null,
+) {
+    val supportsHighRefreshRate: Boolean
+        get() = maxRefreshRateHz >= 90f
+
+    val targetHighRefreshRateHz: Float
+        get() = maxRefreshRateHz.coerceAtLeast(120f)
+
+    val hubSummaryLine: String
+        get() = buildList {
+            if (supportsHighRefreshRate) {
+                add(if (smoothDisplayEnabled) "${maxRefreshRateHz.roundToInt()} Hz display" else "60 Hz display")
+            } else {
+                add(if (adaptiveBrightnessEnabled) "Adaptive brightness on" else "Manual brightness")
+            }
+            if (autoRebootInterval != AutoRebootInterval.OFF) {
+                add("Auto-reboot ${autoRebootInterval.shortLabel}")
+            } else if (batteryLimitCapability == HardwareControlCapability.ENFORCED && batteryLimitEnabled) {
+                add("80% battery limit")
+            } else if (usbProtectionCapability == HardwareControlCapability.ENFORCED && usbProtectionEnabled) {
+                add("USB-C locked")
+            } else if (disable2gCapability == HardwareControlCapability.ENFORCED && disable2gEnabled) {
+                add("2G blocked")
+            }
+        }.joinToString(" - ")
+
+    val hubStatusPill: String?
+        get() = when {
+            autoRebootInterval != AutoRebootInterval.OFF && autoRebootEnforceable -> autoRebootInterval.shortLabel
+            usbProtectionCapability == HardwareControlCapability.ENFORCED && usbProtectionEnabled -> "Protected"
+            disable2gCapability == HardwareControlCapability.ENFORCED && disable2gEnabled -> "Protected"
+            else -> null
+        }
+
+    fun remainingAutoRebootMs(nowEpochMs: Long): Long? {
+        if (autoRebootInterval == AutoRebootInterval.OFF) return null
+        val lockedAt = lockedSinceEpochMs ?: return null
+        return (lockedAt + autoRebootInterval.timeoutMs - nowEpochMs).coerceAtLeast(0L)
+    }
+
+    fun isAutoRebootDue(nowEpochMs: Long): Boolean {
+        val remaining = remainingAutoRebootMs(nowEpochMs) ?: return false
+        return autoRebootEnforceable && remaining == 0L
+    }
+}
+
+interface DevicePrivacyAdapter {
+    fun readSnapshot(): DevicePrivacySnapshot
+    fun setPeakRefreshRate(hz: Float): Boolean
+    fun setAdaptiveBrightness(enabled: Boolean): Boolean
+    fun setLockedUsbProtection(enabled: Boolean): Boolean
+    fun setBatteryLimit80(enabled: Boolean): Boolean
+    fun setDisable2g(disabled: Boolean): Boolean
+    fun setAutoRebootInterval(interval: AutoRebootInterval): Boolean
+    fun recordLockState(locked: Boolean, nowEpochMs: Long)
+    fun openWriteSettingsPermission(): Boolean
+    fun openDisplaySettings(): Boolean
+    fun openUsbSettings(): Boolean
+    fun openBatterySettings(): Boolean
+    fun openMobileNetworkSettings(): Boolean
+    fun openCellularNetworkSecuritySettings(): Boolean
+    fun openSimLockSettings(): Boolean
+    fun openSecurityLockSettings(): Boolean
+}
+
+class AndroidDevicePrivacyAdapter(
+    context: Context,
+) : DevicePrivacyAdapter {
+    private val appContext = context.applicationContext
+    private val prefs: SharedPreferences =
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    override fun readSnapshot(): DevicePrivacySnapshot {
+        val resolver = appContext.contentResolver
+        val canWrite = runCatching { Settings.System.canWrite(appContext) }.getOrDefault(false)
+        val maxHz = detectMaxDisplayRefreshRateHz()
+        val storedPeakHz = runCatching {
+            Settings.System.getFloat(resolver, KEY_PEAK_REFRESH_RATE, maxHz)
+        }.getOrDefault(maxHz)
+        val brightnessMode = runCatching {
+            Settings.System.getInt(
+                resolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+            )
+        }.getOrDefault(Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+
+        val keyguard = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val deviceSecure = runCatching { keyguard?.isDeviceSecure == true }.getOrDefault(false)
+
+        val hasSecureWrite = hasPermission(Manifest.permission.WRITE_SECURE_SETTINGS)
+        val hasManageUsb = hasPermission("android.permission.MANAGE_USB")
+        val usbEnforceable = hasSecureWrite || hasManageUsb
+        val usbEnabled = if (usbEnforceable) {
+            runCatching {
+                Settings.Secure.getInt(resolver, KEY_ALPHA_USB_LOCKED, 0) == 1
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+
+        val batteryIntent = runCatching {
+            appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val rawLevel = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val rawScale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val batteryPct = if (rawLevel >= 0 && rawScale > 0) {
+            ((rawLevel * 100f) / rawScale).roundToInt().coerceIn(0, 100)
+        } else {
+            -1
+        }
+        val chargeStatus = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val isCharging = chargeStatus == BatteryManager.BATTERY_STATUS_CHARGING ||
+            chargeStatus == BatteryManager.BATTERY_STATUS_FULL
+
+        val writableSysfsNode = findWritableChargeStopNode()
+        val batteryLimitEnforceable = writableSysfsNode != null || hasSecureWrite
+        val batteryLimitEnabled = when {
+            writableSysfsNode != null -> {
+                val limit = runCatching { writableSysfsNode.readText().trim().toIntOrNull() }.getOrNull()
+                limit != null && limit in 75..85
+            }
+            hasSecureWrite -> {
+                runCatching {
+                    Settings.Secure.getInt(resolver, KEY_CHARGE_OPTIMIZATION_MODE, 0) == CHARGE_LIMIT_80_MODE
+                }.getOrDefault(false)
+            }
+            else -> false
+        }
+
+        val canReboot = hasPermission(Manifest.permission.REBOOT) || hasSecureWrite
+        val savedHours = prefs.getInt(PREF_AUTO_REBOOT_HOURS, 0)
+        val secureTimeoutMs = if (hasSecureWrite) {
+            runCatching {
+                Settings.Secure.getLong(resolver, KEY_ALPHA_AUTO_REBOOT_MS, -1L)
+            }.getOrDefault(-1L)
+        } else {
+            -1L
+        }
+        val interval = if (secureTimeoutMs >= 0L) {
+            AutoRebootInterval.fromTimeoutMs(secureTimeoutMs)
+        } else {
+            AutoRebootInterval.fromHours(savedHours)
+        }
+        val hasTelephony = runCatching {
+            appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+        }.getOrDefault(false)
+        val telephony = if (hasTelephony) {
+            appContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        } else {
+            null
+        }
+        val simStatus = if (telephony != null) {
+            runCatching { CellularSecurityPolicy.mapSimState(telephony.simState) }
+                .getOrDefault(CellularSimStatus.UNKNOWN)
+        } else {
+            CellularSimStatus.ABSENT
+        }
+        val cellularSecuritySupported = hasTelephony && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        val twoGState = read2gDisableState(telephony)
+
+        val lockedAt = prefs.getLong(PREF_LOCKED_SINCE_MS, -1L).takeIf { it > 0L }
+
+        return DevicePrivacySnapshot(
+            canWriteSystemSettings = canWrite,
+            maxRefreshRateHz = maxHz,
+            peakRefreshRateHz = storedPeakHz,
+            adaptiveBrightnessEnabled = brightnessMode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC,
+            isDeviceSecure = deviceSecure,
+            usbProtectionCapability = if (usbEnforceable) {
+                HardwareControlCapability.ENFORCED
+            } else {
+                HardwareControlCapability.SYSTEM_MANAGED
+            },
+            usbProtectionEnabled = usbEnabled,
+            batteryLevelPercent = batteryPct,
+            isCharging = isCharging,
+            batteryLimitCapability = if (batteryLimitEnforceable) {
+                HardwareControlCapability.ENFORCED
+            } else {
+                HardwareControlCapability.SYSTEM_MANAGED
+            },
+            batteryLimitEnabled = batteryLimitEnabled,
+            hasTelephonyHardware = hasTelephony,
+            disable2gCapability = twoGState.first,
+            disable2gEnabled = twoGState.second,
+            cellularSecuritySupported = cellularSecuritySupported,
+            simStatus = simStatus,
+            autoRebootEnforceable = canReboot,
+            autoRebootInterval = interval,
+            lockedSinceEpochMs = lockedAt,
+        )
+    }
+
+    override fun setPeakRefreshRate(hz: Float): Boolean {
+        if (!runCatching { Settings.System.canWrite(appContext) }.getOrDefault(false)) return false
+        return runCatching {
+            val resolver = appContext.contentResolver
+            val wrotePeak = Settings.System.putFloat(resolver, KEY_PEAK_REFRESH_RATE, hz)
+            Settings.System.putFloat(resolver, KEY_MIN_REFRESH_RATE, 60f)
+            wrotePeak
+        }.getOrDefault(false)
+    }
+
+    override fun setAdaptiveBrightness(enabled: Boolean): Boolean {
+        if (!runCatching { Settings.System.canWrite(appContext) }.getOrDefault(false)) return false
+        val mode = if (enabled) {
+            Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+        } else {
+            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+        }
+        return runCatching {
+            Settings.System.putInt(appContext.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, mode)
+        }.getOrDefault(false)
+    }
+
+    override fun setLockedUsbProtection(enabled: Boolean): Boolean {
+        if (!hasPermission(Manifest.permission.WRITE_SECURE_SETTINGS) &&
+            !hasPermission("android.permission.MANAGE_USB")
+        ) {
+            return false
+        }
+        return runCatching {
+            Settings.Secure.putInt(
+                appContext.contentResolver,
+                KEY_ALPHA_USB_LOCKED,
+                if (enabled) 1 else 0,
+            )
+        }.getOrDefault(false)
+    }
+
+    override fun setBatteryLimit80(enabled: Boolean): Boolean {
+        val sysfs = findWritableChargeStopNode()
+        if (sysfs != null) {
+            val ok = runCatching {
+                sysfs.writeText(if (enabled) "80" else "100")
+                true
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        if (hasPermission(Manifest.permission.WRITE_SECURE_SETTINGS)) {
+            return runCatching {
+                Settings.Secure.putInt(
+                    appContext.contentResolver,
+                    KEY_CHARGE_OPTIMIZATION_MODE,
+                    if (enabled) CHARGE_LIMIT_80_MODE else 0,
+                )
+            }.getOrDefault(false)
+        }
+        return false
+    }
+
+    override fun setDisable2g(disabled: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        if (!hasPermission(PERMISSION_MODIFY_PHONE_STATE)) return false
+        val telephony = appContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return false
+        val reason = resolveEnable2gReason()
+        val currentAllowed = readAllowedNetworkTypesForReason(telephony, reason) ?: return false
+        val updatedAllowed = CellularSecurityPolicy.applyDisable2gBitmask(currentAllowed, disabled)
+        return runCatching {
+            val setter = TelephonyManager::class.java.getMethod(
+                "setAllowedNetworkTypesForReason",
+                Int::class.javaPrimitiveType,
+                Long::class.javaPrimitiveType,
+            )
+            setter.invoke(telephony, reason, updatedAllowed)
+            true
+        }.getOrDefault(false)
+    }
+
+    override fun setAutoRebootInterval(interval: AutoRebootInterval): Boolean {
+        prefs.edit().putInt(PREF_AUTO_REBOOT_HOURS, interval.hours).apply()
+        if (hasPermission(Manifest.permission.WRITE_SECURE_SETTINGS)) {
+            runCatching {
+                Settings.Secure.putLong(
+                    appContext.contentResolver,
+                    KEY_ALPHA_AUTO_REBOOT_MS,
+                    interval.timeoutMs,
+                )
+            }
+            return true
+        }
+        return hasPermission(Manifest.permission.REBOOT)
+    }
+
+    override fun recordLockState(locked: Boolean, nowEpochMs: Long) {
+        if (locked) {
+            if (prefs.getLong(PREF_LOCKED_SINCE_MS, -1L) <= 0L) {
+                prefs.edit().putLong(PREF_LOCKED_SINCE_MS, nowEpochMs).apply()
+            }
+        } else {
+            prefs.edit().remove(PREF_LOCKED_SINCE_MS).apply()
+        }
+    }
+
+    override fun openWriteSettingsPermission(): Boolean {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_WRITE_SETTINGS,
+            Uri.parse("package:${appContext.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return launchIntent(intent)
+    }
+
+    override fun openDisplaySettings(): Boolean {
+        return launchIntent(Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    override fun openUsbSettings(): Boolean {
+        val candidates = listOf(
+            Intent("android.settings.USB_SETTINGS"),
+            Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        return candidates.any { launchIntent(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+
+    override fun openBatterySettings(): Boolean {
+        val candidates = listOf(
+            Intent(Intent.ACTION_POWER_USAGE_SUMMARY),
+            Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        return launchFirstResolvable(candidates)
+    }
+
+    override fun openMobileNetworkSettings(): Boolean {
+        val candidates = listOf(
+            Intent(Settings.ACTION_NETWORK_OPERATOR_SETTINGS),
+            Intent(Settings.ACTION_DATA_ROAMING_SETTINGS),
+            Intent(Settings.ACTION_WIRELESS_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        return launchFirstResolvable(candidates)
+    }
+
+    override fun openCellularNetworkSecuritySettings(): Boolean {
+        val candidates = listOf(
+            Intent(ACTION_CELLULAR_NETWORK_SECURITY),
+            Intent(ACTION_MOBILE_NETWORK_SECURITY_SETTINGS),
+            Intent(Settings.ACTION_NETWORK_OPERATOR_SETTINGS),
+            Intent(Settings.ACTION_DATA_ROAMING_SETTINGS),
+            Intent(Settings.ACTION_WIRELESS_SETTINGS),
+            Intent(Settings.ACTION_SECURITY_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        return launchFirstResolvable(candidates)
+    }
+
+    override fun openSimLockSettings(): Boolean {
+        val candidates = listOf(
+            Intent(ACTION_SIM_LOCK_SETTINGS),
+            Intent().setClassName(
+                "com.android.settings",
+                "com.android.settings.Settings\$IccLockSettingsActivity",
+            ),
+            Intent(Settings.ACTION_SECURITY_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        return launchFirstResolvable(candidates)
+    }
+
+    override fun openSecurityLockSettings(): Boolean {
+        val candidates = listOf(
+            Intent(Settings.ACTION_SECURITY_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        return launchFirstResolvable(candidates)
+    }
+
+    private fun read2gDisableState(telephony: TelephonyManager?): Pair<HardwareControlCapability, Boolean> {
+        if (telephony == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return HardwareControlCapability.SYSTEM_MANAGED to false
+        }
+        val canModify = hasPermission(PERMISSION_MODIFY_PHONE_STATE)
+        if (!canModify) {
+            return HardwareControlCapability.SYSTEM_MANAGED to false
+        }
+        val reason = resolveEnable2gReason()
+        val allowedMask = readAllowedNetworkTypesForReason(telephony, reason)
+            ?: return HardwareControlCapability.SYSTEM_MANAGED to false
+        val hasSetter = runCatching {
+            TelephonyManager::class.java.getMethod(
+                "setAllowedNetworkTypesForReason",
+                Int::class.javaPrimitiveType,
+                Long::class.javaPrimitiveType,
+            )
+            true
+        }.getOrDefault(false)
+        if (!hasSetter) {
+            return HardwareControlCapability.SYSTEM_MANAGED to false
+        }
+        return HardwareControlCapability.ENFORCED to CellularSecurityPolicy.is2gDisabledInBitmask(allowedMask)
+    }
+
+    private fun resolveEnable2gReason(): Int {
+        return runCatching {
+            TelephonyManager::class.java
+                .getField("ALLOWED_NETWORK_TYPES_REASON_ENABLE_2G")
+                .getInt(null)
+        }.getOrDefault(CellularSecurityPolicy.REASON_ENABLE_2G_FALLBACK)
+    }
+
+    private fun readAllowedNetworkTypesForReason(telephony: TelephonyManager, reason: Int): Long? {
+        return runCatching {
+            val getter = TelephonyManager::class.java.getMethod(
+                "getAllowedNetworkTypesForReason",
+                Int::class.javaPrimitiveType,
+            )
+            (getter.invoke(telephony, reason) as? Number)?.toLong()
+        }.getOrNull()
+    }
+
+    private fun launchFirstResolvable(candidates: List<Intent>): Boolean {
+        val pm = appContext.packageManager
+        for (raw in candidates) {
+            val candidate = Intent(raw).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val resolves = runCatching { pm.resolveActivity(candidate, 0) != null }.getOrDefault(false)
+            if (resolves && launchIntent(candidate)) {
+                return true
+            }
+        }
+        return candidates.any { launchIntent(Intent(it).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+
+    private fun detectMaxDisplayRefreshRateHz(): Float {
+        return runCatching {
+            val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+            val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+            val maxMode = display?.supportedModes?.maxOfOrNull { it.refreshRate }
+            val active = display?.refreshRate ?: 60f
+            maxOf(maxMode ?: 60f, active).coerceAtLeast(60f)
+        }.getOrDefault(60f)
+    }
+
+    private fun findWritableChargeStopNode(): File? {
+        for (path in CHARGE_STOP_SYSFS_PATHS) {
+            val file = File(path)
+            if (runCatching { file.exists() && file.canWrite() }.getOrDefault(false)) {
+                return file
+            }
+        }
+        return null
+    }
+
+    private fun hasPermission(permission: String): Boolean {
+        return ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun launchIntent(intent: Intent): Boolean {
+        return runCatching {
+            appContext.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    companion object {
+        private const val PREFS_NAME = "alpha_device_privacy"
+        private const val PREF_AUTO_REBOOT_HOURS = "auto_reboot_hours"
+        private const val PREF_LOCKED_SINCE_MS = "locked_since_ms"
+        private const val KEY_PEAK_REFRESH_RATE = "peak_refresh_rate"
+        private const val KEY_MIN_REFRESH_RATE = "min_refresh_rate"
+        private const val KEY_ALPHA_USB_LOCKED = "alpha_usb_data_locked"
+        private const val KEY_ALPHA_AUTO_REBOOT_MS = "alpha_auto_reboot_timeout_ms"
+        private const val KEY_CHARGE_OPTIMIZATION_MODE = "charge_optimization_mode"
+        private const val CHARGE_LIMIT_80_MODE = 2
+        private const val PERMISSION_MODIFY_PHONE_STATE = "android.permission.MODIFY_PHONE_STATE"
+        private const val ACTION_CELLULAR_NETWORK_SECURITY = "android.settings.CELLULAR_NETWORK_SECURITY"
+        private const val ACTION_MOBILE_NETWORK_SECURITY_SETTINGS = "android.settings.MOBILE_NETWORK_SECURITY_SETTINGS"
+        private const val ACTION_SIM_LOCK_SETTINGS = "android.settings.SIM_LOCK_SETTINGS"
+        private val CHARGE_STOP_SYSFS_PATHS = listOf(
+            "/sys/devices/platform/google,charger/charge_stop_level",
+            "/sys/class/power_supply/battery/charge_stop_level",
+        )
+    }
+}
+
+class DevicePrivacyController(
+    private val adapter: DevicePrivacyAdapter,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+) {
+    private val _state = MutableStateFlow(DevicePrivacyUiState())
+    val state: StateFlow<DevicePrivacyUiState> = _state.asStateFlow()
+
+    fun refresh() {
+        val snap = adapter.readSnapshot()
+        _state.update { current ->
+            applySnapshot(snap, statusNote = current.statusNote)
+        }
+    }
+
+    fun setSmoothDisplay(enabled: Boolean): Boolean {
+        val current = _state.value
+        if (!current.canWriteSystemSettings) {
+            adapter.openWriteSettingsPermission()
+            _state.update {
+                it.copy(statusNote = "Allow Modify system settings to adjust display refresh rate.")
+            }
+            return false
+        }
+        val targetHz = if (enabled) current.targetHighRefreshRateHz else 60f
+        val ok = adapter.setPeakRefreshRate(targetHz)
+        val snap = adapter.readSnapshot()
+        _state.value = applySnapshot(
+            snap = snap,
+            statusNote = if (ok) null else "Could not update display refresh rate.",
+        )
+        return ok
+    }
+
+    fun setAdaptiveBrightness(enabled: Boolean): Boolean {
+        val current = _state.value
+        if (!current.canWriteSystemSettings) {
+            adapter.openWriteSettingsPermission()
+            _state.update {
+                it.copy(statusNote = "Allow Modify system settings to change adaptive brightness.")
+            }
+            return false
+        }
+        val ok = adapter.setAdaptiveBrightness(enabled)
+        val snap = adapter.readSnapshot()
+        _state.value = applySnapshot(
+            snap = snap,
+            statusNote = if (ok) null else "Could not update adaptive brightness.",
+        )
+        return ok
+    }
+
+    fun setLockedUsbProtection(enabled: Boolean): Boolean {
+        val current = _state.value
+        if (current.usbProtectionCapability != HardwareControlCapability.ENFORCED) {
+            adapter.openUsbSettings()
+            return false
+        }
+        val ok = adapter.setLockedUsbProtection(enabled)
+        val snap = adapter.readSnapshot()
+        _state.value = applySnapshot(
+            snap = snap,
+            statusNote = if (ok) null else "Could not update USB-C lockscreen protection.",
+        )
+        return ok
+    }
+
+    fun setBatteryLimit80(enabled: Boolean): Boolean {
+        val current = _state.value
+        if (current.batteryLimitCapability != HardwareControlCapability.ENFORCED) {
+            adapter.openBatterySettings()
+            return false
+        }
+        val ok = adapter.setBatteryLimit80(enabled)
+        val snap = adapter.readSnapshot()
+        _state.value = applySnapshot(
+            snap = snap,
+            statusNote = if (ok) null else "Could not update charging limit.",
+        )
+        return ok
+    }
+
+    fun setDisable2g(disabled: Boolean): Boolean {
+        val current = _state.value
+        if (current.disable2gCapability != HardwareControlCapability.ENFORCED) {
+            adapter.openMobileNetworkSettings()
+            return false
+        }
+        val ok = adapter.setDisable2g(disabled)
+        val snap = adapter.readSnapshot()
+        _state.value = applySnapshot(
+            snap = snap,
+            statusNote = if (ok) null else "Could not update 2G connectivity protection.",
+        )
+        return ok
+    }
+
+    fun selectAutoRebootInterval(interval: AutoRebootInterval) {
+        adapter.setAutoRebootInterval(interval)
+        val snap = adapter.readSnapshot()
+        _state.value = applySnapshot(snap = snap, statusNote = null)
+    }
+
+    fun onScreenLockChanged(locked: Boolean) {
+        adapter.recordLockState(locked, clockMs())
+        refresh()
+    }
+
+    fun openWriteSettingsPermission() {
+        adapter.openWriteSettingsPermission()
+    }
+
+    fun openDisplaySettings() {
+        adapter.openDisplaySettings()
+    }
+
+    fun openUsbSettings() {
+        adapter.openUsbSettings()
+    }
+
+    fun openBatterySettings() {
+        adapter.openBatterySettings()
+    }
+
+    fun openMobileNetworkSettings() {
+        adapter.openMobileNetworkSettings()
+    }
+
+    fun openCellularNetworkSecuritySettings() {
+        adapter.openCellularNetworkSecuritySettings()
+    }
+
+    fun openSimLockSettings() {
+        adapter.openSimLockSettings()
+    }
+
+    fun openSecurityLockSettings() {
+        adapter.openSecurityLockSettings()
+    }
+
+    fun dismissStatusNote() {
+        _state.update { it.copy(statusNote = null) }
+    }
+
+    private fun applySnapshot(
+        snap: DevicePrivacySnapshot,
+        statusNote: String?,
+    ): DevicePrivacyUiState {
+        val smoothEnabled = snap.peakRefreshRateHz >= 90f
+        return DevicePrivacyUiState(
+            loaded = true,
+            canWriteSystemSettings = snap.canWriteSystemSettings,
+            maxRefreshRateHz = snap.maxRefreshRateHz,
+            peakRefreshRateHz = snap.peakRefreshRateHz,
+            smoothDisplayEnabled = smoothEnabled,
+            adaptiveBrightnessEnabled = snap.adaptiveBrightnessEnabled,
+            isDeviceSecure = snap.isDeviceSecure,
+            usbProtectionCapability = snap.usbProtectionCapability,
+            usbProtectionEnabled = snap.usbProtectionEnabled,
+            batteryLevelPercent = snap.batteryLevelPercent,
+            isCharging = snap.isCharging,
+            batteryLimitCapability = snap.batteryLimitCapability,
+            batteryLimitEnabled = snap.batteryLimitEnabled,
+            hasTelephonyHardware = snap.hasTelephonyHardware,
+            disable2gCapability = snap.disable2gCapability,
+            disable2gEnabled = snap.disable2gEnabled,
+            cellularSecuritySupported = snap.cellularSecuritySupported,
+            simStatus = snap.simStatus,
+            autoRebootEnforceable = snap.autoRebootEnforceable,
+            autoRebootInterval = snap.autoRebootInterval,
+            lockedSinceEpochMs = snap.lockedSinceEpochMs,
+            statusNote = statusNote,
+        )
+    }
+}

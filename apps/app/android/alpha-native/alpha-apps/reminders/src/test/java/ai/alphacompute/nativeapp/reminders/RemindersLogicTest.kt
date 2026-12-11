@@ -316,4 +316,99 @@ class RemindersLogicTest {
         assertNull(ReminderTimeMath.parseTimeInput("25:99"))
         assertEquals("2:30 PM", ReminderTimeMath.formatMinute(14 * 60 + 30))
     }
+
+    @Test
+    fun smartCountsAndViewsMatchOgRules() = runTest {
+        val store = newStore()
+        store.createReminder(title = "Past due", dueDate = "2026-12-07", dueMinute = 9 * 60)
+        store.createReminder(title = "Today afternoon", dueDate = "2026-12-08", dueMinute = 16 * 60)
+        store.createReminder(title = "Tomorrow task", dueDate = "2026-12-09", dueMinute = 9 * 60)
+        store.createReminder(title = "Undated note", dueDate = null)
+        val completed = store.createReminder(title = "Finished", dueDate = "2026-12-08", dueMinute = 17 * 60)
+        store.toggleComplete(completed.id)
+
+        val counts = store.uiState.value.smartCounts
+        assertEquals(2, counts.today)
+        assertEquals(3, counts.scheduled)
+        assertEquals(4, counts.all)
+        assertEquals(1, counts.overdue)
+        assertEquals(1, counts.completed)
+
+        val scheduledItems = RemindersOrganizer.selectViewItems(
+            items = store.uiState.value.items,
+            navView = ReminderNavView.Smart(ReminderSmartView.SCHEDULED),
+            showCompleted = false,
+            priorityFilter = ReminderPriority.NONE,
+            sortKey = ReminderSortKey.DUE,
+            nowMs = fixedNowMs,
+            zone = utcZone,
+        )
+        val grouped = RemindersOrganizer.groupItemsForView(
+            items = scheduledItems,
+            navView = ReminderNavView.Smart(ReminderSmartView.SCHEDULED),
+            lists = store.uiState.value.lists,
+            nowMs = fixedNowMs,
+            zone = utcZone,
+        )
+        assertEquals(listOf("Overdue", "Today", "Tomorrow"), grouped.map { it.heading })
+    }
+
+    @Test
+    fun customListCrudReassignCascadeAndClearCompletedWork() = runTest {
+        val store = newStore()
+        val work = requireNotNull(store.createList("Work", color = "green", icon = "work"))
+        assertEquals("green", work.color)
+        assertEquals("work", work.icon)
+
+        val renamed = requireNotNull(store.updateList(work.id, "Office", color = "amber", icon = "star"))
+        assertEquals("Office", renamed.name)
+        assertEquals("amber", renamed.color)
+
+        val item = store.createReminder(title = "Quarterly review", listId = work.id)
+        assertTrue(store.deleteList(work.id, ListDeleteMode.REASSIGN_TO_DEFAULT))
+        assertEquals(1, store.uiState.value.lists.size)
+        assertEquals(DEFAULT_REMINDER_LIST_ID, store.uiState.value.items.single { it.id == item.id }.listId)
+
+        val personal = requireNotNull(store.createList("Personal", color = "rose", icon = "heart"))
+        store.createReminder(title = "Buy flowers", listId = personal.id)
+        assertTrue(store.deleteList(personal.id, ListDeleteMode.CASCADE_ITEMS))
+        assertFalse(store.uiState.value.items.any { it.title == "Buy flowers" })
+
+        assertFalse(store.deleteList(DEFAULT_REMINDER_LIST_ID, ListDeleteMode.CASCADE_ITEMS))
+
+        store.toggleComplete(item.id)
+        assertEquals(1, store.clearCompleted())
+        assertTrue(store.uiState.value.items.isEmpty())
+    }
+
+    @Test
+    fun sortKeyTogglesDirectionWhenReselected() = runTest {
+        val store = newStore()
+        store.createReminder(title = "Beta", dueDate = "2026-12-08")
+        store.createReminder(title = "Alpha", dueDate = "2026-12-09")
+
+        assertEquals(ReminderSortKey.DUE, store.uiState.value.sortKey)
+        assertTrue(store.uiState.value.sortAscending)
+
+        store.setSortKey(ReminderSortKey.TITLE)
+        assertEquals(ReminderSortKey.TITLE, store.uiState.value.sortKey)
+        assertTrue(store.uiState.value.sortAscending)
+        val ascTitles = RemindersOrganizer.sortItems(
+            store.uiState.value.items,
+            store.uiState.value.sortKey,
+            store.uiState.value.sortAscending,
+            utcZone,
+        ).map { it.title }
+        assertEquals(listOf("Alpha", "Beta"), ascTitles)
+
+        store.setSortKey(ReminderSortKey.TITLE)
+        assertFalse(store.uiState.value.sortAscending)
+        val descTitles = RemindersOrganizer.sortItems(
+            store.uiState.value.items,
+            store.uiState.value.sortKey,
+            store.uiState.value.sortAscending,
+            utcZone,
+        ).map { it.title }
+        assertEquals(listOf("Beta", "Alpha"), descTitles)
+    }
 }

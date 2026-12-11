@@ -1,0 +1,214 @@
+package ai.alphacompute.nativeapp.browser
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.unit.dp
+
+internal object BrowserOgIcons {
+    private const val STARBURST_PATH: String =
+        "M0 9.59625L66 67.54V66H67.7275L9.785 0H0V9.59625ZM66.6888 46.6063L75.2125 51.785L77.3925 66H79.1387L78.8712 54.0075L83.8825 57.0525L82.0975 66H83.9575L86.4587 58.6175L90.525 61.0887L87.5413 66H90.13L92.9075 62.535L97.1675 65.1237L96.0738 66H103.926L102.832 65.1237L107.092 62.535L109.87 66H112.459L109.475 61.0887L113.541 58.6175L116.043 66H117.902L116.118 57.0525L121.129 54.0075L120.861 66H122.607L124.787 51.785L133.311 46.6063L125.757 66H127.87L164.033 0H151.465L139.235 31.3975L126.327 41.7463L132.73 0H122.336L122.134 9.0625L110.397 28.38L105.324 2.94375L106.321 0H93.6787L94.6762 2.94375L89.6025 28.38L77.8662 9.0625L77.6637 0H67.27L73.6725 41.7463L60.765 31.3975L48.535 0H35.9675L72.13 66H74.2425L66.6888 46.6063ZM85.1075 50.9125L78.6862 45.765L78.2575 26.5675L87.6312 38.26L85.1075 50.9125ZM112.369 38.26L121.743 26.5675L121.314 45.765L114.893 50.9125L112.369 38.26ZM95.5275 59.2675L100 53.6888L104.473 59.2675L100 62.8525L95.5275 59.2675ZM102.832 50.155L108.344 43.28L111.776 53.4113L107.092 57.1662L102.832 50.155ZM88.2237 53.4113L91.6562 43.28L97.1675 50.155L92.9075 57.1662L88.2237 53.4113ZM94.1625 35.885L100 18.655L105.838 35.885L100 45.4938L94.1625 35.885ZM41.6625 73.5437L0 67.155V77.5612L8.82 77.7588L28.2313 89.5525L2.6725 94.65L0 93.745V106.255L2.6725 105.35L28.2313 110.448L8.82 122.241L0 122.439V132.845L41.6625 126.456L31.265 139.426L0 151.604V164.188L66 128.025V125.896L46.5475 133.474L51.7513 124.909L66 122.724V120.963L53.985 121.231L57.0438 116.196L66 117.982V116.109L58.6175 113.607L61.0988 109.521L66 112.499V109.89L62.5537 107.128L65.155 102.846L66 103.901V96.0987L65.155 97.1537L62.5537 92.8725L66 90.11V87.5013L61.0988 90.4788L58.6175 86.3925L66 83.8913V82.0175L57.0438 83.8037L53.985 78.7688L66 79.0375V77.2763L51.7513 75.0912L46.5475 66.5263L66 74.1038V71.975L0 35.8125V48.3963L31.265 60.5737L41.6625 73.5437ZM38.16 87.5713L26.4112 78.1525L45.7025 78.5837L50.875 85.035L38.16 87.5713ZM43.205 91.615L53.385 88.1663L57.1587 92.8725L50.1125 97.1537L43.205 91.615ZM53.6637 100L59.27 95.5062L62.8725 100L59.27 104.494L53.6637 100ZM38.16 112.429L50.875 114.965L45.7025 121.416L26.4112 121.848L38.16 112.429ZM53.385 111.834L43.205 108.385L50.1125 102.846L57.1587 107.128L53.385 111.834ZM35.7725 105.866L18.46 100L35.7725 94.1338L45.4275 100L35.7725 105.866ZM0 200H9.785L67.7275 134H66V132.46L0 190.404V200ZM72.13 134L35.9675 200H48.535L60.765 168.602L73.6725 158.254L67.27 200H77.6637L77.8662 190.938L89.6025 171.62L94.6762 197.056L93.6787 200H106.321L105.324 197.056L110.397 171.62L122.134 190.938L122.336 200H132.73L126.327 158.254L139.235 168.602L151.465 200H164.033L127.87 134H125.757L133.311 153.394L124.787 148.215L122.607 134H120.861L121.129 145.992L116.118 142.947L117.902 134H116.043L113.541 141.383L109.475 138.911L112.459 134H109.87L107.092 137.465L102.832 134.876L103.926 134H96.0738L97.1675 134.876L92.9075 137.465L90.13 134H87.5413L90.525 138.911L86.4587 141.383L83.9575 134H82.0975L83.8825 142.947L78.8712 145.992L79.1387 134H77.3925L75.2125 148.215L66.6888 153.394L74.2425 134H72.13ZM78.2575 173.432L78.6862 154.235L85.1075 149.087L87.6312 161.74L78.2575 173.432ZM121.743 173.432L112.369 161.74L114.893 149.087L121.314 154.235L121.743 173.432ZM95.5275 140.732L100 137.148L104.473 140.732L100 146.311L95.5275 140.732ZM92.9075 142.834L97.1675 149.845L91.6562 156.72L88.2237 146.589L92.9075 142.834ZM107.092 142.834L111.776 146.589L108.344 156.72L102.832 149.845L107.092 142.834ZM100 154.506L105.838 164.115L100 181.345L94.1625 164.115L100 154.506ZM200 0H190.215L132.273 66H134V67.54L200 9.59625V0ZM134 134H132.273L190.215 200H200V190.404L134 132.46V134ZM200 48.3963V35.8125L134 71.975V74.1038L153.452 66.5263L148.249 75.0912L134 77.2763V79.0375L146.015 78.7688L142.956 83.8037L134 82.0175V83.8913L141.383 86.3925L138.901 90.4788L134 87.5013V90.11L137.446 92.8725L134.845 97.1537L134 96.0987V103.901L134.845 102.846L137.446 107.128L134 109.89V112.499L138.901 109.521L141.383 113.607L134 116.109V117.982L142.956 116.196L146.015 121.231L134 120.963V122.724L148.249 124.909L153.452 133.474L134 125.896V128.025L200 164.188V151.604L168.735 139.426L158.337 126.456L200 132.845V122.439L191.18 122.241L171.769 110.448L197.327 105.35L200 106.255V93.745L197.327 94.65L171.769 89.5525L191.18 77.7588L200 77.5612V67.155L158.337 73.5437L168.735 60.5737L200 48.3963ZM140.73 104.494L137.128 100L140.73 95.5062L146.336 100L140.73 104.494ZM146.615 111.834L142.841 107.128L149.887 102.846L156.795 108.385L146.615 111.834ZM154.298 121.416L149.125 114.965L161.84 112.429L173.589 121.848L154.298 121.416ZM142.841 92.8725L146.615 88.1663L156.795 91.615L149.887 97.1537L142.841 92.8725ZM149.125 85.035L154.298 78.5837L173.589 78.1525L161.84 87.5713L149.125 85.035ZM164.227 94.1338L181.54 100L164.227 105.866L154.572 100L164.227 94.1338Z"
+
+    val AlphaStarburst: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "AlphaStarburst",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 200f,
+            viewportHeight = 200f,
+        ).apply {
+            addPath(
+                pathData = PathParser().parsePathString(STARBURST_PATH).toNodes(),
+                pathFillType = PathFillType.EvenOdd,
+                fill = SolidColor(Color.Black),
+            )
+        }.build()
+    }
+
+    val PrivateMask: ImageVector by lazy {
+        strokeIcon(
+            "PrivateMask",
+            "M2 12a5 5 0 0 0 5 5 8 8 0 0 1 5 2 8 8 0 0 1 5-2 5 5 0 0 0 5-5V7h-5a8 8 0 0 0-5 2 8 8 0 0 0-5-2H2z",
+            "M6 11c1.5 0 3 .5 3 2-2 0-3 0-3-2z",
+            "M18 11c-1.5 0-3 .5-3 2 2 0 3 0 3-2z",
+        )
+    }
+
+    val Lock: ImageVector by lazy {
+        strokeIcon(
+            "Lock",
+            "M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z",
+            "M7 11V7a5 5 0 0 1 10 0v4",
+        )
+    }
+
+    val LockOpen: ImageVector by lazy {
+        strokeIcon(
+            "LockOpen",
+            "M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z",
+            "M7 11V7a5 5 0 0 1 9.9-1",
+        )
+    }
+
+    val ChevronLeft: ImageVector by lazy {
+        strokeIcon("ChevronLeft", "m15 18-6-6 6-6")
+    }
+
+    val ChevronRight: ImageVector by lazy {
+        strokeIcon("ChevronRight", "m9 18 6-6-6-6")
+    }
+
+    val ChevronUp: ImageVector by lazy {
+        strokeIcon("ChevronUp", "m18 15-6-6-6 6")
+    }
+
+    val ChevronDown: ImageVector by lazy {
+        strokeIcon("ChevronDown", "m6 9 6 6 6-6")
+    }
+
+    val Ellipsis: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Ellipsis",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            for (cx in listOf(5f, 12f, 19f)) {
+                addPath(
+                    pathData = PathParser().parsePathString(
+                        "M${cx - 1.5f} 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z",
+                    ).toNodes(),
+                    fill = SolidColor(Color.Black),
+                )
+            }
+        }.build()
+    }
+
+    val RotateCw: ImageVector by lazy {
+        strokeIcon(
+            "RotateCw",
+            "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8",
+            "M21 3v5h-5",
+        )
+    }
+
+    val Plus: ImageVector by lazy {
+        strokeIcon("Plus", "M5 12h14", "M12 5v14")
+    }
+
+    val Close: ImageVector by lazy {
+        strokeIcon("Close", "M18 6 6 18", "m6 6 12 12")
+    }
+
+    val StarOutline: ImageVector by lazy {
+        strokeIcon(
+            "StarOutline",
+            "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z",
+        )
+    }
+
+    val StarFilled: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "StarFilled",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            addPath(
+                pathData = PathParser().parsePathString(
+                    "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z",
+                ).toNodes(),
+                fill = SolidColor(Color.Black),
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            )
+        }.build()
+    }
+
+    val Clock: ImageVector by lazy {
+        strokeIcon(
+            "Clock",
+            "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20z",
+            "M12 6v6l4 2",
+        )
+    }
+
+    val Share2: ImageVector by lazy {
+        strokeIcon(
+            "Share2",
+            "M18 2a3 3 0 1 0 0 6 3 3 0 1 0 0-6z",
+            "M6 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6z",
+            "M18 16a3 3 0 1 0 0 6 3 3 0 1 0 0-6z",
+            "M8.59 13.51l6.83 3.98",
+            "M15.41 6.51l-6.82 3.98",
+        )
+    }
+
+    val Search: ImageVector by lazy {
+        strokeIcon(
+            "Search",
+            "M11 3a8 8 0 1 0 0 16 8 8 0 1 0 0-16z",
+            "m21 21-4.3-4.3",
+        )
+    }
+
+    val ArrowRight: ImageVector by lazy {
+        strokeIcon("ArrowRight", "M5 12h14", "m12 5 7 7-7 7")
+    }
+
+    val Download: ImageVector by lazy {
+        strokeIcon(
+            "Download",
+            "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4",
+            "m7 10 5 5 5-5",
+            "M12 15V3",
+        )
+    }
+
+    val Trash2: ImageVector by lazy {
+        strokeIcon(
+            "Trash2",
+            "M3 6h18",
+            "M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6",
+            "M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2",
+            "M10 11v6",
+            "M14 11v6",
+        )
+    }
+
+    val Globe: ImageVector by lazy {
+        strokeIcon(
+            "Globe",
+            "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20z",
+            "M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20",
+            "M2 12h20",
+        )
+    }
+
+    private fun strokeIcon(name: String, vararg paths: String): ImageVector =
+        ImageVector.Builder(
+            name = name,
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            for (path in paths) {
+                addPath(
+                    pathData = PathParser().parsePathString(path).toNodes(),
+                    stroke = SolidColor(Color.Black),
+                    strokeLineWidth = 1.9f,
+                    strokeLineCap = StrokeCap.Round,
+                    strokeLineJoin = StrokeJoin.Round,
+                )
+            }
+        }.build()
+}

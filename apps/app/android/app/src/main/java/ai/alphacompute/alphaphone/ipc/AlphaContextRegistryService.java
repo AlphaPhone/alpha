@@ -93,6 +93,9 @@ public final class AlphaContextRegistryService extends Service {
 
     private static final Object STATE_LOCK = new Object();
     private static volatile ActiveContext currentContext;
+    private static volatile String foregroundRegisteredPackage = "";
+    private static volatile String foregroundRegisteredView = "";
+    private static volatile long foregroundRegisteredUpdatedAt;
     private static volatile AlphaContextRegistryService liveInstance;
 
     private volatile AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
@@ -133,6 +136,9 @@ public final class AlphaContextRegistryService extends Service {
                 boolean wasAssistant = currentContext != null
                     && AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(currentContext.packageName());
                 currentContext = next;
+                foregroundRegisteredPackage = callingPkg;
+                foregroundRegisteredView = view;
+                foregroundRegisteredUpdatedAt = now;
                 boolean isAssistant = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(callingPkg);
                 notifyOverlay = wasAssistant != isAssistant;
                 wire = next.toWireJson();
@@ -155,6 +161,12 @@ public final class AlphaContextRegistryService extends Service {
                     notifyOverlay = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(existing.packageName());
                     currentContext = null;
                     changed = true;
+                }
+                if (callingPkg.equals(foregroundRegisteredPackage)
+                    && (view == null || view.isEmpty() || view.equals(foregroundRegisteredView))) {
+                    foregroundRegisteredPackage = "";
+                    foregroundRegisteredView = "";
+                    foregroundRegisteredUpdatedAt = 0L;
                 }
             }
             if (changed) {
@@ -261,13 +273,72 @@ public final class AlphaContextRegistryService extends Service {
         }
     }
 
+    /** Returns the foreground native app view that last published context and has not cleared or exited. */
+    public static String currentForegroundRegisteredView() {
+        synchronized (STATE_LOCK) {
+            if (foregroundRegisteredView == null || foregroundRegisteredView.isEmpty()) return "";
+            if (!isPackageRegisteredOrUnbound(foregroundRegisteredPackage)) {
+                foregroundRegisteredPackage = "";
+                foregroundRegisteredView = "";
+                foregroundRegisteredUpdatedAt = 0L;
+                return "";
+            }
+            return foregroundRegisteredView;
+        }
+    }
+
+    /** Returns the foreground native app package that last published context and has not cleared or exited. */
+    public static String currentForegroundRegisteredPackage() {
+        synchronized (STATE_LOCK) {
+            if (foregroundRegisteredPackage == null || foregroundRegisteredPackage.isEmpty()) return "";
+            if (!isPackageRegisteredOrUnbound(foregroundRegisteredPackage)) {
+                foregroundRegisteredPackage = "";
+                foregroundRegisteredView = "";
+                foregroundRegisteredUpdatedAt = 0L;
+                return "";
+            }
+            return foregroundRegisteredPackage;
+        }
+    }
+
+    /** Clears the remembered foreground native view/package when Home or another app takes focus. */
+    public static void clearForegroundRegistered() {
+        synchronized (STATE_LOCK) {
+            foregroundRegisteredPackage = "";
+            foregroundRegisteredView = "";
+            foregroundRegisteredUpdatedAt = 0L;
+        }
+    }
+
+    private static boolean isPackageRegisteredOrUnbound(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        AlphaContextRegistryService instance = liveInstance;
+        if (instance == null || instance.clientRegistrations.isEmpty()) return true;
+        for (ClientRegistration registration : instance.clientRegistrations.values()) {
+            if (pkg.equals(registration.packageName())
+                && registration.token() != null
+                && registration.token().isBinderAlive()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Whether the current Core registry has a live signed app that keeps its own bottom bar. */
     public static boolean hasForegroundAppBarOwner() {
+        return !currentForegroundAppBarOwnerPackage().isEmpty();
+    }
+
+    /** Package name of the live signed app that owns a foreground bottom bar, or empty string if none. */
+    public static String currentForegroundAppBarOwnerPackage() {
         AlphaContextRegistryService instance = liveInstance;
-        if (instance == null) return false;
+        if (instance == null) return "";
         synchronized (instance.appBarLock) {
             ForegroundAppBarOwner owner = instance.foregroundAppBarOwner;
-            return liveInstance == instance && owner != null && owner.token().isBinderAlive();
+            if (liveInstance != instance || owner == null || !owner.token().isBinderAlive()) {
+                return "";
+            }
+            return owner.packageName() == null ? "" : owner.packageName();
         }
     }
 
@@ -318,6 +389,11 @@ public final class AlphaContextRegistryService extends Service {
                 notifyOverlay = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(existing.packageName());
                 currentContext = null;
                 changed = true;
+            }
+            if (packageName.equals(foregroundRegisteredPackage)) {
+                foregroundRegisteredPackage = "";
+                foregroundRegisteredView = "";
+                foregroundRegisteredUpdatedAt = 0L;
             }
         }
         if (changed) {

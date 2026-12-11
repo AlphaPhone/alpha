@@ -23,6 +23,8 @@ class OobeControllerTest {
         var completedAtMs = 0L
         var configuredFlag = false
         var engine: String? = null
+        var navMode: String? = null
+        var upgradePromptedV1Flag = false
 
         override fun isOobeCompleted(): Boolean = completed
 
@@ -41,10 +43,31 @@ class OobeControllerTest {
         }
 
         override fun preferredEngineId(): String? = engine
+
+        var activeStep: String? = null
+
+        override fun activeStepName(): String? = activeStep
+
+        override fun setActiveStepName(stepName: String) {
+            activeStep = stepName
+        }
+
+        override fun preferredNavMode(): String? = navMode
+
+        override fun setPreferredNavMode(navMode: String) {
+            this.navMode = navMode
+        }
+
+        override fun isUpgradePromptedV1(): Boolean = upgradePromptedV1Flag
+
+        override fun setUpgradePromptedV1(prompted: Boolean) {
+            this.upgradePromptedV1Flag = prompted
+        }
     }
 
     private class FakeOobeSystemAdapter(
         var userUnlocked: Boolean = true,
+        var deviceProvisioned: Boolean = true,
         var userSetupComplete: Boolean = true,
         var micGranted: Boolean = false,
         var overlayGranted: Boolean = false,
@@ -54,10 +77,22 @@ class OobeControllerTest {
             wifiStatusLabel = "Not connected",
             wifiConnected = false,
             networkConnected = false,
+            simStatusLabel = "eSIM ready to add",
+            simActive = false,
+            esimSupported = true,
+        ),
+        var securityStatus: OobeSecurityStatus = OobeSecurityStatus(
+            deviceSecure = false,
+            biometricHardwarePresent = true,
+            biometricEnrolled = false,
         ),
         var languageSettingsAvailable: Boolean = true,
         var dateTimeSettingsAvailable: Boolean = true,
         var wifiSettingsAvailable: Boolean = true,
+        var accessibilitySettingsAvailable: Boolean = true,
+        var simSettingsAvailable: Boolean = true,
+        var screenLockSettingsAvailable: Boolean = true,
+        var biometricEnrollAvailable: Boolean = true,
         var micSettingsAvailable: Boolean = true,
     ) : OobeSystemAdapter {
         var receiverDisabledCount = 0
@@ -66,9 +101,14 @@ class OobeControllerTest {
         var languageSettingsOpenedCount = 0
         var dateTimeSettingsOpenedCount = 0
         var wifiSettingsOpenedCount = 0
+        var accessibilitySettingsOpenedCount = 0
+        var simSettingsOpenedCount = 0
+        var screenLockOpenedCount = 0
+        var biometricEnrollOpenedCount = 0
         var homeLaunchedCount = 0
 
         override fun isUserUnlocked(): Boolean = userUnlocked
+        override fun isDeviceProvisioned(): Boolean = deviceProvisioned
         override fun isUserSetupComplete(): Boolean = userSetupComplete
         override fun disableFirstBootReceiver(): Boolean {
             receiverDisabledCount += 1
@@ -93,6 +133,8 @@ class OobeControllerTest {
 
         override fun readDeviceBasics(): OobeDeviceBasics = deviceBasics
 
+        override fun readSecurityStatus(): OobeSecurityStatus = securityStatus
+
         override fun openLanguageSettings(): Boolean {
             languageSettingsOpenedCount += 1
             return languageSettingsAvailable
@@ -106,6 +148,26 @@ class OobeControllerTest {
         override fun openWifiSettings(): Boolean {
             wifiSettingsOpenedCount += 1
             return wifiSettingsAvailable
+        }
+
+        override fun openAccessibilitySettings(): Boolean {
+            accessibilitySettingsOpenedCount += 1
+            return accessibilitySettingsAvailable
+        }
+
+        override fun openSimSettings(): Boolean {
+            simSettingsOpenedCount += 1
+            return simSettingsAvailable
+        }
+
+        override fun openScreenLockSetup(): Boolean {
+            screenLockOpenedCount += 1
+            return screenLockSettingsAvailable
+        }
+
+        override fun openBiometricEnroll(): Boolean {
+            biometricEnrollOpenedCount += 1
+            return biometricEnrollAvailable
         }
     }
 
@@ -239,7 +301,7 @@ class OobeControllerTest {
     }
 
     @Test
-    fun wizardStateMachineWalksFiveStepsPersistsCompletionAndLaunchesHome() {
+    fun wizardStateMachineWalksSixStepsPersistsCompletionAndLaunchesHome() {
         val prefs = FakeOobePreferences()
         val system = FakeOobeSystemAdapter(micGranted = false, overlayGranted = false)
         val controller = OobeController(
@@ -251,10 +313,27 @@ class OobeControllerTest {
 
         assertEquals(OobeStep.WELCOME, controller.state.value.step)
         assertEquals(1, controller.state.value.stepNumber)
-        assertEquals(5, controller.state.value.totalSteps)
+        assertEquals(6, controller.state.value.totalSteps)
         assertEquals(AlphaThemeMode.InkDark, controller.state.value.selectedTheme)
+        assertEquals(OobeNavigationMode.GESTURAL, controller.state.value.selectedNavMode)
 
         controller.beginSetup()
+        assertEquals(OobeStep.SCREEN_LOCK, controller.state.value.step)
+        assertTrue(controller.openScreenLockSetup())
+        assertTrue(controller.openBiometricEnroll())
+        assertEquals(1, system.screenLockOpenedCount)
+        assertEquals(1, system.biometricEnrollOpenedCount)
+
+        system.securityStatus = OobeSecurityStatus(
+            deviceSecure = true,
+            biometricHardwarePresent = true,
+            biometricEnrolled = true,
+        )
+        controller.refreshSecurityStatus()
+        assertTrue(controller.state.value.securityStatus.deviceSecure)
+        assertTrue(controller.state.value.securityStatus.biometricEnrolled)
+
+        controller.nextStep()
         assertEquals(OobeStep.SIGN_IN, controller.state.value.step)
 
         controller.skipSignIn()
@@ -278,6 +357,8 @@ class OobeControllerTest {
 
         controller.selectTheme(AlphaThemeMode.MaterialYou)
         assertEquals(AlphaThemeMode.MaterialYou, controller.state.value.selectedTheme)
+        controller.selectNavigationMode(OobeNavigationMode.THREE_BUTTON)
+        assertEquals(OobeNavigationMode.THREE_BUTTON, controller.state.value.selectedNavMode)
 
         controller.nextStep()
         assertEquals(OobeStep.ALL_SET, controller.state.value.step)
@@ -289,8 +370,10 @@ class OobeControllerTest {
 
         assertTrue(controller.completeOnboarding())
         assertTrue(prefs.completed)
+        assertTrue(prefs.upgradePromptedV1Flag)
         assertEquals(1_760_000_000_000L, prefs.completedAtMs)
         assertEquals("local", prefs.engine)
+        assertEquals("three_button", prefs.navMode)
         assertEquals(1, system.receiverDisabledCount)
         assertEquals(1, system.homeLaunchedCount)
     }
@@ -470,11 +553,13 @@ class OobeControllerTest {
     }
 
     @Test
-    fun bootActionsAcceptUserUnlockedAndAwaitSetupCompleteHandlesPostProvisionDelay() = runTest {
+    fun bootActionsAcceptUserUnlockedAndPackageReplacedAndAwaitSetupCompleteHandlesPostProvisionDelay() = runTest {
         assertTrue(AlphaOobePolicy.isSupportedBootAction(Intent.ACTION_BOOT_COMPLETED))
         assertTrue(AlphaOobePolicy.isSupportedBootAction(Intent.ACTION_LOCKED_BOOT_COMPLETED))
         assertTrue(AlphaOobePolicy.isSupportedBootAction(Intent.ACTION_USER_UNLOCKED))
-        assertFalse(AlphaOobePolicy.isSupportedBootAction(Intent.ACTION_MY_PACKAGE_REPLACED))
+        assertTrue(AlphaOobePolicy.isSupportedBootAction(Intent.ACTION_MY_PACKAGE_REPLACED))
+        assertTrue(AlphaOobePolicy.isUpgradeAction(Intent.ACTION_MY_PACKAGE_REPLACED))
+        assertFalse(AlphaOobePolicy.isUpgradeAction(Intent.ACTION_BOOT_COMPLETED))
         assertFalse(AlphaOobePolicy.isSupportedBootAction(null))
 
         val readySystem = FakeOobeSystemAdapter(userSetupComplete = true)
@@ -569,5 +654,218 @@ class OobeControllerTest {
 
         assertTrue(controller.openMicPermissionSettings())
         assertEquals(1, system.micSettingsOpenedCount)
+    }
+
+    @Test
+    fun oobeContractExposesProvisionAndBrowserResumeExtras() {
+        assertEquals(
+            "ai.alphacompute.os.settings.EXTRA_AUTO_LAUNCH",
+            AlphaOobeContract.EXTRA_AUTO_LAUNCH,
+        )
+        assertEquals(
+            "ai.alphacompute.os.settings.EXTRA_RESUME_RETURN",
+            AlphaOobeContract.EXTRA_RESUME_RETURN,
+        )
+        assertEquals(
+            "ai.alphacompute.os.settings.EXTRA_PROVISION_MODE",
+            AlphaOobeContract.EXTRA_PROVISION_MODE,
+        )
+        assertEquals(
+            "ai.alphacompute.os.settings.EXTRA_RESULT_THEME_MODE",
+            AlphaOobeContract.EXTRA_RESULT_THEME_MODE,
+        )
+        assertEquals(
+            "ai.alphacompute.os.settings.EXTRA_RESULT_NAV_MODE",
+            AlphaOobeContract.EXTRA_RESULT_NAV_MODE,
+        )
+        assertEquals("gestural", AlphaOobeContract.NAV_MODE_GESTURAL)
+        assertEquals("three_button", AlphaOobeContract.NAV_MODE_THREE_BUTTON)
+        assertEquals("oobe_upgrade_prompted_v1", AlphaOobeContract.KEY_OOBE_UPGRADE_PROMPTED_V1)
+        assertEquals("ink_dark", AlphaOobeContract.normalizeThemeWireId(AlphaThemeMode.InkDark.id))
+        assertEquals("crisp_light", AlphaOobeContract.normalizeThemeWireId(AlphaThemeMode.CrispLight.id))
+        assertEquals("material_you", AlphaOobeContract.normalizeThemeWireId(AlphaThemeMode.MaterialYou.id))
+    }
+
+    @Test
+    fun coldStartAfterBrowserReturnRestoresTheActiveStep() {
+        val prefs = FakeOobePreferences()
+        val beforeBrowser = OobeController(prefs, FakeOobeSystemAdapter())
+        beforeBrowser.start()
+        beforeBrowser.beginSetup()
+        beforeBrowser.skipScreenLock()
+        beforeBrowser.nextStep()
+        assertEquals(OobeStep.POWER_AI, beforeBrowser.state.value.step)
+
+        val afterProcessDeath = OobeController(prefs, FakeOobeSystemAdapter())
+        afterProcessDeath.start()
+        assertEquals(OobeStep.POWER_AI, afterProcessDeath.state.value.step)
+
+        afterProcessDeath.resetToWelcomePreview()
+        val nextLaunch = OobeController(prefs, FakeOobeSystemAdapter())
+        nextLaunch.start()
+        assertEquals(OobeStep.WELCOME, nextLaunch.state.value.step)
+    }
+
+    @Test
+    fun provisionModeCompletesWithoutLaunchingHomeAndReturnsNormalizedResultExtras() {
+        val prefs = FakeOobePreferences()
+        val system = FakeOobeSystemAdapter()
+        val controller = OobeController(
+            preferences = prefs,
+            systemAdapter = system,
+            clockMs = { 99_000L },
+        )
+        controller.start(AlphaThemeMode.InkDark)
+        controller.setProvisionMode(true)
+        assertTrue(controller.state.value.provisionMode)
+
+        controller.selectTheme(AlphaThemeMode.CrispLight)
+        controller.selectNavigationMode(OobeNavigationMode.THREE_BUTTON)
+        assertEquals("crisp_light" to "three_button", controller.buildProvisionResultExtras())
+
+        assertTrue(controller.completeOnboarding(launchHome = false))
+        assertTrue(prefs.completed)
+        assertTrue(prefs.configuredFlag)
+        assertTrue(prefs.upgradePromptedV1Flag)
+        assertEquals(99_000L, prefs.completedAtMs)
+        assertEquals("three_button", prefs.navMode)
+        assertEquals(1, system.receiverDisabledCount)
+        assertEquals(0, system.homeLaunchedCount)
+    }
+
+    @Test
+    fun packageReplacedTriggersOneShotUpgradeGuardWithoutNaggingAfterSkip() {
+        val prefs = FakeOobePreferences()
+        val system = FakeOobeSystemAdapter(
+            userUnlocked = true,
+            deviceProvisioned = true,
+            userSetupComplete = true,
+        )
+
+        val firstLaunch = AlphaFirstBootReceiver.evaluateAndApplyTrigger(
+            action = Intent.ACTION_MY_PACKAGE_REPLACED,
+            prefs = prefs,
+            systemAdapter = system,
+            hasByokKey = false,
+            liveSignedIn = false,
+            liveInstalledLocalModel = false,
+        )
+        assertTrue(firstLaunch)
+        assertTrue(prefs.upgradePromptedV1Flag)
+        assertFalse(prefs.completed)
+        assertEquals(0, system.receiverDisabledCount)
+
+        val secondLaunchAfterSkip = AlphaFirstBootReceiver.evaluateAndApplyTrigger(
+            action = Intent.ACTION_MY_PACKAGE_REPLACED,
+            prefs = prefs,
+            systemAdapter = system,
+            hasByokKey = false,
+            liveSignedIn = false,
+            liveInstalledLocalModel = false,
+        )
+        assertFalse(secondLaunchAfterSkip)
+
+        val unprovisionedPrefs = FakeOobePreferences()
+        val unprovisionedSystem = FakeOobeSystemAdapter(
+            userUnlocked = true,
+            deviceProvisioned = false,
+            userSetupComplete = false,
+        )
+        assertFalse(
+            AlphaFirstBootReceiver.evaluateAndApplyTrigger(
+                action = Intent.ACTION_MY_PACKAGE_REPLACED,
+                prefs = unprovisionedPrefs,
+                systemAdapter = unprovisionedSystem,
+                hasByokKey = false,
+                liveSignedIn = false,
+                liveInstalledLocalModel = false,
+            ),
+        )
+        assertFalse(unprovisionedPrefs.upgradePromptedV1Flag)
+
+        val configuredPrefs = FakeOobePreferences()
+        val configuredSystem = FakeOobeSystemAdapter(
+            userUnlocked = true,
+            deviceProvisioned = true,
+            userSetupComplete = true,
+        )
+        assertFalse(
+            AlphaFirstBootReceiver.evaluateAndApplyTrigger(
+                action = Intent.ACTION_MY_PACKAGE_REPLACED,
+                prefs = configuredPrefs,
+                systemAdapter = configuredSystem,
+                hasByokKey = false,
+                liveSignedIn = true,
+                liveInstalledLocalModel = false,
+            ),
+        )
+        assertTrue(configuredPrefs.completed)
+        assertTrue(configuredPrefs.upgradePromptedV1Flag)
+        assertEquals(1, configuredSystem.receiverDisabledCount)
+    }
+
+    @Test
+    fun accessibilitySimAndScreenLockHelpersFormatAndGuardUnavailableIntents() {
+        val activeCarrier = OobeDeviceBasicsFormatter.formatSimStatus(
+            activeCarrierName = "T-Mobile",
+            simReady = true,
+            simLocked = false,
+            esimSupported = true,
+        )
+        assertEquals("T-Mobile (Active)", activeCarrier.statusLabel)
+        assertTrue(activeCarrier.simActive)
+
+        val activeUnnamed = OobeDeviceBasicsFormatter.formatSimStatus(
+            activeCarrierName = "  ",
+            simReady = true,
+            simLocked = false,
+            esimSupported = false,
+        )
+        assertEquals("SIM active", activeUnnamed.statusLabel)
+        assertTrue(activeUnnamed.simActive)
+
+        val locked = OobeDeviceBasicsFormatter.formatSimStatus(
+            activeCarrierName = null,
+            simReady = false,
+            simLocked = true,
+            esimSupported = false,
+        )
+        assertEquals("SIM locked", locked.statusLabel)
+        assertFalse(locked.simActive)
+
+        val esimOnly = OobeDeviceBasicsFormatter.formatSimStatus(
+            activeCarrierName = null,
+            simReady = false,
+            simLocked = false,
+            esimSupported = true,
+        )
+        assertEquals("eSIM ready to add", esimOnly.statusLabel)
+        assertTrue(esimOnly.esimSupported)
+
+        val none = OobeDeviceBasicsFormatter.formatSimStatus(
+            activeCarrierName = null,
+            simReady = false,
+            simLocked = false,
+            esimSupported = false,
+        )
+        assertEquals("No SIM detected", none.statusLabel)
+        assertFalse(none.simActive)
+
+        val prefs = FakeOobePreferences()
+        val system = FakeOobeSystemAdapter(
+            accessibilitySettingsAvailable = false,
+            simSettingsAvailable = false,
+            screenLockSettingsAvailable = false,
+            biometricEnrollAvailable = false,
+        )
+        val controller = OobeController(prefs, system)
+        assertFalse(controller.openAccessibilitySettings())
+        assertTrue(controller.state.value.errorMessage.orEmpty().contains("accessibility"))
+        assertFalse(controller.openSimSettings())
+        assertTrue(controller.state.value.errorMessage.orEmpty().contains("mobile network"))
+        assertFalse(controller.openScreenLockSetup())
+        assertTrue(controller.state.value.errorMessage.orEmpty().contains("screen lock"))
+        assertFalse(controller.openBiometricEnroll())
+        assertTrue(controller.state.value.errorMessage.orEmpty().contains("fingerprint"))
     }
 }

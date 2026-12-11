@@ -841,6 +841,7 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
       { method: "POST" as const, target: "/api/telegram/account/pin" },
       { method: "POST" as const, target: "/api/telegram/account/send-media" },
       { method: "POST" as const, target: "/api/slack/accounts/T1/channels/C1/files" },
+      { method: "POST" as const, target: "/api/client-devices/maps-navigation" },
     ];
     for (const check of required) {
       const admission = gate.admit({ method: check.method, target: check.target, streamed: false, body: undefined });
@@ -852,6 +853,8 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/profile?chat=bad%3A1&offset=0&limit=50", streamed: false, body: undefined }).tag).not.toBe("Admitted");
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/profile?chat=chat%3A20&offset=-1&limit=50", streamed: false, body: undefined }).tag).not.toBe("Admitted");
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/profile?chat=chat%3A20&offset=0&limit=0", streamed: false, body: undefined }).tag).not.toBe("Admitted");
+    const bodyOfSize = (bytes: number) => new TextEncoder().encode(JSON.stringify({ padding: "x".repeat(bytes - JSON.stringify({ padding: "" }).length) }));
+    expect([8192, 8193].map((bytes) => gate.admit({ method: "POST", target: "/api/client-devices/maps-navigation", streamed: false, body: bodyOfSize(bytes) }).tag)).toEqual(["Admitted", "TooLarge"]);
   });
 
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
@@ -1206,7 +1209,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
 
   // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
   // spec/app/control/index.md, "The kill-switch immediately revokes any active lease, clears any in-flight operation, releases any virtual display, and signals the native bridge and overlay"
-  // spec/app/control/overlay.md, "Approving asks the agent, once at a time, for a lease of six steps over one minute on the app it asked for"
+  // spec/app/control/overlay.md, "Approving asks the agent, once at a time, for a lease of forty steps over five minutes on the app it asked for"
   it("drives a Firefox control lease end-to-end and enforces stale-snapshot, protected-screen, budget, and kill-switch rules", async () => {
     const clock = 10_000;
     const heldClock = vi.spyOn(Date, "now").mockReturnValue(clock);
@@ -1251,7 +1254,12 @@ describe("Bounded external app control in the Alpha product plugin", () => {
 
     const disconnectedContext = await provider.get(runtime, emptyMessage("context"), emptyState);
     expect(disconnectedContext.text).toBe("");
-    expect(await action.validate(runtime, emptyMessage("context"), emptyState)).toBe(false);
+    expect(await action.validate(runtime, emptyMessage("context"), emptyState)).toBe(true);
+    const accessibilityOff = await action.handler(runtime, emptyMessage("Open Firefox"), emptyState, {
+      parameters: { op: { type: "app_launch_package", packageName: "org.mozilla.firefox" } },
+    });
+    expect(accessibilityOff).toMatchObject({ success: false, data: { code: "CONTROL_TIER_UNAVAILABLE" } });
+    expect(accessibilityOff?.text).toContain("Settings > Accessibility");
 
     const beforeTier = await callRoute(routes, "POST", "/api/alpha/control/lease", {
       body: { packageName: "org.mozilla.firefox", maxOps: 3, durationMs: 60_000 },
@@ -1270,7 +1278,6 @@ describe("Bounded external app control in the Alpha product plugin", () => {
       },
     });
     expect(tierReady.status).toBe(200);
-    expect(await action.validate(runtime, emptyMessage("context"), emptyState)).toBe(true);
 
     const blockedLease = await callRoute(routes, "POST", "/api/alpha/control/lease", {
       body: { packageName: "com.android.settings", maxOps: 2, durationMs: 60_000 },

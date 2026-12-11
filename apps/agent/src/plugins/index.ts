@@ -17,9 +17,8 @@ import { AlphaMemoryGraphCoordinator, memoryGraphActions, memoryGraphProvider, m
 import { decidePendingReviewAction, pendingReviewsProvider, readPendingReviews } from "./pending-reviews.ts";
 import { formatRecentVoiceTurnsNote, recentVoiceTurnsProvider } from "./recent-voice-turns.ts";
 import { remindersAction, remindersProvider, remindersRoutes } from "./reminders.ts";
-import { SignalCoordinator, signalActions, signalProvider, signalRoutes } from "./signal/index.ts";
 import { AlphaAppsStore } from "./store.ts";
-import type { AgentRuntimeLike, NotificationServiceLike } from "./types.ts";
+import type { AgentRuntimeLike } from "./types.ts";
 import { selectWeatherBackend, type WeatherBackend, weatherActions } from "./weather.ts";
 
 /** Product plugin name registered with eliza's resident agent. */
@@ -34,11 +33,8 @@ export function createAlphaAppsPlugin(options: {
   readonly control?: AlphaControlCoordinator;
   readonly localLlm?: AlphaLocalLlmController;
   readonly memoryGraph?: AlphaMemoryGraphCoordinator;
-  readonly signal?: SignalCoordinator;
   readonly contacts?: ContactsBackend;
   readonly weather?: WeatherBackend;
-  readonly storageKey?: Buffer;
-  readonly notifications?: NotificationServiceLike;
   readonly launchBackend?: string;
   readonly environment?: Readonly<Record<string, string>>;
   readonly controlWaitTimeoutMs?: number;
@@ -56,7 +52,6 @@ export function createAlphaAppsPlugin(options: {
   readonly control: AlphaControlCoordinator;
   readonly localLlm: AlphaLocalLlmController;
   readonly memoryGraph: AlphaMemoryGraphCoordinator;
-  readonly signal: SignalCoordinator;
 } {
   const store = options.store ?? new AlphaAppsStore({ stateDirectory: options.stateDirectory });
   const control = options.control ?? new AlphaControlCoordinator();
@@ -65,12 +60,6 @@ export function createAlphaAppsPlugin(options: {
     stateDirectory: options.stateDirectory,
     launchBackend: options.launchBackend,
     environment: options.environment,
-  });
-  const signal = options.signal ?? new SignalCoordinator({
-    stateDirectory: options.stateDirectory,
-    storageKey: options.storageKey,
-    environment: options.environment,
-    notifications: options.notifications,
   });
   const contacts = selectContactsBackend({
     backend: options.contacts,
@@ -83,7 +72,7 @@ export function createAlphaAppsPlugin(options: {
   turnNotes.set(reminders, (_runtime, message) => formatRecentVoiceTurnsNote(message));
   const plugin: AgentPlugin = {
     name: alphaAppsPluginName,
-    description: "Alpha first-party Clock, Reminders, Contacts, Weather, Signal, Local LLM, Memory Graph, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
+    description: "Alpha first-party Clock, Reminders, Contacts, Weather, Local LLM, Memory Graph, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
     init: async (_config, runtime) => {
       registerLocalLlmModels(runtime, localLlm);
       registerAlphaHybridConfig(runtime, {
@@ -129,14 +118,6 @@ export function createAlphaAppsPlugin(options: {
         cacheScope: "agent",
       });
       contexts?.tryRegister?.({
-        id: "signal",
-        label: "Signal",
-        description: "The owner's own linked Signal account: end-to-end encrypted chats, messages, and owner-approved sends.",
-        descriptionCompressed: "The owner's Signal.",
-        sensitivity: "personal",
-        cacheScope: "agent",
-      });
-      contexts?.tryRegister?.({
         id: "contacts",
         label: "Contacts",
         description: "Read-only search over the owner's phone address book.",
@@ -162,7 +143,6 @@ export function createAlphaAppsPlugin(options: {
       ...controlActions(control, () => Date.now(), options.controlWaitTimeoutMs),
       ...memoryGraphActions(memoryGraph),
       decidePendingReviewAction(),
-      ...signalActions(signal),
       ...contactsActions(contacts),
       ...weatherActions(weather),
     ],
@@ -173,7 +153,6 @@ export function createAlphaAppsPlugin(options: {
       memoryGraphProvider(memoryGraph),
       pendingReviewsProvider(),
       recentVoiceTurnsProvider(),
-      signalProvider(signal),
     ],
     routes: [
       ...clockRoutes(store, timeZone),
@@ -181,10 +160,9 @@ export function createAlphaAppsPlugin(options: {
       ...controlRoutes(control),
       ...localLlmRoutes(localLlm),
       ...memoryGraphRoutes(memoryGraph),
-      ...signalRoutes(signal),
     ],
   };
-  return { plugin, store, control, localLlm, memoryGraph, signal };
+  return { plugin, store, control, localLlm, memoryGraph };
 }
 
 /**
@@ -200,13 +178,10 @@ export function alphaAppsModuleWith(options: {
   return (context: ModuleContext) => {
     const environment = context.launch.environment;
     const launch = context.launch as { readonly model?: { readonly backend?: string } } | undefined;
-    const rawKey = (context as { readonly storageKey?: Uint8Array } | undefined)?.storageKey;
-    const storageKey = rawKey !== undefined && rawKey.length === 32 ? Buffer.from(rawKey) : undefined;
     const { plugin } = createAlphaAppsPlugin({
       stateDirectory: context.stateDirectory,
       timeZone: context.timeZone,
       runtime: context.runtime,
-      storageKey,
       launchBackend: launch?.model?.backend,
       environment,
       configurePlannerProfile: options.configurePlannerProfile,
@@ -250,6 +225,9 @@ export { withInboxReads } from "./inbox.vibe";
 
 /** @public Used by the generated host entry with the resident Slack module. */
 export { withSlackActions } from "./slack.vibe";
+
+/** @public Used by the generated host entry to wire the Android libsignal loopback bridge into @elizaos/plugin-signal. */
+export { withAlphaSignalAndroidBridge } from "./signal-bridge.ts";
 
 /** @public Used by the generated host entry to gate NOTES_DELETE when Ask before Alpha acts is on. */
 export { DestructiveActionGate, askBeforeActingOf, withNotesAskFirst } from "./ask-first.ts";

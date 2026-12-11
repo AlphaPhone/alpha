@@ -1,23 +1,25 @@
 package ai.alphacompute.nativeapp.photos
 
-import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.VideoView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,39 +36,38 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.FolderCopy
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -87,13 +88,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -101,15 +112,68 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 
-private val AlphaBlueFill = Color(0xFF0000FF)
-private val AlphaBlueAccent = Color(0xFF8A93FF)
-private val ViewerBlack = Color(0xFF000000)
-private val ViewerObsidian = Color(0xFF0B0B0B)
-private val ViewerPanel = Color(0xFF141414)
-private val ViewerBorder = Color(0xFF262626)
-private val ViewerForeground = Color(0xFFFFFFFF)
-private val ViewerMuted = Color(0xFF8F8F8F)
+internal val PHOTOS_ASK_ALPHA_DOCK_CLEARANCE = 96.dp
 
+private val PhotosAlphaBlue = Color(0xFF0000FF)
+private val PhotosErrorRed = Color(0xFFE5484D)
+private val ViewerBlack = Color(0xFF000000)
+private val ViewerSheetDark = Color(0xFF141414)
+private val ViewerDividerDark = Color(0xFF262626)
+private val ViewerForeground = Color(0xFFFFFFFF)
+private val ViewerMuted = Color(0xFF9A9A9A)
+
+private data class PhotosOgPalette(
+    val bg: Color,
+    val fg: Color,
+    val secondary: Color,
+    val muted: Color,
+    val border: Color,
+    val menuBg: Color,
+)
+
+@Composable
+private fun rememberPhotosPalette(): PhotosOgPalette {
+    val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
+    return remember(isDark) {
+        if (isDark) {
+            PhotosOgPalette(
+                bg = Color(0xFF000000),
+                fg = Color(0xFFFFFFFF),
+                secondary = Color(0xFF161616),
+                muted = Color(0xFF9A9A9A),
+                border = Color(0xFF262626),
+                menuBg = Color(0xFF161616),
+            )
+        } else {
+            PhotosOgPalette(
+                bg = Color(0xFFFFFFFF),
+                fg = Color(0xFF000000),
+                secondary = Color(0xFFF3F3F3),
+                muted = Color(0xFF666666),
+                border = Color(0xFFE5E5E5),
+                menuBg = Color(0xFFFFFFFF),
+            )
+        }
+    }
+}
+
+private val PhotosEditorialTitleStyle = TextStyle(
+    fontFamily = FontFamily.Default,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 19.sp,
+    lineHeight = 24.sp,
+    letterSpacing = (-0.2).sp,
+)
+
+private val PhotosDetailTitleStyle = TextStyle(
+    fontFamily = FontFamily.Default,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 19.sp,
+    lineHeight = 24.sp,
+    letterSpacing = (-0.2).sp,
+)
+
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun PhotosScreen(
     uiState: PhotosUiState,
@@ -134,6 +198,8 @@ fun PhotosScreen(
     onOpenAppSettings: () -> Unit,
     onDismissStatus: () -> Unit,
 ) {
+    val palette = rememberPhotosPalette()
+
     LaunchedEffect(uiState.statusMessage) {
         if (uiState.statusMessage != null) {
             delay(2_200L)
@@ -154,20 +220,14 @@ fun PhotosScreen(
             onClose = onCloseViewer,
             onStep = onStepViewer,
             onShare = { onShare(activeViewer) },
-            onAskAlpha = { onAskAlpha(activeViewer) },
             onOpenInfo = { onOpenInfo(activeViewer) },
             onCloseInfo = onCloseInfo,
             onDelete = { onRequestDelete(activeViewer) },
         )
-    } else if (uiState.permissionState == PhotosPermissionState.DENIED) {
-        PhotosPermissionView(
-            permanentlyDenied = uiState.permissionPermanentlyDenied,
-            onRequestPermissions = onRequestPermissions,
-            onOpenAppSettings = onOpenAppSettings,
-        )
     } else {
-        PhotosGalleryScaffold(
+        PhotosGallerySurface(
             uiState = uiState,
+            palette = palette,
             thumbnailCache = thumbnailCache,
             onSelectTab = onSelectTab,
             onOpenAlbum = onOpenAlbum,
@@ -176,36 +236,46 @@ fun PhotosScreen(
             onSelectItem = onSelectItem,
             onOpenCamera = onOpenCamera,
             onRequestPermissions = onRequestPermissions,
+            onOpenAppSettings = onOpenAppSettings,
         )
     }
 
     if (pendingConfirmDeleteItem != null) {
         AlertDialog(
             onDismissRequest = onDismissLegacyDelete,
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            titleContentColor = MaterialTheme.colorScheme.onSurface,
-            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            title = { Text("Delete item?") },
-            text = { Text("Remove ${pendingConfirmDeleteItem.displayName} from your device library?") },
+            containerColor = palette.menuBg,
+            titleContentColor = palette.fg,
+            textContentColor = palette.muted,
+            title = {
+                Text(
+                    text = "Delete item?",
+                    fontFamily = FontFamily.Default,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 19.sp,
+                    letterSpacing = (-0.2).sp,
+                )
+            },
+            text = {
+                Text("Remove ${pendingConfirmDeleteItem.displayName} from your device library?")
+            },
             confirmButton = {
                 TextButton(onClick = { onConfirmLegacyDelete(pendingConfirmDeleteItem) }) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                    Text("Delete", color = PhotosErrorRed, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = onDismissLegacyDelete) {
-                    Text("Cancel")
+                    Text("Cancel", color = palette.fg)
                 }
             },
         )
     }
 }
 
-internal val PHOTOS_ASK_ALPHA_DOCK_CLEARANCE = 84.dp
-
 @Composable
-private fun PhotosGalleryScaffold(
+private fun PhotosGallerySurface(
     uiState: PhotosUiState,
+    palette: PhotosOgPalette,
     thumbnailCache: PhotoThumbnailCache,
     onSelectTab: (PhotosTab) -> Unit,
     onOpenAlbum: (String) -> Unit,
@@ -214,197 +284,344 @@ private fun PhotosGalleryScaffold(
     onSelectItem: (PhotoItem) -> Unit,
     onOpenCamera: () -> Unit,
     onRequestPermissions: () -> Unit,
+    onOpenAppSettings: () -> Unit,
 ) {
-    val surfaceColor = MaterialTheme.colorScheme.background
-    val cardColor = MaterialTheme.colorScheme.surfaceContainerLow
-    val borderColor = MaterialTheme.colorScheme.outlineVariant
+    var menuExpanded by remember { mutableStateOf(false) }
+    var searchExpanded by remember { mutableStateOf(false) }
+    val showSearchField = searchExpanded || uiState.searchQuery.isNotEmpty()
+    val isDenied = uiState.permissionState == PhotosPermissionState.DENIED
+    val isDetail = uiState.selectedAlbumId != null
 
-    Scaffold(
-        containerColor = surfaceColor,
-        bottomBar = {
-            if (!uiState.isPickMode) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(surfaceColor)
-                        .navigationBarsPadding()
-                        .padding(bottom = PHOTOS_ASK_ALPHA_DOCK_CLEARANCE),
-                ) {
-                    HorizontalDivider(color = borderColor, thickness = 1.dp)
-                    NavigationBar(
-                        containerColor = cardColor,
-                        tonalElevation = 0.dp,
-                        windowInsets = WindowInsets(0, 0, 0, 0),
-                    ) {
-                        for (tab in PhotosTab.entries) {
-                            val selected = uiState.selectedTab == tab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { onSelectTab(tab) },
-                                icon = {
-                                    Icon(
-                                        imageVector = when (tab) {
-                                            PhotosTab.ALL -> Icons.Rounded.PhotoLibrary
-                                            PhotosTab.ALBUMS -> Icons.Rounded.FolderCopy
-                                            PhotosTab.VIDEOS -> Icons.Rounded.Videocam
-                                        },
-                                        contentDescription = tab.label,
-                                    )
-                                },
-                                label = { Text(tab.label) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                                    indicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
-        },
-    ) { innerPadding ->
-        Column(
+    val headerTitle = when {
+        uiState.isPickMode -> "Select a photo"
+        uiState.selectedAlbumName != null -> uiState.selectedAlbumName.orEmpty()
+        uiState.selectedTab == PhotosTab.ALBUMS && !isDenied -> "Albums"
+        uiState.selectedTab == PhotosTab.VIDEOS && !isDenied -> "Videos"
+        else -> "Photos"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.bg)
+            .statusBarsPadding(),
+    ) {
+        val showInlineTabsInTopRow = !isDenied && !uiState.isPickMode && !isDetail
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .statusBarsPadding(),
+                .fillMaxWidth()
+                .padding(
+                    start = when {
+                        isDetail -> 4.dp
+                        showInlineTabsInTopRow -> 16.dp
+                        else -> 20.dp
+                    },
+                    end = 8.dp,
+                    top = 8.dp,
+                    bottom = if (showInlineTabsInTopRow) 10.dp else 6.dp,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (showInlineTabsInTopRow) 6.dp else 0.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f),
+            if (isDetail) {
+                IconButton(
+                    onClick = onCloseAlbum,
+                    modifier = Modifier.size(44.dp),
                 ) {
-                    if (uiState.selectedAlbumId != null) {
-                        IconButton(onClick = onCloseAlbum) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = PHOTOS_BACK_ALBUM_LABEL,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                    Text(
-                        text = when {
-                            uiState.isPickMode -> "Select a photo"
-                            uiState.selectedAlbumName != null -> uiState.selectedAlbumName.orEmpty()
-                            uiState.selectedTab == PhotosTab.ALBUMS -> "Albums"
-                            uiState.selectedTab == PhotosTab.VIDEOS -> "Videos"
-                            else -> "Photos"
-                        },
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronLeft,
+                        contentDescription = PHOTOS_BACK_ALBUM_LABEL,
+                        tint = palette.fg,
+                        modifier = Modifier.size(28.dp),
                     )
                 }
+            }
 
-                if (!uiState.isPickMode) {
-                    Surface(
-                        onClick = onOpenCamera,
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, borderColor),
+            if (showInlineTabsInTopRow) {
+                PhotosOgSegmentedTabs(
+                    selectedTab = uiState.selectedTab,
+                    palette = palette,
+                    onSelectTab = onSelectTab,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Text(
+                    text = headerTitle,
+                    style = if (isDetail) PhotosDetailTitleStyle else PhotosEditorialTitleStyle,
+                    color = palette.fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            if (!uiState.isPickMode) {
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
                         modifier = Modifier.size(44.dp),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.PhotoCamera,
-                                contentDescription = PHOTOS_OPEN_CAMERA_LABEL,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(20.dp),
+                        Icon(
+                            imageVector = Icons.Rounded.MoreHoriz,
+                            contentDescription = "Photos tools",
+                            tint = palette.fg,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = palette.menuBg,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, palette.border),
+                    ) {
+                        if (!isDenied) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (showSearchField) "Hide search" else "Search",
+                                        color = palette.fg,
+                                        fontSize = 15.sp,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        tint = palette.fg,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    if (showSearchField) {
+                                        searchExpanded = false
+                                        if (uiState.searchQuery.isNotEmpty()) {
+                                            onSearchChange("")
+                                        }
+                                    } else {
+                                        searchExpanded = true
+                                    }
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = PHOTOS_OPEN_CAMERA_LABEL,
+                                    color = palette.fg,
+                                    fontSize = 15.sp,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhotoCamera,
+                                    contentDescription = null,
+                                    tint = palette.fg,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenCamera()
+                            },
+                        )
+                        if (uiState.permissionState != PhotosPermissionState.FULL) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Open settings",
+                                        color = palette.fg,
+                                        fontSize = 15.sp,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Settings,
+                                        contentDescription = null,
+                                        tint = palette.fg,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenAppSettings()
+                                },
                             )
                         }
                     }
                 }
             }
+        }
 
-            MaterialPillSearchBar(
+        if (showSearchField && !isDenied) {
+            PhotosOgSearchPill(
                 query = uiState.searchQuery,
-                onQueryChange = onSearchChange,
                 placeholder = PHOTOS_SEARCH_LABEL,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                palette = palette,
+                onQueryChange = onSearchChange,
+                onClose = {
+                    searchExpanded = false
+                    onSearchChange("")
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 10.dp),
             )
+        }
 
-            if (uiState.permissionState == PhotosPermissionState.PARTIAL) {
-                Surface(
+        if (isDenied) {
+            PhotosAccessPromptRow(
+                label = if (uiState.permissionPermanentlyDenied) "Open settings" else "Allow access",
+                contentDesc = if (uiState.permissionPermanentlyDenied) "Open settings" else PHOTOS_GRANT_ACCESS_LABEL,
+                palette = palette,
+                onClick = if (uiState.permissionPermanentlyDenied) onOpenAppSettings else onRequestPermissions,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 4.dp, bottom = 8.dp),
+            )
+            if (uiState.permissionPermanentlyDenied) {
+                PhotosAccessPromptRow(
+                    label = "Allow access",
+                    contentDesc = PHOTOS_GRANT_ACCESS_LABEL,
+                    palette = palette,
+                    onClick = onRequestPermissions,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, borderColor),
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 8.dp),
+                )
+            }
+            PhotosOgEmptyState(
+                icon = Icons.Rounded.Image,
+                title = "No photos",
+                palette = palette,
+            )
+            return
+        }
+
+        if (uiState.permissionState == PhotosPermissionState.PARTIAL && !isDetail) {
+            PhotosAccessPromptRow(
+                label = "Choose items or allow all",
+                contentDesc = PHOTOS_GRANT_ACCESS_LABEL,
+                palette = palette,
+                onClick = onRequestPermissions,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 10.dp),
+            )
+        }
+
+        uiState.statusMessage?.let { status ->
+            Surface(
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 8.dp),
+                shape = CircleShape,
+                color = palette.secondary,
+            ) {
+                Text(
+                    text = status,
+                    color = palette.fg,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                )
+            }
+        }
+
+        when {
+            uiState.isLoadingLibrary && uiState.items.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding()
+                        .padding(bottom = PHOTOS_ASK_ALPHA_DOCK_CLEARANCE),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "Showing selected photos only",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onRequestPermissions) {
-                            Text("Manage", color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
+                    CircularProgressIndicator(
+                        color = palette.fg,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(28.dp),
+                    )
                 }
             }
+            uiState.selectedTab == PhotosTab.ALBUMS && !isDetail -> {
+                AlbumsGrid(
+                    albums = uiState.albums,
+                    palette = palette,
+                    thumbnailCache = thumbnailCache,
+                    onOpenAlbum = onOpenAlbum,
+                )
+            }
+            else -> {
+                PhotoGrid(
+                    items = uiState.visibleItems,
+                    grouped = !isDetail,
+                    palette = palette,
+                    thumbnailCache = thumbnailCache,
+                    onSelectItem = onSelectItem,
+                    emptyTitle = when {
+                        uiState.searchQuery.isNotBlank() -> "No matches"
+                        uiState.selectedTab == PhotosTab.VIDEOS -> "No videos"
+                        else -> "No photos"
+                    },
+                    emptyIcon = if (uiState.searchQuery.isNotBlank()) Icons.Rounded.Search else Icons.Rounded.Image,
+                )
+            }
+        }
+    }
+}
 
-            uiState.statusMessage?.let { status ->
-                Surface(
+@Composable
+private fun PhotosOgSegmentedTabs(
+    selectedTab: PhotosTab,
+    palette: PhotosOgPalette,
+    onSelectTab: (PhotosTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(15.dp),
+        color = palette.secondary,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (tab in PhotosTab.entries) {
+                val active = tab == selectedTab
+                val displayLabel = when (tab) {
+                    PhotosTab.ALL -> "Library"
+                    PhotosTab.ALBUMS -> "Albums"
+                    PhotosTab.VIDEOS -> "Videos"
+                }
+                Box(
                     modifier = Modifier
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, borderColor),
+                        .weight(1f)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(if (active) palette.fg else Color.Transparent)
+                        .clickable { onSelectTab(tab) }
+                        .semantics {
+                            contentDescription = tab.label
+                            role = Role.Tab
+                        },
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = status,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            when {
-                uiState.isLoadingLibrary && uiState.items.isEmpty() -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-                uiState.selectedTab == PhotosTab.ALBUMS && uiState.selectedAlbumId == null -> {
-                    AlbumsGrid(
-                        albums = uiState.albums,
-                        thumbnailCache = thumbnailCache,
-                        onOpenAlbum = onOpenAlbum,
-                    )
-                }
-                else -> {
-                    PhotoGrid(
-                        items = uiState.visibleItems,
-                        thumbnailCache = thumbnailCache,
-                        onSelectItem = onSelectItem,
-                        emptyTitle = if (uiState.selectedTab == PhotosTab.VIDEOS) "No videos found" else "No photos yet",
-                        emptyBody = if (uiState.searchQuery.isNotBlank()) {
-                            "Try a different filename or album search."
-                        } else {
-                            "Capture with Camera or save images to see them here."
-                        },
-                        onOpenCamera = onOpenCamera,
+                        text = displayLabel,
+                        color = if (active) palette.bg else palette.muted,
+                        fontSize = 14.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
                     )
                 }
             }
@@ -413,42 +630,225 @@ private fun PhotosGalleryScaffold(
 }
 
 @Composable
+private fun PhotosAccessPromptRow(
+    label: String,
+    contentDesc: String,
+    palette: PhotosOgPalette,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .height(50.dp)
+            .semantics {
+                contentDescription = contentDesc
+                role = Role.Button
+            },
+        shape = RoundedCornerShape(16.dp),
+        color = palette.secondary,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Image,
+                contentDescription = null,
+                tint = PhotosAlphaBlue,
+                modifier = Modifier.size(21.dp),
+            )
+            Text(
+                text = label,
+                color = palette.fg,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = palette.muted,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PhotosOgSearchPill(
+    query: String,
+    placeholder: String,
+    palette: PhotosOgPalette,
+    onQueryChange: (String) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.height(46.dp),
+        shape = CircleShape,
+        color = palette.secondary,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 14.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = palette.muted,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        color = palette.muted,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = palette.fg,
+                        fontSize = 15.sp,
+                        fontFamily = FontFamily.SansSerif,
+                    ),
+                    cursorBrush = SolidColor(PhotosAlphaBlue),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = {}),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Clear search",
+                    tint = palette.muted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotosOgEmptyState(
+    icon: ImageVector,
+    title: String,
+    palette: PhotosOgPalette,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .padding(bottom = PHOTOS_ASK_ALPHA_DOCK_CLEARANCE)
+            .padding(horizontal = 32.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(bottom = 56.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = palette.muted,
+                modifier = Modifier.size(34.dp),
+            )
+            Text(
+                text = title,
+                color = palette.muted,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Normal,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+@Composable
 private fun PhotoGrid(
     items: List<PhotoItem>,
+    grouped: Boolean,
+    palette: PhotosOgPalette,
     thumbnailCache: PhotoThumbnailCache,
     onSelectItem: (PhotoItem) -> Unit,
     emptyTitle: String,
-    emptyBody: String,
-    onOpenCamera: () -> Unit,
+    emptyIcon: ImageVector,
 ) {
     if (items.isEmpty()) {
-        PhotosEmptyState(
+        PhotosOgEmptyState(
+            icon = emptyIcon,
             title = emptyTitle,
-            body = emptyBody,
-            onOpenCamera = onOpenCamera,
+            palette = palette,
         )
         return
     }
-    val groups = remember(items) { PhotosOrganizer.groupByDate(items) }
+    val groups = remember(items, grouped) {
+        if (grouped) PhotosOrganizer.groupByDate(items) else listOf(PhotosDateGroup("", items))
+    }
 
     LazyVerticalGrid(
         columns = GridCells.Fixed(3),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 24.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding(),
+        contentPadding = PaddingValues(bottom = PHOTOS_ASK_ALPHA_DOCK_CLEARANCE + 16.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         for (group in groups) {
-            item(
-                key = "header_${group.label}",
-                span = { GridItemSpan(maxLineSpan) },
-            ) {
-                Text(
-                    text = group.label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                )
+            if (group.label.isNotEmpty()) {
+                item(
+                    key = "header_${group.label}",
+                    span = { GridItemSpan(maxLineSpan) },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = group.label,
+                            color = palette.fg,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = group.items.size.toString(),
+                            color = palette.muted,
+                            style = TextStyle(
+                                fontSize = 13.sp,
+                                fontFeatureSettings = "tnum",
+                            ),
+                        )
+                    }
+                }
             }
             items(
                 items = group.items,
@@ -456,6 +856,7 @@ private fun PhotoGrid(
             ) { item ->
                 PhotoGridTile(
                     item = item,
+                    palette = palette,
                     thumbnailCache = thumbnailCache,
                     onClick = { onSelectItem(item) },
                 )
@@ -467,6 +868,7 @@ private fun PhotoGrid(
 @Composable
 private fun PhotoGridTile(
     item: PhotoItem,
+    palette: PhotosOgPalette,
     thumbnailCache: PhotoThumbnailCache,
     onClick: () -> Unit,
 ) {
@@ -483,7 +885,7 @@ private fun PhotoGridTile(
     Box(
         modifier = Modifier
             .aspectRatio(1f)
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .background(palette.secondary)
             .clickable(onClick = onClick),
     ) {
         if (bitmap != null) {
@@ -501,8 +903,8 @@ private fun PhotoGridTile(
                 Icon(
                     imageVector = if (item.kind == MediaKind.VIDEO) Icons.Rounded.Videocam else Icons.Rounded.Image,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier.size(26.dp),
+                    tint = palette.muted.copy(alpha = 0.55f),
+                    modifier = Modifier.size(24.dp),
                 )
             }
         }
@@ -515,24 +917,16 @@ private fun PhotoGridTile(
                     .align(Alignment.BottomEnd)
                     .padding(6.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(12.dp),
-                    )
-                    Text(
-                        text = PhotosOrganizer.formatDuration(item.durationMs),
-                        color = Color.White,
+                Text(
+                    text = PhotosOrganizer.formatDuration(item.durationMs),
+                    color = Color.White,
+                    style = TextStyle(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
-                    )
-                }
+                        fontFeatureSettings = "tnum",
+                    ),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
             }
         }
     }
@@ -541,27 +935,36 @@ private fun PhotoGridTile(
 @Composable
 private fun AlbumsGrid(
     albums: List<PhotoAlbum>,
+    palette: PhotosOgPalette,
     thumbnailCache: PhotoThumbnailCache,
     onOpenAlbum: (String) -> Unit,
 ) {
     if (albums.isEmpty()) {
-        PhotosEmptyState(
-            title = "No albums found",
-            body = "Photos and videos grouped by folder will appear here.",
-            onOpenCamera = null,
+        PhotosOgEmptyState(
+            icon = Icons.Rounded.FolderOpen,
+            title = "No albums",
+            palette = palette,
         )
         return
     }
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding(),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 4.dp,
+            bottom = PHOTOS_ASK_ALPHA_DOCK_CLEARANCE + 16.dp,
+        ),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         items(albums, key = { it.bucketId }) { album ->
-            AlbumCard(
+            AlbumTile(
                 album = album,
+                palette = palette,
                 thumbnailCache = thumbnailCache,
                 onClick = { onOpenAlbum(album.bucketId) },
             )
@@ -570,8 +973,9 @@ private fun AlbumsGrid(
 }
 
 @Composable
-private fun AlbumCard(
+private fun AlbumTile(
     album: PhotoAlbum,
+    palette: PhotosOgPalette,
     thumbnailCache: PhotoThumbnailCache,
     onClick: () -> Unit,
 ) {
@@ -585,52 +989,56 @@ private fun AlbumCard(
         }
     }
 
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1.1f)
-                    .background(MaterialTheme.colorScheme.surfaceContainer),
-            ) {
-                if (cover != null) {
-                    Image(
-                        bitmap = cover!!.asImageBitmap(),
-                        contentDescription = album.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.secondary),
+        ) {
+            if (cover != null) {
+                Image(
+                    bitmap = cover!!.asImageBitmap(),
+                    contentDescription = album.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = null,
+                        tint = palette.muted,
+                        modifier = Modifier.size(30.dp),
                     )
-                } else {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.FolderCopy,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(32.dp),
-                        )
-                    }
                 }
             }
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Text(
-                    text = album.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = if (album.itemCount == 1) "1 item" else "${album.itemCount} items",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+        }
+        Column(modifier = Modifier.padding(horizontal = 2.dp)) {
+            Text(
+                text = album.name,
+                color = palette.fg,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = if (album.itemCount == 1) "1 item" else "${album.itemCount} items",
+                color = palette.muted,
+                style = TextStyle(
+                    fontSize = 13.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+                maxLines = 1,
+            )
         }
     }
 }
@@ -648,7 +1056,6 @@ private fun PhotoViewerScreen(
     onClose: () -> Unit,
     onStep: (Int) -> Unit,
     onShare: () -> Unit,
-    onAskAlpha: () -> Unit,
     onOpenInfo: () -> Unit,
     onCloseInfo: () -> Unit,
     onDelete: () -> Unit,
@@ -660,6 +1067,7 @@ private fun PhotoViewerScreen(
 
     var scale by remember(item.uriString) { mutableFloatStateOf(1f) }
     var offset by remember(item.uriString) { mutableStateOf(Offset.Zero) }
+    var chromeVisible by remember(item.uriString) { mutableStateOf(true) }
 
     val fullBitmap by produceState<Bitmap?>(
         initialValue = thumbnailCache.getCached(item.uriString, 2048)
@@ -703,6 +1111,7 @@ private fun PhotoViewerScreen(
                     }
                     .pointerInput(item.uriString) {
                         detectTapGestures(
+                            onTap = { chromeVisible = !chromeVisible },
                             onDoubleTap = {
                                 if (scale > 1.2f) {
                                     scale = 1f
@@ -731,172 +1140,170 @@ private fun PhotoViewerScreen(
                             ),
                     )
                 } else {
-                    CircularProgressIndicator(color = AlphaBlueAccent)
-                }
-            }
-        }
-
-        if (hasPrev) {
-            Surface(
-                onClick = { onStep(-1) },
-                shape = CircleShape,
-                color = ViewerObsidian.copy(alpha = 0.72f),
-                border = BorderStroke(1.dp, ViewerBorder),
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 12.dp)
-                    .size(44.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronLeft,
-                        contentDescription = PHOTOS_PREVIOUS_LABEL,
-                        tint = ViewerForeground,
+                    CircularProgressIndicator(
+                        color = ViewerForeground,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(28.dp),
                     )
                 }
             }
         }
 
-        if (hasNext) {
-            Surface(
-                onClick = { onStep(1) },
-                shape = CircleShape,
-                color = ViewerObsidian.copy(alpha = 0.72f),
-                border = BorderStroke(1.dp, ViewerBorder),
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 12.dp)
-                    .size(44.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = PHOTOS_NEXT_LABEL,
-                        tint = ViewerForeground,
-                    )
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .background(ViewerBlack.copy(alpha = 0.78f))
-                .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize(),
         ) {
-            IconButton(onClick = onClose) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = PHOTOS_CLOSE_VIEWER_LABEL,
-                    tint = ViewerForeground,
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.displayName,
-                    color = ViewerForeground,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val subtitle = buildString {
-                    append(PhotosOrganizer.formatDateTime(item.dateTakenMs))
-                    if (currentIndex >= 0 && allVisible.size > 1) {
-                        append("  |  ${currentIndex + 1} / ${allVisible.size}")
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (hasPrev) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 12.dp)
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(ViewerBlack.copy(alpha = 0.55f))
+                            .clickable { onStep(-1) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronLeft,
+                            contentDescription = PHOTOS_PREVIOUS_LABEL,
+                            tint = ViewerForeground,
+                            modifier = Modifier.size(24.dp),
+                        )
                     }
                 }
-                Text(
-                    text = subtitle,
-                    color = ViewerMuted,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            IconButton(onClick = onOpenInfo) {
-                Icon(
-                    imageVector = Icons.Rounded.Info,
-                    contentDescription = PHOTOS_INFO_LABEL,
-                    tint = ViewerForeground,
-                )
+
+                if (hasNext) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 12.dp)
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(ViewerBlack.copy(alpha = 0.55f))
+                            .clickable { onStep(1) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = PHOTOS_NEXT_LABEL,
+                            tint = ViewerForeground,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(ViewerBlack.copy(alpha = 0.72f), Color.Transparent),
+                            ),
+                        )
+                        .statusBarsPadding()
+                        .padding(horizontal = 6.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onClose) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronLeft,
+                            contentDescription = PHOTOS_CLOSE_VIEWER_LABEL,
+                            tint = ViewerForeground,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.displayName,
+                            color = ViewerForeground,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val subtitle = buildString {
+                            append(PhotosOrganizer.formatDateTime(item.dateTakenMs))
+                            if (currentIndex >= 0 && allVisible.size > 1) {
+                                append("  |  ${currentIndex + 1} / ${allVisible.size}")
+                            }
+                        }
+                        Text(
+                            text = subtitle,
+                            color = ViewerMuted,
+                            style = TextStyle(
+                                fontSize = 12.sp,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = onOpenInfo) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = PHOTOS_INFO_LABEL,
+                            tint = ViewerForeground,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                0.35f to ViewerBlack.copy(alpha = 0.62f),
+                                1.0f to ViewerBlack.copy(alpha = 0.94f),
+                            ),
+                        )
+                        .navigationBarsPadding()
+                        .padding(top = 24.dp, bottom = PHOTOS_ASK_ALPHA_DOCK_CLEARANCE)
+                        .padding(horizontal = 24.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ViewerActionIcon(
+                        icon = Icons.Rounded.Share,
+                        label = PHOTOS_SHARE_LABEL,
+                        onClick = onShare,
+                    )
+                    ViewerActionIcon(
+                        icon = Icons.Rounded.Info,
+                        label = "Info",
+                        onClick = onOpenInfo,
+                    )
+                    ViewerActionIcon(
+                        icon = Icons.Rounded.DeleteOutline,
+                        label = PHOTOS_DELETE_LABEL,
+                        onClick = onDelete,
+                    )
+                }
             }
         }
 
         if (!statusMessage.isNullOrBlank()) {
             Surface(
                 shape = CircleShape,
-                color = ViewerPanel.copy(alpha = 0.92f),
-                border = BorderStroke(1.dp, ViewerBorder),
+                color = ViewerSheetDark.copy(alpha = 0.92f),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(top = 74.dp),
+                    .padding(top = 68.dp),
             ) {
                 Text(
                     text = statusMessage,
                     color = ViewerForeground,
-                    style = MaterialTheme.typography.labelMedium,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                )
-            }
-        }
-
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth(),
-            color = ViewerObsidian.copy(alpha = 0.94f),
-            border = BorderStroke(1.dp, ViewerBorder),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(bottom = PHOTOS_ASK_ALPHA_DOCK_CLEARANCE)
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ViewerActionIcon(
-                    icon = Icons.Rounded.Share,
-                    label = PHOTOS_SHARE_LABEL,
-                    onClick = onShare,
-                )
-                if (item.kind == MediaKind.IMAGE) {
-                    Button(
-                        onClick = onAskAlpha,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = AlphaBlueFill,
-                            contentColor = ViewerForeground,
-                        ),
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                        modifier = Modifier.height(44.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Ask Alpha",
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-                }
-                ViewerActionIcon(
-                    icon = Icons.Rounded.Info,
-                    label = "Info",
-                    onClick = onOpenInfo,
-                )
-                ViewerActionIcon(
-                    icon = Icons.Rounded.DeleteOutline,
-                    label = PHOTOS_DELETE_LABEL,
-                    onClick = onDelete,
                 )
             }
         }
@@ -907,8 +1314,9 @@ private fun PhotoViewerScreen(
         ModalBottomSheet(
             onDismissRequest = onCloseInfo,
             sheetState = sheetState,
-            containerColor = ViewerPanel,
+            containerColor = ViewerSheetDark,
             contentColor = ViewerForeground,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         ) {
             PhotoInfoSheetContent(
                 item = item,
@@ -921,7 +1329,7 @@ private fun PhotoViewerScreen(
 
 @Composable
 private fun ViewerActionIcon(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     onClick: () -> Unit,
 ) {
@@ -929,7 +1337,7 @@ private fun ViewerActionIcon(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
@@ -938,11 +1346,12 @@ private fun ViewerActionIcon(
             tint = ViewerForeground,
             modifier = Modifier.size(22.dp),
         )
-        Spacer(modifier = Modifier.height(3.dp))
+        Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = label,
-            color = ViewerMuted,
-            style = MaterialTheme.typography.labelSmall,
+            color = ViewerForeground.copy(alpha = 0.80f),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
         )
     }
 }
@@ -1005,16 +1414,16 @@ private fun NativeVideoPlayer(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 104.dp),
-            shape = RoundedCornerShape(18.dp),
-            color = ViewerObsidian.copy(alpha = 0.88f),
-            border = BorderStroke(1.dp, ViewerBorder),
+                .padding(bottom = PHOTOS_ASK_ALPHA_DOCK_CLEARANCE + 76.dp),
+            shape = CircleShape,
+            color = ViewerSheetDark.copy(alpha = 0.88f),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
@@ -1043,7 +1452,7 @@ private fun NativeVideoPlayer(
                 Text(
                     text = PhotosOrganizer.formatDuration(positionMs.toLong()),
                     color = ViewerMuted,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = TextStyle(fontSize = 12.sp, fontFeatureSettings = "tnum"),
                 )
 
                 Slider(
@@ -1054,9 +1463,9 @@ private fun NativeVideoPlayer(
                         videoViewRef?.seekTo(target)
                     },
                     colors = SliderDefaults.colors(
-                        thumbColor = AlphaBlueAccent,
-                        activeTrackColor = AlphaBlueAccent,
-                        inactiveTrackColor = ViewerBorder,
+                        thumbColor = ViewerForeground,
+                        activeTrackColor = ViewerForeground,
+                        inactiveTrackColor = ViewerDividerDark,
                     ),
                     modifier = Modifier
                         .weight(1f)
@@ -1066,7 +1475,7 @@ private fun NativeVideoPlayer(
                 Text(
                     text = PhotosOrganizer.formatDuration(durationMs.toLong()),
                     color = ViewerMuted,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = TextStyle(fontSize = 12.sp, fontFeatureSettings = "tnum"),
                 )
 
                 IconButton(
@@ -1104,10 +1513,15 @@ private fun PhotoInfoSheetContent(
     ) {
         Text(
             text = "Details",
-            style = MaterialTheme.typography.titleLarge,
+            style = TextStyle(
+                fontFamily = FontFamily.Default,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 19.sp,
+                letterSpacing = (-0.2).sp,
+            ),
             color = ViewerForeground,
         )
-        HorizontalDivider(color = ViewerBorder)
+        HorizontalDivider(color = ViewerDividerDark)
 
         MetadataRow("File", item.displayName)
         MetadataRow("Date", exif?.dateTimeOriginal ?: PhotosOrganizer.formatDateTime(item.dateTakenMs))
@@ -1137,9 +1551,9 @@ private fun PhotoInfoSheetContent(
                 CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),
                     strokeWidth = 2.dp,
-                    color = AlphaBlueAccent,
+                    color = ViewerForeground,
                 )
-                Text("Reading EXIF metadata...", color = ViewerMuted, style = MaterialTheme.typography.bodySmall)
+                Text("Reading details...", color = ViewerMuted, fontSize = 13.sp)
             }
         } else if (exif != null) {
             exif.cameraSummary?.let { MetadataRow("Camera", it) }
@@ -1150,7 +1564,7 @@ private fun PhotoInfoSheetContent(
             exif.gpsSummary?.let { MetadataRow("GPS", it) }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(20.dp))
     }
 }
 
@@ -1159,159 +1573,16 @@ private fun MetadataRow(label: String, value: String) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
+            fontSize = 12.sp,
             color = ViewerMuted,
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            color = ViewerForeground,
+            style = TextStyle(
+                fontSize = 15.sp,
+                color = ViewerForeground,
+                fontFeatureSettings = "tnum",
+            ),
         )
-    }
-}
-
-@Composable
-private fun PhotosEmptyState(
-    title: String,
-    body: String,
-    onOpenCamera: (() -> Unit)?,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PhotoLibrary,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(34.dp),
-                )
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = body,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                if (onOpenCamera != null) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Button(
-                        onClick = onOpenCamera,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = AlphaBlueFill,
-                            contentColor = Color.White,
-                        ),
-                        shape = CircleShape,
-                    ) {
-                        Text("Open Camera")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PhotosPermissionView(
-    permanentlyDenied: Boolean,
-    onRequestPermissions: () -> Unit,
-    onOpenAppSettings: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainer)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PhotoLibrary,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(30.dp),
-                    )
-                }
-
-                Text(
-                    text = "Photos access needed",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
-                )
-                Text(
-                    text = "Grant access to your photos and videos to browse albums, inspect EXIF details, and ask Alpha about images.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Button(
-                    onClick = onRequestPermissions,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AlphaBlueFill,
-                        contentColor = Color.White,
-                    ),
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                ) {
-                    Text(PHOTOS_GRANT_ACCESS_LABEL)
-                }
-
-                if (permanentlyDenied) {
-                    OutlinedButton(
-                        onClick = onOpenAppSettings,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                    ) {
-                        Text("Open app settings", color = MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-            }
-        }
     }
 }

@@ -16,9 +16,11 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -30,19 +32,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,15 +50,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import ai.alphacompute.nativeui.theme.AlphaTheme
 
-/** Corner radius geometry matching stock Android 16 Material 3 Expressive Settings cards. */
+private val AlphaElectricBlue = Color(0xFF0000FF)
+
+/** Corner radius geometry matching OG Alpha rounded-group Settings panels. */
 object SettingsCardTokens {
-    val OuterRadius = 24.dp
+    val OuterRadius = 26.dp
     val InnerRadius = 4.dp
     val GroupItemGap = 2.dp
     val HorizontalScreenPadding = 16.dp
@@ -83,10 +86,9 @@ object SettingsCardTokens {
 }
 
 /**
- * Authentic Android 16 / Pixel / Solana Seeker Settings scaffold with edge-to-edge insets
- * and a collapsible [LargeTopAppBar].
+ * Clean OG Alpha Settings scaffold with single top status-bar inset, editorial display header,
+ * and generous bottom dock clearance.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AndroidSettingsScaffold(
     title: String,
@@ -96,56 +98,84 @@ fun AndroidSettingsScaffold(
     listState: LazyListState = rememberLazyListState(),
     content: LazyListScope.() -> Unit,
 ) {
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
     val alphaColors = AlphaTheme.colors
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    Scaffold(
+    Column(
         modifier = modifier
             .fillMaxSize()
-            .nestedScroll(scrollBehavior.nestedScrollConnection),
-        containerColor = alphaColors.screenSurface,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            LargeTopAppBar(
-                title = {
-                    Text(
-                        text = title,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+            .background(alphaColors.screenSurface),
+    ) {
+        if (onNavigateBack == null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 4.dp)
+                    .heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = FontFamily.Default,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 20.sp,
+                        lineHeight = 26.sp,
+                        letterSpacing = (-0.2).sp,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                actions()
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 4.dp)
+                    .heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onNavigateBack) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        tint = MaterialTheme.colorScheme.onSurface,
                     )
-                },
-                navigationIcon = {
-                    if (onNavigateBack != null) {
-                        IconButton(onClick = onNavigateBack) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Back",
-                            )
-                        }
-                    }
-                },
-                actions = actions,
-                colors = TopAppBarDefaults.largeTopAppBarColors(
-                    containerColor = alphaColors.screenSurface,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    titleContentColor = MaterialTheme.colorScheme.onSurface,
-                    navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
-                    actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                ),
-                scrollBehavior = scrollBehavior,
-            )
-        },
-    ) { innerPadding ->
-        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = FontFamily.Default,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 18.sp,
+                        lineHeight = 24.sp,
+                        letterSpacing = (-0.2).sp,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 2.dp),
+                )
+                actions()
+            }
+        }
+
         LazyColumn(
             state = listState,
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
+                .fillMaxWidth()
+                .weight(1f),
             contentPadding = PaddingValues(
                 start = SettingsCardTokens.HorizontalScreenPadding,
                 end = SettingsCardTokens.HorizontalScreenPadding,
-                top = 8.dp,
+                top = 6.dp,
                 bottom = 112.dp + navBarBottom,
             ),
             content = content,
@@ -153,7 +183,7 @@ fun AndroidSettingsScaffold(
     }
 }
 
-/** Authentic Material 3 Android Settings section header label. */
+/** Quiet editorial section header label matching OG Alpha ListGroup headings. */
 @Composable
 fun SettingsSectionHeader(
     title: String,
@@ -161,13 +191,17 @@ fun SettingsSectionHeader(
 ) {
     Text(
         text = title,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp, end = 16.dp),
+        style = MaterialTheme.typography.bodySmall.copy(
+            fontSize = 13.sp,
+            lineHeight = 16.sp,
+            fontWeight = FontWeight.Normal,
+        ),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.padding(start = 14.dp, top = 16.dp, bottom = 8.dp, end = 14.dp),
     )
 }
 
-/** DSL scope for declaring grouped preference cards inside [SettingsCardGroup]. */
+/** DSL scope for declaring grouped preference rows inside [SettingsCardGroup]. */
 class SettingsGroupScope {
     internal val items = mutableListOf<@Composable () -> Unit>()
 
@@ -177,8 +211,7 @@ class SettingsGroupScope {
 }
 
 /**
- * Authentic Android 16 Material 3 Expressive grouped preference card list:
- * `24.dp` outer corners, `4.dp` inner corners, and `2.dp` crisp tonal gaps between rows.
+ * Clean OG Alpha grouped preference panel (`rounded-group` 26dp surface with subtle hairlines).
  */
 @Composable
 fun SettingsCardGroup(
@@ -190,18 +223,26 @@ fun SettingsCardGroup(
     val count = scope.items.size
     if (count == 0) return
 
-    Column(
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(SettingsCardTokens.GroupItemGap),
+        shape = RoundedCornerShape(SettingsCardTokens.OuterRadius),
+        color = containerColor,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        scope.items.forEachIndexed { index, rowContent ->
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = SettingsCardTokens.shapeFor(index, count),
-                color = containerColor,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-            ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+        ) {
+            scope.items.forEachIndexed { index, rowContent ->
                 rowContent()
+                if (index < count - 1) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                    )
+                }
             }
         }
     }
@@ -251,7 +292,7 @@ fun StatusPill(
     }
 }
 
-/** Native Android Settings preference row with optional circular tonal icon badge, summary, pill, and chevron. */
+/** Native Alpha Settings preference row with clean monochrome icon, summary, pill, and chevron. */
 @Composable
 fun SettingsActionRow(
     title: String,
@@ -282,14 +323,14 @@ fun SettingsActionRow(
             .fillMaxWidth()
             .then(clickModifier)
             .alpha(if (enabled) 1f else 0.48f)
-            .padding(horizontal = 20.dp, vertical = 16.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leadingIcon != null) {
             if (useTonalIconBadge) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
                         .background(iconContainerColor),
                     contentAlignment = Alignment.Center,
@@ -306,10 +347,10 @@ fun SettingsActionRow(
                     imageVector = leadingIcon,
                     contentDescription = null,
                     tint = iconTint,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
-            Spacer(modifier = Modifier.width(16.dp))
+            Spacer(modifier = Modifier.width(14.dp))
         }
 
         Column(modifier = Modifier.weight(1f)) {
@@ -348,7 +389,7 @@ fun SettingsActionRow(
         }
 
         if (showChevron) {
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
@@ -359,7 +400,7 @@ fun SettingsActionRow(
     }
 }
 
-/** Native Android 16 Settings switch row with full-row toggle semantics and Expressive Material 3 Switch. */
+/** Native Alpha Settings switch row with Alpha Electric Blue active track. */
 @Composable
 fun SettingsSwitchRow(
     title: String,
@@ -382,7 +423,7 @@ fun SettingsSwitchRow(
                 onValueChange = onCheckedChange,
             )
             .alpha(if (enabled) 1f else 0.48f)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leadingIcon != null) {
@@ -390,9 +431,9 @@ fun SettingsSwitchRow(
                 imageVector = leadingIcon,
                 contentDescription = null,
                 tint = iconTint,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(22.dp),
             )
-            Spacer(modifier = Modifier.width(16.dp))
+            Spacer(modifier = Modifier.width(14.dp))
         }
 
         Column(modifier = Modifier.weight(1f)) {
@@ -416,12 +457,18 @@ fun SettingsSwitchRow(
             }
         }
 
-        Spacer(modifier = Modifier.width(16.dp))
+        Spacer(modifier = Modifier.width(14.dp))
 
         Switch(
             checked = checked,
             onCheckedChange = null,
             enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = AlphaElectricBlue,
+                checkedThumbColor = Color.White,
+                checkedIconColor = AlphaElectricBlue,
+                checkedBorderColor = AlphaElectricBlue,
+            ),
             thumbContent = if (checked) {
                 {
                     Icon(
@@ -437,7 +484,7 @@ fun SettingsSwitchRow(
     }
 }
 
-/** Native Android Settings radio selection row inside a [SettingsCardGroup]. */
+/** Native Alpha Settings radio selection row inside a [SettingsCardGroup]. */
 @Composable
 fun SettingsRadioRow(
     title: String,
@@ -449,6 +496,7 @@ fun SettingsRadioRow(
     titleModifier: Modifier = Modifier,
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
+    val alphaColors = AlphaTheme.colors
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -459,15 +507,19 @@ fun SettingsRadioRow(
                 onClick = onClick,
             )
             .alpha(if (enabled) 1f else 0.48f)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(
             selected = selected,
             onClick = null,
             enabled = enabled,
+            colors = RadioButtonDefaults.colors(
+                selectedColor = if (alphaColors.isDark) Color.White else AlphaElectricBlue,
+                unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            ),
         )
-        Spacer(modifier = Modifier.width(16.dp))
+        Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -495,7 +547,7 @@ fun SettingsRadioRow(
     }
 }
 
-/** Subtle stock-Android style informational footer note below preference cards. */
+/** Subtle informational footer note below preference panels. */
 @Composable
 fun SettingsInfoBanner(
     icon: ImageVector,

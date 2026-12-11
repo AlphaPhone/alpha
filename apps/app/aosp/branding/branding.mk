@@ -11,3 +11,6 @@ PRODUCT_COPY_FILES += \
     $(alpha_branding_dir)/generated/bootanimation.zip:$(TARGET_COPY_OUT_PRODUCT)/media/bootanimation.zip \
     $(alpha_branding_dir)/generated/bootanimation.zip:$(TARGET_COPY_OUT_PRODUCT)/media/bootanimation-dark.zip
 endif
+ifneq ($(wildcard $(alpha_branding_dir)/alpha-audio.mk),)
+$(call inherit-product, $(alpha_branding_dir)/alpha-audio.mk)
+endif

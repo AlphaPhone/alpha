@@ -1412,7 +1412,7 @@ sys.exit(2)
       const report = parseJson(writeRun.out()) as { readonly ok: boolean; readonly data: SyncTokensReport };
       expect(report.ok).toBe(true);
       expect(report.data.mode).toBe("write");
-      expect(report.data.colorCounts).toEqual({ light: 41, dark: 28 });
+      expect(report.data.colorCounts).toEqual({ light: 43, dark: 28 });
       if (requireWoff2) {
         expect(report.data.fontSync?.files.map((item) => item.relativePath)).toEqual([
           "apps/app/aosp/launcher3/overlay/res/font/alpha_public_sans.ttf",
@@ -1854,6 +1854,10 @@ sys.exit(2)
 
     const script = renderGcpBootstrapScript(planPayload.data.plan);
     expect(script).toContain("fetch-gmscompat.py");
+    expect(script).toContain("fetch-heliboard.py");
+    expect(script).toContain("fetch-seedvault.py");
+    expect(script).toContain("--with-heliboard");
+    expect(script).toContain("--with-seedvault");
     expect(script).toContain("suite stage");
     expect(script).toContain("alpha_stallion_phone-cp2a-userdebug");
     expect(script).toContain("sudo shutdown -h now");

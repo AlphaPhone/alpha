@@ -212,7 +212,7 @@ public final class AlphaOverlayBrowserAndBridgeTest {
                 Map.of("x-eliza-device-id", "agent-1"),
                 (method, path, body) -> AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
                     method, path, body, clientId, List.of("home", "notes", "browser"),
-                    "America/Los_Angeles", "2026-12-09", null, false)
+                    "America/Los_Angeles", "2026-12-09", null, false, null)
             );
 
         assertEquals(clientId, prepared.viewClientId());
@@ -238,7 +238,7 @@ public final class AlphaOverlayBrowserAndBridgeTest {
                 "{}".getBytes(StandardCharsets.UTF_8),
                 Map.of(),
                 (method, path, body) -> AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
-                    method, path, body, clientId, List.of("home"), "UTC", "2026-12-09", null, false)
+                    method, path, body, clientId, List.of("home"), "UTC", "2026-12-09", null, false, null)
             );
         assertNull(nonChat.viewClientId());
         assertEquals("{}", new String(nonChat.body(), StandardCharsets.UTF_8));
@@ -283,28 +283,151 @@ public final class AlphaOverlayBrowserAndBridgeTest {
             assertNull(getField(overlay, "screenReviewRow"));
 
             List<Boolean> pageDecisions = new ArrayList<>();
-            List<Boolean> queuedDecisions = new ArrayList<>();
+            List<Boolean> newestDecisions = new ArrayList<>();
             overlay.onProposalReview("Open this page?", "https://example.com/menu", "Open", "Cancel", pageDecisions::add);
-            overlay.onProposalReview("Open text message draft?", "To: Sam", "Open draft", "Cancel", queuedDecisions::add);
+            overlay.onProposalReview("Open text message draft?", "To: Sam", "Open draft", "Cancel", newestDecisions::add);
             shadowOf(Looper.getMainLooper()).idle();
-            LinearLayout secondCard = getField(overlay, "screenReviewRow");
-            assertNotNull(findTextView(secondCard, "Open"));
-            assertTrue(queuedDecisions.isEmpty());
-            assertTrue(findTextView(secondCard, "Cancel").performClick());
-            assertEquals(List.of(false), pageDecisions);
-            assertTrue(queuedDecisions.isEmpty());
-            assertNotNull(findTextView(getField(overlay, "screenReviewRow"), "Open draft"));
+            LinearLayout newestCard = getField(overlay, "screenReviewRow");
+            assertNotNull(findTextView(newestCard, "Open draft"));
+            assertTrue(pageDecisions.isEmpty());
+            assertTrue(findTextView(newestCard, "Cancel").performClick());
+            assertEquals(List.of(false), newestDecisions);
+            assertTrue(pageDecisions.isEmpty());
+            assertNotNull(findTextView(getField(overlay, "screenReviewRow"), "Open"));
 
             callInstanceMethod(overlay, "collapseSheet");
             shadowOf(Looper.getMainLooper()).idle();
-            assertEquals(1, queuedDecisions.size());
-            assertNull(queuedDecisions.get(0));
+            assertEquals(1, pageDecisions.size());
+            assertNull(pageDecisions.get(0));
 
             List<Boolean> closedDecisions = new ArrayList<>();
             overlay.onProposalReview("Open text message draft?", "To: Lee", "Open draft", "Cancel", closedDecisions::add);
             shadowOf(Looper.getMainLooper()).idle();
             assertEquals(1, closedDecisions.size());
             assertNull(closedDecisions.get(0));
+        }
+    }
+
+    @Test public void unpreparedObservationWithoutPrimaryWindowUsesLiveBrowserActiveContextAndStaysFailClosed() throws Exception {
+        String browserContext = new JSONObject()
+            .put("packageName", NATIVE_BROWSER_PKG)
+            .put("view", "browser")
+            .put("route", "/browser/tab/tab-example")
+            .put("sensitive", false)
+            .put("updatedAtMs", 1_765_300_000_000L)
+            .put("snapshot", new JSONObject()
+                .put("summary", "Example Domain (example.com)")
+                .put("focusedEntityId", "tab-example")
+                .put("sensitive", false)
+                .put("meta", new JSONObject()
+                    .put("host", "example.com")
+                    .put("url", "https://example.com/")
+                    .put("private", "false"))
+                .put("browserPage", new JSONObject()
+                    .put("tabId", "tab-example")
+                    .put("revision", "2")
+                    .put("url", "https://example.com/")
+                    .put("title", "Example Domain")
+                    .put("text", "This domain is for use in documentation examples without needing permission.")
+                    .put("truncated", false)
+                    .put("capturedAt", 1_765_300_000_123L)))
+            .toString();
+
+        AlphaAccessibilityService.CapturedObservation emptyNoPrimary = new AlphaAccessibilityService.CapturedObservation(
+            0, "", "", null, AlphaControlPolicy.ScreenProtection.ScreenClear, 0, -1, List.of()
+        );
+        AlphaOverlayChatClient.ScreenSnapshot recoveredFromEmpty = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(
+            emptyNoPrimary, "", true, browserContext
+        );
+        assertTrue(recoveredFromEmpty.canShare());
+        assertEquals(NATIVE_BROWSER_PKG, recoveredFromEmpty.packageName);
+        assertNotNull(recoveredFromEmpty.browserPage);
+        assertEquals("https://example.com/", recoveredFromEmpty.browserPage.url());
+        assertTrue(recoveredFromEmpty.browserPage.text().contains("documentation examples"));
+
+        AlphaOverlayChatClient.ScreenSnapshot seeScreenOffEmpty = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(
+            emptyNoPrimary, "", false, browserContext
+        );
+        assertFalse(seeScreenOffEmpty.canShare());
+        assertNull(seeScreenOffEmpty.browserPage);
+
+        AlphaAccessibilityService.CapturedObservation staleLauncherNoPrimary = new AlphaAccessibilityService.CapturedObservation(
+            0, "com.google.android.apps.nexuslauncher", "", null, AlphaControlPolicy.ScreenProtection.ScreenClear, 0, -1, List.of()
+        );
+        AlphaOverlayChatClient.ScreenSnapshot recoveredOverStaleLauncher = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(
+            staleLauncherNoPrimary, "Home", true, browserContext
+        );
+        assertTrue(recoveredOverStaleLauncher.canShare());
+        assertEquals(NATIVE_BROWSER_PKG, recoveredOverStaleLauncher.packageName);
+        assertNotNull(recoveredOverStaleLauncher.browserPage);
+        assertEquals("Example Domain", recoveredOverStaleLauncher.browserPage.title());
+
+        AlphaAccessibilityService.CapturedObservation liveThirdParty = new AlphaAccessibilityService.CapturedObservation(
+            0, "com.example.reader", "ReaderActivity", null, AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 42, List.of()
+        );
+        AlphaOverlayChatClient.ScreenSnapshot liveExternal = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(
+            liveThirdParty, "Reader", true, browserContext
+        );
+        assertEquals("com.example.reader", liveExternal.packageName);
+        assertNull(liveExternal.browserPage);
+
+        AlphaAccessibilityService.CapturedObservation protectedNoPrimary = new AlphaAccessibilityService.CapturedObservation(
+            0, "", "", null, AlphaControlPolicy.ScreenProtection.ScreenLocked, 0, -1, List.of()
+        );
+        AlphaOverlayChatClient.ScreenSnapshot protectedResult = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(
+            protectedNoPrimary, "", true, browserContext
+        );
+        assertTrue(protectedResult.protectedScreen);
+        assertFalse(protectedResult.canShare());
+        assertNull(protectedResult.browserPage);
+
+        AlphaAccessibilityService.CapturedObservation blockedSettings = new AlphaAccessibilityService.CapturedObservation(
+            0, "com.android.settings", "", null, AlphaControlPolicy.ScreenProtection.ScreenClear, 0, -1, List.of()
+        );
+        AlphaOverlayChatClient.ScreenSnapshot blockedResult = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(
+            blockedSettings, "Settings", true, browserContext
+        );
+        assertTrue(blockedResult.blockedTarget);
+        assertFalse(blockedResult.canShare());
+        assertNull(blockedResult.browserPage);
+
+        String privateBrowserContext = new JSONObject()
+            .put("packageName", NATIVE_BROWSER_PKG)
+            .put("view", "browser")
+            .put("route", "/browser/private")
+            .put("sensitive", true)
+            .put("snapshot", new JSONObject().put("sensitive", true))
+            .toString();
+        AlphaOverlayChatClient.ScreenSnapshot privateResult = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(
+            emptyNoPrimary, "", true, privateBrowserContext
+        );
+        assertTrue(privateResult.protectedScreen);
+        assertFalse(privateResult.canShare());
+        assertNull(privateResult.browserPage);
+
+        AlphaOverlayChatClient.ScreenSnapshot fallbackFromBlank = AlphaOverlayChatClient.snapshotFromFallbackPackage(
+            "", "", browserContext
+        );
+        assertEquals(NATIVE_BROWSER_PKG, fallbackFromBlank.packageName);
+        assertNotNull(fallbackFromBlank.browserPage);
+
+        AlphaOverlayChatClient.ScreenSnapshot fallbackOverStaleLauncher = AlphaOverlayChatClient.snapshotFromFallbackPackage(
+            "com.google.android.apps.nexuslauncher", "Home", browserContext
+        );
+        assertEquals(NATIVE_BROWSER_PKG, fallbackOverStaleLauncher.packageName);
+        assertNotNull(fallbackOverStaleLauncher.browserPage);
+
+        AlphaOverlayChatClient client = new AlphaOverlayChatClient(RuntimeEnvironment.getApplication(), NOOP_LISTENER);
+        try {
+            JSONObject payload = client.existingTurnPayload("Summarize this page", recoveredFromEmpty, true);
+            assertNotNull(payload);
+            assertTrue(payload.getString("text").contains("documentation examples"));
+            JSONObject meta = payload.getJSONObject("metadata");
+            assertEquals("browser", meta.getJSONObject("observation").getString("view"));
+            assertEquals("https://example.com/", meta.getJSONObject("browserPage").getString("url"));
+            assertTrue(meta.getJSONObject("browserPage").getString("text").contains("documentation examples"));
+        } finally {
+            client.close();
         }
     }
 

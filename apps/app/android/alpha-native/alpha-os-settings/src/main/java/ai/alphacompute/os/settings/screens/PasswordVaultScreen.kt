@@ -118,6 +118,8 @@ fun PasswordVaultScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 onLockVault()
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                onRefresh()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -237,8 +239,11 @@ fun PasswordVaultScreen(
                                     text = when {
                                         !state.autofill.deviceSecure ->
                                             "Screen lock required before unlocking hardware-encrypted credentials."
-                                        state.unlocked ->
-                                            "${state.entries.size} saved credential(s) - AES-256-GCM Android Keystore"
+                                        state.unlocked -> {
+                                            val count = state.entries.size
+                                            val label = if (count == 1) "1 saved password" else "$count saved passwords"
+                                            "$label - Hardware-encrypted"
+                                        }
                                         else ->
                                             "Authenticate with biometrics or device PIN to view or edit saved credentials."
                                     },
@@ -424,21 +429,37 @@ fun PasswordVaultScreen(
         }
 
         item(key = "autofill_header") {
-            SettingsSectionHeader(title = "Autofill & Credential Manager")
+            SettingsSectionHeader(title = "Autofill")
         }
 
         item(key = "autofill_group") {
+            val isAlphaAutofillActive = state.autofill.autofillSelection == "this-app"
             val autofillLabel = when (state.autofill.autofillSelection) {
-                "this-app" -> "Alpha Phone"
+                "this-app" -> "Active"
+                "legacy-core" -> "Alpha Core"
                 "proton" -> "Proton Pass"
-                "other" -> state.autofill.autofillServicePackage.ifBlank { "Other service" }
-                "none" -> "None"
-                else -> "Unknown"
+                "other" -> state.autofill.autofillServicePackage.ifBlank { "Other" }
+                "none" -> "Off"
+                else -> "Off"
             }
             val autofillTone = when (state.autofill.autofillSelection) {
                 "this-app", "proton" -> StatusTone.Ok
-                "other" -> StatusTone.Active
+                "legacy-core", "other" -> StatusTone.Active
                 else -> StatusTone.Neutral
+            }
+            val autofillSummary = when {
+                !state.autofill.autofillSupported ->
+                    "Autofill is not supported on this device"
+                isAlphaAutofillActive ->
+                    "Alpha Password Vault fills and saves logins across apps and browsers"
+                state.autofill.autofillSelection == "legacy-core" ->
+                    "Switch to Alpha Password Vault to fill and save logins from this vault"
+                state.autofill.autofillSelection == "proton" ->
+                    "Proton Pass is active. Switch to Alpha Password Vault anytime."
+                state.autofill.autofillSelection == "other" ->
+                    "Active provider: ${state.autofill.autofillServicePackage.ifBlank { "Other service" }}"
+                else ->
+                    "Enable Alpha Password Vault to fill and save logins across apps and browsers"
             }
             val credLabel = when (state.autofill.credentialManagerStatus) {
                 "held" -> "Alpha active"
@@ -456,12 +477,8 @@ fun PasswordVaultScreen(
             SettingsCardGroup {
                 item {
                     SettingsActionRow(
-                        title = "Android AutofillService",
-                        summary = if (state.autofill.autofillSupported) {
-                            "Active provider: $autofillLabel"
-                        } else {
-                            "Android Autofill framework is not supported on this device"
-                        },
+                        title = "Autofill service",
+                        summary = autofillSummary,
                         leadingIcon = Icons.Rounded.Key,
                         showChevron = true,
                         onClick = { onOpenAutofillSettings(false) },
@@ -470,13 +487,44 @@ fun PasswordVaultScreen(
                         },
                     )
                 }
+                if (state.autofill.autofillSupported) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                        ) {
+                            if (isAlphaAutofillActive) {
+                                OutlinedButton(
+                                    onClick = { onOpenAutofillSettings(false) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Change autofill service")
+                                }
+                            } else {
+                                Button(
+                                    onClick = { onOpenAutofillSettings(false) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Key,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Enable Alpha autofill")
+                                }
+                            }
+                        }
+                    }
+                }
                 item {
                     SettingsActionRow(
-                        title = "Credential Manager (passkeys)",
+                        title = "Passkey providers",
                         summary = if (state.autofill.credentialManagerSupported) {
-                            "Manage Android ROLE_CREDENTIAL_MANAGER & passkey providers"
+                            "Manage Android passkey and sign-in providers"
                         } else {
-                            "Android Credential Manager requires Android 14 or newer"
+                            "Passkey providers require Android 14 or newer"
                         },
                         leadingIcon = Icons.Rounded.Security,
                         showChevron = true,
@@ -489,14 +537,14 @@ fun PasswordVaultScreen(
                 item {
                     val coreSummary = when {
                         state.autofill.coreVaultAvailable == true ->
-                            "Alpha Core vault ready (key alias ${AlphaVaultContract.KEY_ALIAS})"
+                            "Encrypted vault ready on this device"
                         state.autofill.coreVaultReason == "no-screen-lock" ->
-                            "Alpha Core requires a device screen lock to unlock vault keys"
+                            "Set a screen lock to unlock saved passwords"
                         else ->
-                            "Keystore alias ${AlphaVaultContract.KEY_ALIAS} in no-backup storage"
+                            "Stored encrypted on this device with no cloud backup"
                     }
                     SettingsActionRow(
-                        title = "Core vault security status",
+                        title = "Vault security",
                         summary = coreSummary,
                         leadingIcon = Icons.Rounded.Shield,
                         trailingContent = {
@@ -534,7 +582,7 @@ fun PasswordVaultScreen(
                     SettingsActionRow(
                         title = "Proton Pass",
                         summary = when (state.protonPass.installation) {
-                            "installed" -> "Publisher signing certificate verified via PasswordProviderSupport"
+                            "installed" -> "Publisher signing certificate verified"
                             "unrecognized-publisher" -> "Installed package does not match Proton's pinned signing root"
                             "disabled" -> "Proton Pass is installed but disabled"
                             "absent" -> "Optional external password manager verified by signing certificate"
@@ -597,7 +645,7 @@ fun PasswordVaultScreen(
         item(key = "vault_footer") {
             SettingsInfoBanner(
                 icon = Icons.Rounded.Shield,
-                text = "Credentials are encrypted with AES-256-GCM keys in Android Keystore (${AlphaVaultContract.KEY_ALIAS}), protected by FLAG_SECURE, auto-locked when backgrounded, and copied with Android sensitive clipboard masking.",
+                text = "Credentials stay encrypted on this device, protected from screenshots, auto-locked in the background, and masked in clipboard previews.",
             )
         }
 

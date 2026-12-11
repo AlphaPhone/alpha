@@ -1,30 +1,37 @@
 package ai.alphacompute.nativeapp.reminders
 
-import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
-import ai.alphacompute.nativeui.theme.AlphaTheme
+import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,41 +40,43 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Alarm
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Flag
-import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DateRange
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Flag
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Snooze
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Inbox
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.ShoppingCart
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WorkOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -79,27 +88,193 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import java.time.LocalDate
 import java.time.ZoneId
-import java.util.UUID
+import kotlinx.coroutines.delay
 
-private val AlphaBrandBlue = Color(0xFF0000FF)
-private val AlphaAccentLight = Color(0xFF8A93FF)
+private val DockClearanceBottom = 112.dp
 
-@OptIn(ExperimentalMaterial3Api::class)
+private data class OgRemindersPalette(
+    val isDark: Boolean,
+    val background: Color,
+    val foreground: Color,
+    val card: Color,
+    val secondary: Color,
+    val accentSurface: Color,
+    val mutedForeground: Color,
+    val border: Color,
+    val alphaBlue: Color,
+    val onAlphaBlue: Color,
+    val infoBlue: Color,
+    val onInfoBlue: Color,
+    val okGreen: Color,
+    val onOkGreen: Color,
+    val warnAmber: Color,
+    val onWarnAmber: Color,
+    val destructiveRed: Color,
+    val destructiveText: Color,
+    val onDestructive: Color,
+    val allBadgeBg: Color,
+    val allBadgeFg: Color,
+)
+
+private fun ogRemindersPalette(isDark: Boolean): OgRemindersPalette = if (isDark) {
+    OgRemindersPalette(
+        isDark = true,
+        background = Color(0xFF000000),
+        foreground = Color(0xFFFFFFFF),
+        card = Color(0xFF141414),
+        secondary = Color(0xFF1C1C1C),
+        accentSurface = Color(0xFF2B2B2B),
+        mutedForeground = Color(0xFF969696),
+        border = Color(0xFF2A2A2A),
+        alphaBlue = Color(0xFF0000FF),
+        onAlphaBlue = Color(0xFFFFFFFF),
+        infoBlue = Color(0xFF1442D8),
+        onInfoBlue = Color(0xFFFFFFFF),
+        okGreen = Color(0xFF16803C),
+        onOkGreen = Color(0xFFFFFFFF),
+        warnAmber = Color(0xFFD97706),
+        onWarnAmber = Color(0xFFFFFFFF),
+        destructiveRed = Color(0xFFDC2626),
+        destructiveText = Color(0xFFF87171),
+        onDestructive = Color(0xFFFFFFFF),
+        allBadgeBg = Color(0xFFFFFFFF),
+        allBadgeFg = Color(0xFF000000),
+    )
+} else {
+    OgRemindersPalette(
+        isDark = false,
+        background = Color(0xFFFFFFFF),
+        foreground = Color(0xFF000000),
+        card = Color(0xFFFAFAFA),
+        secondary = Color(0xFFF3F3F3),
+        accentSurface = Color(0xFFE5E5E5),
+        mutedForeground = Color(0xFF666666),
+        border = Color(0xFFE6E6E6),
+        alphaBlue = Color(0xFF0000FF),
+        onAlphaBlue = Color(0xFFFFFFFF),
+        infoBlue = Color(0xFF001DB8),
+        onInfoBlue = Color(0xFFFFFFFF),
+        okGreen = Color(0xFF15803D),
+        onOkGreen = Color(0xFFFFFFFF),
+        warnAmber = Color(0xFFB45309),
+        onWarnAmber = Color(0xFFFFFFFF),
+        destructiveRed = Color(0xFFCC2222),
+        destructiveText = Color(0xFFCC2222),
+        onDestructive = Color(0xFFFFFFFF),
+        allBadgeBg = Color(0xFF000000),
+        allBadgeFg = Color(0xFFFFFFFF),
+    )
+}
+
+private enum class EditorSubPage(val title: String) {
+    FORM(""),
+    REPEAT("Repeat"),
+    ALERT("Alert"),
+    LIST("List"),
+    PRIORITY("Priority"),
+}
+
+private data class AlertChoice(val minutes: Int?, val label: String)
+
+private val OG_ALERT_CHOICES = listOf(
+    AlertChoice(null, "No alert"),
+    AlertChoice(0, "At due time"),
+    AlertChoice(5, "5 minutes before"),
+    AlertChoice(15, "15 minutes before"),
+    AlertChoice(30, "30 minutes before"),
+    AlertChoice(60, "1 hour before"),
+)
+
+private val OG_LIST_COLORS = listOf("accent", "blue", "green", "amber", "rose", "violet")
+private val OG_LIST_ICONS = listOf("list", "home", "work", "shopping", "heart", "star", "bookmark", "bolt")
+
+private fun alertLabelFor(minutes: Int?): String =
+    OG_ALERT_CHOICES.firstOrNull { it.minutes == minutes }?.label
+        ?: if (minutes == null) "No alert" else "$minutes minutes before"
+
+private fun listColorBadge(colorKey: String, isDefault: Boolean, palette: OgRemindersPalette): Pair<Color, Color> {
+    if (isDefault && colorKey == "accent") {
+        return palette.infoBlue to palette.onInfoBlue
+    }
+    return when (colorKey.lowercase()) {
+        "blue" -> palette.infoBlue to palette.onInfoBlue
+        "green" -> palette.okGreen to palette.onOkGreen
+        "amber" -> palette.warnAmber to palette.onWarnAmber
+        "rose" -> palette.destructiveRed to palette.onDestructive
+        "violet" -> palette.alphaBlue to palette.onAlphaBlue
+        else -> palette.accentSurface to palette.foreground
+    }
+}
+
+private fun listColorLabel(colorKey: String): String = when (colorKey.lowercase()) {
+    "blue" -> "Blue"
+    "green" -> "Green"
+    "amber" -> "Amber"
+    "rose" -> "Rose"
+    "violet" -> "Violet"
+    else -> "Accent"
+}
+
+private fun listIconVector(iconKey: String): ImageVector = when (iconKey.lowercase()) {
+    "home" -> Icons.Rounded.Home
+    "work" -> Icons.Rounded.WorkOutline
+    "shopping" -> Icons.Rounded.ShoppingCart
+    "heart" -> Icons.Rounded.Favorite
+    "star" -> Icons.Rounded.Star
+    "bookmark" -> Icons.Rounded.Bookmark
+    "bolt" -> Icons.Rounded.Bolt
+    else -> Icons.Rounded.Checklist
+}
+
+private fun listIconLabel(iconKey: String): String = when (iconKey.lowercase()) {
+    "home" -> "Home"
+    "work" -> "Work"
+    "shopping" -> "Shopping"
+    "heart" -> "Personal"
+    "star" -> "Star"
+    "bookmark" -> "Bookmark"
+    "bolt" -> "Quick"
+    else -> "List"
+}
+
+private fun smartViewBadge(view: ReminderSmartView, palette: OgRemindersPalette): Triple<ImageVector, Color, Color> =
+    when (view) {
+        ReminderSmartView.TODAY -> Triple(Icons.Rounded.DateRange, palette.alphaBlue, palette.onAlphaBlue)
+        ReminderSmartView.SCHEDULED -> Triple(Icons.Rounded.CalendarToday, palette.infoBlue, palette.onInfoBlue)
+        ReminderSmartView.ALL -> Triple(Icons.Rounded.Inbox, palette.allBadgeBg, palette.allBadgeFg)
+        ReminderSmartView.OVERDUE -> Triple(Icons.Rounded.Notifications, palette.destructiveRed, palette.onDestructive)
+        ReminderSmartView.COMPLETED -> Triple(Icons.Rounded.CheckCircle, palette.okGreen, palette.onOkGreen)
+    }
+
 @Composable
-internal fun RemindersScreen(
+fun RemindersScreen(
     uiState: RemindersUiState,
-    onSelectTab: (ReminderTab) -> Unit,
-    onSelectList: (String?) -> Unit,
+    onOpenSmartView: (ReminderSmartView) -> Unit,
+    onOpenCustomList: (String) -> Unit,
+    onNavigateToOverview: () -> Unit,
+    onSetSortKey: (ReminderSortKey) -> Unit,
+    onToggleShowCompleted: () -> Unit,
+    onSetPriorityFilter: (ReminderPriority) -> Unit,
     onSearchChange: (String) -> Unit,
     onQuickTitleChange: (String) -> Unit,
-    onQuickAddSubmit: () -> Unit,
-    onSync: () -> Unit,
+    onQuickAddSubmit: (String?) -> Unit,
     onOpenNewEditor: () -> Unit,
     onOpenEditEditor: (String) -> Unit,
     onUpdateDraft: ((ReminderEditorDraft) -> ReminderEditorDraft) -> Unit,
@@ -112,961 +287,2644 @@ internal fun RemindersScreen(
     onDelete: (String) -> Unit,
     onUndoDelete: () -> Unit,
     onDismissUndoDelete: () -> Unit,
+    onCreateList: (String, String, String) -> Unit,
+    onUpdateList: (String, String, String, String) -> Unit,
+    onDeleteList: (String, ListDeleteMode) -> Unit,
+    onClearCompleted: () -> Unit,
     onClearNotice: () -> Unit,
-    onAskAlpha: () -> Unit,
 ) {
-    val snackbarHostState = remember { SnackbarHostState() }
-    val recentlyDeleted = uiState.recentlyDeleted
-    LaunchedEffect(recentlyDeleted?.id) {
-        if (recentlyDeleted != null) {
-            val result = snackbarHostState.showSnackbar(
-                message = "Deleted \"${recentlyDeleted.title}\"",
-                actionLabel = "Undo",
-                withDismissAction = true,
-                duration = SnackbarDuration.Short,
-            )
-            if (result == SnackbarResult.ActionPerformed) {
-                onUndoDelete()
-            } else {
-                onDismissUndoDelete()
-            }
-        }
-    }
+    val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
+    val palette = remember(isDark) { ogRemindersPalette(isDark) }
+    val nowMs = remember(uiState.items, uiState.navView, uiState.smartCounts) { System.currentTimeMillis() }
+    val zone = remember { ZoneId.systemDefault() }
+
+    var showCreateListDialog by remember { mutableStateOf(false) }
+    var editingList by remember { mutableStateOf<ReminderList?>(null) }
+    var deletingList by remember { mutableStateOf<ReminderList?>(null) }
+    var confirmClearCompleted by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.statusNotice) {
-        val notice = uiState.statusNotice
-        if (!notice.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(notice, duration = SnackbarDuration.Short)
+        if (uiState.statusNotice != null) {
+            delay(3200L)
             onClearNotice()
         }
     }
 
-    val nowMs = remember(uiState.items, uiState.activeTab, uiState.lastSyncedAtMs) {
-        System.currentTimeMillis()
-    }
-    val visibleItems = remember(uiState.items, uiState.activeTab, uiState.selectedListId, uiState.searchQuery, nowMs) {
-        RemindersOrganizer.filterForTab(
-            items = uiState.items,
-            tab = uiState.activeTab,
-            selectedListId = uiState.selectedListId,
-            query = uiState.searchQuery,
-            nowMs = nowMs,
-        )
-    }
-
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = onOpenNewEditor,
-                containerColor = AlphaBrandBlue,
-                contentColor = Color.White,
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.navigationBarsPadding(),
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = "New reminder")
-            }
-        },
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .statusBarsPadding(),
-        ) {
-            RemindersTopHeader(
-                agentLive = uiState.agentLive,
-                isSyncing = uiState.isSyncing,
-                onSync = onSync,
-                onAskAlpha = onAskAlpha,
-            )
-
-            if (uiState.isSyncing) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().height(2.dp),
-                    color = AlphaAccentLight,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-            ) {
-                MaterialPillSearchBar(
-                    query = uiState.searchQuery,
-                    onQueryChange = onSearchChange,
-                    placeholder = REMINDERS_SEARCH_LABEL,
-                )
-            }
-
-            RemindersTabRow(
-                activeTab = uiState.activeTab,
-                counts = uiState.tabCounts,
-                onSelectTab = onSelectTab,
-            )
-
-            if (uiState.lists.size > 1) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilterChip(
-                        selected = uiState.selectedListId == null,
-                        onClick = { onSelectList(null) },
-                        label = { Text("All lists") },
-                    )
-                    uiState.lists.forEach { list ->
-                        FilterChip(
-                            selected = uiState.selectedListId == list.id,
-                            onClick = { onSelectList(list.id) },
-                            label = { Text(list.name) },
-                        )
-                    }
-                }
-            }
-
-            if (uiState.activeTab != ReminderTab.COMPLETED) {
-                QuickAddBar(
-                    value = uiState.quickTitle,
-                    onValueChange = onQuickTitleChange,
-                    onSubmit = onQuickAddSubmit,
-                )
-            }
-
-            if (visibleItems.isEmpty()) {
-                RemindersEmptyState(
-                    tab = uiState.activeTab,
-                    hasSearch = uiState.searchQuery.isNotBlank(),
-                    onCreate = onOpenNewEditor,
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(visibleItems, key = { it.id }) { item ->
-                        ReminderRowCard(
-                            item = item,
-                            nowMs = nowMs,
-                            onClick = { onOpenEditEditor(item.id) },
-                            onToggleComplete = { onToggleComplete(item.id) },
-                            onSnooze = { mins -> onSnooze(item.id, mins) },
-                            onToggleFlag = { onToggleFlag(item.id) },
-                            onToggleSubtask = { subId -> onToggleSubtask(item.id, subId) },
-                            onDelete = { onDelete(item.id) },
-                        )
-                    }
-                }
-            }
+    LaunchedEffect(uiState.recentlyDeleted?.id) {
+        if (uiState.recentlyDeleted != null) {
+            delay(5000L)
+            onDismissUndoDelete()
         }
     }
 
     val draft = uiState.editorDraft
     if (draft != null) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = onCloseEditor,
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        ) {
-            ReminderEditorSheetContent(
-                draft = draft,
-                lists = uiState.lists,
-                onUpdateDraft = onUpdateDraft,
-                onSave = onSaveDraft,
-                onCancel = onCloseEditor,
+        ReminderEditorFullPage(
+            draft = draft,
+            lists = uiState.lists,
+            palette = palette,
+            nowMs = nowMs,
+            zone = zone,
+            onUpdateDraft = onUpdateDraft,
+            onSave = onSaveDraft,
+            onClose = onCloseEditor,
+            onDelete = { id ->
+                onCloseEditor()
+                onDelete(id)
+            },
+        )
+        return
+    }
+
+    val searching = uiState.searchQuery.isNotBlank()
+    val drilledIn = uiState.navView != ReminderNavView.Overview
+    val activeList = when (val nav = uiState.navView) {
+        is ReminderNavView.CustomList -> uiState.lists.firstOrNull { it.id == nav.listId }
+        else -> null
+    }
+    val listNames = remember(uiState.lists) { uiState.lists.associate { it.id to it.name } }
+
+    val activeTitle = when {
+        searching -> "Reminders"
+        uiState.navView is ReminderNavView.Smart -> uiState.navView.view.label
+        activeList != null -> activeList.name
+        else -> "Reminders"
+    }
+
+    val searchMatches = remember(uiState.items, uiState.searchQuery, uiState.sortKey, uiState.sortAscending, searching) {
+        if (searching) {
+            RemindersOrganizer.searchItems(
+                items = uiState.items,
+                query = uiState.searchQuery,
+                sortKey = uiState.sortKey,
+                sortAscending = uiState.sortAscending,
+                zone = zone,
             )
+        } else {
+            emptyList()
         }
     }
-}
 
-@Composable
-private fun RemindersTopHeader(
-    agentLive: Boolean,
-    isSyncing: Boolean,
-    onSync: () -> Unit,
-    onAskAlpha: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val detailGroups = remember(
+        uiState.items,
+        uiState.navView,
+        uiState.showCompleted,
+        uiState.priorityFilter,
+        uiState.sortKey,
+        uiState.sortAscending,
+        uiState.lists,
+        nowMs,
+        drilledIn,
+        searching,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "Reminders",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onBackground,
+        if (drilledIn && !searching) {
+            val selected = RemindersOrganizer.selectViewItems(
+                items = uiState.items,
+                navView = uiState.navView,
+                showCompleted = uiState.showCompleted,
+                priorityFilter = uiState.priorityFilter,
+                sortKey = uiState.sortKey,
+                nowMs = nowMs,
+                sortAscending = uiState.sortAscending,
+                zone = zone,
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(if (agentLive) AlphaTheme.colors.ok else MaterialTheme.colorScheme.outline),
-                )
-                Text(
-                    text = if (agentLive) "Synced with Alpha Agent" else "On-device SQLite",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        Surface(
-            onClick = onAskAlpha,
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        ) {
-            Text(
-                text = "Ask Alpha",
-                style = MaterialTheme.typography.labelMedium,
-                color = AlphaAccentLight,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            )
-        }
-
-        Spacer(modifier = Modifier.width(6.dp))
-
-        IconButton(onClick = onSync, enabled = !isSyncing) {
-            Icon(
-                imageVector = Icons.Rounded.Refresh,
-                contentDescription = "Sync reminders",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            RemindersOrganizer.groupItemsForView(selected, uiState.navView, uiState.lists, nowMs, zone)
+        } else {
+            emptyList()
         }
     }
-}
 
-@Composable
-private fun RemindersTabRow(
-    activeTab: ReminderTab,
-    counts: RemindersTabCounts,
-    onSelectTab: (ReminderTab) -> Unit,
-) {
-    Row(
+    Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .fillMaxSize()
+            .background(palette.background)
+            .statusBarsPadding(),
     ) {
-        for (tab in ReminderTab.entries) {
-            val count = when (tab) {
-                ReminderTab.TODAY -> counts.today
-                ReminderTab.OVERDUE -> counts.overdue
-                ReminderTab.UPCOMING -> counts.upcoming
-                ReminderTab.COMPLETED -> counts.completed
-            }
-            val selected = tab == activeTab
-            val isOverdueAlert = tab == ReminderTab.OVERDUE && count > 0
-            Surface(
-                onClick = { onSelectTab(tab) },
-                shape = RoundedCornerShape(14.dp),
-                color = when {
-                    selected -> AlphaBrandBlue
-                    else -> MaterialTheme.colorScheme.surfaceContainerLow
-                },
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = when {
-                        selected -> AlphaBrandBlue
-                        isOverdueAlert -> AlphaTheme.colors.error
-                        else -> MaterialTheme.colorScheme.outlineVariant
-                    },
-                ),
-            ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            val showDrilledHeader = drilledIn && !searching
+            if (showDrilledHeader) {
+                RemindersTopHeader(
+                    title = activeTitle,
+                    drilledIn = true,
+                    palette = palette,
+                    sortKey = uiState.sortKey,
+                    sortAscending = uiState.sortAscending,
+                    showCompleted = uiState.showCompleted,
+                    priorityFilter = uiState.priorityFilter,
+                    canClearCompleted = uiState.navView == ReminderNavView.Smart(ReminderSmartView.COMPLETED) &&
+                        uiState.smartCounts.completed > 0,
+                    onBack = onNavigateToOverview,
+                    onSelectSort = onSetSortKey,
+                    onToggleShowCompleted = onToggleShowCompleted,
+                    onSelectPriorityFilter = onSetPriorityFilter,
+                    onClearCompleted = { confirmClearCompleted = true },
+                    onNewReminder = onOpenNewEditor,
+                )
+            } else {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                    OgSearchBar(
+                        query = uiState.searchQuery,
+                        placeholder = REMINDERS_SEARCH_LABEL,
+                        palette = palette,
+                        onQueryChange = onSearchChange,
+                        modifier = Modifier.weight(1f),
                     )
-                    if (count > 0) {
-                        Text(
-                            text = count.toString(),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = when {
-                                selected -> Color.White.copy(alpha = 0.85f)
-                                isOverdueAlert -> AlphaTheme.colors.error
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickAddBar(
-    value: String,
-    onValueChange: (String) -> Unit,
-    onSubmit: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = null,
-                tint = AlphaAccentLight,
-                modifier = Modifier.size(20.dp),
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Box(modifier = Modifier.weight(1f)) {
-                if (value.isEmpty()) {
-                    Text(
-                        text = "Add a quick reminder...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface,
-                    ),
-                    cursorBrush = SolidColor(AlphaAccentLight),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { onSubmit() }),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            if (value.isNotBlank()) {
-                TextButton(onClick = onSubmit) {
-                    Text("Add", color = AlphaAccentLight, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ReminderRowCard(
-    item: ReminderItem,
-    nowMs: Long,
-    onClick: () -> Unit,
-    onToggleComplete: () -> Unit,
-    onSnooze: (Int) -> Unit,
-    onToggleFlag: () -> Unit,
-    onToggleSubtask: (String) -> Unit,
-    onDelete: () -> Unit,
-) {
-    var snoozeMenuExpanded by remember { mutableStateOf(false) }
-    val overdue = remember(item, nowMs) { ReminderTimeMath.isOverdue(item, nowMs) }
-    val dueLabel = remember(item, nowMs) { ReminderTimeMath.formatDueBadge(item, nowMs) }
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (overdue && !item.completed) {
-                AlphaTheme.colors.error.copy(alpha = 0.55f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            },
-        ),
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                verticalAlignment = Alignment.Top,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .padding(top = 2.dp)
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(if (item.completed) AlphaBrandBlue else Color.Transparent)
-                        .border(
-                            width = 2.dp,
-                            color = when {
-                                item.completed -> AlphaBrandBlue
-                                overdue -> AlphaTheme.colors.error
-                                item.priority == ReminderPriority.HIGH -> AlphaTheme.colors.warn
-                                else -> MaterialTheme.colorScheme.outline
-                            },
-                            shape = CircleShape,
-                        )
-                        .clickable(onClick = onToggleComplete),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (item.completed) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = "Completed",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = if (item.completed) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                        textDecoration = if (item.completed) TextDecoration.LineThrough else TextDecoration.None,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-
-                    if (item.notes.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = item.notes,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    IconButton(
+                        onClick = onOpenNewEditor,
+                        modifier = Modifier.size(44.dp),
                     ) {
-                        if (dueLabel != null) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "New reminder",
+                            tint = palette.foreground,
+                            modifier = Modifier.size(25.dp),
+                        )
+                    }
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 6.dp,
+                    bottom = DockClearanceBottom,
+                ),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                when {
+                    searching -> {
+                        if (searchMatches.isEmpty()) {
+                            item(key = "search-empty") {
+                                OgEmptyState(
+                                    icon = Icons.Rounded.Search,
+                                    title = "No matches",
+                                    palette = palette,
+                                )
+                            }
+                        } else {
+                            val matchHeading = "${searchMatches.size} ${if (searchMatches.size == 1) "match" else "matches"}"
+                            item(key = "search-results") {
+                                OgListGroup(heading = matchHeading, palette = palette) {
+                                    searchMatches.forEachIndexed { idx, item ->
+                                        if (idx > 0) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(start = 56.dp, end = 16.dp),
+                                                thickness = 0.5.dp,
+                                                color = palette.border,
+                                            )
+                                        }
+                                        OgReminderRow(
+                                            item = item,
+                                            listName = listNames[item.listId] ?: "Reminders",
+                                            showListBadge = true,
+                                            nowMs = nowMs,
+                                            zone = zone,
+                                            palette = palette,
+                                            onToggleComplete = { onToggleComplete(item.id) },
+                                            onOpenEdit = { onOpenEditEditor(item.id) },
+                                            onSnooze = { mins -> onSnooze(item.id, mins) },
+                                            onToggleFlag = { onToggleFlag(item.id) },
+                                            onToggleSubtask = { subId -> onToggleSubtask(item.id, subId) },
+                                            onDelete = { onDelete(item.id) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    !drilledIn -> {
+                        item(key = "smart-grid") {
+                            SmartListsGrid(
+                                counts = uiState.smartCounts,
+                                palette = palette,
+                                onOpenSmartView = onOpenSmartView,
+                            )
+                        }
+
+                        item(key = "my-lists-header") {
                             Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Alarm,
-                                    contentDescription = null,
-                                    tint = if (overdue && !item.completed) {
-                                        AlphaTheme.colors.error
-                                    } else {
-                                        AlphaAccentLight
-                                    },
-                                    modifier = Modifier.size(14.dp),
-                                )
                                 Text(
-                                    text = dueLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (overdue && !item.completed) {
-                                        AlphaTheme.colors.error
-                                    } else {
-                                        AlphaAccentLight
-                                    },
+                                    text = "MY LISTS",
+                                    color = palette.mutedForeground,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 1.8.sp,
                                 )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button) {
+                                            editingList = null
+                                            showCreateListDialog = true
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = null,
+                                        tint = palette.foreground,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "New list",
+                                        color = palette.foreground,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
                             }
                         }
 
-                        if (item.recurrence != ReminderRecurrence.NONE) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Repeat,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp),
+                        item(key = "my-lists-group") {
+                            OgListGroup(palette = palette) {
+                                uiState.lists.forEachIndexed { idx, list ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(start = 64.dp, end = 16.dp),
+                                            thickness = 0.5.dp,
+                                            color = palette.border,
+                                        )
+                                    }
+                                    MyListRow(
+                                        list = list,
+                                        activeCount = RemindersOrganizer.listActiveCount(uiState.items, list.id),
+                                        palette = palette,
+                                        onOpen = { onOpenCustomList(list.id) },
+                                        onRename = {
+                                            editingList = list
+                                            showCreateListDialog = true
+                                        },
+                                        onDelete = { deletingList = list },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        val smartView = (uiState.navView as? ReminderNavView.Smart)?.view
+                        val isCompletedView = smartView == ReminderSmartView.COMPLETED
+                        val defaultQuickDue = when (smartView) {
+                            ReminderSmartView.TODAY,
+                            ReminderSmartView.SCHEDULED,
+                            ReminderSmartView.OVERDUE,
+                            -> ReminderTimeMath.todayCivilDate(nowMs, zone)
+                            else -> null
+                        }
+
+                        if (!isCompletedView) {
+                            item(key = "quick-add") {
+                                OgQuickAddCard(
+                                    title = uiState.quickTitle,
+                                    defaultDueDate = defaultQuickDue,
+                                    nowMs = nowMs,
+                                    zone = zone,
+                                    palette = palette,
+                                    onTitleChange = onQuickTitleChange,
+                                    onSubmit = onQuickAddSubmit,
                                 )
-                                Text(
-                                    text = item.recurrence.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                            }
+                        } else if (uiState.smartCounts.completed > 0) {
+                            item(key = "clear-completed") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = palette.secondary,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable(role = Role.Button) { confirmClearCompleted = true },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = palette.foreground,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Text(
+                                                text = "Clear completed",
+                                                color = palette.foreground,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
 
-                        if (item.priority != ReminderPriority.NONE) {
-                            val priorityColor = when (item.priority) {
-                                ReminderPriority.HIGH -> AlphaTheme.colors.error
-                                ReminderPriority.MEDIUM -> AlphaTheme.colors.warn
-                                ReminderPriority.LOW -> AlphaAccentLight
-                                ReminderPriority.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
+                        if (detailGroups.isEmpty()) {
+                            item(key = "detail-empty") {
+                                val emptyIcon = when (smartView) {
+                                    null -> Icons.Rounded.Checklist
+                                    else -> smartViewBadge(smartView, palette).first
+                                }
+                                OgEmptyState(
+                                    icon = emptyIcon,
+                                    title = if (isCompletedView) "No completed" else "All clear",
+                                    palette = palette,
+                                )
                             }
+                        } else {
+                            detailGroups.forEach { group ->
+                                item(key = "group-${group.key}") {
+                                    OgListGroup(heading = group.heading, palette = palette) {
+                                        group.items.forEachIndexed { idx, item ->
+                                            if (idx > 0) {
+                                                HorizontalDivider(
+                                                    modifier = Modifier.padding(start = 56.dp, end = 16.dp),
+                                                    thickness = 0.5.dp,
+                                                    color = palette.border,
+                                                )
+                                            }
+                                            OgReminderRow(
+                                                item = item,
+                                                listName = listNames[item.listId] ?: "Reminders",
+                                                showListBadge = smartView != null && smartView != ReminderSmartView.ALL,
+                                                nowMs = nowMs,
+                                                zone = zone,
+                                                palette = palette,
+                                                onToggleComplete = { onToggleComplete(item.id) },
+                                                onOpenEdit = { onOpenEditEditor(item.id) },
+                                                onSnooze = { mins -> onSnooze(item.id, mins) },
+                                                onToggleFlag = { onToggleFlag(item.id) },
+                                                onToggleSubtask = { subId -> onToggleSubtask(item.id, subId) },
+                                                onDelete = { onDelete(item.id) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (activeList != null && !activeList.isDefault) {
+                            item(key = "custom-list-options") {
+                                CustomListFooterOptions(
+                                    palette = palette,
+                                    onRename = {
+                                        editingList = activeList
+                                        showCreateListDialog = true
+                                    },
+                                    onDelete = { deletingList = activeList },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val deletedItem = uiState.recentlyDeleted
+        val noticeText = uiState.statusNotice
+        if (deletedItem != null || noticeText != null) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = DockClearanceBottom),
+                shape = CircleShape,
+                color = if (palette.isDark) Color(0xFF222222) else Color(0xFF141414),
+                shadowElevation = 6.dp,
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = if (deletedItem != null) "Deleted \"${deletedItem.title}\"" else noticeText.orEmpty(),
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (deletedItem != null) {
+                        TextButton(
+                            onClick = onUndoDelete,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
                             Text(
-                                text = item.priority.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = priorityColor,
+                                text = "Undo",
+                                color = Color(0xFF6699FF),
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
                     }
                 }
+            }
+        }
+    }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (!item.completed) {
-                        Box {
-                            IconButton(
-                                onClick = { snoozeMenuExpanded = true },
-                                modifier = Modifier.size(36.dp),
-                            ) {
+    if (showCreateListDialog) {
+        OgListEditorDialog(
+            initial = editingList,
+            palette = palette,
+            onDismiss = {
+                showCreateListDialog = false
+                editingList = null
+            },
+            onSave = { name, color, icon ->
+                val target = editingList
+                if (target == null) {
+                    onCreateList(name, color, icon)
+                } else {
+                    onUpdateList(target.id, name, color, icon)
+                }
+                showCreateListDialog = false
+                editingList = null
+            },
+        )
+    }
+
+    deletingList?.let { target ->
+        val count = uiState.items.count { it.listId == target.id }
+        OgDeleteListDialog(
+            list = target,
+            itemCount = count,
+            palette = palette,
+            onDismiss = { deletingList = null },
+            onConfirmDelete = { mode ->
+                onDeleteList(target.id, mode)
+                deletingList = null
+            },
+        )
+    }
+
+    if (confirmClearCompleted) {
+        OgConfirmDialog(
+            title = "Clear completed?",
+            message = "${uiState.smartCounts.completed} ${if (uiState.smartCounts.completed == 1) "item" else "items"}",
+            confirmLabel = "Clear",
+            destructive = true,
+            palette = palette,
+            onDismiss = { confirmClearCompleted = false },
+            onConfirm = {
+                confirmClearCompleted = false
+                onClearCompleted()
+            },
+        )
+    }
+}
+
+@Composable
+private fun RemindersTopHeader(
+    title: String,
+    drilledIn: Boolean,
+    palette: OgRemindersPalette,
+    sortKey: ReminderSortKey,
+    sortAscending: Boolean,
+    showCompleted: Boolean,
+    priorityFilter: ReminderPriority,
+    canClearCompleted: Boolean,
+    onBack: () -> Unit,
+    onSelectSort: (ReminderSortKey) -> Unit,
+    onToggleShowCompleted: () -> Unit,
+    onSelectPriorityFilter: (ReminderPriority) -> Unit,
+    onClearCompleted: () -> Unit,
+    onNewReminder: () -> Unit,
+) {
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .padding(
+                start = if (drilledIn) 6.dp else 20.dp,
+                end = 8.dp,
+                top = 4.dp,
+                bottom = 2.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (drilledIn) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronLeft,
+                    contentDescription = "Back",
+                    tint = palette.foreground,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+            Spacer(modifier = Modifier.width(2.dp))
+        }
+
+        Text(
+            text = title,
+            color = palette.foreground,
+            fontFamily = FontFamily.Default,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 19.sp,
+            lineHeight = 24.sp,
+            letterSpacing = (-0.2).sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+
+        if (drilledIn) {
+            Box {
+                IconButton(
+                    onClick = { sortMenuExpanded = true },
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = "Sort and filter",
+                        tint = palette.foreground,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = sortMenuExpanded,
+                    onDismissRequest = { sortMenuExpanded = false },
+                    containerColor = if (palette.isDark) Color(0xFF1A1A1A) else Color(0xFFFFFFFF),
+                ) {
+                    ReminderSortKey.entries.forEach { key ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = key.label,
+                                    color = palette.foreground,
+                                    fontSize = 15.sp,
+                                    fontWeight = if (sortKey == key) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            },
+                            trailingIcon = if (sortKey == key) {
+                                {
+                                    Icon(
+                                        imageVector = if (sortAscending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                                        contentDescription = if (sortAscending) "Ascending" else "Descending",
+                                        tint = palette.alphaBlue,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            onClick = {
+                                onSelectSort(key)
+                                sortMenuExpanded = false
+                            },
+                        )
+                    }
+                    HorizontalDivider(color = palette.border)
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (showCompleted) "Hide completed" else "Show completed",
+                                color = palette.foreground,
+                                fontSize = 15.sp,
+                            )
+                        },
+                        onClick = {
+                            onToggleShowCompleted()
+                            sortMenuExpanded = false
+                        },
+                    )
+                    HorizontalDivider(color = palette.border)
+                    val priorityOptions = listOf(
+                        ReminderPriority.NONE to "All priorities",
+                        ReminderPriority.HIGH to "High priority",
+                        ReminderPriority.MEDIUM to "Medium priority",
+                        ReminderPriority.LOW to "Low priority",
+                    )
+                    priorityOptions.forEach { (prio, label) ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = label,
+                                    color = palette.foreground,
+                                    fontSize = 15.sp,
+                                )
+                            },
+                            trailingIcon = if (priorityFilter == prio) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = palette.alphaBlue,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            onClick = {
+                                onSelectPriorityFilter(prio)
+                                sortMenuExpanded = false
+                            },
+                        )
+                    }
+                    if (canClearCompleted) {
+                        HorizontalDivider(color = palette.border)
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Clear completed",
+                                    color = palette.destructiveText,
+                                    fontSize = 15.sp,
+                                )
+                            },
+                            leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Rounded.Snooze,
-                                    contentDescription = "Snooze reminder",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = palette.destructiveText,
                                     modifier = Modifier.size(18.dp),
                                 )
-                            }
-                            DropdownMenu(
-                                expanded = snoozeMenuExpanded,
-                                onDismissRequest = { snoozeMenuExpanded = false },
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Snooze 15 min") },
-                                    onClick = {
-                                        snoozeMenuExpanded = false
-                                        onSnooze(15)
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Snooze 1 hour") },
-                                    onClick = {
-                                        snoozeMenuExpanded = false
-                                        onSnooze(60)
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Snooze 3 hours") },
-                                    onClick = {
-                                        snoozeMenuExpanded = false
-                                        onSnooze(180)
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Snooze until tomorrow") },
-                                    onClick = {
-                                        snoozeMenuExpanded = false
-                                        onSnooze(24 * 60)
-                                    },
-                                )
-                            }
+                            },
+                            onClick = {
+                                sortMenuExpanded = false
+                                onClearCompleted()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        IconButton(
+            onClick = onNewReminder,
+            modifier = Modifier.size(44.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = "New reminder",
+                tint = palette.foreground,
+                modifier = Modifier.size(26.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun OgSearchBar(
+    query: String,
+    placeholder: String,
+    palette: OgRemindersPalette,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(44.dp),
+        shape = RoundedCornerShape(22.dp),
+        color = palette.secondary,
+        tonalElevation = 0.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 16.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = "Search",
+                tint = palette.mutedForeground,
+                modifier = Modifier.size(19.dp),
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        color = palette.mutedForeground,
+                        fontSize = 16.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = palette.foreground,
+                        fontSize = 16.sp,
+                    ),
+                    cursorBrush = SolidColor(palette.alphaBlue),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = {}),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (query.isNotEmpty()) {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Clear",
+                        tint = palette.mutedForeground,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmartListsGrid(
+    counts: RemindersSmartCounts,
+    palette: OgRemindersPalette,
+    onOpenSmartView: (ReminderSmartView) -> Unit,
+) {
+    val views = ReminderSmartView.entries
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        for (rowStart in views.indices step 2) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val first = views[rowStart]
+                SmartListTile(
+                    view = first,
+                    count = counts.countFor(first),
+                    palette = palette,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onOpenSmartView(first) },
+                )
+                if (rowStart + 1 < views.size) {
+                    val second = views[rowStart + 1]
+                    SmartListTile(
+                        view = second,
+                        count = counts.countFor(second),
+                        palette = palette,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onOpenSmartView(second) },
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmartListTile(
+    view: ReminderSmartView,
+    count: Int,
+    palette: OgRemindersPalette,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val (icon, badgeBg, badgeFg) = smartViewBadge(view, palette)
+    val countColor = if (view == ReminderSmartView.OVERDUE && count > 0) {
+        palette.destructiveText
+    } else {
+        palette.foreground
+    }
+
+    Surface(
+        modifier = modifier
+            .defaultMinSize(minHeight = 84.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .clickable(role = Role.Button, onClick = onClick),
+        shape = RoundedCornerShape(22.dp),
+        color = palette.secondary,
+        tonalElevation = 0.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(badgeBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = badgeFg,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Text(
+                    text = count.toString(),
+                    color = countColor,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                )
+            }
+            Text(
+                text = view.label,
+                color = palette.mutedForeground,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OgListGroup(
+    palette: OgRemindersPalette,
+    heading: String? = null,
+    content: @Composable () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!heading.isNullOrBlank()) {
+            Text(
+                text = heading,
+                color = palette.mutedForeground,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Normal,
+                modifier = Modifier.padding(start = 14.dp, top = 2.dp),
+            )
+        }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(26.dp),
+            color = palette.secondary,
+            tonalElevation = 0.dp,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun MyListRow(
+    list: ReminderList,
+    activeCount: Int,
+    palette: OgRemindersPalette,
+    onOpen: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val (badgeBg, badgeFg) = listColorBadge(list.color, list.isDefault, palette)
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 58.dp)
+            .clickable(role = Role.Button, onClick = onOpen)
+            .padding(start = 18.dp, end = if (list.isDefault) 18.dp else 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(badgeBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = listIconVector(list.icon),
+                contentDescription = null,
+                tint = badgeFg,
+                modifier = Modifier.size(17.dp),
+            )
+        }
+        Spacer(modifier = Modifier.width(14.dp))
+        Text(
+            text = list.name,
+            color = palette.foreground,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = activeCount.toString(),
+            color = palette.mutedForeground,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+        )
+        if (!list.isDefault) {
+            Spacer(modifier = Modifier.width(4.dp))
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = "Manage ${list.name}",
+                        tint = palette.mutedForeground,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = if (palette.isDark) Color(0xFF1A1A1A) else Color(0xFFFFFFFF),
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Rename list", color = palette.foreground) },
+                        onClick = {
+                            menuExpanded = false
+                            onRename()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete list", color = palette.destructiveText) },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OgQuickAddCard(
+    title: String,
+    defaultDueDate: String?,
+    nowMs: Long,
+    zone: ZoneId,
+    palette: OgRemindersPalette,
+    onTitleChange: (String) -> Unit,
+    onSubmit: (String?) -> Unit,
+) {
+    var preset by remember { mutableStateOf("default") }
+    val today = remember(nowMs) { ReminderTimeMath.todayCivilDate(nowMs, zone) }
+    val tomorrow = remember(today) { ReminderTimeMath.addDays(today, 1) }
+    val resolvedDue = when (preset) {
+        "today" -> today
+        "tomorrow" -> tomorrow
+        else -> defaultDueDate
+    }
+    val canAdd = title.trim().isNotEmpty()
+
+    fun submitNow() {
+        if (!canAdd) return
+        onSubmit(resolvedDue)
+        preset = "default"
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = palette.card,
+        border = BorderStroke(1.dp, palette.border),
+        tonalElevation = 0.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OgInsetTextField(
+                    value = title,
+                    onValueChange = onTitleChange,
+                    placeholder = "New reminder...",
+                    palette = palette,
+                    singleLine = true,
+                    imeAction = ImeAction.Done,
+                    onImeAction = ::submitNow,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = ::submitNow,
+                    enabled = canAdd,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.alphaBlue,
+                        contentColor = palette.onAlphaBlue,
+                        disabledContainerColor = palette.alphaBlue.copy(alpha = 0.45f),
+                        disabledContentColor = palette.onAlphaBlue.copy(alpha = 0.85f),
+                    ),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
+                    modifier = Modifier.height(44.dp),
+                ) {
+                    Text(
+                        text = "Add",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OgToggleChip(
+                    label = "Today",
+                    selected = preset == "today",
+                    palette = palette,
+                    onClick = { preset = if (preset == "today") "default" else "today" },
+                )
+                OgToggleChip(
+                    label = "Tomorrow",
+                    selected = preset == "tomorrow",
+                    palette = palette,
+                    onClick = { preset = if (preset == "tomorrow") "default" else "tomorrow" },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OgToggleChip(
+    label: String,
+    selected: Boolean,
+    palette: OgRemindersPalette,
+    containerColor: Color = palette.secondary,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = CircleShape,
+        color = if (selected) palette.alphaBlue else containerColor,
+        modifier = Modifier
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            color = if (selected) palette.onAlphaBlue else palette.foreground,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OgReminderRow(
+    item: ReminderItem,
+    listName: String,
+    showListBadge: Boolean,
+    nowMs: Long,
+    zone: ZoneId,
+    palette: OgRemindersPalette,
+    onToggleComplete: () -> Unit,
+    onOpenEdit: () -> Unit,
+    onSnooze: (Int) -> Unit,
+    onToggleFlag: () -> Unit,
+    onToggleSubtask: (String) -> Unit,
+    onDelete: () -> Unit,
+) {
+    val overdue = RemindersOrganizer.isOgOverdue(item, nowMs, zone)
+    val dueText = ReminderTimeMath.formatDueBadge(item, nowMs, zone)
+    val snoozed = item.snoozedUntilMs != null && item.snoozedUntilMs > nowMs
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onOpenEdit)
+            .padding(start = 8.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Checkbox, onClick = onToggleComplete)
+                .semantics {
+                    contentDescription = if (item.completed) "Reopen ${item.title}" else "Complete ${item.title}"
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            val ringColor = when {
+                item.completed -> palette.alphaBlue
+                overdue -> palette.destructiveText
+                else -> palette.mutedForeground
+            }
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(if (item.completed) palette.alphaBlue else Color.Transparent)
+                    .border(2.dp, ringColor, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (item.completed) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = palette.onAlphaBlue,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(top = 8.dp, bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                PriorityMarkText(priority = item.priority, palette = palette)
+                Text(
+                    text = item.title,
+                    color = if (item.completed) palette.mutedForeground else palette.foreground,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    textDecoration = if (item.completed) TextDecoration.LineThrough else TextDecoration.None,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (item.flagged) {
+                    Icon(
+                        imageVector = Icons.Rounded.Flag,
+                        contentDescription = "Flagged",
+                        tint = palette.warnAmber,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+
+            if (item.notes.isNotBlank()) {
+                Text(
+                    text = item.notes,
+                    color = palette.mutedForeground,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            val hasMeta = dueText != null || item.recurrence != ReminderRecurrence.NONE || snoozed || showListBadge
+            if (hasMeta) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (dueText != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DateRange,
+                                contentDescription = null,
+                                tint = if (overdue) palette.destructiveText else palette.mutedForeground,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = dueText,
+                                color = if (overdue) palette.destructiveText else palette.mutedForeground,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
                         }
                     }
-
-                    IconButton(
-                        onClick = onToggleFlag,
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (item.flagged) Icons.Rounded.Flag else Icons.Outlined.Flag,
-                            contentDescription = if (item.flagged) "Unflag" else "Flag",
-                            tint = if (item.flagged) AlphaTheme.colors.warn else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
+                    if (item.recurrence != ReminderRecurrence.NONE) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Repeat,
+                                contentDescription = null,
+                                tint = palette.mutedForeground,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = item.recurrence.ogLabel,
+                                color = palette.mutedForeground,
+                                fontSize = 12.sp,
+                            )
+                        }
                     }
-
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Delete,
-                            contentDescription = "Delete reminder",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
+                    if (snoozed) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = palette.warnAmber,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "Snoozed",
+                                color = palette.warnAmber,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                    if (showListBadge) {
+                        Surface(
+                            shape = CircleShape,
+                            color = palette.accentSurface,
+                        ) {
+                            Text(
+                                text = listName,
+                                color = palette.foreground,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
                     }
                 }
             }
 
             if (item.subtasks.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                Spacer(modifier = Modifier.height(6.dp))
-                item.subtasks.forEach { sub ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onToggleSubtask(sub.id) }
-                            .padding(vertical = 4.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
+                Column(
+                    modifier = Modifier.padding(top = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    item.subtasks.forEach { sub ->
+                        Row(
                             modifier = Modifier
-                                .size(16.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(if (sub.done) AlphaAccentLight else Color.Transparent)
-                                .border(
-                                    1.5.dp,
-                                    if (sub.done) AlphaAccentLight else MaterialTheme.colorScheme.outline,
-                                    RoundedCornerShape(4.dp),
-                                ),
-                            contentAlignment = Alignment.Center,
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Checkbox) { onToggleSubtask(sub.id) }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (sub.done) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = Color.Black,
-                                    modifier = Modifier.size(12.dp),
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(if (sub.done) palette.alphaBlue else Color.Transparent)
+                                    .border(
+                                        1.5.dp,
+                                        if (sub.done) palette.alphaBlue else palette.mutedForeground,
+                                        CircleShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (sub.done) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = palette.onAlphaBlue,
+                                        modifier = Modifier.size(10.dp),
+                                    )
+                                }
                             }
+                            Text(
+                                text = sub.title,
+                                color = if (sub.done) palette.mutedForeground else palette.foreground,
+                                fontSize = 13.sp,
+                                textDecoration = if (sub.done) TextDecoration.LineThrough else TextDecoration.None,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = sub.title,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (sub.done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                            textDecoration = if (sub.done) TextDecoration.LineThrough else TextDecoration.None,
-                        )
                     }
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun RemindersEmptyState(
-    tab: ReminderTab,
-    hasSearch: Boolean,
-    onCreate: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Text(
-            text = when {
-                hasSearch -> "No matching reminders"
-                tab == ReminderTab.TODAY -> "Nothing due today"
-                tab == ReminderTab.OVERDUE -> "No overdue reminders"
-                tab == ReminderTab.UPCOMING -> "No upcoming reminders"
-                else -> "No completed reminders yet"
-            },
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = if (hasSearch) {
-                "Try a different search keyword."
-            } else {
-                "Add a reminder above or ask Alpha to schedule one."
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (!hasSearch && tab != ReminderTab.COMPLETED) {
-            Spacer(modifier = Modifier.height(16.dp))
-            Button(
-                onClick = onCreate,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = AlphaBrandBlue,
-                    contentColor = Color.White,
-                ),
+        Box {
+            IconButton(
+                onClick = { menuExpanded = true },
+                modifier = Modifier.size(40.dp),
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("New reminder")
+                Icon(
+                    imageVector = Icons.Rounded.MoreHoriz,
+                    contentDescription = "More actions",
+                    tint = palette.mutedForeground,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                containerColor = if (palette.isDark) Color(0xFF1A1A1A) else Color(0xFFFFFFFF),
+            ) {
+                if (!item.completed) {
+                    DropdownMenuItem(
+                        text = { Text("Snooze 15 min", color = palette.foreground) },
+                        onClick = {
+                            menuExpanded = false
+                            onSnooze(15)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Snooze 1 hour", color = palette.foreground) },
+                        onClick = {
+                            menuExpanded = false
+                            onSnooze(60)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Snooze tomorrow", color = palette.foreground) },
+                        onClick = {
+                            menuExpanded = false
+                            onSnooze(24 * 60)
+                        },
+                    )
+                    HorizontalDivider(color = palette.border)
+                }
+                DropdownMenuItem(
+                    text = { Text(if (item.flagged) "Remove flag" else "Flag", color = palette.foreground) },
+                    onClick = {
+                        menuExpanded = false
+                        onToggleFlag()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Delete", color = palette.destructiveText) },
+                    onClick = {
+                        menuExpanded = false
+                        onDelete()
+                    },
+                )
             }
         }
     }
 }
 
 @Composable
-private fun ReminderEditorSheetContent(
-    draft: ReminderEditorDraft,
-    lists: List<ReminderList>,
-    onUpdateDraft: ((ReminderEditorDraft) -> ReminderEditorDraft) -> Unit,
-    onSave: () -> Unit,
-    onCancel: () -> Unit,
+private fun PriorityMarkText(
+    priority: ReminderPriority,
+    palette: OgRemindersPalette,
 ) {
-    val today = remember { ReminderTimeMath.todayCivilDate(System.currentTimeMillis(), ZoneId.systemDefault()) }
-    val tomorrow = remember(today) { ReminderTimeMath.addDays(today, 1) }
-    val nextWeek = remember(today) { ReminderTimeMath.addDays(today, 7) }
-    var newSubtaskText by remember { mutableStateOf("") }
-    var customTimeText by remember(draft.dueMinute) {
-        mutableStateOf(
-            draft.dueMinute?.let {
-                "%02d:%02d".format(it / 60, it % 60)
-            }.orEmpty(),
-        )
+    val mark = when (priority) {
+        ReminderPriority.NONE -> return
+        ReminderPriority.LOW -> "!" to palette.infoBlue
+        ReminderPriority.MEDIUM -> "!!" to palette.warnAmber
+        ReminderPriority.HIGH -> "!!!" to palette.destructiveText
     }
+    Text(
+        text = mark.first,
+        color = mark.second,
+        fontSize = 15.sp,
+        fontWeight = FontWeight.SemiBold,
+    )
+}
 
+@Composable
+private fun OgEmptyState(
+    icon: ImageVector,
+    title: String,
+    palette: OgRemindersPalette,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(vertical = 56.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+        Box(
+            modifier = Modifier
+                .size(52.dp)
+                .clip(CircleShape)
+                .background(palette.secondary),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = if (draft.editingItemId == null) "New reminder" else "Edit reminder",
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.weight(1f),
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = palette.mutedForeground,
+                modifier = Modifier.size(24.dp),
             )
-            IconButton(onClick = onCancel) {
-                Icon(Icons.Rounded.Close, contentDescription = "Close editor")
+        }
+        Text(
+            text = title,
+            color = palette.mutedForeground,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+private fun CustomListFooterOptions(
+    palette: OgRemindersPalette,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        horizontalArrangement = Arrangement.End,
+    ) {
+        Box {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) { expanded = true }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreHoriz,
+                    contentDescription = null,
+                    tint = palette.foreground,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "List options",
+                    color = palette.foreground,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                containerColor = if (palette.isDark) Color(0xFF1A1A1A) else Color(0xFFFFFFFF),
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Rename list", color = palette.foreground) },
+                    onClick = {
+                        expanded = false
+                        onRename()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Delete list", color = palette.destructiveText) },
+                    onClick = {
+                        expanded = false
+                        onDelete()
+                    },
+                )
             }
         }
+    }
+}
 
-        OutlinedTextField(
-            value = draft.title,
-            onValueChange = { value -> onUpdateDraft { it.copy(title = value) } },
-            label = { Text("Title") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReminderEditorFullPage(
+    draft: ReminderEditorDraft,
+    lists: List<ReminderList>,
+    palette: OgRemindersPalette,
+    nowMs: Long,
+    zone: ZoneId,
+    onUpdateDraft: ((ReminderEditorDraft) -> ReminderEditorDraft) -> Unit,
+    onSave: () -> Unit,
+    onClose: () -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    var subPage by remember(draft.editingItemId) { mutableStateOf(EditorSubPage.FORM) }
+    val context = LocalContext.current
+    val today = remember(nowMs) { ReminderTimeMath.todayCivilDate(nowMs, zone) }
+    val tomorrow = remember(today) { ReminderTimeMath.addDays(today, 1) }
+    val nextWeek = remember(today) { ReminderTimeMath.addDays(today, 7) }
+    val defaultMorningMinute = 9 * 60
 
-        OutlinedTextField(
-            value = draft.notes,
-            onValueChange = { value -> onUpdateDraft { it.copy(notes = value) } },
-            label = { Text("Notes") },
-            minLines = 2,
-            maxLines = 4,
-            modifier = Modifier.fillMaxWidth(),
-        )
+    BackHandler(enabled = subPage != EditorSubPage.FORM) {
+        subPage = EditorSubPage.FORM
+    }
 
-        Text("Due date", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+    if (subPage != EditorSubPage.FORM) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.background)
+                .statusBarsPadding()
+                .navigationBarsPadding(),
         ) {
-            listOf(
-                "Today" to today,
-                "Tomorrow" to tomorrow,
-                "Next week" to nextWeek,
-                "No date" to null,
-            ).forEach { (label, value) ->
-                FilterChip(
-                    selected = draft.dueDate == value,
-                    onClick = {
+            EditorTopBar(
+                title = subPage.title,
+                palette = palette,
+                showSave = false,
+                saveEnabled = false,
+                onBack = { subPage = EditorSubPage.FORM },
+                onSave = {},
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = DockClearanceBottom),
+            ) {
+                OgListGroup(palette = palette) {
+                    when (subPage) {
+                        EditorSubPage.REPEAT -> {
+                            ReminderRecurrence.entries.forEachIndexed { idx, rec ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 18.dp),
+                                        thickness = 0.5.dp,
+                                        color = palette.border,
+                                    )
+                                }
+                                ChoiceOptionRow(
+                                    label = rec.ogLabel,
+                                    selected = draft.recurrence == rec,
+                                    palette = palette,
+                                    onClick = {
+                                        onUpdateDraft { it.copy(recurrence = rec) }
+                                        subPage = EditorSubPage.FORM
+                                    },
+                                )
+                            }
+                        }
+
+                        EditorSubPage.ALERT -> {
+                            OG_ALERT_CHOICES.forEachIndexed { idx, choice ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 18.dp),
+                                        thickness = 0.5.dp,
+                                        color = palette.border,
+                                    )
+                                }
+                                ChoiceOptionRow(
+                                    label = choice.label,
+                                    selected = draft.alertMinutes == choice.minutes,
+                                    palette = palette,
+                                    onClick = {
+                                        onUpdateDraft { it.copy(alertMinutes = choice.minutes) }
+                                        subPage = EditorSubPage.FORM
+                                    },
+                                )
+                            }
+                        }
+
+                        EditorSubPage.LIST -> {
+                            lists.forEachIndexed { idx, list ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 18.dp),
+                                        thickness = 0.5.dp,
+                                        color = palette.border,
+                                    )
+                                }
+                                ChoiceOptionRow(
+                                    label = list.name,
+                                    selected = draft.listId == list.id,
+                                    palette = palette,
+                                    onClick = {
+                                        onUpdateDraft { it.copy(listId = list.id) }
+                                        subPage = EditorSubPage.FORM
+                                    },
+                                )
+                            }
+                        }
+
+                        EditorSubPage.PRIORITY -> {
+                            ReminderPriority.entries.forEachIndexed { idx, prio ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 18.dp),
+                                        thickness = 0.5.dp,
+                                        color = palette.border,
+                                    )
+                                }
+                                ChoiceOptionRow(
+                                    label = prio.label,
+                                    selected = draft.priority == prio,
+                                    palette = palette,
+                                    onClick = {
+                                        onUpdateDraft { it.copy(priority = prio) }
+                                        subPage = EditorSubPage.FORM
+                                    },
+                                )
+                            }
+                        }
+
+                        EditorSubPage.FORM -> Unit
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val dated = draft.dueDate != null
+    val timed = draft.dueMinute != null
+    val canSave = draft.title.trim().isNotEmpty()
+    val headerTitle = if (draft.editingItemId == null) "New reminder" else "Edit reminder"
+    val selectedListName = lists.firstOrNull { it.id == draft.listId }?.name ?: "Reminders"
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .statusBarsPadding()
+            .imePadding(),
+    ) {
+        EditorTopBar(
+            title = headerTitle,
+            palette = palette,
+            showSave = true,
+            saveEnabled = canSave,
+            onBack = onClose,
+            onSave = onSave,
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = DockClearanceBottom),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = palette.card,
+                tonalElevation = 0.dp,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OgInsetTextField(
+                        value = draft.title,
+                        onValueChange = { value -> onUpdateDraft { it.copy(title = value) } },
+                        placeholder = "Title",
+                        palette = palette,
+                        singleLine = true,
+                        imeAction = ImeAction.Next,
+                        onImeAction = {},
+                    )
+                    OgInsetTextField(
+                        value = draft.notes,
+                        onValueChange = { value -> onUpdateDraft { it.copy(notes = value) } },
+                        placeholder = "Notes",
+                        palette = palette,
+                        singleLine = false,
+                        minHeight = 76.dp,
+                        imeAction = ImeAction.Default,
+                        onImeAction = {},
+                    )
+                }
+            }
+
+            OgListGroup(palette = palette) {
+                OgSwitchRow(
+                    title = "Date",
+                    detail = null,
+                    checked = dated,
+                    palette = palette,
+                    onCheckedChange = { on ->
                         onUpdateDraft {
-                            it.copy(
-                                dueDate = value,
-                                dueMinute = if (value == null) null else it.dueMinute,
-                                alertMinutes = if (value == null) null else (it.alertMinutes ?: 0),
-                                recurrence = if (value == null) ReminderRecurrence.NONE else it.recurrence,
+                            if (on) {
+                                it.copy(dueDate = today, alertMinutes = it.alertMinutes ?: 0)
+                            } else {
+                                it.copy(
+                                    dueDate = null,
+                                    dueMinute = null,
+                                    recurrence = ReminderRecurrence.NONE,
+                                    alertMinutes = null,
+                                )
+                            }
+                        }
+                    },
+                )
+
+                if (dated) {
+                    val activeDate = draft.dueDate ?: today
+                    val parsed = ReminderTimeMath.parseCivilDate(activeDate) ?: LocalDate.now(zone)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(role = Role.Button) {
+                                    DatePickerDialog(
+                                        context,
+                                        { _, year, monthZero, day ->
+                                            val picked = LocalDate.of(year, monthZero + 1, day).toString()
+                                            onUpdateDraft { it.copy(dueDate = picked) }
+                                        },
+                                        parsed.year,
+                                        parsed.monthValue - 1,
+                                        parsed.dayOfMonth,
+                                    ).show()
+                                },
+                            shape = RoundedCornerShape(14.dp),
+                            color = palette.accentSurface.copy(alpha = 0.65f),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = activeDate,
+                                    color = palette.foreground,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.CalendarToday,
+                                    contentDescription = "Pick date",
+                                    tint = palette.mutedForeground,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            OgToggleChip(
+                                label = "Today",
+                                selected = activeDate == today,
+                                palette = palette,
+                                containerColor = palette.accentSurface,
+                                onClick = { onUpdateDraft { it.copy(dueDate = today) } },
+                            )
+                            OgToggleChip(
+                                label = "Tomorrow",
+                                selected = activeDate == tomorrow,
+                                palette = palette,
+                                containerColor = palette.accentSurface,
+                                onClick = { onUpdateDraft { it.copy(dueDate = tomorrow) } },
+                            )
+                            OgToggleChip(
+                                label = "Next week",
+                                selected = activeDate == nextWeek,
+                                palette = palette,
+                                containerColor = palette.accentSurface,
+                                onClick = { onUpdateDraft { it.copy(dueDate = nextWeek) } },
                             )
                         }
-                    },
-                    label = { Text(label) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = AlphaBrandBlue,
-                        selectedLabelColor = Color.White,
-                    ),
-                )
-            }
-        }
-
-        if (draft.dueDate != null) {
-            Text("Time", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf(
-                    "9:00 AM" to 9 * 60,
-                    "12:00 PM" to 12 * 60,
-                    "3:00 PM" to 15 * 60,
-                    "6:00 PM" to 18 * 60,
-                    "All day" to null,
-                ).forEach { (label, minute) ->
-                    FilterChip(
-                        selected = draft.dueMinute == minute,
-                        onClick = { onUpdateDraft { it.copy(dueMinute = minute) } },
-                        label = { Text(label) },
-                    )
-                }
-            }
-            OutlinedTextField(
-                value = customTimeText,
-                onValueChange = { typed ->
-                    customTimeText = typed
-                    val parsed = ReminderTimeMath.parseTimeInput(typed)
-                    if (parsed != null || typed.isBlank()) {
-                        onUpdateDraft { it.copy(dueMinute = parsed) }
                     }
-                },
-                label = { Text("Custom time (e.g. 14:30 or 2:30 PM)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Text("Repeat", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf(
-                    ReminderRecurrence.NONE,
-                    ReminderRecurrence.DAILY,
-                    ReminderRecurrence.WEEKDAYS,
-                    ReminderRecurrence.WEEKLY,
-                    ReminderRecurrence.MONTHLY,
-                ).forEach { rec ->
-                    FilterChip(
-                        selected = draft.recurrence == rec,
-                        onClick = { onUpdateDraft { it.copy(recurrence = rec) } },
-                        label = { Text(rec.label) },
-                    )
                 }
-            }
-        }
 
-        Text("Priority", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ReminderPriority.entries.forEach { prio ->
-                FilterChip(
-                    selected = draft.priority == prio,
-                    onClick = { onUpdateDraft { it.copy(priority = prio) } },
-                    label = { Text(prio.label) },
-                )
-            }
-            FilterChip(
-                selected = draft.flagged,
-                onClick = { onUpdateDraft { it.copy(flagged = !it.flagged) } },
-                label = { Text(if (draft.flagged) "Flagged" else "Flag") },
-            )
-        }
-
-        if (lists.size > 1) {
-            Text("List", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                lists.forEach { list ->
-                    FilterChip(
-                        selected = draft.listId == list.id,
-                        onClick = { onUpdateDraft { it.copy(listId = list.id) } },
-                        label = { Text(list.name) },
-                    )
-                }
-            }
-        }
-
-        Text("Subtasks", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        draft.subtasks.forEach { sub ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = sub.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(
-                    onClick = {
-                        onUpdateDraft { cur ->
-                            cur.copy(subtasks = cur.subtasks.filterNot { it.id == sub.id })
+                OgSwitchRow(
+                    title = "Time",
+                    detail = if (dated && !timed) ReminderTimeMath.formatMinute(defaultMorningMinute) else null,
+                    checked = timed,
+                    palette = palette,
+                    onCheckedChange = { on ->
+                        onUpdateDraft {
+                            if (on) {
+                                it.copy(
+                                    dueDate = it.dueDate ?: today,
+                                    dueMinute = defaultMorningMinute,
+                                    alertMinutes = it.alertMinutes ?: 0,
+                                )
+                            } else {
+                                it.copy(dueMinute = null)
+                            }
                         }
                     },
-                    modifier = Modifier.size(32.dp),
+                )
+
+                if (timed) {
+                    val activeMinute = draft.dueMinute ?: defaultMorningMinute
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(role = Role.Button) {
+                                    TimePickerDialog(
+                                        context,
+                                        { _, hourOfDay, minute ->
+                                            onUpdateDraft { it.copy(dueMinute = hourOfDay * 60 + minute) }
+                                        },
+                                        activeMinute / 60,
+                                        activeMinute % 60,
+                                        false,
+                                    ).show()
+                                },
+                            shape = RoundedCornerShape(14.dp),
+                            color = palette.accentSurface.copy(alpha = 0.65f),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = ReminderTimeMath.formatMinute(activeMinute),
+                                    color = palette.foreground,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = "Pick time",
+                                    tint = palette.mutedForeground,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(9 * 60, 12 * 60, 15 * 60, 18 * 60).forEach { presetMin ->
+                                OgToggleChip(
+                                    label = ReminderTimeMath.formatMinute(presetMin),
+                                    selected = activeMinute == presetMin,
+                                    palette = palette,
+                                    containerColor = palette.accentSurface,
+                                    onClick = { onUpdateDraft { it.copy(dueMinute = presetMin) } },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (dated) {
+                    OgNavigationRow(
+                        title = "Repeat",
+                        value = draft.recurrence.ogLabel,
+                        palette = palette,
+                        onClick = { subPage = EditorSubPage.REPEAT },
+                    )
+                    OgNavigationRow(
+                        title = "Alert",
+                        value = alertLabelFor(draft.alertMinutes),
+                        palette = palette,
+                        onClick = { subPage = EditorSubPage.ALERT },
+                    )
+                }
+            }
+
+            OgListGroup(palette = palette) {
+                OgNavigationRow(
+                    title = "List",
+                    value = selectedListName,
+                    palette = palette,
+                    onClick = { subPage = EditorSubPage.LIST },
+                )
+                OgNavigationRow(
+                    title = "Priority",
+                    value = draft.priority.label,
+                    palette = palette,
+                    onClick = { subPage = EditorSubPage.PRIORITY },
+                )
+            }
+
+            if (draft.editingItemId != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Button(
+                    onClick = { onDelete(draft.editingItemId) },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.destructiveRed,
+                        contentColor = palette.onDestructive,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    modifier = Modifier.height(48.dp),
                 ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Remove subtask", modifier = Modifier.size(16.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Delete",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+    }
+}
+
+@Composable
+private fun EditorTopBar(
+    title: String,
+    palette: OgRemindersPalette,
+    showSave: Boolean,
+    saveEnabled: Boolean,
+    onBack: () -> Unit,
+    onSave: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .padding(start = 6.dp, end = 16.dp, top = 4.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier.size(44.dp),
         ) {
-            OutlinedTextField(
-                value = newSubtaskText,
-                onValueChange = { newSubtaskText = it },
-                label = { Text("Add subtask") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
+            Icon(
+                imageVector = Icons.Rounded.ChevronLeft,
+                contentDescription = "Back",
+                tint = palette.foreground,
+                modifier = Modifier.size(28.dp),
             )
-            OutlinedButton(
-                onClick = {
-                    val clean = newSubtaskText.trim()
-                    if (clean.isNotEmpty()) {
-                        val added = ReminderSubtask(
-                            id = "sub-${UUID.randomUUID().toString().take(8)}",
-                            title = clean,
-                            done = false,
-                        )
-                        onUpdateDraft { it.copy(subtasks = it.subtasks + added) }
-                        newSubtaskText = ""
-                    }
-                },
-            ) {
-                Text("Add")
-            }
         }
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            OutlinedButton(
-                onClick = onCancel,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("Cancel")
-            }
+        Spacer(modifier = Modifier.width(2.dp))
+        Text(
+            text = title,
+            color = palette.foreground,
+            fontFamily = FontFamily.Default,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 19.sp,
+            lineHeight = 24.sp,
+            letterSpacing = (-0.2).sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (showSave) {
             Button(
                 onClick = onSave,
-                enabled = draft.title.isNotBlank(),
+                enabled = saveEnabled,
+                shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = AlphaBrandBlue,
-                    contentColor = Color.White,
+                    containerColor = palette.alphaBlue,
+                    contentColor = palette.onAlphaBlue,
+                    disabledContainerColor = palette.alphaBlue.copy(alpha = 0.45f),
+                    disabledContentColor = palette.onAlphaBlue.copy(alpha = 0.9f),
                 ),
-                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
+                modifier = Modifier.height(36.dp),
             ) {
-                Text("Save")
+                Text(
+                    text = "Save",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OgInsetTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    palette: OgRemindersPalette,
+    singleLine: Boolean,
+    imeAction: ImeAction,
+    onImeAction: () -> Unit,
+    modifier: Modifier = Modifier,
+    minHeight: androidx.compose.ui.unit.Dp = 48.dp,
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = minHeight),
+        shape = RoundedCornerShape(16.dp),
+        color = palette.secondary,
+        tonalElevation = 0.dp,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = if (singleLine) 12.dp else 13.dp),
+            contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    color = palette.mutedForeground,
+                    fontSize = 16.sp,
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = singleLine,
+                maxLines = if (singleLine) 1 else 6,
+                textStyle = TextStyle(
+                    color = palette.foreground,
+                    fontSize = 16.sp,
+                    lineHeight = 22.sp,
+                ),
+                cursorBrush = SolidColor(palette.alphaBlue),
+                keyboardOptions = KeyboardOptions(imeAction = imeAction),
+                keyboardActions = KeyboardActions(
+                    onDone = { onImeAction() },
+                    onNext = { onImeAction() },
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = placeholder },
+            )
+        }
+    }
+}
+
+@Composable
+private fun OgSwitchRow(
+    title: String,
+    detail: String?,
+    checked: Boolean,
+    palette: OgRemindersPalette,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 58.dp)
+            .clickable(role = Role.Switch) { onCheckedChange(!checked) }
+            .padding(start = 18.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = palette.foreground,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Normal,
+            )
+            if (!detail.isNullOrBlank()) {
+                Text(
+                    text = detail,
+                    color = palette.mutedForeground,
+                    fontSize = 13.sp,
+                )
+            }
+        }
+        OgPillSwitch(
+            checked = checked,
+            palette = palette,
+            onCheckedChange = onCheckedChange,
+        )
+    }
+}
+
+@Composable
+private fun OgPillSwitch(
+    checked: Boolean,
+    palette: OgRemindersPalette,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) palette.alphaBlue else palette.accentSurface,
+        label = "ogSwitchTrack",
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 20.dp else 0.dp,
+        label = "ogSwitchThumb",
+    )
+    Box(
+        modifier = Modifier
+            .size(width = 52.dp, height = 32.dp)
+            .clip(CircleShape)
+            .background(trackColor)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Switch,
+            ) { onCheckedChange(!checked) }
+            .padding(3.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .size(26.dp)
+                .clip(CircleShape)
+                .background(Color.White),
+        )
+    }
+}
+
+@Composable
+private fun OgNavigationRow(
+    title: String,
+    value: String,
+    palette: OgRemindersPalette,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 58.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(start = 18.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            color = palette.foreground,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Normal,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = value,
+            color = palette.mutedForeground,
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = palette.mutedForeground,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun ChoiceOptionRow(
+    label: String,
+    selected: Boolean,
+    palette: OgRemindersPalette,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 58.dp)
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = palette.foreground,
+            fontSize = 16.sp,
+            modifier = Modifier.weight(1f),
+        )
+        if (selected) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = "Selected",
+                tint = palette.alphaBlue,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OgListEditorDialog(
+    initial: ReminderList?,
+    palette: OgRemindersPalette,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String) -> Unit,
+) {
+    var name by remember(initial?.id) { mutableStateOf(initial?.name ?: "") }
+    var color by remember(initial?.id) { mutableStateOf(initial?.color ?: "blue") }
+    var icon by remember(initial?.id) { mutableStateOf(initial?.icon ?: "list") }
+    val trimmed = name.trim()
+    val (previewBg, previewFg) = listColorBadge(color, isDefault = false, palette = palette)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = if (palette.isDark) Color(0xFF141414) else Color(0xFFFFFFFF),
+            border = BorderStroke(1.dp, palette.border),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = if (initial == null) "New list" else "Edit list",
+                        color = palette.foreground,
+                        fontFamily = FontFamily.Default,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 19.sp,
+                        letterSpacing = (-0.2).sp,
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close list editor",
+                            tint = palette.mutedForeground,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(previewBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = listIconVector(icon),
+                            contentDescription = null,
+                            tint = previewFg,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Name",
+                        color = palette.mutedForeground,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    OgInsetTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        placeholder = "List name",
+                        palette = palette,
+                        singleLine = true,
+                        imeAction = ImeAction.Done,
+                        onImeAction = {
+                            if (trimmed.isNotEmpty()) onSave(trimmed, color, icon)
+                        },
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Color",
+                        color = palette.mutedForeground,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OG_LIST_COLORS.forEach { swatch ->
+                            val (swatchBg, _) = listColorBadge(swatch, isDefault = false, palette = palette)
+                            val selected = color == swatch
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .then(
+                                        if (selected) {
+                                            Modifier.border(2.dp, palette.alphaBlue, CircleShape)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .clickable(role = Role.RadioButton) { color = swatch }
+                                    .semantics { contentDescription = listColorLabel(swatch) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(swatchBg),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Icon",
+                        color = palette.mutedForeground,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (rowIndex in OG_LIST_ICONS.indices step 4) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                for (col in 0 until 4) {
+                                    val choice = OG_LIST_ICONS[rowIndex + col]
+                                    val selected = icon == choice
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                            .clip(CircleShape)
+                                            .clickable(role = Role.RadioButton) { icon = choice }
+                                            .semantics { contentDescription = listIconLabel(choice) },
+                                        shape = CircleShape,
+                                        color = if (selected) palette.alphaBlue else palette.secondary,
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = listIconVector(choice),
+                                                contentDescription = null,
+                                                tint = if (selected) palette.onAlphaBlue else palette.foreground,
+                                                modifier = Modifier.size(19.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = onDismiss,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.secondary,
+                            contentColor = palette.foreground,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                    ) {
+                        Text("Cancel", fontWeight = FontWeight.SemiBold)
+                    }
+                    Button(
+                        onClick = { onSave(trimmed, color, icon) },
+                        enabled = trimmed.isNotEmpty(),
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.alphaBlue,
+                            contentColor = palette.onAlphaBlue,
+                            disabledContainerColor = palette.alphaBlue.copy(alpha = 0.45f),
+                            disabledContentColor = palette.onAlphaBlue.copy(alpha = 0.85f),
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                    ) {
+                        Text(
+                            text = if (initial == null) "Create list" else "Save list",
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OgDeleteListDialog(
+    list: ReminderList,
+    itemCount: Int,
+    palette: OgRemindersPalette,
+    onDismiss: () -> Unit,
+    onConfirmDelete: (ListDeleteMode) -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = if (palette.isDark) Color(0xFF141414) else Color(0xFFFFFFFF),
+            border = BorderStroke(1.dp, palette.border),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Delete \"${list.name}\"?",
+                    color = palette.foreground,
+                    fontFamily = FontFamily.Default,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 19.sp,
+                    letterSpacing = (-0.2).sp,
+                )
+                if (itemCount > 0) {
+                    Text(
+                        text = "$itemCount ${if (itemCount == 1) "reminder" else "reminders"}",
+                        color = palette.mutedForeground,
+                        fontSize = 15.sp,
+                    )
+                }
+                Column(
+                    modifier = Modifier.padding(top = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (itemCount > 0) {
+                        Button(
+                            onClick = { onConfirmDelete(ListDeleteMode.REASSIGN_TO_DEFAULT) },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.secondary,
+                                contentColor = palette.foreground,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp),
+                        ) {
+                            Text("Move reminders to Reminders", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            onConfirmDelete(
+                                if (itemCount > 0) ListDeleteMode.CASCADE_ITEMS else ListDeleteMode.REASSIGN_TO_DEFAULT,
+                            )
+                        },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.destructiveRed,
+                            contentColor = palette.onDestructive,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp),
+                    ) {
+                        Text(
+                            text = if (itemCount > 0) "Delete list and reminders" else "Delete list",
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp),
+                    ) {
+                        Text("Cancel", color = palette.foreground, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OgConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    destructive: Boolean,
+    palette: OgRemindersPalette,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = if (palette.isDark) Color(0xFF141414) else Color(0xFFFFFFFF),
+            border = BorderStroke(1.dp, palette.border),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = title,
+                    color = palette.foreground,
+                    fontFamily = FontFamily.Default,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 19.sp,
+                    letterSpacing = (-0.2).sp,
+                )
+                Text(
+                    text = message,
+                    color = palette.mutedForeground,
+                    fontSize = 15.sp,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = onDismiss,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.secondary,
+                            contentColor = palette.foreground,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                    ) {
+                        Text("Cancel", fontWeight = FontWeight.SemiBold)
+                    }
+                    Button(
+                        onClick = onConfirm,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (destructive) palette.destructiveRed else palette.alphaBlue,
+                            contentColor = if (destructive) palette.onDestructive else palette.onAlphaBlue,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                    ) {
+                        Text(confirmLabel, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
     }

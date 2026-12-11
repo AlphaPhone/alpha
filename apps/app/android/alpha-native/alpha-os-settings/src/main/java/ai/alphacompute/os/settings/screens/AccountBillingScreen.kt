@@ -245,7 +245,7 @@ fun AccountBillingScreen(
                                     text = when {
                                         state.profile != null -> state.profile.primaryContact
                                         state.signIn.userId != null -> "User ${state.signIn.userId}"
-                                        !state.platformConnected -> "Connect to Alpha Core to sign in and sync cloud billing."
+                                        !state.platformConnected -> "Connect to Alpha to sign in and manage billing."
                                         else -> "Sign in to manage plans, credits, referrals, and Google accounts."
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
@@ -436,15 +436,15 @@ fun AccountBillingScreen(
                 item {
                     val isReconnecting = state.agentRecoveryStatus == AgentRecoveryStatus.RECONNECTING
                     val ownerSummary = when {
-                        isReconnecting -> "Reconnecting Resident Agent with new session..."
+                        isReconnecting -> "Reconnecting Alpha service..."
                         state.residentOwner != null ->
-                            "Owner ${state.residentOwner.id} (${state.residentOwner.role}, ${state.residentOwner.mode})"
-                        !state.isSignedIn -> "Signed out - Resident Agent cloud session paused"
-                        state.agentConnected -> "Connected to Resident Agent (/api/auth/me pending policy)"
-                        else -> "Resident Agent offline - tap Reconnect after signing in"
+                            "Connected (${state.residentOwner.role.lowercase()})"
+                        !state.isSignedIn -> "Sign in to connect your cloud session"
+                        state.agentConnected -> "Connected"
+                        else -> "Offline - tap Reconnect after signing in"
                     }
                     SettingsActionRow(
-                        title = "Resident Agent identity",
+                        title = "Alpha service",
                         summary = ownerSummary,
                         leadingIcon = Icons.Rounded.VerifiedUser,
                         onClick = if (state.isSignedIn && !isReconnecting && state.agentRecoveryStatus == AgentRecoveryStatus.NEEDS_RETRY) {
@@ -848,7 +848,7 @@ fun AccountBillingScreen(
 
             item(key = "google_header") {
                 val googleHeading = if (state.googleAccounts.isEmpty()) {
-                    "Google accounts & agent access"
+                    "Google accounts"
                 } else {
                     "Google accounts (${state.googleAccounts.size} connected)"
                 }
@@ -1009,10 +1009,10 @@ fun AccountBillingScreen(
 
                     item {
                         SettingsSwitchRow(
-                            title = "Allow agent Gmail changes",
-                            summary = "Permit Resident Agent to draft, archive, or label emails when asked.",
+                            title = "Allow Alpha Gmail changes",
+                            summary = "Let Alpha draft, archive, or label emails when asked.",
                             checked = state.agentGmailChangesAllowed,
-                            enabled = !anyBusy && state.platformConnected,
+                            enabled = !anyBusy && state.loaded && state.platformConnected,
                             leadingIcon = Icons.Rounded.Mail,
                             onCheckedChange = { enabled ->
                                 onUpdateGoogleConsent(enabled, state.agentCalendarEditsAllowed)
@@ -1022,10 +1022,10 @@ fun AccountBillingScreen(
 
                     item {
                         SettingsSwitchRow(
-                            title = "Allow agent Calendar edits",
-                            summary = "Permit Resident Agent to create or update Google Calendar events.",
+                            title = "Allow Alpha Calendar edits",
+                            summary = "Let Alpha create or update Google Calendar events.",
                             checked = state.agentCalendarEditsAllowed,
-                            enabled = !anyBusy && state.platformConnected,
+                            enabled = !anyBusy && state.loaded && state.platformConnected,
                             leadingIcon = Icons.Rounded.CalendarMonth,
                             onCheckedChange = { enabled ->
                                 onUpdateGoogleConsent(state.agentGmailChangesAllowed, enabled)
@@ -1039,7 +1039,7 @@ fun AccountBillingScreen(
         item(key = "account_footer") {
             SettingsInfoBanner(
                 icon = Icons.Rounded.Shield,
-                text = "Device credentials remain anchored inside signature-verified Alpha Core. Settings never stores raw cloud tokens on disk.",
+                text = "Your account credentials stay secured on this device. Settings never stores raw cloud tokens on disk.",
             )
         }
 

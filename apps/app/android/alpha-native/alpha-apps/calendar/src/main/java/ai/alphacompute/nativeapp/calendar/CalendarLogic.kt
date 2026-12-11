@@ -14,6 +14,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,14 +22,14 @@ import kotlinx.coroutines.flow.update
 
 enum class CalendarViewMode(val label: String) {
     MONTH("Month"),
-    AGENDA("Agenda"),
+    AGENDA("Schedule"),
     DAY("Day"),
 }
 
 enum class CalendarSource(val label: String) {
     DEVICE("Device"),
-    AGENT("Alpha Agent"),
-    GOOGLE_CLOUD("Google Cloud"),
+    AGENT("Alpha"),
+    GOOGLE_CLOUD("Google"),
 }
 
 enum class CalendarDataSource {
@@ -119,7 +120,7 @@ data class CalendarSyncStatus(
 )
 
 data class CalendarUiState(
-    val viewMode: CalendarViewMode = CalendarViewMode.MONTH,
+    val viewMode: CalendarViewMode = CalendarViewMode.DAY,
     val selectedDate: LocalDate = LocalDate.now(),
     val visibleMonth: YearMonth = YearMonth.now(),
     val calendars: List<CalendarAccount> = emptyList(),
@@ -151,12 +152,29 @@ object NoOpDayWidgetBroadcaster : DayWidgetBroadcaster {
 }
 
 object CalendarDateMath {
+    private val monthOnlyFormatter = DateTimeFormatter.ofPattern("MMMM", Locale.US)
     private val monthTitleFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)
     private val dayHeaderFormatter = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.US)
     private val shortDateFormatter = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
+    private val numericDateFormatter = DateTimeFormatter.ofPattern("MM/dd/yyyy", Locale.US)
     private val timeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+    private val compactTimeFormatter = DateTimeFormatter.ofPattern("h:mm", Locale.US)
 
     fun monthTitle(month: YearMonth): String = month.format(monthTitleFormatter)
+
+    fun monthHeaderLabel(month: YearMonth, today: LocalDate): String {
+        return if (month.year == today.year) {
+            month.format(monthOnlyFormatter)
+        } else {
+            month.format(monthTitleFormatter)
+        }
+    }
+
+    fun numericDate(date: LocalDate): String = date.format(numericDateFormatter)
+
+    fun formatCompactTime(epochMs: Long, zone: ZoneId): String {
+        return Instant.ofEpochMilli(epochMs).atZone(zone).toLocalTime().format(compactTimeFormatter)
+    }
 
     fun dayHeader(date: LocalDate, today: LocalDate): String {
         val formatted = date.format(dayHeaderFormatter)
@@ -192,6 +210,29 @@ object CalendarDateMath {
         val leadingDays = firstOfMonth.dayOfWeek.value % 7
         val gridStart = firstOfMonth.minusDays(leadingDays.toLong())
         return (0 until 42).map { offset -> gridStart.plusDays(offset.toLong()) }
+    }
+
+    fun buildMonthGridMondayFirst(month: YearMonth): List<LocalDate> {
+        val firstOfMonth = month.atDay(1)
+        val leadingDays = firstOfMonth.dayOfWeek.value - 1
+        val gridStart = firstOfMonth.minusDays(leadingDays.toLong())
+        return (0 until 42).map { offset -> gridStart.plusDays(offset.toLong()) }
+    }
+
+    fun buildWeekDays(date: LocalDate): List<LocalDate> {
+        val leadingDays = date.dayOfWeek.value - 1
+        val weekStart = date.minusDays(leadingDays.toLong())
+        return (0 until 7).map { offset -> weekStart.plusDays(offset.toLong()) }
+    }
+
+    fun formatTimelineHour(hour: Int): String {
+        val safe = hour.coerceIn(0, 23)
+        return when {
+            safe == 0 -> "12 AM"
+            safe < 12 -> "$safe AM"
+            safe == 12 -> "12 PM"
+            else -> "${safe - 12} PM"
+        }
     }
 
     fun queryWindowForMonth(month: YearMonth, zone: ZoneId): Pair<Long, Long> {
@@ -307,6 +348,79 @@ object CalendarDateMath {
     }
 }
 
+data class CalendarTimelineBlock(
+    val event: CalendarEvent,
+    val startHours: Float,
+    val durationHours: Float,
+    val lane: Int,
+    val laneCount: Int,
+)
+
+object CalendarTimelineLayout {
+    fun assignLanes(
+        events: List<CalendarEvent>,
+        date: LocalDate,
+        zone: ZoneId,
+    ): List<CalendarTimelineBlock> {
+        val dayStartMs = date.atStartOfDay(zone).toInstant().toEpochMilli()
+        val dayEndMs = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val timed = events
+            .filterNot { it.isAllDay }
+            .map { event ->
+                val clampedStart = maxOf(event.startEpochMs, dayStartMs)
+                val clampedEnd = minOf(maxOf(event.endEpochMs, clampedStart + 15 * 60_000L), dayEndMs)
+                val startH = ((clampedStart - dayStartMs) / 3_600_000.0).toFloat().coerceIn(0f, 23.75f)
+                val durH = ((clampedEnd - clampedStart) / 3_600_000.0).toFloat().coerceAtLeast(0.5f)
+                Triple(event, startH, durH)
+            }
+            .sortedWith(compareBy<Triple<CalendarEvent, Float, Float>> { it.second }.thenByDescending { it.third })
+
+        if (timed.isEmpty()) return emptyList()
+
+        val result = mutableListOf<CalendarTimelineBlock>()
+        val cluster = mutableListOf<Triple<CalendarEvent, Float, Float>>()
+        var clusterEnd = 0f
+
+        fun flushCluster() {
+            if (cluster.isEmpty()) return
+            val laneEnds = mutableListOf<Float>()
+            val assigned = mutableListOf<Pair<Triple<CalendarEvent, Float, Float>, Int>>()
+            for (item in cluster) {
+                val laneIndex = laneEnds.indexOfFirst { it <= item.second + 0.001f }
+                val chosenLane = if (laneIndex >= 0) {
+                    laneEnds[laneIndex] = item.second + item.third
+                    laneIndex
+                } else {
+                    laneEnds.add(item.second + item.third)
+                    laneEnds.lastIndex
+                }
+                assigned += item to chosenLane
+            }
+            val lanes = laneEnds.size.coerceAtLeast(1)
+            for ((item, lane) in assigned) {
+                result += CalendarTimelineBlock(
+                    event = item.first,
+                    startHours = item.second,
+                    durationHours = item.third,
+                    lane = lane,
+                    laneCount = lanes,
+                )
+            }
+            cluster.clear()
+        }
+
+        for (item in timed) {
+            if (cluster.isNotEmpty() && item.second >= clusterEnd - 0.001f) {
+                flushCluster()
+            }
+            cluster += item
+            clusterEnd = maxOf(clusterEnd, item.second + item.third)
+        }
+        flushCluster()
+        return result
+    }
+}
+
 data class ParsedCalendarIntent(
     val mode: Mode,
     val epochMs: Long? = null,
@@ -375,6 +489,7 @@ class CalendarStore(
     private val systemProvider: CalendarSystemProvider = NoOpCalendarSystemProvider(),
     private val remoteSyncClient: CalendarRemoteSyncClient = NoOpCalendarRemoteSyncClient,
     private val widgetBroadcaster: DayWidgetBroadcaster = NoOpDayWidgetBroadcaster,
+    private val localEventStore: LocalCalendarEventStore = InMemoryLocalCalendarEventStore(),
     private val zoneProvider: () -> ZoneId = { ZoneId.systemDefault() },
     private val todayProvider: () -> LocalDate = { LocalDate.now(zoneProvider()) },
 ) {
@@ -392,25 +507,28 @@ class CalendarStore(
     private var deviceCalendarsCache: List<CalendarAccount> = emptyList()
     private var remoteCalendarsCache: List<CalendarAccount> = emptyList()
     private var nextDraftVisit = 1L
-    private var nextLocalEventId = 1
 
     fun refreshLocalCalendar() {
         val zone = zoneProvider()
         val perms = systemProvider.permissionsSnapshot()
+        val (windowStart, windowEnd) = CalendarDateMath.queryWindowForMonth(_uiState.value.visibleMonth, zone)
+        val localStoredEvents = localEventStore.readEvents(windowStart, windowEnd)
         if (!perms.readCalendar) {
+            deviceEventsCache = localStoredEvents
+            val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
             _uiState.update { state ->
                 state.copy(
                     permissions = perms,
-                    dataSource = if (remoteEventsCache.isNotEmpty()) CalendarDataSource.READY else CalendarDataSource.PERMISSION_REQUIRED,
+                    dataSource = if (combinedEvents.isNotEmpty()) CalendarDataSource.READY else CalendarDataSource.PERMISSION_REQUIRED,
                     calendars = remoteCalendarsCache,
-                    events = remoteEventsCache,
+                    events = combinedEvents,
                 )
             }
             return
         }
-        val (windowStart, windowEnd) = CalendarDateMath.queryWindowForMonth(_uiState.value.visibleMonth, zone)
         deviceCalendarsCache = systemProvider.readCalendars().orEmpty()
-        deviceEventsCache = systemProvider.readEvents(windowStart, windowEnd).orEmpty()
+        val providerEvents = systemProvider.readEvents(windowStart, windowEnd).orEmpty()
+        deviceEventsCache = CalendarDateMath.mergeEvents(providerEvents, localStoredEvents)
         val combinedCalendars = deviceCalendarsCache + remoteCalendarsCache
         val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
         _uiState.update { state ->
@@ -458,10 +576,8 @@ class CalendarStore(
                     cloudAccountEmail = result.cloudAccountEmail,
                     isSyncing = false,
                     lastSyncedLabel = when {
-                        result.agentConnected && result.cloudConnected -> "Device + Agent + Google synced"
-                        result.agentConnected -> "Device + Alpha Agent synced"
-                        result.cloudConnected -> "Device + Google Cloud synced"
-                        else -> "On-device Calendar"
+                        result.agentConnected || result.cloudConnected -> "Synced"
+                        else -> null
                     },
                 ),
             )
@@ -714,9 +830,10 @@ class CalendarStore(
 
         val isRemoteBacked = editing?.backedByLifeOps
             ?: (current.targetSource == CalendarSource.AGENT || current.targetSource == CalendarSource.GOOGLE_CLOUD)
+        val localUid = UUID.randomUUID().toString()
         val candidate = CalendarEvent(
-            id = editing?.id ?: "local-ev-${nextLocalEventId++}",
-            eventId = editing?.eventId ?: "local-${nextLocalEventId}",
+            id = editing?.id ?: "local-ev-$localUid",
+            eventId = editing?.eventId ?: "local-$localUid",
             calendarId = calId,
             calendarName = calName,
             source = current.targetSource,
@@ -777,13 +894,23 @@ class CalendarStore(
         val finalEvent = persistedEvent ?: candidate
         if (!isRemoteBacked && current.targetSource == CalendarSource.DEVICE) {
             val perms = systemProvider.permissionsSnapshot()
-            if (perms.readCalendar && persistedEvent != null) {
-                val (windowStart, windowEnd) = CalendarDateMath.queryWindowForMonth(_uiState.value.visibleMonth, zone)
-                deviceEventsCache = systemProvider.readEvents(windowStart, windowEnd)
-                    ?.takeIf { list -> list.any { it.id == finalEvent.id || it.title == finalEvent.title } }
-                    ?: replaceOrAppend(deviceEventsCache, editing?.id, finalEvent)
+            val (windowStart, windowEnd) = CalendarDateMath.queryWindowForMonth(YearMonth.from(current.startDate), zone)
+            if (persistedEvent == null) {
+                localEventStore.upsertEvent(finalEvent)
+            } else if (editing != null) {
+                localEventStore.deleteEvent(editing.id)
+            }
+            val localStored = localEventStore.readEvents(windowStart, windowEnd)
+            val providerEvents = if (perms.readCalendar) {
+                systemProvider.readEvents(windowStart, windowEnd).orEmpty()
             } else {
-                deviceEventsCache = replaceOrAppend(deviceEventsCache, editing?.id, finalEvent)
+                emptyList()
+            }
+            val refreshed = CalendarDateMath.mergeEvents(providerEvents, localStored)
+            deviceEventsCache = if (refreshed.any { it.id == finalEvent.id || it.title == finalEvent.title }) {
+                refreshed
+            } else {
+                replaceOrAppend(refreshed, editing?.id, finalEvent)
             }
         }
 
@@ -796,7 +923,7 @@ class CalendarStore(
                 selectedEventId = finalEvent.id,
                 draft = null,
                 dataSource = CalendarDataSource.READY,
-                statusBanner = if (editing != null) "Event updated" else "Event created",
+                statusBanner = null,
             )
         }
         widgetBroadcaster.notifyDayChanged()
@@ -833,6 +960,8 @@ class CalendarStore(
                 if (systemProvider.permissionsSnapshot().writeCalendar) {
                     systemProvider.deleteEvent(target.eventId)
                 }
+                localEventStore.deleteEvent(target.id)
+                localEventStore.deleteEvent(target.eventId)
                 deviceEventsCache = deviceEventsCache.filterNot { it.id == eventId }
             }
         }
@@ -842,7 +971,7 @@ class CalendarStore(
                 events = merged,
                 selectedEventId = if (state.selectedEventId == eventId) null else state.selectedEventId,
                 pendingDeleteEventId = null,
-                statusBanner = "Deleted ${target.title}",
+                statusBanner = null,
             )
         }
         widgetBroadcaster.notifyDayChanged()
@@ -901,7 +1030,7 @@ object CalendarContextBuilder {
                 view = "calendar",
                 route = "alpha://calendar/${state.viewMode.name.lowercase(Locale.ROOT)}?date=${state.selectedDate}",
                 screen = state.viewMode.name.lowercase(Locale.ROOT),
-                summary = "${state.selectedDate}: ${dayEvents.size} event(s)",
+                summary = "${state.selectedDate}: ${formatCalendarEventCount(dayEvents.size)}",
                 sensitive = false,
                 metadata = mapOf(
                     "viewMode" to state.viewMode.name.lowercase(Locale.ROOT),

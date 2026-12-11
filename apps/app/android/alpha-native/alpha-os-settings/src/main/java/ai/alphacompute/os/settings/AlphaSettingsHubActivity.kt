@@ -7,7 +7,11 @@ import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeui.theme.AlphaNativeTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.resolveIsDarkTheme
+import ai.alphacompute.os.settings.device.AndroidDevicePrivacyAdapter
+import ai.alphacompute.os.settings.device.DevicePrivacyController
+import ai.alphacompute.os.settings.device.DevicePrivacyRoute
 import ai.alphacompute.os.settings.screens.AccountBillingScreen
+import ai.alphacompute.os.settings.screens.DevicePrivacyScreen
 import ai.alphacompute.os.settings.screens.HubScreen
 import ai.alphacompute.os.settings.screens.LinuxTerminalScreen
 import ai.alphacompute.os.settings.screens.LocalAiScreen
@@ -69,6 +73,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     }
 
     private val viewModel: AlphaOsSettingsViewModel by viewModels()
+    private lateinit var devicePrivacyController: DevicePrivacyController
     private var requestedRoute by mutableStateOf<String?>(null)
     private var routeRequestNonce by mutableStateOf(0)
     private val routeFrames = SettingsRouteFrames<NavBackStackEntry>()
@@ -76,6 +81,8 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        devicePrivacyController = DevicePrivacyController(AndroidDevicePrivacyAdapter(applicationContext))
+        devicePrivacyController.refresh()
         applyLaunchIntent(intent)
 
         setContent {
@@ -105,6 +112,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
             ) {
                 AlphaSettingsNavApp(
                     viewModel = viewModel,
+                    devicePrivacyController = devicePrivacyController,
                     requestedRoute = requestedRoute,
                     routeRequestNonce = routeRequestNonce,
                     routeFrames = routeFrames,
@@ -127,6 +135,9 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     override fun onResume() {
         super.onResume()
         viewModel.onSettingsResumed()
+        if (::devicePrivacyController.isInitialized) {
+            devicePrivacyController.refresh()
+        }
     }
 
     override fun currentScreen() = routeFrames.current().also(::screenRendered)
@@ -149,7 +160,11 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
         }
         val rawRoute = launchIntent?.getStringExtra(EXTRA_ROUTE)
         if (!rawRoute.isNullOrBlank()) {
-            requestedRoute = AlphaSettingsRoute.normalize(rawRoute)
+            requestedRoute = if (DevicePrivacyRoute.matches(rawRoute)) {
+                DevicePrivacyRoute.ROUTE
+            } else {
+                AlphaSettingsRoute.normalize(rawRoute)
+            }
             routeRequestNonce += 1
         }
     }
@@ -158,6 +173,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
 @Composable
 private fun AlphaSettingsNavApp(
     viewModel: AlphaOsSettingsViewModel,
+    devicePrivacyController: DevicePrivacyController,
     requestedRoute: String?,
     routeRequestNonce: Int,
     routeFrames: SettingsRouteFrames<NavBackStackEntry>,
@@ -173,6 +189,8 @@ private fun AlphaSettingsNavApp(
     val updatesState by viewModel.updatesState.collectAsStateWithLifecycle()
     val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
     val providerKeysState by viewModel.providerKeysState.collectAsStateWithLifecycle()
+    val crossAppNotificationsState by viewModel.crossAppNotificationsState.collectAsStateWithLifecycle()
+    val devicePrivacyState by devicePrivacyController.state.collectAsStateWithLifecycle()
     val seeScreenEnabled by viewModel.seeScreenEnabled.collectAsStateWithLifecycle()
     val askBeforeActingEnabled by viewModel.askBeforeActingEnabled.collectAsStateWithLifecycle()
     val linuxClipboardFeedback by viewModel.linuxClipboardFeedback.collectAsStateWithLifecycle()
@@ -225,6 +243,7 @@ private fun AlphaSettingsNavApp(
                 updatesState = updatesState,
                 vaultState = vaultState,
                 providerKeysState = providerKeysState,
+                devicePrivacyState = devicePrivacyState,
                 onNavigate = { navigate(it.destination) },
                 onLinkPlaced = { mounted, coordinates ->
                     visit.placed(mounted, coordinates::fullyVisibleInWindow)
@@ -447,6 +466,9 @@ private fun AlphaSettingsNavApp(
         composable(AlphaSettingsRoute.NOTIFICATIONS) { entry ->
             val listState = rememberLazyListState()
             val choices = remember(entry, listState) { VisibleSettingsChoices(listState) }
+            LaunchedEffect(Unit) {
+                viewModel.refreshCrossAppNotifications()
+            }
             SettingsDetail(SettingsHubSection.NOTIFICATIONS, entry, navController, onRouteRendered, readChoices = choices::read) { back ->
                 NotificationsScreen(
                     state = state.notifications,
@@ -456,6 +478,38 @@ private fun AlphaSettingsNavApp(
                     onModeChange = viewModel::setNotificationSummaryMode,
                     onAppToggle = viewModel::setAppNotificationSummarize,
                     choices = choices,
+                    crossAppState = crossAppNotificationsState,
+                    onCrossAppCollectionToggle = viewModel::setCrossAppCollectionEnabled,
+                    onCrossAppHistoryToggle = viewModel::setCrossAppHistoryEnabled,
+                    onResumeCrossAppCollection = viewModel::resumeCrossAppCollection,
+                    onClearCrossAppHistory = viewModel::clearCrossAppNotificationHistory,
+                    onOpenNotificationAccess = viewModel::openNotificationAccessSettings,
+                )
+            }
+        }
+
+        composable(DevicePrivacyRoute.ROUTE) { entry ->
+            LaunchedEffect(Unit) {
+                devicePrivacyController.refresh()
+            }
+            SettingsDetail(SettingsHubSection.DEVICE_PRIVACY, entry, navController, onRouteRendered) { back ->
+                DevicePrivacyScreen(
+                    state = devicePrivacyState,
+                    onBack = back,
+                    onSmoothDisplayToggle = { devicePrivacyController.setSmoothDisplay(it) },
+                    onAdaptiveBrightnessToggle = { devicePrivacyController.setAdaptiveBrightness(it) },
+                    onLockedUsbToggle = { devicePrivacyController.setLockedUsbProtection(it) },
+                    onBatteryLimitToggle = { devicePrivacyController.setBatteryLimit80(it) },
+                    onDisable2gToggle = { devicePrivacyController.setDisable2g(it) },
+                    onSelectAutoReboot = devicePrivacyController::selectAutoRebootInterval,
+                    onOpenWriteSettingsPermission = devicePrivacyController::openWriteSettingsPermission,
+                    onOpenDisplaySettings = devicePrivacyController::openDisplaySettings,
+                    onOpenUsbSettings = devicePrivacyController::openUsbSettings,
+                    onOpenBatterySettings = devicePrivacyController::openBatterySettings,
+                    onOpenMobileNetworkSettings = devicePrivacyController::openMobileNetworkSettings,
+                    onOpenCellularSecuritySettings = devicePrivacyController::openCellularNetworkSecuritySettings,
+                    onOpenSimLockSettings = devicePrivacyController::openSimLockSettings,
+                    onOpenSecurityLockSettings = devicePrivacyController::openSecurityLockSettings,
                 )
             }
         }
