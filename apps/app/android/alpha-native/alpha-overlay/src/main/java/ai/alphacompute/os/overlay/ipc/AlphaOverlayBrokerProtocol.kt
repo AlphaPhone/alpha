@@ -63,13 +63,18 @@ object AlphaOverlayBrokerProtocol {
         "No AI engine configured. Sign in to Alpha Cloud or add an API key in Alpha Settings."
     const val EMPTY_RESPONSE_MESSAGE: String = "Alpha Core returned an empty response."
     const val INSUFFICIENT_CREDITS_MESSAGE: String =
-        "Alpha Cloud balance is empty. Add credits or add an API key in Alpha Settings."
+        "Cloud access is unavailable. Check your account in Alpha Settings."
     const val PROVIDER_ISSUE_MESSAGE: String =
         "The AI provider could not reply right now. Try again in a moment."
     const val OFFLINE_NETWORK_MESSAGE: String =
         "No internet connection. Connect to Wi-Fi or mobile data and try again."
     const val MISSING_CAPABILITY_MESSAGE: String =
         "The current AI engine does not support this request. Check your AI engine in Alpha Settings."
+
+    private val FUNDING_CODES = setOf(
+        "insufficient_credits", "allowance_exhausted", "out_of_funds", "credit_exhausted",
+        "insufficient_quota", "billing_hard_limit_reached",
+    )
 
     private val HIDDEN_FORMAT_CHARS_REGEX = Regex("\\p{Cf}")
     private val ASCII_CONTROL_CHARS_REGEX = Regex("[\\u0000-\\u001F\\u007F]")
@@ -457,11 +462,9 @@ object AlphaOverlayBrokerProtocol {
         return when {
             isOfflineErrorText(detailLower) || isOfflineErrorText(code) ->
                 OFFLINE_NETWORK_MESSAGE
-            failureKind == "insufficient_credits" ||
-                failureKind == "insufficient_quota" ||
-                failureKind == "billing_hard_limit_reached" ||
+            failureKind in FUNDING_CODES || code in FUNDING_CODES || cloudCode in FUNDING_CODES ||
                 planAction == "funding" ||
-                cloudCode == "insufficient_credits" ||
+                detailLower.contains("out of credits") ||
                 detailLower.contains("insufficient_quota") ||
                 detailLower.contains("billing_hard_limit_reached") ||
                 detailLower.contains("exceeded your current quota") ||
@@ -666,8 +669,8 @@ object AlphaOverlayBrokerProtocol {
         val failureKind = parsed?.optString("failureKind", "").orEmpty().trim().lowercase(Locale.ROOT)
         val planAction = parsed?.optString("planAction", "").orEmpty().trim().lowercase(Locale.ROOT)
         val cloudCode = parsed?.optString("cloudCode", "").orEmpty().trim().lowercase(Locale.ROOT)
-        if (failureKind in setOf("credential_invalid", "unauthenticated", "unauthorized", "insufficient_credits", "out_of_funds") ||
-            cloudCode in setOf("insufficient_credits", "allowance_exhausted", "out_of_funds") ||
+        if (failureKind in setOf("credential_invalid", "unauthenticated", "unauthorized") ||
+            failureKind in FUNDING_CODES || cloudCode in FUNDING_CODES ||
             planAction == "sign-in" ||
             planAction == "funding" ||
             httpStatus == 401 ||

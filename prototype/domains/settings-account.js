@@ -396,6 +396,7 @@ function renderAccountBilling(S) {
     : S.scenario === "loading" ? "Checking"
     : B.standing;
 
+  const metered = ["Credits", "NoPlan", "BillingNeeded"].includes(standing);
   const aiDot = S.account.ai.modelMode === "local"
     ? ui.statusDot({ status: "ok", label: "On-device AI" })
     : standing === "Active" || standing === "Credits" || standing === "OfflineGrace"
@@ -424,14 +425,15 @@ function renderAccountBilling(S) {
         ${aiDot}
       </div>
       <div class="sys-kv-list">
-        <div class="sys-kv-row"><span class="sys-kv-key">Credits balance</span><span class="sys-kv-val tabular">$${esc(B.creditsUsd)} USD</span></div>
+        ${standing === "Active" ? '<div class="sys-kv-row"><span class="sys-kv-key">Cloud usage</span><span class="sys-kv-val">Unlimited · Included in your plan</span></div>' : ""}
+        ${metered ? `<div class="sys-kv-row"><span class="sys-kv-key">Credits balance</span><span class="sys-kv-val tabular">$${esc(B.creditsUsd)} USD</span></div>` : ""}
         <div class="sys-kv-row"><span class="sys-kv-key">Current tier</span><span class="sys-kv-val">${standing === "Active" ? `Alpha ${esc(B.plan)} · ${B.plan === "Pro" ? "$20/mo" : "$10/mo"}` : "None"}</span></div>
       </div>
       <div class="sys-inline-actions">
         ${standing === "Active" ? `
           ${ui.button({ label: B.plan === "Pro" ? "Switch to Plus" : "Switch to Pro", size: "sm", variant: "secondary", act: "acct-ask-switch-plan", id: "billing-switch-plan-btn" })}
           ${ui.button({ label: "Cancel plan", size: "sm", variant: "ghost", act: "acct-ask-cancel-plan", id: "billing-cancel-plan-btn" })}
-        ` : ui.button({ label: "Subscribe to Pro ($20/mo)", size: "sm", variant: "primary", act: "acct-purchase-review", attrs: { "data-plan": "Pro" }, id: "billing-subscribe-pro-btn" })}
+        ` : metered ? ui.button({ label: "Subscribe to Pro ($20/mo)", size: "sm", variant: "primary", act: "acct-purchase-review", attrs: { "data-plan": "Pro" }, id: "billing-subscribe-pro-btn" }) : ""}
         ${ui.button({ label: "Manage billing", size: "sm", variant: "outline", act: "acct-stepup-open", id: "billing-manage-btn" })}
       </div>`,
     })}
@@ -454,7 +456,7 @@ function renderAccountBilling(S) {
       footer: `${ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "acct-stepup-cancel", id: "billing-stepup-cancel" })}${ui.button({ label: "Continue", size: "sm", variant: "primary", act: "acct-stepup-confirm", id: "billing-stepup-confirm" })}`,
     }) : ""}
 
-    ${ui.card({
+    ${metered ? ui.card({
       id: "billing-add-credits-card",
       title: "Add credits",
       body: `<div style="font-size:var(--text-caption);color:var(--muted-foreground)">Prepay $5 – $1000 for Alpha Cloud usage.</div>
@@ -462,15 +464,15 @@ function renderAccountBilling(S) {
         <input class="field tabular" inputmode="numeric" placeholder="$5 - $1000" value="${esc(B.addAmount)}" data-input="acct-add-amount" data-proto-id="billing-add-amount-input" />
         ${ui.button({ label: "Add funds", variant: "primary", act: "acct-add-funds", id: "billing-add-funds-btn" })}
       </div>`,
-    })}
+    }) : ""}
 
     ${ui.card({
       id: "billing-codes-card",
-      title: "Gift & referral codes",
-      body: `<div style="display:flex;gap:0.5rem">
+      title: metered ? "Gift & referral codes" : "Referral codes",
+      body: `${metered ? `<div style="display:flex;gap:0.5rem">
         <input class="field mono" placeholder="Gift code" value="${esc(B.giftCode)}" data-input="acct-gift-code" data-proto-id="billing-gift-input" />
         ${ui.button({ label: "Redeem code", size: "sm", variant: "secondary", act: "acct-redeem-gift", id: "billing-redeem-btn" })}
-      </div>
+      </div>` : ""}
       <div style="display:flex;gap:0.5rem">
         <input class="field mono" placeholder="Friend's referral code" value="${esc(B.friendCode)}" data-input="acct-friend-code" data-proto-id="billing-friend-input" />
         ${ui.button({ label: "Apply", size: "sm", variant: "secondary", act: "acct-apply-referral", id: "billing-apply-ref-btn" })}

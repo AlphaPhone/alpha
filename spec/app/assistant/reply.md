@@ -237,8 +237,8 @@ provider issue, a timeout, a missing capability, no provider, out of funds,
 and any other failure; a stop reads as any other. Out of funds is Cloud
 refusing the turn with its own code for an account with no plan allowance
 and no credits left, which the agent has no funds to explain: it reads as
-the one fixed line Alpha keeps for it, "You’re out of plan allowance and
-credits, so I couldn’t reply.", the same line live, in a conversation read
+the one fixed line Alpha keeps for it, "Alpha Cloud couldn’t authorize
+this reply.", the same line live, in a conversation read
 again from history (the agent's history route, eliza's agent-host
 conversation/history.vibe, keeps Cloud's code on the reply it stored),
 for a Talk turn and for a Talk Cloud refuses to start or carry on, and it

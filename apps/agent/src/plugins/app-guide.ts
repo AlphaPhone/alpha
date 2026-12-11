@@ -420,6 +420,8 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "billing",
       "credits",
       "add credits",
+      "subscription",
+      "lifetime pro",
       "gift",
       "referral",
       "redeem",
@@ -431,7 +433,7 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "connect google",
       "disconnect"
     ],
-    "content": "Settings > Account (Alpha Cloud, Alpha's own account): Sign in with an email or phone number, Send code and the Verification code, or Continue with Google; Sign out, which asks to confirm; Billing shows the Alpha Cloud credit balance, Add credits tops it up, and Gift & referral codes has Redeem code with Redeem and Friend's referral code with Apply referral; AI > Voice engine chooses Local voice or Cloud voice, and AI > Language Model > Own API Key uses the person's own key; Google has Connect Google, and Disconnect beside the account, then Confirm disconnect."
+    "content": "Settings > Account (Alpha Cloud, Alpha's own account): Sign in with an email or phone number, Send code and the Verification code, or Continue with Google; Sign out, which asks to confirm; Billing shows your plan. Active subscriptions include unlimited cloud usage. A verified alphacompute.ai email automatically receives free lifetime Pro. Accounts that pay by usage can check their balance in Billing and select Add credits. Referral codes are optional; AI > Voice engine chooses Local voice or Cloud voice, and AI > Language Model > Own API Key uses the person's own key; Google has Connect Google, and Disconnect beside the account, then Confirm disconnect."
   },
   {
     "id": "guide.settings_general",

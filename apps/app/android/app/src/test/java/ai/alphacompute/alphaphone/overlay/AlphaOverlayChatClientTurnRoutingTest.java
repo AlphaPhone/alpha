@@ -144,8 +144,12 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             AlphaOverlayChatClient.formatTurnFailureMessage(new JSONObject().put("type", "done").put("fullText", "").put("failureKind", "credential_invalid").put("planAction", "sign-in"))
         );
         assertEquals(
-            AlphaOverlayChatClient.OUT_OF_CREDITS_ERROR,
+            "Cloud access is unavailable. Check your account in Alpha Settings.",
             AlphaOverlayChatClient.formatTurnFailureMessage(new JSONObject().put("type", "done").put("fullText", "").put("failureKind", "insufficient_credits").put("cloudCode", "insufficient_credits").put("planAction", "funding"))
+        );
+        assertEquals(
+            AlphaOverlayChatClient.OUT_OF_CREDITS_ERROR,
+            AlphaOverlayChatClient.formatHttpStatusError(402, new JSONObject().put("message", "Add credits to continue").toString().getBytes(StandardCharsets.UTF_8))
         );
         assertEquals(
             "Too many requests right now. Try again in about 45s.",
