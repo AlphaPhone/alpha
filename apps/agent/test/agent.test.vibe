@@ -316,13 +316,14 @@ describe("Run Alpha's agent on the phone", () => {
       try Effect.try(() => expect({ created: created.status, notes: read.result.state?.notes.map(({ title, body }) => body === "" ? title : `${title}\n${body}`) })
         .toEqual({ created: 200, notes: ["Heron food on Thursday"] }))
       const shown: Record<string, number> = {}
-      for (const id of ["notes", "browser", ...launchViews.map((view) => view.id)]) {
+      const guiViews = ["back", "notes", "browser", ...launchViews.map((view) => view.id)]
+      for (const id of guiViews) {
         const prepared = try promise(() => call(first, "POST", `/api/views/${id}/navigate`, {
           clientId: `journey-${id}`, delivery: "completed-action", prepareOnly: true, viewType: "gui", completedActionHandoffId: `open-${id}`,
         }))
         shown[id] = prepared.status
       }
-      try Effect.try(() => expect(shown).toEqual(Object.fromEntries(["notes", "browser", ...launchViews.map((view) => view.id)].map((id) => [id, 200]))))
+      try Effect.try(() => expect(shown).toEqual(Object.fromEntries(guiViews.map((id) => [id, 200]))))
       // spec/agent/index.md, "Only the phone's native channel can verify that a reviewed recording was erased"
       const audioId = "retained-voice-at-home"
       const captured = try promise(() => call(first, "POST", "/api/notes/interact", {

@@ -9,7 +9,11 @@ import static org.junit.Assert.assertTrue;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.overlay.AlphaBootReceiver;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
+import ai.alphacompute.alphaphone.contacts.AlphaContactsBridge;
+import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.IAlphaAgentBroker;
+import ai.alphacompute.ipc.IAlphaRequestCallback;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
@@ -43,7 +47,9 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -372,6 +378,120 @@ public final class AlphaAgentServiceLocalHandoffTest {
         AlphaAgentService.onCloudSignInSettled(app, "signed-out");
         assertTrue(runner.isActive());
         assertTrue(runner.matchesOwner(AlphaAgentCredentials.owner(app)));
+    }
+
+    @Test
+    public void retryAndExhaustionRevokeTheChildsProvidersBeforeAnotherLaunch() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.stopAndAwait(5_000L));
+        var owner = AlphaAgentCredentials.owner(app);
+        ReflectionHelpers.setField(runner, "activeOwner", owner);
+        String retired = "retired";
+        try {
+            for (int attempt : new int[] {0, 4}) {
+                long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+                    ReflectionHelpers.ClassParameter.from(boolean.class, true));
+                var environment = runner.providerEnvironment(epoch, owner, Map.of(
+                    AlphaContactsBridge.ENV_BRIDGE_TOKEN, retired,
+                    AlphaContactsBridge.ENV_BRIDGE_URL, "retired"));
+                assertTrue(environment.containsKey(AlphaContactsBridge.ENV_BRIDGE_TOKEN));
+                assertNotEquals(retired, environment.get(AlphaContactsBridge.ENV_BRIDGE_TOKEN));
+                retired = environment.get(AlphaContactsBridge.ENV_BRIDGE_TOKEN);
+                AlphaContactsBridge contacts = ReflectionHelpers.getStaticField(AlphaContactsBridge.class, "sharedInstance");
+                assertTrue(contacts.isRunning());
+                ReflectionHelpers.setField(runner, "restartAttempt", attempt);
+                ReflectionHelpers.callInstanceMethod(runner, "failOrScheduleRestartLocked",
+                    ReflectionHelpers.ClassParameter.from(long.class, epoch),
+                    ReflectionHelpers.ClassParameter.from(String.class, "exit"),
+                    ReflectionHelpers.ClassParameter.from(String.class, "Child exited"));
+                assertFalse(contacts.isRunning());
+                assertEquals(null, contacts.bearerToken());
+                assertEquals(attempt == 0 ? "starting" : "failed", runner.statusJson().getString("state"));
+            }
+        } finally {
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
+    private JSONObject publishResident(AlphaLocalAgentRunner runner, IAlphaAgentBroker broker) throws Exception {
+        var owner = AlphaAgentCredentials.owner(app);
+        ReflectionHelpers.setField(runner, "activeOwner", owner);
+        long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+            ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        assertFalse(new JSONObject(broker.getStatusJson()).has("ownerScope"));
+        boolean ready = ReflectionHelpers.callInstanceMethod(runner, "publishReadyChannel",
+            ReflectionHelpers.ClassParameter.from(long.class, epoch),
+            ReflectionHelpers.ClassParameter.from(Path.class, app.getCacheDir().toPath().resolve("local.sock")),
+            ReflectionHelpers.ClassParameter.from(String.class, "local"));
+        assertTrue(ready);
+        var state = new JSONObject(broker.getStatusJson());
+        assertEquals(epoch, state.getLong("epoch"));
+        assertEquals(owner.scope(), state.getString("ownerScope"));
+        return state;
+    }
+
+    @Test
+    public void aBoundClientCannotCarryAQueuedTurnAcrossSignOutOwnerChangesOrRecovery() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.stopAndAwait(5_000L));
+        var credentials = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        var installed = new PackageInfo();
+        installed.packageName = AlphaIpcContract.CORE_PACKAGE;
+        installed.applicationInfo = new ApplicationInfo(app.getApplicationInfo());
+        installed.applicationInfo.packageName = installed.packageName;
+        installed.applicationInfo.uid = android.os.Binder.getCallingUid();
+        installed.signatures = new Signature[] {new Signature(new byte[] {0x12, 0x34})};
+        installed.signingInfo = new SigningInfo();
+        Shadows.shadowOf(installed.signingInfo).setSignatures(installed.signatures);
+        Shadows.shadowOf(app.getPackageManager()).installPackage(installed);
+
+        var service = Robolectric.buildService(AlphaAgentBrokerService.class).get();
+        var broker = IAlphaAgentBroker.Stub.asInterface(service.onBind(new Intent(AlphaIpcContract.ACTION_AGENT_BROKER)));
+        ThreadPoolExecutor io = ReflectionHelpers.getField(service, "ioWorkers");
+        io.setCorePoolSize(1);
+        io.setMaximumPoolSize(1);
+        var release = new CountDownLatch(1);
+        io.submit(() -> release.await(30, TimeUnit.SECONDS));
+        try {
+            signIn(credentials, "alice", "first");
+            var first = publishResident(runner, broker);
+            var headers = new JSONObject().put("X-Alpha-Owner-Scope", first.getString("ownerScope"))
+                .put("X-Alpha-Owner-Epoch", Long.toString(first.getLong("epoch")));
+            var outcome = new CompletableFuture<String>();
+            broker.request("queued-turn", "POST", "/api/conversations/11111111-2222-4333-8444-555555555555/messages",
+                new byte[0], null, headers.toString(), new IAlphaRequestCallback.Stub() {
+                    @Override public void onResponse(String id, int status, byte[] body, android.os.ParcelFileDescriptor fd) {
+                        outcome.complete("response");
+                    }
+                    @Override public void onError(String id, String code, String detail) {
+                        outcome.complete(code);
+                    }
+                });
+            assertFalse(outcome.isDone());
+            credentials.signOut();
+            assertFalse(new JSONObject(broker.getStatusJson()).has("ownerScope"));
+            var local = publishResident(runner, broker);
+            assertNotEquals(first.getString("ownerScope"), local.getString("ownerScope"));
+            signIn(credentials, "alice", "second");
+            assertFalse(new JSONObject(broker.getStatusJson()).has("ownerScope"));
+            var other = publishResident(runner, broker);
+            assertNotEquals(first.getString("ownerScope"), other.getString("ownerScope"));
+            credentials.signOut();
+            signIn(credentials, "alice", "first");
+            var restored = publishResident(runner, broker);
+            assertEquals(first.getString("ownerScope"), restored.getString("ownerScope"));
+            assertTrue(restored.getLong("epoch") > other.getLong("epoch"));
+            release.countDown();
+            assertEquals("NotReady", outcome.get(5, TimeUnit.SECONDS));
+            assertFalse(broker.abort("queued-turn"));
+        } finally {
+            release.countDown();
+            service.onDestroy();
+            credentials.signOut();
+            var channel = AgentService.channel();
+            channel.retire(channel.policy().servingEpoch());
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
     }
 
     @Test

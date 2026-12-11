@@ -110,6 +110,7 @@ public final class AlphaLocalAgentRunner {
   private volatile Status status = STOPPED;
   private long handoffEpoch;
   private volatile long childEpoch;
+  private volatile long bridgeEpoch;
   private Path activeSocket;
   private Process childProcess;
   private ScheduledFuture<?> watchdogTask;
@@ -375,6 +376,22 @@ public final class AlphaLocalAgentRunner {
     }
   }
 
+  // Native providers read launch.environment. Mint on the serial worker, never in
+  // lastEnvironment, so crash recovery cannot inherit a retired launch's bearers.
+  Map<String, String> providerEnvironment(long epoch, AlphaAgentCredentials.Owner owner, Map<String, String> base) {
+    var environment = new LinkedHashMap<>(base);
+    bridgeEpoch = epoch;
+    AlphaAgentService.injectResidentBridges(appContext, environment, owner,
+      () -> bridgeEpoch == epoch && status.epoch() == epoch && matchesOwner(owner));
+    return environment;
+  }
+
+  private void retireProviders(long epoch) {
+    if (epoch <= 0L || bridgeEpoch != epoch) return;
+    bridgeEpoch = 0L;
+    AlphaAgentService.retireStaleBridges();
+  }
+
   private void launchLocked(
     long epoch,
     Map<String, String> environment,
@@ -453,10 +470,7 @@ public final class AlphaLocalAgentRunner {
       Files.deleteIfExists(socketPath);
 
       if (!Objects.equals(consent, AlphaAgentService.kept(appContext, owner))) consent = null;
-      // Native providers read launch.environment. Mint on the serial worker, never in
-      // lastEnvironment, so crash recovery cannot inherit a retired launch's bearers.
-      var launchEnvironment = new LinkedHashMap<>(environment);
-      AlphaAgentService.injectResidentBridges(appContext, launchEnvironment, owner, () -> status.epoch() == epoch && matchesOwner(owner));
+      var launchEnvironment = providerEnvironment(epoch, owner, environment);
       String launchJson = buildLocalLaunchDocument(prepared.workflowWorker(), launchEnvironment, consent, directLlm,
         AlphaAgentCredentials.localAccount(appContext, owner));
       Path launchFile = writePrivateFile(directories.runtime(), LAUNCH_FILE_NAME, launchJson);
@@ -656,6 +670,7 @@ public final class AlphaLocalAgentRunner {
   }
 
   private void failOrScheduleRestartLocked(long epoch, String reason, String detail) {
+    retireProviders(epoch);
     synchronized (lifecycleLock) {
       if (status.epoch() != epoch) return;
       if (restartAttempt >= RESTART_DELAYS_MS.length) {
@@ -677,6 +692,7 @@ public final class AlphaLocalAgentRunner {
   }
 
   private void failLocked(long epoch, String reason, String detail) {
+    retireProviders(epoch);
     synchronized (lifecycleLock) {
       if (status.epoch() != epoch) return;
       cancelWatchdogLocked();
@@ -686,6 +702,7 @@ public final class AlphaLocalAgentRunner {
   }
 
   private void teardownChildLocked() {
+    retireProviders(bridgeEpoch);
     cancelWatchdogLocked();
     long retiringEpoch = childEpoch;
     Process stopping = childProcess;

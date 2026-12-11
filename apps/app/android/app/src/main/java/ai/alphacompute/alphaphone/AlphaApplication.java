@@ -45,7 +45,10 @@ public final class AlphaApplication extends Application {
   if (main) LegacyMessagingGrants.erase(this);
   AlphaAgentCredentials credentials = new AlphaAgentCredentials(this);
   AgentService.useCredentials(credentials);
-  if (main) AgentService.useGoogleBroker(DeviceCustody.googleBroker(this, BuildConfig.CLOUD_API_ORIGIN));
+  if (main) {
+   AgentService.useGoogleBroker(DeviceCustody.googleBroker(this, BuildConfig.CLOUD_API_ORIGIN));
+   AgentService.observe(AlphaAgentService::retireStaleBridges);
+  }
   CredentialReader reader = credentials.reader();
   HostedDigestDelivery digests = main ? HostedDigestDelivery.start(this, reader) : null;
   InboxNoticeDelivery inbox = main ? InboxNoticeDelivery.get(this) : null;
@@ -56,10 +59,7 @@ public final class AlphaApplication extends Application {
   var lastOwner = new AtomicReference<>(widgets == null ? null : AlphaAgentCredentials.owner(this));
   CredentialReader.Listener observed = notice -> {
    boolean changed = notice instanceof Notice.SignedOutNotice || notice instanceof Notice.ExpiredNotice || notice instanceof Notice.Announce;
-   if (main && changed) {
-    ai.alphacompute.alphaphone.signal.AlphaSignalBridge.retireIfStale();
-    ai.alphacompute.alphaphone.contacts.AlphaContactsBridge.retireIfStale();
-   }
+   if (main && changed) AlphaAgentService.retireStaleBridges();
    if (widgets != null && changed) {
     var current = AlphaAgentCredentials.owner(this);
     var previous = lastOwner.getAndSet(current);

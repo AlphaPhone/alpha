@@ -388,7 +388,11 @@ public final class AlphaAgentService extends AgentService {
     var owner = AlphaAgentCredentials.cloudOwner(epoch);
     if (owner == null) throw new LaunchRefused("Resident owner unavailable");
     Context app = getApplicationContext();
-    injectResidentBridges(app, variables, owner, () -> AgentService.status(app).optLong("epoch") == epoch);
+    injectResidentBridges(app, variables, owner, () -> {
+      var snapshot = AgentService.status(app);
+      String state = snapshot.optString("state");
+      return snapshot.optLong("epoch") == epoch && ("starting".equals(state) || "running".equals(state));
+    });
     String speechName = ensureSpeechHost(this);
     if (speechName != null) {
       variables.put(SPEECH_SOCKET, speechName);
@@ -401,6 +405,11 @@ public final class AlphaAgentService extends AgentService {
       && owner.equals(AlphaAgentCredentials.owner(app));
     AlphaSignalBridge.injectEnvironment(app, variables, owner.scope(), current);
     AlphaContactsBridge.injectEnvironment(app, variables, current);
+  }
+
+  static void retireStaleBridges() {
+    AlphaSignalBridge.retireIfStale();
+    AlphaContactsBridge.retireIfStale();
   }
 
   private static void launchLocalRunner(Context context, boolean restart) {
