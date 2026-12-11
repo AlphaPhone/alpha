@@ -272,6 +272,37 @@ public final class AlphaFloatingOverlayControllerTest {
         assertEquals("Messages\n\nGoing back can discard the current unsent reply.", back.draftReviewDetail("messages", thread));
     }
 
+    // spec/app/signal/index.md, "The signed Signal activity offers the labels of its current ordinary view and keeps message changes behind review"
+    @Test public void readsOnlyTheCurrentSignalControlsAndKeepsDraftsForReview() throws Exception {
+        var signal = new ComponentName("ai.alphacompute.native.signal", "ai.alphacompute.nativeapp.signal.SignalActivity");
+        String chats = "signal-chats";
+        var search = nativeAction("signal", chats, "field", "Search Signal");
+        var list = AlphaNativeScreen.Offer.parse(signal, List.of(search, nativeAction("signal", chats, "button", "Refresh")), 1);
+        assertNotNull(list);
+        assertTrue(list.summary().contains("Search Signal"));
+        assertTrue(AlphaNativeScreen.isOwnedScreenPackage(signal.getPackageName()));
+        assertNull(AlphaNativeScreen.Offer.parse(new ComponentName(signal.getPackageName(), "OtherActivity"), List.of(search), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(signal, List.of(nativeAction("signal", "signal-link", "field", "Search Signal")), 1));
+
+        String thread = "signal-conversation";
+        var draft = nativeAction("signal", thread, "field", "Signal message");
+        draft.getExtras().putString("value", "private draft");
+        var open = AlphaNativeScreen.Offer.parse(signal, List.of(draft,
+            nativeAction("signal", thread, "field", "Search messages in chat"),
+            nativeAction("signal", thread, "button", "Back to chats")), 2);
+        assertNotNull(open);
+        JSONObject description = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, open));
+        var controls = description.getJSONObject("screen").getJSONArray("controls");
+        assertEquals("destructive", controls.getJSONObject(0).getString("consequence"));
+        assertFalse(controls.getJSONObject(1).has("consequence"));
+        assertEquals("destructive", controls.getJSONObject(2).getString("consequence"));
+        assertFalse(description.toString().contains("private draft"));
+        assertFalse(open.summary().contains("private draft"));
+        for (String label : List.of("Send", "Approve", "Unlink Signal", "AI Draft Reply")) {
+            assertNull(AlphaNativeScreen.Offer.parse(signal, List.of(draft, nativeAction("signal", thread, "button", label)), 2));
+        }
+    }
+
     private static DirectAction nativeAction(String view, String layer, String role, String label) {
         Bundle extras = new Bundle();
         extras.putString("protocol", "ai.alphacompute.screen.v1");

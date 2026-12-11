@@ -85,6 +85,13 @@ final class AlphaNativeScreen {
     private static final String NATIVE_MESSAGES_LIST = "messages-list";
     private static final String NATIVE_MESSAGES_THREAD = "messages-thread";
     private static final String NATIVE_NEW_CONVERSATION = "messages-new-conversation";
+    private static final ComponentName NATIVE_SIGNAL = new ComponentName("ai.alphacompute.native.signal",
+        "ai.alphacompute.nativeapp.signal.SignalActivity");
+    private static final String SIGNAL_CHATS = "signal-chats";
+    private static final String SIGNAL_CONVERSATION = "signal-conversation";
+    private static final Control SIGNAL_BACK = new Control("button", "Back to chats");
+    private static final Control SIGNAL_MESSAGE = new Control("field", "Signal message");
+    private static final Control SIGNAL_CAPTION = new Control("field", "Add a caption (optional)");
     private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
@@ -215,6 +222,10 @@ final class AlphaNativeScreen {
                 NATIVE_MESSAGES_THREAD, Set.of(new Control("button", "Back"), new Control("button", "Attach"),
                     new Control("field", "Text message"), new Control("field", "RCS message")),
                 "messages-attachments", Set.of(new Control("button", "Close attachments")))),
+        new App(NATIVE_SIGNAL, "Signal", Map.of(
+            SIGNAL_CHATS, Set.of(new Control("field", "Search Signal"), new Control("button", "Refresh")),
+            SIGNAL_CONVERSATION, Set.of(SIGNAL_BACK, SIGNAL_MESSAGE, SIGNAL_CAPTION,
+                new Control("button", "Search in chat"), new Control("field", "Search messages in chat")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
                 NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.RESIDENT_AGENT),
@@ -266,6 +277,10 @@ final class AlphaNativeScreen {
     }
 
     private static boolean reviewsNativeMessageDraft(App app, String layer, Control control) {
+        if (NATIVE_SIGNAL.equals(app.activity())) {
+            return SIGNAL_CONVERSATION.equals(layer)
+                && (SIGNAL_BACK.equals(control) || SIGNAL_MESSAGE.equals(control) || SIGNAL_CAPTION.equals(control));
+        }
         if (!NATIVE_MESSAGES.equals(app.activity().getPackageName())) return false;
         if (NATIVE_NEW_CONVERSATION.equals(layer)) return NEW_MESSAGE_DRAFT.equals(control);
         return NATIVE_MESSAGES_THREAD.equals(layer) && ("field".equals(control.role()) || "Back".equals(control.label()));
@@ -375,6 +390,8 @@ final class AlphaNativeScreen {
                 case NATIVE_NOTE_ANALYSIS -> "Note analysis";
                 case "messages-attachments" -> "Attachments";
                 case NATIVE_NEW_CONVERSATION -> "New conversation";
+                case SIGNAL_CHATS -> "Signal chats";
+                case SIGNAL_CONVERSATION -> "Signal conversation";
                 case "phone-new-contact" -> "New contact";
                 case "phone-contact-details" -> "Contact details";
                 case HUD_COLLAPSED -> "Phone Use HUD";
@@ -537,6 +554,9 @@ final class AlphaNativeScreen {
 
         String draftReviewDetail(String app, String layer) {
             if (value == null) {
+                if ("signal".equals(app) && SIGNAL_CONVERSATION.equals(layer) && SIGNAL_BACK.equals(control)) {
+                    return "Signal\n\nGoing back can discard the current unsent message and attachments.";
+                }
                 if ("messages".equals(app) && NATIVE_MESSAGES_THREAD.equals(layer) && "Back".equals(control.label())) {
                     return "Messages\n\nGoing back can discard the current unsent reply.";
                 }
@@ -565,7 +585,11 @@ final class AlphaNativeScreen {
                 case NATIVE_MESSAGES_THREAD -> "This replaces the unsent reply in the current conversation.";
                 default -> "This saves an unsent draft in the current conversation.";
             };
-            String label = "slack".equals(app) ? "Slack" : "Telegram";
+            String label = switch (app) {
+                case "signal" -> "Signal";
+                case "slack" -> "Slack";
+                default -> "Telegram";
+            };
             return text + "\n\n" + label + "\n\nThis replaces the unsent draft in the current conversation.";
         }
     }

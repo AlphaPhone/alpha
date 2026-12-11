@@ -683,7 +683,7 @@ private fun SignalConversationScreen(
                     },
                     actions = {
                         IconButton(onClick = { onInChatSearchToggle(!uiState.inChatSearchOpen) }) {
-                            Icon(Icons.Outlined.Search, contentDescription = "Search in chat")
+                            Icon(Icons.Outlined.Search, contentDescription = SIGNAL_CHAT_SEARCH_BUTTON)
                         }
                     },
                 )
@@ -695,7 +695,7 @@ private fun SignalConversationScreen(
                                 onInChatSearchQueryChange(next)
                                 onRunInChatSearch()
                             },
-                            placeholder = "Search messages in chat",
+                            placeholder = SIGNAL_CHAT_SEARCH_FIELD,
                         )
                     }
                 }
@@ -786,7 +786,7 @@ private fun SignalConversationScreen(
                 }
                 ChatComposerBar(
                     value = uiState.composerText,
-                    placeholder = if (uiState.pendingAttachments.isEmpty()) SIGNAL_MESSAGE_FIELD_LABEL else "Add a caption (optional)",
+                    placeholder = if (uiState.pendingAttachments.isEmpty()) SIGNAL_MESSAGE_FIELD_LABEL else SIGNAL_CAPTION_FIELD_LABEL,
                     onValueChange = onComposerChange,
                     onSend = onSendMessage,
                     onRequestAiDraft = onRequestAiDraft,

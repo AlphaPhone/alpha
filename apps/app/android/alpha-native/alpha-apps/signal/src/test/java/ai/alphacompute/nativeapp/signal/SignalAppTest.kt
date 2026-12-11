@@ -289,6 +289,7 @@ class SignalAppTest {
         assertTrue(store.uiState.value.activeProvisioningUri!!.startsWith("sgnl://linkdevice?"))
     }
 
+    // spec/app/signal/index.md, "The signed Signal activity offers the labels of its current ordinary view and keeps message changes behind review"
     @Test
     fun screenActionsProposalsDeepLinksAndAgentOpenRespectSafety() = runTest {
         val probe = FakeSignalProbe().apply {
@@ -300,19 +301,20 @@ class SignalAppTest {
         val store = SignalStore(SignalApiClient(client))
         store.refreshStatusAndData()
 
+        val frameCache = SignalScreenFrameCache()
+        val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it) }
+        val assistant = Any()
+        fun frame() = frameCache.frame(store.uiState.value)
         assertNotNull(store.uiState.value.pendingProposal)
+        assertNull(actions.offer(assistant, frame()))
         assertTrue(store.approvePendingProposal())
         assertTrue(probe.proposalApproved)
         assertNull(store.uiState.value.pendingProposal)
 
-        val frameCache = SignalScreenFrameCache()
-        val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it) }
-        val assistant = Any()
-        val listFrame = requireNotNull(frameCache.frame(store.uiState.value))
-        val listOffer = requireNotNull(actions.offer(assistant, listFrame))
+        val listOffer = requireNotNull(actions.offer(assistant, frame()))
         assertEquals("signal-chats", listOffer.layer)
         val searchId = listOffer.targets.single { it.label == SIGNAL_SEARCH_LABEL }.id
-        assertTrue(actions.perform(assistant, frameCache.frame(store.uiState.value), searchId, ScreenInput.Fill("Maya")) == true)
+        assertTrue(actions.perform(assistant, frame(), searchId, ScreenInput.Fill("Maya")) == true)
         assertEquals("Maya", store.uiState.value.searchQuery)
 
         assertNull(SignalIntentParser.parse("android.intent.action.VIEW", "sgnl://linkdevice?uuid=abc&pub_key=xyz"))
@@ -320,6 +322,24 @@ class SignalAppTest {
         store.handleDeepLink(deepLink)
         assertEquals("aci:maya", store.uiState.value.activeChatId)
         assertEquals("Hi Maya", store.uiState.value.composerText)
+        assertTrue(probe.sentMessages.isEmpty())
+
+        fun offer() = requireNotNull(actions.offer(assistant, frame()))
+        val conversation = offer()
+        assertEquals("signal-conversation", conversation.layer)
+        assertEquals(setOf(SIGNAL_BACK_LABEL, SIGNAL_CHAT_SEARCH_BUTTON, SIGNAL_MESSAGE_FIELD_LABEL),
+            conversation.targets.map { it.label }.toSet())
+        val searchChat = conversation.targets.single { it.label == SIGNAL_CHAT_SEARCH_BUTTON }
+        assertEquals(true, actions.perform(assistant, frame(), searchChat.id, ScreenInput.Press))
+        val searchField = offer().targets.single { it.label == SIGNAL_CHAT_SEARCH_FIELD }
+        assertEquals(true, actions.perform(assistant, frame(), searchField.id, ScreenInput.Fill("studio")))
+        assertEquals(1, store.uiState.value.inChatSearchResults.size)
+        val draftField = offer().targets.single { it.label == SIGNAL_MESSAGE_FIELD_LABEL }
+        assertEquals(true, actions.perform(assistant, frame(), draftField.id, ScreenInput.Fill("Still a draft")))
+        assertEquals("Still a draft", store.uiState.value.composerText)
+        val back = offer().targets.single { it.label == SIGNAL_BACK_LABEL }
+        assertEquals(true, actions.perform(assistant, frame(), back.id, ScreenInput.Press))
+        assertNull(store.uiState.value.activeChatId)
         assertTrue(probe.sentMessages.isEmpty())
 
         val replies = mutableListOf<Pair<Boolean, String?>>()

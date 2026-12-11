@@ -6,6 +6,9 @@ import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 internal const val SIGNAL_SEARCH_LABEL = "Search Signal"
 internal const val SIGNAL_BACK_LABEL = "Back to chats"
 internal const val SIGNAL_MESSAGE_FIELD_LABEL = "Signal message"
+internal const val SIGNAL_CAPTION_FIELD_LABEL = "Add a caption (optional)"
+internal const val SIGNAL_CHAT_SEARCH_BUTTON = "Search in chat"
+internal const val SIGNAL_CHAT_SEARCH_FIELD = "Search messages in chat"
 internal const val SIGNAL_AI_DRAFT_LABEL = "AI Draft Reply"
 internal const val SIGNAL_REFRESH_LABEL = "Refresh"
 
@@ -24,27 +27,42 @@ internal class SignalScreenFrameCache {
 
 internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame): ScreenSurface? {
     val state = frame.state
-    if (!state.isLinked || state.unlinkConfirmOpen) return null
+    if (!state.isLinked || state.notOffered || state.unlinkConfirmOpen || state.pendingProposal != null) return null
     val active = state.activeChat
     if (active != null) {
-        if (SignalStore.isSensitiveThread(active.id, state.messages)) return null
+        if (state.loadingMessages || state.loadedHistoryChatId != active.id ||
+            SignalStore.isSensitiveThread(active.id, state.messages)
+        ) return null
+        val composerLabel = if (state.pendingAttachments.isEmpty()) SIGNAL_MESSAGE_FIELD_LABEL else SIGNAL_CAPTION_FIELD_LABEL
         return ScreenSurface(
             view = "signal",
             layer = "signal-conversation",
-            controls = listOf(
-                ScreenControl.Button(SIGNAL_BACK_LABEL) {
+            controls = buildList {
+                add(ScreenControl.Button(SIGNAL_BACK_LABEL) {
                     closeChat()
                     uiState.value.activeChatId == null
-                },
-                ScreenControl.Field(SIGNAL_MESSAGE_FIELD_LABEL, multiline = true) { value ->
-                    updateComposer(value)
+                })
+                add(ScreenControl.Button(SIGNAL_CHAT_SEARCH_BUTTON) {
+                    setInChatSearchOpen(!state.inChatSearchOpen)
                     val updated = uiState.value
-                    updated.activeChatId == active.id && updated.composerText == value
-                },
-                ScreenControl.Button(SIGNAL_AI_DRAFT_LABEL) {
-                    generateAiDraftReply()
-                },
-            ),
+                    updated.activeChatId == active.id && updated.inChatSearchOpen != state.inChatSearchOpen
+                })
+                if (state.inChatSearchOpen) {
+                    add(ScreenControl.Field(SIGNAL_CHAT_SEARCH_FIELD) { value ->
+                        updateInChatSearchQuery(value)
+                        runInChatSearch()
+                        val updated = uiState.value
+                        updated.activeChatId == active.id && updated.inChatSearchOpen && updated.inChatSearchQuery == value
+                    })
+                }
+                if (!state.sendingMessage && !state.draftingReply) {
+                    add(ScreenControl.Field(composerLabel, multiline = true) { value ->
+                        updateComposer(value)
+                        val updated = uiState.value
+                        updated.activeChatId == active.id && updated.composerText == value
+                    })
+                }
+            },
         )
     }
     return ScreenSurface(
@@ -53,11 +71,15 @@ internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame): ScreenSu
         controls = listOf(
             ScreenControl.Field(SIGNAL_SEARCH_LABEL) { value ->
                 updateSearchQuery(value)
-                uiState.value.searchQuery == value
+                runSearch()
+                val updated = uiState.value
+                updated.isLinked && updated.activeChatId == null && updated.searchQuery == value
             },
+        ) + if (state.loadingStatus || state.loadingChats) emptyList() else listOf(
             ScreenControl.Button(SIGNAL_REFRESH_LABEL) {
-                refreshChats()
-                true
+                refreshStatusAndData()
+                val updated = uiState.value
+                updated.isLinked && !updated.loadingStatus && !updated.loadingChats && updated.errorBanner == null
             },
         ),
     )
