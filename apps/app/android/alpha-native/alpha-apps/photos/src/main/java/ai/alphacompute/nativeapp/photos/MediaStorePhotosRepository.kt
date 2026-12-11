@@ -143,10 +143,15 @@ object MediaStorePhotosRepository {
         context: Context,
         uri: Uri,
         fallbackMimeType: String?,
-    ): PhotoItem = withContext(Dispatchers.IO) {
-        val resolvedMime = fallbackMimeType
-            ?: runCatching { context.contentResolver.getType(uri) }.getOrNull()
-            ?: "image/*"
+    ): PhotoItem? = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val readable = runCatching { resolver.openAssetFileDescriptor(uri, "r")?.use { true } }.getOrNull()
+        if (readable != true) return@withContext null
+        val resolvedMime = runCatching { resolver.getType(uri) }.getOrNull()
+            ?: fallbackMimeType ?: return@withContext null
+        if (!resolvedMime.startsWith("video/", ignoreCase = true) &&
+            !resolvedMime.startsWith("image/", ignoreCase = true)
+        ) return@withContext null
         val kind = if (resolvedMime.startsWith("video/", ignoreCase = true)) {
             MediaKind.VIDEO
         } else {

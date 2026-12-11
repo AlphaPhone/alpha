@@ -299,17 +299,26 @@ class PhotosStore(
     private val _uiState = MutableStateFlow(initialState)
     val uiState: StateFlow<PhotosUiState> = _uiState.asStateFlow()
 
-    fun setPermissionState(state: PhotosPermissionState, permanentlyDenied: Boolean = false) {
+    internal var navigationRevision = 0L
+        private set
+
+    fun setPermissionState(
+        state: PhotosPermissionState,
+        permanentlyDenied: Boolean = false,
+        externalReadGranted: Boolean = false,
+    ) {
         _uiState.update { current ->
             val reduced = state != PhotosPermissionState.FULL
-            val external = current.externalViewItem?.takeIf { it.uriString == current.activeViewerUri }
+            val external = current.externalViewItem?.takeIf { externalReadGranted && it.uriString == current.activeViewerUri }
             val clean = if (reduced) PhotosUiState(
                 selectedTab = current.selectedTab,
                 isPickMode = current.isPickMode,
                 activeViewerUri = external?.uriString,
                 externalViewItem = external,
                 infoRequest = current.infoRequest,
-            ) else current
+            ) else if (current.externalViewItem != null && !externalReadGranted) {
+                current.copy(activeViewerUri = null, externalViewItem = null, activeExif = null, isInfoSheetOpen = false, isLoadingExif = false)
+            } else current
             clean.copy(
                 permissionState = state,
                 permissionPermanentlyDenied = state == PhotosPermissionState.DENIED && permanentlyDenied,
@@ -341,6 +350,7 @@ class PhotosStore(
     }
 
     fun selectTab(tab: PhotosTab) {
+        navigationRevision++
         _uiState.update {
             it.copy(
                 selectedTab = tab,
@@ -351,6 +361,7 @@ class PhotosStore(
     }
 
     fun openAlbum(bucketId: String) {
+        navigationRevision++
         _uiState.update {
             it.copy(
                 selectedTab = PhotosTab.ALBUMS,
@@ -361,14 +372,17 @@ class PhotosStore(
     }
 
     fun closeAlbum() {
+        navigationRevision++
         _uiState.update { it.copy(selectedAlbumId = null) }
     }
 
     fun updateSearch(query: String) {
+        navigationRevision++
         _uiState.update { it.copy(searchQuery = query) }
     }
 
     fun openViewer(uriString: String) {
+        navigationRevision++
         _uiState.update {
             if (it.items.none { item -> item.uriString == uriString }) return@update it
             it.copy(
@@ -382,6 +396,7 @@ class PhotosStore(
     }
 
     fun openExternalViewItem(item: PhotoItem) {
+        navigationRevision++
         _uiState.update {
             it.copy(
                 externalViewItem = item,
@@ -394,6 +409,7 @@ class PhotosStore(
     }
 
     fun closeViewer() {
+        navigationRevision++
         _uiState.update {
             it.copy(
                 activeViewerUri = null,
@@ -406,6 +422,7 @@ class PhotosStore(
     }
 
     fun stepViewer(delta: Int): PhotoItem? {
+        navigationRevision++
         val state = _uiState.value
         val activeUri = state.activeViewerUri ?: return null
         val list = state.visibleItems
@@ -427,6 +444,7 @@ class PhotosStore(
     }
 
     fun setPickMode(enabled: Boolean) {
+        navigationRevision++
         _uiState.update {
             it.copy(
                 isPickMode = enabled,
@@ -437,6 +455,7 @@ class PhotosStore(
     }
 
     fun setInfoSheetOpen(open: Boolean) {
+        navigationRevision++
         _uiState.update {
             it.copy(
                 infoRequest = it.infoRequest + 1,
@@ -460,6 +479,7 @@ class PhotosStore(
     }
 
     fun removeDeletedItem(uriString: String) {
+        navigationRevision++
         _uiState.update { state ->
             val currentList = state.visibleItems
             val deletedIdx = currentList.indexOfFirst { it.uriString == uriString }
@@ -539,7 +559,15 @@ object PhotosContextBuilder {
 }
 
 object PhotosAgentOpenHandler {
-    fun apply(store: PhotosStore, verified: VerifiedAgentOpen): Boolean {
+    fun apply(
+        store: PhotosStore,
+        verified: VerifiedAgentOpen,
+        expectedRevision: Long = store.navigationRevision,
+    ): Boolean {
+        if (store.navigationRevision != expectedRevision) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            return false
+        }
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "photos")) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
@@ -574,7 +602,7 @@ object PhotosAgentOpenHandler {
                 store.closeViewer()
                 store.openAlbum(match.bucketId)
             }
-            "item", "photo" -> {
+            "item", "photo", "viewer" -> {
                 val idQuery = target.secondSegment() ?: target.queryOrPayload("id", "uri")
                 val match = store.uiState.value.items.firstOrNull { item ->
                     idQuery != null && (item.id.toString() == idQuery || item.uriString == idQuery)
@@ -601,6 +629,11 @@ object PhotosAgentOpenHandler {
                     return false
                 }
                 store.openViewer(match.uriString)
+            }
+            null, "search" -> Unit
+            else -> {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return false
             }
         }
         target.queryOrPayload("search", "q")?.let { q ->

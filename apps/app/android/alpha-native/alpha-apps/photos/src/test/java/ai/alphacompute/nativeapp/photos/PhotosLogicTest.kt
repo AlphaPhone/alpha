@@ -31,12 +31,32 @@ class PhotosLogicTest {
         assertTrue(store.uiState.value.items.isEmpty())
         val explicit = sampleItems.first().copy(uriString = "content://sender/one")
         store.openExternalViewItem(explicit)
-        store.setPermissionState(PhotosPermissionState.DENIED)
+        store.setPermissionState(PhotosPermissionState.DENIED, externalReadGranted = true)
         store.replaceItems(sampleItems)
         assertTrue(store.uiState.value.items.isEmpty())
         assertEquals(explicit, store.uiState.value.activeViewerItem)
-        store.closeViewer()
+        store.setInfoSheetOpen(true)
+        store.setPermissionState(PhotosPermissionState.DENIED, externalReadGranted = false)
         assertNull(store.uiState.value.externalViewItem)
+        assertNull(store.uiState.value.activeViewerUri)
+        assertNull(store.uiState.value.activeExif)
+        assertFalse(store.uiState.value.isInfoSheetOpen)
+    }
+
+    @Test
+    fun pendingAgentHandoffCannotOverrideLaterNavigationEvenAfterReturningToLibrary() {
+        val store = PhotosStore()
+        store.setPermissionState(PhotosPermissionState.FULL)
+        val revision = store.navigationRevision
+        store.selectTab(PhotosTab.VIDEOS)
+        store.selectTab(PhotosTab.ALL)
+        store.replaceItems(sampleItems)
+        var rejected: String? = null
+        val target = VerifiedAgentOpen("alpha://photos/newest", "claim", 1, "nonce", null) { _, _, _, error -> rejected = error }
+        assertFalse(PhotosAgentOpenHandler.apply(store, target, revision))
+        assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, rejected)
+        assertNull(store.uiState.value.activeViewerItem)
+        assertFalse(PhotosAgentOpenHandler.apply(store, VerifiedAgentOpen("alpha://photos/invalid", "claim", 2, "n", null)))
     }
 
     @Test
