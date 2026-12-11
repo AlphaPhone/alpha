@@ -307,7 +307,7 @@ run. The pack's plugins register those same actions under the pinned
 eliza's names, and Alpha's `alpha-apps` product plugin registers
 `CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`,
 `REMINDERS_MANAGE`, `DEVICE_CONTROL`, `DECIDE_PENDING_REVIEW`, `MEMORY_GRAPH`,
-`SAFARI_COPILOT`, `CONTACTS_SEARCH`, and `WEATHER_LOOKUP` alongside Signal's four actions.
+`SAFARI_COPILOT`, `CONTACTS_SEARCH`, and `WEATHER_LOOKUP` alongside Signal's resident actions.
 `CLOCK_ALARM` tells the model that an alarm rings at a clock time, that
 being woken up is an alarm, and that a reminder never stands in for one,
 as the old phone's agent was told; which tool a request needs stays the
@@ -393,7 +393,7 @@ contributors (ODbL) in each reply. The phone never calls Open-Meteo's free non-c
 and the action fails closed when location lookup, forecast retrieval, or
 fallback configuration fails. The policy names `alpha-apps` as its product plugin, loads exactly the pack's
 plugins and the agent's modules in the order the plugin rule above lists
-them, and allows each action by name (including Signal's four actions,
+them, and allows each action by name (including Signal's actions,
 `CONTACTS_SEARCH`, and `WEATHER_LOOKUP`), so an
 action a later pin adds is refused until it is reviewed here. Owner to-dos use
 `OWNER_TODOS`. The agent reads Inbox messages with `INBOX_READ` and prepares
@@ -424,8 +424,8 @@ pure val allowedActions: List[str] = concatNames(coreActions, List(
   "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
   "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_READ_DAY",
   "SIGNAL_STATUS", "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SUMMARIZE_THREAD",
-  "SIGNAL_LIST_DEVICES", "SIGNAL_GET_SAFETY_NUMBER", "SIGNAL_SEND_MESSAGE", "SIGNAL_REPLY_MESSAGE", "SIGNAL_REACT_MESSAGE",
-  "SIGNAL_EDIT_MESSAGE", "SIGNAL_DELETE_MESSAGE", "SIGNAL_MANAGE_CHAT", "SIGNAL_MANAGE_GROUP",
+  "SIGNAL_LIST_DEVICES", "SIGNAL_GET_SAFETY_NUMBER", "SIGNAL_SEND_MESSAGE", "SIGNAL_REPLY_MESSAGE", "SIGNAL_FORWARD_MESSAGE",
+  "SIGNAL_REACT_MESSAGE", "SIGNAL_EDIT_MESSAGE", "SIGNAL_DELETE_MESSAGE", "SIGNAL_MANAGE_CHAT", "SIGNAL_MANAGE_GROUP",
   "SIGNAL_VERIFY_SAFETY_NUMBER", "SIGNAL_MANAGE_DEVICES",
   "CONTACTS_SEARCH", "WEATHER_LOOKUP", "WEB_SEARCH"
 ))
@@ -1058,17 +1058,27 @@ pure val pageRoutesSignalAuth: List[Route] = List(
   { method: Get, path: "/api/signal/account/status", stream: false },
   { method: Post, path: "/api/signal/account/register/start", stream: false },
   { method: Post, path: "/api/signal/account/register/captcha", stream: false },
+  { method: Post, path: "/api/signal/account/register/resend", stream: false },
   { method: Post, path: "/api/signal/account/register/verify", stream: false },
   { method: Post, path: "/api/signal/account/register/profile-pin", stream: false },
+  { method: Post, path: "/api/signal/account/onboarding/cancel", stream: false },
   { method: Post, path: "/api/signal/account/sign-in/qr", stream: false },
   { method: Post, path: "/api/signal/account/link/start", stream: false },
   { method: Post, path: "/api/signal/account/link/confirm", stream: false },
   { method: Post, path: "/api/signal/account/migrate/start", stream: false },
   { method: Post, path: "/api/signal/account/migrate/verify", stream: false },
   { method: Post, path: "/api/signal/account/sign-out", stream: false },
+  { method: Patch, path: "/api/signal/account/profile", stream: false },
+  { method: Get, path: "/api/signal/account/privacy", stream: false },
+  { method: Patch, path: "/api/signal/account/privacy", stream: false },
+  { method: Post, path: "/api/signal/account/pin", stream: false },
   { method: Get, path: "/api/signal/account/devices", stream: false },
   { method: Post, path: "/api/signal/account/devices/link-companion", stream: false },
+  { method: Post, path: "/api/signal/account/devices/link-companion/confirm", stream: false },
+  { method: Post, path: "/api/signal/account/devices/link-companion/dismiss", stream: false },
   { method: Post, path: "/api/signal/account/devices/unlink", stream: false },
+  { method: Post, path: "/api/signal/account/devices/unlink/confirm", stream: false },
+  { method: Post, path: "/api/signal/account/devices/unlink/dismiss", stream: false },
 )
 pure val pageRoutesSignalChat: List[Route] = List(
   { method: Get, path: "/api/signal/account/chats", stream: false },
@@ -1076,12 +1086,17 @@ pure val pageRoutesSignalChat: List[Route] = List(
   { method: Post, path: "/api/signal/account/chats/{id}/pin", stream: false },
   { method: Post, path: "/api/signal/account/chats/{id}/mute", stream: false },
   { method: Post, path: "/api/signal/account/chats/{id}/archive", stream: false },
+  { method: Post, path: "/api/signal/account/chats/{id}/block", stream: false },
+  { method: Post, path: "/api/signal/account/chats/{id}/clear", stream: false },
+  { method: Delete, path: "/api/signal/account/chats/{id}", stream: false },
+  { method: Post, path: "/api/signal/account/chats/{id}/pin-message", stream: false },
   { method: Post, path: "/api/signal/account/chats/{id}/request", stream: false },
   { method: Post, path: "/api/signal/account/chats/{id}/disappearing", stream: false },
   { method: Get, path: "/api/signal/account/history", stream: false },
   { method: Get, path: "/api/signal/account/search", stream: false },
   { method: Post, path: "/api/signal/account/send", stream: false },
   { method: Post, path: "/api/signal/account/reply", stream: false },
+  { method: Post, path: "/api/signal/account/forward", stream: false },
   { method: Post, path: "/api/signal/account/react", stream: false },
   { method: Post, path: "/api/signal/account/edit", stream: false },
   { method: Post, path: "/api/signal/account/delete", stream: false },
@@ -1092,10 +1107,12 @@ pure val pageRoutesSignalChat: List[Route] = List(
 )
 pure val pageRoutesSignalGroup: List[Route] = List(
   { method: Post, path: "/api/signal/account/groups", stream: false },
+  { method: Post, path: "/api/signal/account/groups/join", stream: false },
   { method: Patch, path: "/api/signal/account/groups/{id}", stream: false },
   { method: Post, path: "/api/signal/account/groups/{id}/members", stream: false },
   { method: Delete, path: "/api/signal/account/groups/{id}/members/{aci}", stream: false },
   { method: Post, path: "/api/signal/account/groups/{id}/leave", stream: false },
+  { method: Post, path: "/api/signal/account/groups/{id}/invite-link", stream: false },
   { method: Get, path: "/api/signal/account/safety-number/{chatId}", stream: false },
   { method: Post, path: "/api/signal/account/safety-number/{chatId}/verify", stream: false },
   { method: Get, path: "/api/signal/account/policy", stream: false },
@@ -1104,6 +1121,7 @@ pure val pageRoutesSignalGroup: List[Route] = List(
   { method: Get, path: "/api/signal/account/proposals", stream: false },
   { method: Post, path: "/api/signal/account/proposals/approve", stream: false },
   { method: Post, path: "/api/signal/account/proposals/decline", stream: false },
+  { method: Post, path: "/api/signal/account/proposals/undo", stream: false },
 )
 pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
 pure val pageRoutesSignal: List[Route] = concatRoutes(pageRoutesSignalAuth, concatRoutes(pageRoutesSignalChat, pageRoutesSignalGroup))
@@ -1133,24 +1151,37 @@ pure val pageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/slack/accounts/{accountId}/channels/{channelId}/files", bytes: 6291456 },
   { path: "/api/signal/account/register/start", bytes: 1024 },
   { path: "/api/signal/account/register/captcha", bytes: 4096 },
+  { path: "/api/signal/account/register/resend", bytes: 256 },
   { path: "/api/signal/account/register/verify", bytes: 512 },
   { path: "/api/signal/account/register/profile-pin", bytes: 1024 },
+  { path: "/api/signal/account/onboarding/cancel", bytes: 64 },
   { path: "/api/signal/account/sign-in/qr", bytes: 512 },
   { path: "/api/signal/account/link/start", bytes: 512 },
   { path: "/api/signal/account/link/confirm", bytes: 512 },
   { path: "/api/signal/account/migrate/start", bytes: 1024 },
   { path: "/api/signal/account/migrate/verify", bytes: 6291456 },
   { path: "/api/signal/account/sign-out", bytes: 64 },
+  { path: "/api/signal/account/profile", bytes: 6291456 },
+  { path: "/api/signal/account/privacy", bytes: 1024 },
+  { path: "/api/signal/account/pin", bytes: 1024 },
   { path: "/api/signal/account/devices/link-companion", bytes: 1024 },
+  { path: "/api/signal/account/devices/link-companion/confirm", bytes: 64 },
+  { path: "/api/signal/account/devices/link-companion/dismiss", bytes: 64 },
   { path: "/api/signal/account/devices/unlink", bytes: 512 },
+  { path: "/api/signal/account/devices/unlink/confirm", bytes: 64 },
+  { path: "/api/signal/account/devices/unlink/dismiss", bytes: 64 },
   { path: "/api/signal/account/chats/new", bytes: 1024 },
   { path: "/api/signal/account/chats/{id}/pin", bytes: 256 },
   { path: "/api/signal/account/chats/{id}/mute", bytes: 256 },
   { path: "/api/signal/account/chats/{id}/archive", bytes: 256 },
+  { path: "/api/signal/account/chats/{id}/block", bytes: 256 },
+  { path: "/api/signal/account/chats/{id}/clear", bytes: 64 },
+  { path: "/api/signal/account/chats/{id}/pin-message", bytes: 256 },
   { path: "/api/signal/account/chats/{id}/request", bytes: 256 },
   { path: "/api/signal/account/chats/{id}/disappearing", bytes: 256 },
   { path: "/api/signal/account/send", bytes: 16384 },
   { path: "/api/signal/account/reply", bytes: 16384 },
+  { path: "/api/signal/account/forward", bytes: 1024 },
   { path: "/api/signal/account/react", bytes: 1024 },
   { path: "/api/signal/account/edit", bytes: 16384 },
   { path: "/api/signal/account/delete", bytes: 1024 },
@@ -1158,14 +1189,17 @@ pure val pageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/signal/account/typing", bytes: 512 },
   { path: "/api/signal/account/attachments", bytes: 6291456 },
   { path: "/api/signal/account/groups", bytes: 16384 },
+  { path: "/api/signal/account/groups/join", bytes: 1024 },
   { path: "/api/signal/account/groups/{id}", bytes: 4096 },
   { path: "/api/signal/account/groups/{id}/members", bytes: 4096 },
   { path: "/api/signal/account/groups/{id}/leave", bytes: 256 },
+  { path: "/api/signal/account/groups/{id}/invite-link", bytes: 512 },
   { path: "/api/signal/account/safety-number/{chatId}/verify", bytes: 256 },
   { path: "/api/signal/account/policy", bytes: 2048 },
   { path: "/api/signal/account/front", bytes: 512 },
   { path: "/api/signal/account/proposals/approve", bytes: 512 },
-  { path: "/api/signal/account/proposals/decline", bytes: 512 }
+  { path: "/api/signal/account/proposals/decline", bytes: 512 },
+  { path: "/api/signal/account/proposals/undo", bytes: 512 }
 )
 pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet)), concatRoutes(pageRoutesMessaging, concatRoutes(pageRoutesTelegram, pageRoutesSignal)))
 pure def admitted(listed: List[Route], r: Route): bool = listed.includes(r)
@@ -1173,44 +1207,58 @@ pure def routeListAdmitted(listed: List[Route]): bool =
   listed.length() == pageRoutes.length() and listed.every(r => pageRoutes.includes(r)) and pageRoutes.every(r => listed.includes(r))
 ```
 
-### Signal's resident account contract reserves its four actions and account routes for Alpha's Signal plugin
+### Signal's resident account contract reserves its actions and account routes for Alpha's Signal plugin
 
 Eliza's hosted `@elizaos/plugin-signal` exposes `/api/signal/account/*` for
-creating, linking, migrating and managing a Signal account, reading, searching,
-messaging, Group V2, safety numbers, policy and reviewing agent proposals, and
-registers its 16 `SIGNAL_*` actions (with mutating operations waiting for owner
-approval or explicit allowlist policy). None of those account routes streams or
-overlaps Android's native-only routes.
+creating, linking, migrating and managing a Signal account (profile, privacy,
+PIN and linked devices), reading, searching, messaging, forwarding, Group V2
+(including invite links), safety numbers, policy and reviewing agent proposals,
+and registers its 17 `SIGNAL_*` actions (with mutating operations waiting for
+owner approval or explicit allowlist policy). None of those account routes
+streams or overlaps Android's native-only routes.
 
 ```quint
 pure val signalActions: List[str] = List(
   "SIGNAL_STATUS", "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SUMMARIZE_THREAD",
-  "SIGNAL_LIST_DEVICES", "SIGNAL_GET_SAFETY_NUMBER", "SIGNAL_SEND_MESSAGE", "SIGNAL_REPLY_MESSAGE", "SIGNAL_REACT_MESSAGE",
-  "SIGNAL_EDIT_MESSAGE", "SIGNAL_DELETE_MESSAGE", "SIGNAL_MANAGE_CHAT", "SIGNAL_MANAGE_GROUP",
+  "SIGNAL_LIST_DEVICES", "SIGNAL_GET_SAFETY_NUMBER", "SIGNAL_SEND_MESSAGE", "SIGNAL_REPLY_MESSAGE", "SIGNAL_FORWARD_MESSAGE",
+  "SIGNAL_REACT_MESSAGE", "SIGNAL_EDIT_MESSAGE", "SIGNAL_DELETE_MESSAGE", "SIGNAL_MANAGE_CHAT", "SIGNAL_MANAGE_GROUP",
   "SIGNAL_VERIFY_SAFETY_NUMBER", "SIGNAL_MANAGE_DEVICES",
 )
 pure val signalAccountRoutes: List[Route] = pageRoutesSignal
 pure val signalBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/signal/account/register/start", bytes: 1024 },
   { path: "/api/signal/account/register/captcha", bytes: 4096 },
+  { path: "/api/signal/account/register/resend", bytes: 256 },
   { path: "/api/signal/account/register/verify", bytes: 512 },
   { path: "/api/signal/account/register/profile-pin", bytes: 1024 },
+  { path: "/api/signal/account/onboarding/cancel", bytes: 64 },
   { path: "/api/signal/account/sign-in/qr", bytes: 512 },
   { path: "/api/signal/account/link/start", bytes: 512 },
   { path: "/api/signal/account/link/confirm", bytes: 512 },
   { path: "/api/signal/account/migrate/start", bytes: 1024 },
   { path: "/api/signal/account/migrate/verify", bytes: 6291456 },
   { path: "/api/signal/account/sign-out", bytes: 64 },
+  { path: "/api/signal/account/profile", bytes: 6291456 },
+  { path: "/api/signal/account/privacy", bytes: 1024 },
+  { path: "/api/signal/account/pin", bytes: 1024 },
   { path: "/api/signal/account/devices/link-companion", bytes: 1024 },
+  { path: "/api/signal/account/devices/link-companion/confirm", bytes: 64 },
+  { path: "/api/signal/account/devices/link-companion/dismiss", bytes: 64 },
   { path: "/api/signal/account/devices/unlink", bytes: 512 },
+  { path: "/api/signal/account/devices/unlink/confirm", bytes: 64 },
+  { path: "/api/signal/account/devices/unlink/dismiss", bytes: 64 },
   { path: "/api/signal/account/chats/new", bytes: 1024 },
   { path: "/api/signal/account/chats/{id}/pin", bytes: 256 },
   { path: "/api/signal/account/chats/{id}/mute", bytes: 256 },
   { path: "/api/signal/account/chats/{id}/archive", bytes: 256 },
+  { path: "/api/signal/account/chats/{id}/block", bytes: 256 },
+  { path: "/api/signal/account/chats/{id}/clear", bytes: 64 },
+  { path: "/api/signal/account/chats/{id}/pin-message", bytes: 256 },
   { path: "/api/signal/account/chats/{id}/request", bytes: 256 },
   { path: "/api/signal/account/chats/{id}/disappearing", bytes: 256 },
   { path: "/api/signal/account/send", bytes: 16384 },
   { path: "/api/signal/account/reply", bytes: 16384 },
+  { path: "/api/signal/account/forward", bytes: 1024 },
   { path: "/api/signal/account/react", bytes: 1024 },
   { path: "/api/signal/account/edit", bytes: 16384 },
   { path: "/api/signal/account/delete", bytes: 1024 },
@@ -1218,14 +1266,17 @@ pure val signalBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/signal/account/typing", bytes: 512 },
   { path: "/api/signal/account/attachments", bytes: 6291456 },
   { path: "/api/signal/account/groups", bytes: 16384 },
+  { path: "/api/signal/account/groups/join", bytes: 1024 },
   { path: "/api/signal/account/groups/{id}", bytes: 4096 },
   { path: "/api/signal/account/groups/{id}/members", bytes: 4096 },
   { path: "/api/signal/account/groups/{id}/leave", bytes: 256 },
+  { path: "/api/signal/account/groups/{id}/invite-link", bytes: 512 },
   { path: "/api/signal/account/safety-number/{chatId}/verify", bytes: 256 },
   { path: "/api/signal/account/policy", bytes: 2048 },
   { path: "/api/signal/account/front", bytes: 512 },
   { path: "/api/signal/account/proposals/approve", bytes: 512 },
   { path: "/api/signal/account/proposals/decline", bytes: 512 },
+  { path: "/api/signal/account/proposals/undo", bytes: 512 },
 )
 pure def lawSignalSendIsReserved(name: str): bool =
   name == "SIGNAL_SEND_MESSAGE" implies signalActions.includes(name)

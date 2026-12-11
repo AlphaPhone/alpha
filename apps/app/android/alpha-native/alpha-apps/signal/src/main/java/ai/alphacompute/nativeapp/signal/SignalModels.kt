@@ -16,9 +16,45 @@ enum class SignalConnectionState(val wireValue: String) {
     }
 }
 
-enum class SignalChatFilter(val label: String, val unreadOnly: Boolean) {
-    ALL("All", false),
-    UNREAD("Unread", true),
+enum class SignalAuthStage(val wireValue: String) {
+    SIGNED_OUT("SignedOut"),
+    MODE_CHOICE("ModeChoice"),
+    REGISTER_PHONE("RegisterPhone"),
+    REGISTER_CAPTCHA("RegisterCaptcha"),
+    REGISTER_VERIFY("RegisterVerify"),
+    REGISTER_PROFILE_PIN("RegisterProfilePin"),
+    LINK_SECONDARY_QR("LinkSecondaryQr"),
+    LINK_SECONDARY_NAMING("LinkSecondaryNaming"),
+    MIGRATE_CHOOSE("MigrateChoose"),
+    MIGRATE_SVR_PIN("MigrateSvrPin"),
+    MIGRATE_DEVICE_TRANSFER("MigrateDeviceTransfer"),
+    MIGRATE_BACKUP_IMPORT("MigrateBackupImport"),
+    AUTHENTICATED("Authenticated"),
+    SESSION_EXPIRED("SessionExpired");
+
+    companion object {
+        fun fromWire(raw: String?): SignalAuthStage? =
+            entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) }
+    }
+}
+
+enum class SignalOnboardingChoice {
+    HUB,
+    REGISTER,
+    LINK,
+    MIGRATE,
+}
+
+enum class SignalChatFilter(val label: String, val wireValue: String) {
+    ALL("All", "all"),
+    UNREAD("Unread", "unread"),
+    GROUPS("Groups", "groups"),
+    REQUESTS("Requests", "requests"),
+    ARCHIVED("Archived", "archived"),
+    NOTE_TO_SELF("Note to Self", "note-to-self");
+
+    val unreadOnly: Boolean
+        get() = this == UNREAD
 }
 
 data class SignalStatus(
@@ -38,12 +74,25 @@ data class SignalStatus(
     val error: String? = null,
     val backend: String? = null,
     val authStage: String? = null,
+    val accountMode: String? = null,
+    val transferMethod: String? = null,
+    val transferSasCode: String? = null,
+    val transferUri: String? = null,
+    val resendAt: Long = 0L,
+    val pinTriesLeft: Int = 0,
+    val regLock: Boolean = false,
 ) {
+    val parsedStage: SignalAuthStage?
+        get() = SignalAuthStage.fromWire(authStage)
+
     val isLinked: Boolean
         get() = connected && state == SignalConnectionState.CONNECTED
 
     val isLinking: Boolean
         get() = linking || state == SignalConnectionState.LINKING
+
+    val isAwaitingLinkConfirm: Boolean
+        get() = parsedStage == SignalAuthStage.LINK_SECONDARY_NAMING
 }
 
 data class SignalLinkStart(
@@ -62,10 +111,40 @@ data class SignalChat(
     val lastMessage: String? = null,
     val lastMessageAt: Long? = null,
     val unreadCount: Int = 0,
+    val pinned: Boolean = false,
+    val muted: Boolean = false,
+    val archived: Boolean = false,
+    val blocked: Boolean = false,
+    val requestState: String = "Accepted",
+    val safetyState: String = "Unverified",
+    val disappearingSeconds: Int = 0,
+    val isMember: Boolean = true,
+    val isAdmin: Boolean = false,
+    val adminOnly: Boolean = false,
+    val memberCount: Int = 0,
+    val members: List<String> = emptyList(),
+    val typing: Boolean = false,
 ) {
     val isGroup: Boolean
         get() = type.equals("group", ignoreCase = true) || type.equals("GroupV2", ignoreCase = true)
+
+    val isNoteToSelf: Boolean
+        get() = type.equals("note-to-self", ignoreCase = true) || type.equals("NoteToSelf", ignoreCase = true)
+
+    val isPendingRequest: Boolean
+        get() = requestState.equals("PendingRequest", ignoreCase = true) || requestState.equals("pending", ignoreCase = true)
+
+    val isSafetyChanged: Boolean
+        get() = safetyState.equals("Changed", ignoreCase = true)
+
+    val isSafetyVerified: Boolean
+        get() = safetyState.equals("Verified", ignoreCase = true)
 }
+
+data class SignalReaction(
+    val sender: String,
+    val emoji: String,
+)
 
 data class SignalAttachment(
     val id: String,
@@ -144,12 +223,50 @@ data class SignalMessage(
     val timestamp: Long,
     val read: Boolean,
     val attachments: List<SignalAttachment> = emptyList(),
+    val replyTo: Long = 0L,
+    val quoteText: String? = null,
+    val quoteAuthor: String? = null,
+    val editCount: Int = 0,
+    val editedAt: Long = 0L,
+    val reactions: List<SignalReaction> = emptyList(),
+    val expiresInSeconds: Int = 0,
+    val receiptStatus: String = if (direction.equals("outbound", ignoreCase = true)) {
+        if (read) "read" else "sent"
+    } else {
+        "received"
+    },
+    val deletedForMe: Boolean = false,
+    val deletedForEveryone: Boolean = false,
 ) {
     val isOutbound: Boolean
         get() = direction.equals("outbound", ignoreCase = true)
 
+    val numericId: Long?
+        get() = id.toLongOrNull()
+
+    val isEdited: Boolean
+        get() = editCount > 0 || editedAt > 0L
+
+    val isDeleted: Boolean
+        get() = deletedForEveryone || deletedForMe
+
+    val receiptIndicator: String?
+        get() {
+            if (!isOutbound) return null
+            return when (receiptStatus.lowercase(Locale.ROOT)) {
+                "failed" -> "Failed"
+                "read" -> "✓✓ Read"
+                "delivered" -> "✓✓"
+                "sending" -> "…"
+                else -> if (read) "✓✓ Read" else "✓"
+            }
+        }
+
     val previewLabel: String
         get() {
+            if (deletedForEveryone) {
+                return if (isOutbound) "You deleted this message." else "This message was deleted."
+            }
             if (text.isNotBlank()) return text
             val first = attachments.firstOrNull() ?: return ""
             return when {
@@ -171,6 +288,15 @@ fun formatSignalAttachmentSize(sizeBytes: Int): String {
     }
 }
 
+fun formatDisappearingDuration(seconds: Int): String = when {
+    seconds <= 0 -> "Off"
+    seconds < 60 -> "${seconds}s"
+    seconds < 3600 -> "${seconds / 60}m"
+    seconds < 86400 -> "${seconds / 3600}h"
+    seconds < 604800 -> "${seconds / 86400}d"
+    else -> "${seconds / 604800}w"
+}
+
 data class SignalSearchResult(
     val chatId: String,
     val chatTitle: String,
@@ -181,6 +307,34 @@ data class SignalSearchResult(
     val timestamp: Long,
 )
 
+data class SignalSafetyNumber(
+    val chatId: String,
+    val digits: String,
+    val state: String,
+    val verifiedAt: Long = 0L,
+) {
+    val digitGroups: List<String>
+        get() {
+            val clean = digits.filter(Char::isDigit)
+            return if (clean.isEmpty()) emptyList() else clean.chunked(5)
+        }
+}
+
+data class SignalLinkedDevice(
+    val id: Int,
+    val name: String,
+    val lastSeen: Long = 0L,
+    val isCurrent: Boolean = false,
+    val isPrimary: Boolean = id == 1,
+)
+
+data class SignalAgentPolicy(
+    val mode: String = "ProposalOnly",
+    val autoChats: List<String> = emptyList(),
+    val allowAutoReact: Boolean = false,
+    val undoWindowMs: Int = 5_000,
+)
+
 data class SignalSendProposal(
     val id: Long,
     val revision: Int,
@@ -188,19 +342,25 @@ data class SignalSendProposal(
     val chatTitle: String,
     val text: String,
     val createdAt: Long,
-    val opKind: String = "SendMessage",
+    val opKind: String = "SendText",
+    val targetMsg: Long = 0L,
 ) {
     val displayActionHeading: String
         get() = when (opKind) {
-            "ReplyMessage" -> "Agent Signal reply waiting for approval"
-            "ReactMessage" -> "Agent Signal reaction waiting for approval"
-            "EditMessage" -> "Agent Signal edit waiting for approval"
-            "DeleteMessage" -> "Agent Signal delete waiting for approval"
-            "ManageChat" -> "Agent Signal chat update waiting for approval"
-            "ManageGroup" -> "Agent Signal group update waiting for approval"
-            "VerifySafetyNumber" -> "Agent Signal safety verification waiting for approval"
-            "ManageDevices" -> "Agent Signal device change waiting for approval"
-            else -> "Agent Signal proposal waiting for approval"
+            "SendText" -> "Suggested message"
+            "ReplyText" -> "Suggested reply"
+            "ForwardMsg" -> "Forward message"
+            "React" -> "Suggested reaction"
+            "EditMsg" -> "Suggested edit"
+            "DeleteMsg" -> "Delete message"
+            "SetTimer" -> "Disappearing messages"
+            "ManageChat" -> "Chat update"
+            "ManageGroup" -> "Group update"
+            "VerifySafety" -> "Verify safety number"
+            "LinkCompanion" -> "Link device"
+            "UnlinkDevice" -> "Unlink device"
+            "ChangePolicy" -> "Ask Alpha settings"
+            else -> "Suggested action"
         }
 }
 

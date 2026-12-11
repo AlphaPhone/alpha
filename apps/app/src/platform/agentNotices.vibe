@@ -1,4 +1,4 @@
-// spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"; spec/app/platform/index.md, "The phone shows only the agent's notices that an app here opens from a tap: Slack's, Telegram's and Ask Alpha's"
+// spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"; spec/app/platform/index.md, "The phone shows only the agent's notices that an app here opens from a tap: Slack's, Telegram's and Ask Alpha's"; spec/app/signal/index.md, "A Signal notice opens its chat while the account is linked and the list holds the chat; any other opens the chats, above which the agent's proposal waits"
 import { pluginChanges, registered } from "./device.vibe"
 import { plugin } from "./capacitor.ts"
 
@@ -8,6 +8,8 @@ export type NoticeLink =
   | { readonly app: "Slack"; readonly kind: "draft"; readonly draft: string }
   | { readonly app: "Telegram"; readonly kind: "chat"; readonly chat: string }
   | { readonly app: "Telegram"; readonly kind: "proposal"; readonly proposal: number }
+  | { readonly app: "Signal"; readonly kind: "chat"; readonly chat: string }
+  | { readonly app: "Signal"; readonly kind: "proposal"; readonly proposal: number }
   | { readonly app: "Ask"; readonly kind: "chat"; readonly conversation: string | undefined; readonly message: string | undefined }
 
 export type NoticeLinkFor<App extends NoticeLink["app"]> = Extract<NoticeLink, { readonly app: App }>
@@ -26,6 +28,9 @@ const slackConversation = /^[a-z][a-z0-9+.-]*:\/\/slack\/conversations\/([TE][A-
 const slackDraft = /^[a-z][a-z0-9+.-]*:\/\/slack\/drafts\/(slack-draft-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
 const telegramChat = /^[a-z][a-z0-9+.-]*:\/\/telegram\/chats\/((?:user|chat|channel):[1-9][0-9]{0,15})$/
 const telegramProposal = /^[a-z][a-z0-9+.-]*:\/\/telegram\/proposals\/([1-9][0-9]{0,15})$/
+const signalChat = /^(?:[a-z][a-z0-9+.-]*:\/\/|\/)signal\/chats\/([^/?#]+)$/
+const signalChatId = /^(?:aci:[A-Za-z0-9_-]{1,64}|group:[A-Za-z0-9_-]{1,64}|note:self|\+[1-9][0-9]{6,14})$/
+const signalProposal = /^(?:[a-z][a-z0-9+.-]*:\/\/|\/)signal\/proposals\/([1-9][0-9]{0,15})$/
 const askChat = /^[a-z][a-z0-9+.-]*:\/\/chat(?:\?([^#]*))?$/
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
@@ -44,6 +49,19 @@ function noticeLink(raw: string): NoticeLink | undefined {
   if (chat !== undefined) return { app: "Telegram", kind: "chat", chat }
   const proposal = telegramProposal.exec(raw)?.[1]
   if (proposal !== undefined) return { app: "Telegram", kind: "proposal", proposal: Number(proposal) }
+  const sigChatEncoded = signalChat.exec(raw)?.[1]
+  if (sigChatEncoded !== undefined) {
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(sigChatEncoded)
+    } catch {
+      return undefined
+    }
+    if (signalChatId.test(decoded)) return { app: "Signal", kind: "chat", chat: decoded }
+    return undefined
+  }
+  const sigProposal = signalProposal.exec(raw)?.[1]
+  if (sigProposal !== undefined) return { app: "Signal", kind: "proposal", proposal: Number(sigProposal) }
   const asked = askChat.exec(raw)
   if (asked === null) return undefined
   const query = new URLSearchParams(asked[1] ?? "")

@@ -378,12 +378,16 @@ fun ChatMessageBubble(
                 ),
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Text(
-                    text = body,
-                    style = MaterialTheme.typography.bodyLarge,
-                )
+                if (body.isNotBlank() || footerContent == null) {
+                    Text(
+                        text = body,
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
                 if (footerContent != null) {
-                    Spacer(modifier = Modifier.height(6.dp))
+                    if (body.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
                     footerContent()
                 }
             }

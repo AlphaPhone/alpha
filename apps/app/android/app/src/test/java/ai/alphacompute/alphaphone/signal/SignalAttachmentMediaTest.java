@@ -334,6 +334,10 @@ public final class SignalAttachmentMediaTest {
             SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient.buildDownloadUrl(3, "obj-key-1", 0L)
         );
         assertEquals(
+            "https://cdn3.signal.org/attachments/obj%20key%2B1",
+            SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient.buildDownloadUrl(3, "obj key+1", 0L)
+        );
+        assertEquals(
             "https://cdn2.signal.org/attachments/445566",
             SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient.buildDownloadUrl(2, null, 445566L)
         );

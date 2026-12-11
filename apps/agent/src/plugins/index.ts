@@ -226,9 +226,6 @@ export { withInboxReads } from "./inbox.vibe";
 /** @public Used by the generated host entry with the resident Slack module. */
 export { withSlackActions } from "./slack.vibe";
 
-/** @public Used by the generated host entry to wire the Android libsignal loopback bridge into @elizaos/plugin-signal. */
-export { withAlphaSignalAndroidBridge } from "./signal-bridge.ts";
-
 /** @public Used by the generated host entry to gate NOTES_DELETE when Ask before Alpha acts is on. */
 export { DestructiveActionGate, askBeforeActingOf, withNotesAskFirst } from "./ask-first.ts";
 

@@ -14,9 +14,17 @@ export function renderMessagingCard(
 ): ReactNode {
   const status = Cards.messagingCard(card);
   if (status === "Hidden") return null;
-  const meta: HomeCardMeta | undefined = card.mentions > 0 ? { text: `${card.mentions} @`, tone: "mention" } : undefined;
+  const isSignal = platform === "Signal";
+  const meta: HomeCardMeta | undefined = card.mentions > 0
+    ? isSignal
+      ? { text: `${card.mentions} ${card.mentions === 1 ? "request" : "requests"}`, tone: "warn" }
+      : { text: `${card.mentions} @`, tone: "mention" }
+    : undefined;
   const unread = `${platform}, ${card.unread} unread`;
-  const label = card.mentions > 0 ? `${unread}, ${card.mentions} ${card.mentions === 1 ? "mention" : "mentions"}` : unread;
+  const secondaryUnit = isSignal
+    ? (card.mentions === 1 ? "request" : "requests")
+    : (card.mentions === 1 ? "mention" : "mentions");
+  const label = card.mentions > 0 ? `${unread}, ${card.mentions} ${secondaryUnit}` : unread;
   return (
     <HomeCard
       key={kind}
