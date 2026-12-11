@@ -19,10 +19,13 @@ internal const val INBOX_BODY = "Write your message"
 
 internal enum class InboxGroup { MAIN, MENU, REVIEW }
 
+internal class InboxVisit
+
 class InboxScreenFrame internal constructor(
     internal val state: InboxUiState,
     internal val visible: Set<String>,
     internal val search: DrawnSearchPill<InboxUiState>? = null,
+    internal val visit: InboxVisit = InboxVisit(),
 )
 
 internal val InboxUiState.unreadAction get() = if (unreadOnly) "Show all mail" else "Unread only"
@@ -42,8 +45,23 @@ internal fun InboxStore.inboxScreenSurface(
     suspend fun drawn(matches: (InboxUiState) -> Boolean): Boolean? =
         confirm(uiState.value) { it.visible.isNotEmpty() && matches(it.state) }
 
-    suspend fun <T> load(operation: suspend () -> T): T =
-        scope.async(start = CoroutineStart.UNDISPATCHED) { operation() }.await()
+    suspend fun load(
+        folder: MailFolder = state.folder,
+        unreadOnly: Boolean = state.unreadOnly,
+        operation: suspend () -> Boolean,
+    ): Boolean? {
+        val expected = scope.async(start = CoroutineStart.UNDISPATCHED) {
+            if (operation()) uiState.value else null
+        }.await() ?: return null
+        if (expected.activeAccountId != state.activeAccountId || expected.folder != folder ||
+            expected.searchQuery != state.searchQuery || expected.showsSearch != state.showsSearch ||
+            expected.unreadOnly != unreadOnly || expected.isLoadingList || expected.disconnected ||
+            expected.menuOpen || expected.composeDraft != null || expected.selectedMessageId != null
+        ) return null
+        return confirm(expected) {
+            INBOX_OPTIONS in it.visible && (!expected.showsSearch || INBOX_SEARCH_LABEL in it.visible)
+        }
+    }
 
     val draft = state.composeDraft
     val layer = when {
@@ -87,13 +105,12 @@ internal fun InboxStore.inboxScreenSurface(
             if (!state.isLoadingList) {
                 button("Refresh mail") {
                     setMenuOpen(false)
-                    if (!load { refreshAll() }) null else drawn { !it.menuOpen && !it.isLoadingList }
+                    load { refreshAll() }
                 }
                 button(state.unreadAction) {
                     setMenuOpen(false)
                     toggleUnreadOnly()
-                    load { refreshFolderList() }
-                    drawn { !it.menuOpen && it.unreadOnly != state.unreadOnly }
+                    load(unreadOnly = !state.unreadOnly) { refreshFolderList() }
                 }
             }
             "inbox-menu"
@@ -114,8 +131,7 @@ internal fun InboxStore.inboxScreenSurface(
                 }
                 if (state.searchQuery.isNotBlank() && !state.isLoadingList) {
                     button("Search") {
-                        if (!load { refreshFolderList() }) null
-                        else drawn { it.searchQuery == state.searchQuery && !it.isLoadingList }
+                        load { refreshFolderList() }
                     }
                 }
             } else {
@@ -136,20 +152,17 @@ internal fun InboxStore.inboxScreenSurface(
                 if (state.unreadOnly) {
                     button(INBOX_CLEAR_UNREAD) {
                         toggleUnreadOnly()
-                        load { refreshFolderList() }
-                        drawn { !it.unreadOnly }
+                        load(unreadOnly = false) { refreshFolderList() }
                     }
                 }
                 if (!state.nextPageToken.isNullOrBlank()) {
                     button(INBOX_LOAD_MORE) {
-                        if (!load { refreshFolderList(loadMore = true) }) null
-                        else drawn { it.folder == state.folder && !it.isLoadingList }
+                        load { refreshFolderList(loadMore = true) }
                     }
                 }
                 for (folder in MailFolder.entries) {
                     button(folder.label) {
-                        load { selectFolder(folder) }
-                        drawn { it.folder == folder && !it.isLoadingList }
+                        load(folder, folder == MailFolder.INBOX && state.unreadOnly) { selectFolder(folder) }
                     }
                 }
             }

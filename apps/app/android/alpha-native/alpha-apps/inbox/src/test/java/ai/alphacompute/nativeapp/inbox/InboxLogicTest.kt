@@ -5,6 +5,9 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,7 +20,7 @@ class InboxLogicTest {
 
     private class FakeCloudProbe(
         override val isConnected: Boolean = true,
-        private val responder: (CloudRequestFrame) -> CloudResponseFrame?,
+        private val responder: suspend (CloudRequestFrame) -> CloudResponseFrame?,
     ) : InboxCloudProbe {
         val requests = mutableListOf<CloudRequestFrame>()
 
@@ -247,11 +250,23 @@ class InboxLogicTest {
     // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
     @Test
     fun screenActionsContextAndAgentOpenSupportComposeAndSearch() = runTest {
-        val probe = FakeCloudProbe(isConnected = false) { null }
-        val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
+        val cache = InMemoryInboxCachePersistence()
+        val accounts = listOf("first", "second").map { GoogleMailAccount(it, "$it@example.org", true, emptyList()) }
+        cache.saveAccounts(accounts)
+        var delayNext: CompletableDeferred<Unit>? = null
+        fun delayNextSearch() = CompletableDeferred<Unit>().also { delayNext = it }
+        val probe = FakeCloudProbe { request ->
+            val account = request.queryParams.getValue("grantId")
+            val delayed = delayNext
+            delayNext = null
+            delayed?.await()
+            val id = if (delayed != null) "late-$account" else account
+            CloudResponseFrame(request.callId, 200, """{"messages":[{"id":"$id","subject":"invoice"}],"nextPageToken":"$id"}""")
+        }
+        val store = InboxStore(InboxCloudClient(probe), cache)
         val assistant = Any()
         val list = setOf(INBOX_SEARCH_LABEL, INBOX_NEW, INBOX_OPTIONS)
-        val search = list + INBOX_CLOSE_SEARCH
+        val search = list + INBOX_CLOSE_SEARCH + "Search"
         val compose = setOf("To", "Cc", "Subject", INBOX_BODY, INBOX_CLOSE_COMPOSE, "Send")
         fun frame(labels: Set<String>) = InboxScreenFrame(store.uiState.value, labels)
         var rendered = search
@@ -271,8 +286,33 @@ class InboxLogicTest {
         assertEquals(true, act(search, INBOX_SEARCH_LABEL, ScreenInput.Fill("invoice")))
         assertEquals("invoice", store.uiState.value.searchQuery)
 
+        val firstResponse = delayNextSearch()
+        val firstSearch = async { act(search, "Search") }
+        store.uiState.first { it.isLoadingList }
+        store.selectAccount("second")
+        firstResponse.complete(Unit)
+        assertNull(firstSearch.await())
+        assertEquals("second", store.uiState.value.visibleMessages.single().id)
+        assertEquals("second", store.uiState.value.nextPageToken)
+
+        val staleResponse = delayNextSearch()
+        val staleSearch = async { act(search, "Search") }
+        store.uiState.first { it.isLoadingList }
+        store.updateSearchQuery("other")
+        assertNull(store.uiState.value.nextPageToken)
+        store.updateSearchQuery("invoice")
+        assertEquals(true, act(search, "Search"))
+        staleResponse.complete(Unit)
+        assertNull(staleSearch.await())
+        assertEquals("second", store.uiState.value.visibleMessages.single().id)
+
+        val hiddenResponse = delayNextSearch()
+        val hiddenSearch = async { act(search, "Search") }
+        store.uiState.first { it.isLoadingList }
         rendered = compose
         assertEquals(true, act(search, INBOX_NEW))
+        hiddenResponse.complete(Unit)
+        assertNull(hiddenSearch.await())
         assertNotNull(store.uiState.value.composeDraft)
         assertNull(actions.offer(assistant, frame(setOf("Send"))))
         val stale = frame(compose)

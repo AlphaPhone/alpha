@@ -47,7 +47,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private lateinit var store: InboxStore
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: InboxUiState? = null
-    private var topResumed = false
+    private val visit = MutableStateFlow<InboxVisit?>(null)
     private val placements = ScreenPlacements(InboxGroup.MAIN) { currentScreen() }
     private val mounted = MutableStateFlow<InboxScreenFrame?>(null)
     private val searchPills = SearchPillFrames<InboxUiState> { it.searchQuery }
@@ -217,25 +217,30 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     }
 
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
-        this.topResumed = topResumed
+        if (topResumed && visit.value == null) visit.value = InboxVisit()
+        if (!topResumed && visit.value != null) {
+            visit.value = null
+            store.invalidateListRead()
+        }
         searchPills.foregroundChanged(topResumed)
         currentScreen()
     }
 
     override fun currentScreen(): InboxScreenFrame? {
-        val state = displayedState?.takeIf { topResumed && it === store.uiState.value }
+        val active = visit.value
+        val state = displayedState?.takeIf { active != null && it === store.uiState.value }
         val search = searchPills.capture(state?.takeIf {
             it.showsSearch && !it.menuOpen && it.composeDraft == null && it.selectedMessageId == null
         })
-        val frame = state?.let {
+        val frame = if (state == null || active == null) null else {
             val group = if (state.menuOpen) InboxGroup.MENU else InboxGroup.MAIN
             val visible = placements.visible(group).toMutableSet()
             if (search != null && INBOX_CLOSE_SEARCH in visible) {
                 visible.add(INBOX_SEARCH_LABEL)
                 if (search.clearVisible) visible.add(CLEAR_SEARCH_LABEL)
             }
-            mounted.value?.takeIf { it.state === state && it.visible == visible && it.search === search }
-                ?: InboxScreenFrame(state, visible, search)
+            mounted.value?.takeIf { it.visit === active && it.state === state && it.visible == visible && it.search === search }
+                ?: InboxScreenFrame(state, visible, search, active)
         }
         screenRendered(frame)
         mounted.value = frame
@@ -244,11 +249,12 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
 
     override fun describeScreen(state: InboxScreenFrame) =
         store.inboxScreenSurface(state, lifecycleScope) { expected, matches ->
-            val result = combine(store.uiState, mounted) { live, rendered ->
-                if (live !== expected) false
-                else true.takeIf { rendered != null && rendered.state === expected && matches(rendered) }
+            fun confirmed(frame: InboxScreenFrame?) =
+                frame != null && frame.visit === state.visit && frame.state === expected && matches(frame)
+            val result = combine(visit, store.uiState, mounted) { active, live, rendered ->
+                if (active !== state.visit || live !== expected) false else true.takeIf { confirmed(rendered) }
             }.first { it != null }
-            true.takeIf { result == true && currentScreen()?.let { it.state === expected && matches(it) } == true }
+            true.takeIf { result == true && confirmed(currentScreen()) }
         }
 
     private fun handleIncomingIntent(intent: Intent?) {
