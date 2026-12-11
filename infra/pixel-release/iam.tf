@@ -582,6 +582,49 @@ resource "google_storage_bucket_iam_member" "qualification_operator" {
   }
 }
 
+locals {
+  recovery_compilers = {
+    build    = { bucket = data.google_storage_bucket.artifacts.name, prefix = local.build_path, readers = var.qa_readers }
+    qa-build = { bucket = google_storage_bucket.qualification.name, prefix = local.qualification_path, readers = var.qualification_readers }
+  }
+  recovery_evidence = {
+    for compiler, scope in local.recovery_compilers : compiler => join(" ", [
+      "resource.type == 'storage.googleapis.com/Object' && resource.name.startsWith('${scope.prefix}') &&",
+      "(resource.name.endsWith('/build/recovery/update_engine_sideload.symbols') || resource.name.endsWith('/build/recovery/postinstall_runner_action.cc'))",
+    ])
+  }
+  recovery_readers = merge([for compiler, scope in local.recovery_compilers : merge(
+    { "${compiler}/compiler" = { compiler = compiler, member = google_service_account.guest[compiler].member } },
+    { for reader in scope.readers : "${compiler}/${reader}" => { compiler = compiler, member = reader } },
+  )]...)
+}
+
+resource "google_storage_bucket_iam_member" "recovery_evidence_create" {
+  for_each = local.recovery_compilers
+
+  bucket = each.value.bucket
+  role   = google_project_iam_custom_role.create_object.name
+  member = google_service_account.guest[each.key].member
+
+  condition {
+    title      = "create_pixel_recovery_compiler_evidence"
+    expression = local.recovery_evidence[each.key]
+  }
+}
+
+resource "google_storage_bucket_iam_member" "recovery_evidence_read" {
+  for_each = local.recovery_readers
+
+  bucket = local.recovery_compilers[each.value.compiler].bucket
+  role   = google_project_iam_custom_role.read_object.name
+  member = each.value.member
+
+  condition {
+    title      = "read_pixel_recovery_compiler_evidence"
+    expression = local.recovery_evidence[each.value.compiler]
+  }
+}
+
 resource "google_service_account" "resolution" {
   project      = local.project
   account_id   = "alpha-pixel-resolution"
