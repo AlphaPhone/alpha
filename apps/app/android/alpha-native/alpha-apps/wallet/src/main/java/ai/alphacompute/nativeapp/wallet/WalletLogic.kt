@@ -821,8 +821,12 @@ class WalletStore(
         val updated = current.map { pass ->
             if (pass.id == id) pass.copy(pinned = !pass.pinned) else pass
         }
-        _uiState.update { it.copy(passes = updated) }
-        savePassesSafely(updated)
+        val err = savePassesSafely(updated)
+        if (err != null) {
+            _uiState.update { it.copy(passErrorMessage = err, passNoticeMessage = null) }
+            return
+        }
+        _uiState.update { it.copy(passes = updated, passErrorMessage = null) }
     }
 
     suspend fun toggleArchivePass(id: String) {
@@ -836,14 +840,23 @@ class WalletStore(
                 pass
             }
         }
-        _uiState.update { it.copy(passes = updated) }
-        savePassesSafely(updated)
+        val err = savePassesSafely(updated)
+        if (err != null) {
+            _uiState.update { it.copy(passErrorMessage = err, passNoticeMessage = null) }
+            return
+        }
+        _uiState.update { it.copy(passes = updated, passErrorMessage = null) }
     }
 
     suspend fun deletePass(id: String) {
         val current = _uiState.value.passes
         if (current.none { it.id == id }) return
         val remaining = current.filterNot { it.id == id }
+        val err = savePassesSafely(remaining)
+        if (err != null) {
+            _uiState.update { it.copy(passErrorMessage = err, passNoticeMessage = null) }
+            return
+        }
         val closingSelected = _uiState.value.selectedPassId == id
         _uiState.update { state ->
             state.copy(
@@ -860,7 +873,6 @@ class WalletStore(
                 passErrorMessage = null,
             )
         }
-        savePassesSafely(remaining)
     }
 
     private suspend fun persistNewPass(record: WalletPassRecord, notice: String): PassSaveResult {
@@ -871,6 +883,11 @@ class WalletStore(
             return PassSaveResult.Rejected(msg)
         }
         val updated = listOf(record) + current
+        val err = savePassesSafely(updated)
+        if (err != null) {
+            _uiState.update { it.copy(passErrorMessage = err, passNoticeMessage = null) }
+            return PassSaveResult.Rejected(err)
+        }
         _uiState.update {
             it.copy(
                 activeTab = WalletSectionTab.PASSES,
@@ -882,17 +899,19 @@ class WalletStore(
                 passErrorMessage = null,
             )
         }
-        savePassesSafely(updated)
         return PassSaveResult.Saved(record)
     }
 
-    private suspend fun savePassesSafely(passes: List<WalletPassRecord>) {
-        try {
+    private suspend fun savePassesSafely(passes: List<WalletPassRecord>): String? {
+        return try {
             passRepository.save(passes)
+            null
         } catch (e: CancellationException) {
             throw e
+        } catch (e: PassStoreLimitException) {
+            e.message ?: "Saved passes exceed the 2 MB device storage limit."
         } catch (_: Exception) {
-            _uiState.update { it.copy(passErrorMessage = "Could not persist passes on device.") }
+            "Could not persist passes on device."
         }
     }
 

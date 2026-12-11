@@ -6,13 +6,21 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.util.EnumMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlin.math.ceil
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -216,39 +224,144 @@ class WalletPassesTest {
         assertEquals(32, WalletPkpassParser.readBoundedBytes(ByteArrayInputStream(ByteArray(32)), maxBytes = 64)?.size)
     }
 
-    @Test
-    fun barcodeEncodersGenerateVectorsForAllSupportedFormatsAndRejectInvalidInput() {
-        val qr = WalletPassBarcodes.encode(PassBarcodeFormat.QR, "ALPHA-PASS-9912")
-        assertNotNull(qr)
-        assertTrue(qr!!.isSquare)
-        assertTrue(qr.rects.isNotEmpty())
+    private fun decodeVectorRoundTrip(
+        vector: BarcodeVector,
+        expectedFormat: BarcodeFormat,
+        scale: Int = 4,
+    ): String {
+        val marginPx = 16
+        val imgW = ceil(vector.width * scale).toInt() + marginPx * 2
+        val imgH = ceil(vector.height * scale).toInt() + marginPx * 2
+        val pixels = IntArray(imgW * imgH) { -1 }
+        for (rect in vector.rects) {
+            val left = (marginPx + (rect.x * scale).toInt()).coerceIn(0, imgW)
+            val right = (marginPx + ceil((rect.x + rect.w) * scale).toInt()).coerceIn(left, imgW)
+            val top = (marginPx + (rect.y * scale).toInt()).coerceIn(0, imgH)
+            val bottom = (marginPx + ceil((rect.y + rect.h) * scale).toInt()).coerceIn(top, imgH)
+            for (y in top until bottom) {
+                val rowOffset = y * imgW
+                for (x in left until right) {
+                    pixels[rowOffset + x] = 0xFF000000.toInt()
+                }
+            }
+        }
+        val source = RGBLuminanceSource(imgW, imgH, pixels)
+        val bitmap = BinaryBitmap(HybridBinarizer(source))
+        val hints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
+            put(DecodeHintType.POSSIBLE_FORMATS, listOf(expectedFormat))
+            put(DecodeHintType.TRY_HARDER, true)
+            put(DecodeHintType.CHARACTER_SET, "UTF-8")
+        }
+        val result = MultiFormatReader().decode(bitmap, hints)
+        assertEquals(expectedFormat, result.barcodeFormat)
+        return result.text
+    }
 
-        val code128 = WalletPassBarcodes.encode(PassBarcodeFormat.CODE128, "MEMBER-4412")
-        assertNotNull(code128)
-        assertFalse(code128!!.isSquare)
-        assertTrue(code128.width > 100f)
-        assertTrue(code128.rects.isNotEmpty())
+    @Test
+    fun barcodeEncodersRoundTripDecodeAccuratelyForAllSupportedFormatsAndRejectInvalidInput() {
+        val qrPayload = "ALPHA-PASS-9912"
+        val qr = requireNotNull(WalletPassBarcodes.encode(PassBarcodeFormat.QR, qrPayload))
+        assertTrue(qr.isSquare)
+        assertEquals(qrPayload, decodeVectorRoundTrip(qr, BarcodeFormat.QR_CODE))
+
+        val longQrPayload = "M1CARSON/NUBS E12345 SFONRT AA 0402 180Y004A0012 147>5180OO6180BAA 2A0161234567890 1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        val longQr = requireNotNull(WalletPassBarcodes.encode(PassBarcodeFormat.QR, longQrPayload))
+        assertEquals(longQrPayload, decodeVectorRoundTrip(longQr, BarcodeFormat.QR_CODE))
+
+        val code128Payload = "MEMBER-4412"
+        val code128 = requireNotNull(WalletPassBarcodes.encode(PassBarcodeFormat.CODE128, code128Payload))
+        assertFalse(code128.isSquare)
+        assertEquals(code128Payload, decodeVectorRoundTrip(code128, BarcodeFormat.CODE_128))
         assertNull(WalletPassBarcodes.encode(PassBarcodeFormat.CODE128, "bad\nline"))
 
-        val pdf417 = WalletPassBarcodes.encode(PassBarcodeFormat.PDF417, "M1CARSON/NUBS SFO NRT")
-        assertNotNull(pdf417)
-        assertFalse(pdf417!!.isSquare)
-        assertTrue(pdf417.rects.isNotEmpty())
+        val pdf417Payload = "M1CARSON/NUBS E12345 SFONRT AA 0402"
+        val pdf417 = requireNotNull(WalletPassBarcodes.encode(PassBarcodeFormat.PDF417, pdf417Payload))
+        assertFalse(pdf417.isSquare)
+        assertEquals(pdf417Payload, decodeVectorRoundTrip(pdf417, BarcodeFormat.PDF_417, scale = 3))
 
-        val aztec = WalletPassBarcodes.encode(PassBarcodeFormat.AZTEC, "TICKET-ROW-A-SEAT-1")
-        assertNotNull(aztec)
-        assertTrue(aztec!!.isSquare)
-        assertTrue(aztec.rects.isNotEmpty())
+        val aztecPayload = "TICKET-ROW-A-SEAT-1"
+        val aztec = requireNotNull(WalletPassBarcodes.encode(PassBarcodeFormat.AZTEC, aztecPayload))
+        assertTrue(aztec.isSquare)
+        assertEquals(aztecPayload, decodeVectorRoundTrip(aztec, BarcodeFormat.AZTEC))
 
         val eanCheck = WalletPassBarcodes.computeEan13CheckDigit("400638133393")
         assertEquals(1, eanCheck)
-        val ean13Valid = WalletPassBarcodes.encode(PassBarcodeFormat.EAN13, "4006381333931")
-        assertNotNull(ean13Valid)
-        assertEquals(113f, ean13Valid!!.width, 0.01f)
-        assertNotNull(WalletPassBarcodes.encode(PassBarcodeFormat.EAN13, "400638133393"))
+        val ean13Valid = requireNotNull(WalletPassBarcodes.encode(PassBarcodeFormat.EAN13, "4006381333931"))
+        assertEquals("4006381333931", decodeVectorRoundTrip(ean13Valid, BarcodeFormat.EAN_13))
+        val ean12Auto = requireNotNull(WalletPassBarcodes.encode(PassBarcodeFormat.EAN13, "400638133393"))
+        assertEquals("4006381333931", decodeVectorRoundTrip(ean12Auto, BarcodeFormat.EAN_13))
         assertNull(WalletPassBarcodes.encode(PassBarcodeFormat.EAN13, "4006381333939"))
         assertNull(WalletPassBarcodes.encode(PassBarcodeFormat.EAN13, "not-digits"))
         assertNull(WalletPassBarcodes.encode(PassBarcodeFormat.NONE, "anything"))
+    }
+
+    @Test
+    fun unknownPkpassBarcodeFormatMapsToNoneAndBankRoutingTargetsAlphaBrowser() {
+        assertEquals(PassBarcodeFormat.NONE, PassBarcodeFormat.fromPkpassFormat("PKBarcodeFormatUnknown"))
+        assertEquals(PassBarcodeFormat.NONE, PassBarcodeFormat.fromPkpassFormat(""))
+        assertEquals(PassBarcodeFormat.NONE, PassBarcodeFormat.fromPkpassFormat(null))
+        assertEquals(PassBarcodeFormat.QR, PassBarcodeFormat.fromPkpassFormat("PKBarcodeFormatQR"))
+
+        val unknownBarcodeJson = """
+            {
+              "organizationName": "Metro",
+              "description": "Legacy Pass",
+              "generic": {},
+              "barcodes": [{"message": "RAW-991", "format": "PKBarcodeFormatUnsupported"}]
+            }
+        """.trimIndent()
+        val archive = buildZip(listOf("pass.json" to unknownBarcodeJson.toByteArray(StandardCharsets.UTF_8)))
+        val parsed = WalletPkpassParser.parse(archive, "pk-unknown", 99L)
+        assertTrue(parsed is PkpassParseResult.Ok)
+        val record = (parsed as PkpassParseResult.Ok).record
+        assertEquals(PassBarcodeFormat.NONE, record.barcodeFormat)
+        assertFalse(record.hasBarcode)
+
+        val resolved = requireNotNull(WalletBankLinkRouting.resolve("app.mercury.com"))
+        assertEquals("https://app.mercury.com", resolved.url)
+        assertEquals("app.mercury.com", resolved.host)
+        assertEquals(WalletBankLinkRouting.ALPHA_BROWSER_PACKAGE, resolved.preferredBrowserPackage)
+        assertNull(WalletBankLinkRouting.resolve("http://app.mercury.com"))
+        assertNull(WalletBankLinkRouting.resolve("javascript:alert(1)"))
+    }
+
+    @Test
+    fun fileRepositoryLimitRejectsOversizedSavePreservesExistingFileAndSurfacesStoreError() = runTest {
+        val dir = Files.createTempDirectory("wallet-passes-limit-test").toFile()
+        try {
+            val file = File(dir, "passes.json")
+            val repo = FileWalletPassRepository(file = file, maxStoreFileBytes = 700)
+            val store = newStore(repo = repo)
+
+            val first = store.addManualPass(
+                ManualPassDraft(
+                    kind = PassKind.LOYALTY_CARD,
+                    title = "Blue Bottle",
+                    organization = "Blue Bottle",
+                    barcodeFormat = PassBarcodeFormat.CODE128,
+                    barcodeValue = "BB-1001",
+                ),
+            )
+            assertTrue(first is PassSaveResult.Saved)
+            assertEquals(1, store.uiState.value.passes.size)
+            val originalContent = file.readText(StandardCharsets.UTF_8)
+            assertTrue(originalContent.contains("Blue Bottle"))
+
+            val oversized = store.addManualPass(
+                ManualPassDraft(
+                    kind = PassKind.EVENT_TICKET,
+                    title = "Conference Pass",
+                    notes = "A".repeat(480),
+                ),
+            )
+            assertTrue(oversized is PassSaveResult.Rejected)
+            assertEquals(1, store.uiState.value.passes.size)
+            assertNotNull(store.uiState.value.passErrorMessage)
+            assertEquals(originalContent, file.readText(StandardCharsets.UTF_8))
+            assertFalse(File(dir, "passes.json.tmp").exists())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

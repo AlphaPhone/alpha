@@ -2,8 +2,12 @@ package ai.alphacompute.nativeapp.wallet
 
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -75,7 +79,7 @@ enum class PassBarcodeFormat(
             "PKBarcodeFormatPDF417" -> PDF417
             "PKBarcodeFormatAztec" -> AZTEC
             "PKBarcodeFormatCode128" -> CODE128
-            else -> QR
+            else -> NONE
         }
     }
 }
@@ -163,6 +167,25 @@ val WALLET_BANK_PRESETS: List<BankLinkPreset> = listOf(
 sealed interface BankUrlValidation {
     data class Valid(val url: String, val host: String) : BankUrlValidation
     data class Invalid(val reason: String) : BankUrlValidation
+}
+
+data class ResolvedBankPortalTarget(
+    val url: String,
+    val host: String,
+    val preferredBrowserPackage: String,
+)
+
+object WalletBankLinkRouting {
+    const val ALPHA_BROWSER_PACKAGE = "ai.alphacompute.native.browser"
+
+    fun resolve(rawUrl: String): ResolvedBankPortalTarget? {
+        val validated = WalletPassSecurity.validateBankLinkUrl(rawUrl) as? BankUrlValidation.Valid ?: return null
+        return ResolvedBankPortalTarget(
+            url = validated.url,
+            host = validated.host,
+            preferredBrowserPackage = ALPHA_BROWSER_PACKAGE,
+        )
+    }
 }
 
 sealed interface PassSaveResult {
@@ -688,15 +711,18 @@ class InMemoryWalletPassRepository(
     }
 }
 
+class PassStoreLimitException(message: String) : IOException(message)
+
 class FileWalletPassRepository(
     private val file: File,
+    private val maxStoreFileBytes: Int = MAX_STORE_FILE_BYTES,
 ) : WalletPassRepository {
     private val ioMutex = Mutex()
 
     override suspend fun load(): List<WalletPassRecord> = ioMutex.withLock {
         withContext(Dispatchers.IO) {
             if (!file.isFile) return@withContext emptyList()
-            if (file.length() > MAX_STORE_FILE_BYTES) return@withContext emptyList()
+            if (file.length() > maxStoreFileBytes) return@withContext emptyList()
             val raw = try {
                 file.readText(StandardCharsets.UTF_8)
             } catch (_: Exception) {
@@ -710,26 +736,43 @@ class FileWalletPassRepository(
         withContext(Dispatchers.IO) {
             val encoded = WalletPassJsonCodec.encodePasses(passes)
             val bytes = encoded.toByteArray(StandardCharsets.UTF_8)
-            if (bytes.size > MAX_STORE_FILE_BYTES) return@withContext
+            if (bytes.size > maxStoreFileBytes) {
+                throw PassStoreLimitException(
+                    "Saved passes exceed the 2 MB device storage limit. Remove an old pass and try again.",
+                )
+            }
             val parent = file.parentFile
             if (parent != null && !parent.exists()) {
                 parent.mkdirs()
             }
             val tmp = File(file.parentFile, "${file.name}.tmp")
-            FileOutputStream(tmp).use { out ->
-                out.write(bytes)
-                out.flush()
+            var moved = false
+            try {
+                FileOutputStream(tmp).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                    try {
+                        out.fd.sync()
+                    } catch (_: Exception) {
+                    }
+                }
                 try {
-                    out.fd.sync()
-                } catch (_: Exception) {
+                    Files.move(
+                        tmp.toPath(),
+                        file.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE,
+                    )
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(
+                        tmp.toPath(),
+                        file.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
                 }
-            }
-            if (!tmp.renameTo(file)) {
-                if (file.exists()) {
-                    file.delete()
-                }
-                if (!tmp.renameTo(file)) {
-                    file.writeBytes(bytes)
+                moved = true
+            } finally {
+                if (!moved && tmp.exists()) {
                     tmp.delete()
                 }
             }
@@ -737,6 +780,6 @@ class FileWalletPassRepository(
     }
 
     companion object {
-        private const val MAX_STORE_FILE_BYTES = 2 * 1024 * 1024
+        const val MAX_STORE_FILE_BYTES = 2 * 1024 * 1024
     }
 }

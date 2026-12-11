@@ -244,16 +244,26 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     }
 
     private fun openBankPortalUrl(rawUrl: String) {
-        val validated = WalletPassSecurity.validateBankLinkUrl(rawUrl)
-        if (validated !is BankUrlValidation.Valid) {
+        val target = WalletBankLinkRouting.resolve(rawUrl)
+        if (target == null) {
             store.reportBankLinkResult(opened = false)
             return
         }
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(validated.url)).apply {
+        val alphaBrowserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(target.url)).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            setPackage(target.preferredBrowserPackage)
+        }
+        try {
+            startActivity(alphaBrowserIntent)
+            store.reportBankLinkResult(opened = true)
+            return
+        } catch (_: ActivityNotFoundException) {
+        }
+        val fallbackIntent = Intent(Intent.ACTION_VIEW, Uri.parse(target.url)).apply {
             addCategory(Intent.CATEGORY_BROWSABLE)
         }
         try {
-            startActivity(intent)
+            startActivity(fallbackIntent)
             store.reportBankLinkResult(opened = true)
         } catch (_: ActivityNotFoundException) {
             store.reportBankLinkResult(opened = false)

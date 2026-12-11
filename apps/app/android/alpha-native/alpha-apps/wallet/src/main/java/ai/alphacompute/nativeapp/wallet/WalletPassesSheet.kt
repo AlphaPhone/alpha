@@ -994,7 +994,7 @@ internal fun AddPassSheetContent(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Bank quick-links open in browser. Alpha Wallet never stores raw credit or debit card numbers or CVVs.",
+                            text = "Bank quick-links open in Alpha Browser. Alpha Wallet never stores raw credit or debit card numbers or CVVs.",
                             color = palette.muted,
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
@@ -1189,7 +1189,7 @@ internal fun PassDetailSheetContent(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = "Opens ${pass.subtitle.ifBlank { pass.bankUrl }} in browser. Alpha Wallet never stores credit or debit card numbers.",
+                        text = "Opens ${pass.subtitle.ifBlank { pass.bankUrl }} in Alpha Browser. Alpha Wallet never stores credit or debit card numbers.",
                         color = palette.muted,
                         fontSize = 13.sp,
                         lineHeight = 19.sp,
