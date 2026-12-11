@@ -4,5 +4,6 @@
   "usb-debugging/alpha-usb-debugging.patch",
   "verified-boot/alpha-stallion-verified-boot.patch",
   "launcher-home-priority/alpha-launcher3-home-priority.patch",
-  "keyboard-default-theme/alpha-latinime-default-theme.patch"
+  "keyboard-default-theme/alpha-latinime-default-theme.patch",
+  "gesture-navigation/alpha-gesture-navigation.patch"
 ]
