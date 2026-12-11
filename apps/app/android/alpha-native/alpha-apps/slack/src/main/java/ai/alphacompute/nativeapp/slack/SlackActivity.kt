@@ -22,6 +22,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -30,7 +32,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: SlackStore
     private val frameCache = SlackScreenFrameCache()
-    private var renderedState: SlackUiState? = null
+    private val renderedState = MutableStateFlow<SlackUiState?>(null)
     private var isActivityResumed by mutableStateOf(false)
     private var pendingIntent: Intent? = null
 
@@ -96,6 +98,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                     onCancelConnect = store::cancelWorkspaceConnect,
                     onSelectWorkspace = { id -> lifecycleScope.launch { store.selectWorkspace(id) } },
                     onWorkspaceSwitcherChange = store::setWorkspaceSwitcherOpen,
+                    onMenuChange = store::setMenuOpen,
                     onToggleChannelsCollapsed = store::toggleChannelsCollapsed,
                     onToggleDirectMessagesCollapsed = store::toggleDirectMessagesCollapsed,
                     onSectionChange = { section -> lifecycleScope.launch { store.setSection(section) } },
@@ -123,7 +126,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 )
 
                 SideEffect {
-                    renderedState = uiState
+                    renderedState.value = uiState
                     currentScreen()
                 }
             }
@@ -150,6 +153,8 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        renderedState.value = null
+        screenRendered(null)
         contextPublisher.clear()
         super.onPause()
     }
@@ -166,10 +171,12 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     }
 
     override fun currentScreen(): SlackScreenFrame? {
-        return frameCache.frame(store.uiState.value.takeIf { it === renderedState }).also(::screenRendered)
+        return frameCache.frame(store.uiState.value.takeIf { it === renderedState.value }).also(::screenRendered)
     }
 
-    override fun describeScreen(state: SlackScreenFrame) = store.slackScreenSurface(state)
+    override fun describeScreen(state: SlackScreenFrame) = store.slackScreenSurface(state) { matches ->
+        renderedState.first { it == null || (it === store.uiState.value && matches(it)) } != null
+    }
 
     private fun launchExternalOAuthBrowser(url: String) {
         if (!SlackOAuthValidator.isValidAuthorizeUrl(url)) return

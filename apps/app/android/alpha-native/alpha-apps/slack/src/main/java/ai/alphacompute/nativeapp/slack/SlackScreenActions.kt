@@ -8,7 +8,8 @@ internal const val SLACK_NEW_DM_LABEL = "New message"
 internal const val SLACK_BACK_LABEL = "Back to channels"
 internal const val SLACK_BACK_CHANNEL_LABEL = "Back to channel"
 internal const val SLACK_MESSAGE_FIELD_LABEL = "Message"
-internal const val SLACK_AI_DRAFT_LABEL = "AI Draft Reply"
+internal const val SLACK_MENU_LABEL = "More Slack options"
+internal const val SLACK_PERSON_LABEL = "Find a person"
 internal const val SLACK_REFRESH_LABEL = "Refresh"
 
 class SlackScreenFrame internal constructor(
@@ -24,53 +25,90 @@ internal class SlackScreenFrameCache {
         }.also { presented = it }
 }
 
-internal fun SlackStore.slackScreenSurface(frame: SlackScreenFrame): ScreenSurface? {
+internal fun SlackStore.slackScreenSurface(
+    frame: SlackScreenFrame,
+    confirm: suspend ((SlackUiState) -> Boolean) -> Boolean?,
+): ScreenSurface? {
     val state = frame.state
-    if (!state.isConnected || state.isOAuthInProgress || state.signOutConfirmOpen) return null
-    val conv = state.activeConversation
-    if (conv != null) {
-        val activeMsgs = if (state.activeThreadTs != null) state.threadReplies else state.messages
-        if (SlackStore.isSensitiveThread(conv.id, activeMsgs)) return null
-        val isThread = state.activeThreadTs != null
-        return ScreenSurface(
-            view = "slack",
-            layer = if (isThread) "slack-thread" else "slack-conversation",
-            controls = listOf(
-                ScreenControl.Button(if (isThread) SLACK_BACK_CHANNEL_LABEL else SLACK_BACK_LABEL) {
-                    if (isThread) {
+    val account = state.activeAccount?.accountId ?: return null
+    if (state.isOAuthInProgress || state.signOutConfirmOpen || state.unreachable || state.draftBusy) return null
+
+    suspend fun drawn(matches: (SlackUiState) -> Boolean) = confirm {
+        it.activeAccount?.accountId == account && !it.isOAuthInProgress && !it.signOutConfirmOpen && matches(it)
+    }
+
+    if (state.newDmDialogOpen) {
+        return ScreenSurface("slack", "slack-new-dm", listOf(
+            ScreenControl.Field(SLACK_PERSON_LABEL) { value ->
+                searchPeopleForDm(value)
+                drawn { it.newDmDialogOpen && it.newDmQuery == value }
+            },
+            ScreenControl.Button("Close") {
+                setNewDmDialogOpen(false)
+                drawn { !it.newDmDialogOpen && it.activeChannelId == null }
+            },
+        ))
+    }
+    val conversation = state.activeConversation
+    if (conversation != null) {
+        val thread = state.activeThreadTs
+        if (!state.historyLoaded || state.loadingMessages || state.sendingMessage || state.draftingReply ||
+            (thread != null && !state.repliesLoaded) || SlackStore.isSensitiveThread(conversation.id, state.messages) ||
+            (thread != null && SlackStore.isSensitiveThread(conversation.id, state.threadReplies))
+        ) return null
+        val controls = buildList {
+            if (state.composerText.isEmpty()) {
+                add(ScreenControl.Button(if (thread != null) SLACK_BACK_CHANNEL_LABEL else SLACK_BACK_LABEL) {
+                    if (thread != null) {
                         closeThread()
-                        uiState.value.activeThreadTs == null
+                        drawn { it.activeChannelId == conversation.id && it.activeThreadTs == null && it.historyLoaded }
                     } else {
                         closeConversation()
-                        uiState.value.activeChannelId == null
+                        drawn { it.activeChannelId == null && it.section == state.section && it.searchQuery == state.searchQuery }
                     }
-                },
-                ScreenControl.Field(SLACK_MESSAGE_FIELD_LABEL, multiline = true) { value ->
-                    updateComposer(value)
-                    uiState.value.composerText == value
-                },
-                ScreenControl.Button(SLACK_AI_DRAFT_LABEL) {
-                    generateAiDraftReply()
-                },
-            ),
-        )
+                })
+            }
+            add(ScreenControl.Field(SLACK_MESSAGE_FIELD_LABEL, multiline = true) { value ->
+                updateComposer(value)
+                drawn { it.activeChannelId == conversation.id && it.activeThreadTs == thread && it.composerText == value }
+            })
+        }
+        return ScreenSurface("slack", if (thread != null) "slack-thread" else "slack-conversation", controls)
     }
-    return ScreenSurface(
-        view = "slack",
-        layer = "slack-channels",
-        controls = listOf(
-            ScreenControl.Field(SLACK_SEARCH_LABEL) { value ->
-                updateSearchQuery(value)
-                uiState.value.searchQuery == value
-            },
-            ScreenControl.Button(SLACK_NEW_DM_LABEL) {
-                setNewDmDialogOpen(true)
-                uiState.value.newDmDialogOpen
-            },
-            ScreenControl.Button(SLACK_REFRESH_LABEL) {
-                refreshConversations()
-                true
-            },
-        ),
-    )
+    if (state.activeChannelId != null || state.openDrafts.isNotEmpty()) return null
+    if (state.menuOpen) {
+        return ScreenSurface("slack", "slack-menu", listOf(ScreenControl.Button(SLACK_REFRESH_LABEL) {
+            setMenuOpen(false)
+            refreshAll()
+            drawn { !it.menuOpen && !it.loadingAccounts && it.activeChannelId == null && it.errorBanner == null }
+        }))
+    }
+    return ScreenSurface("slack", "slack-channels", buildList {
+        add(ScreenControl.Field(SLACK_SEARCH_LABEL) { value ->
+            updateSearchQuery(value)
+            runSearch()
+            drawn { it.activeChannelId == null && it.searchQuery == value }
+        })
+        if (state.searchQuery.isNotEmpty()) {
+            add(ScreenControl.Button("Clear search") {
+                updateSearchQuery("")
+                runSearch()
+                drawn { it.activeChannelId == null && it.searchQuery.isEmpty() && !it.loadingConversations }
+            })
+        }
+        add(ScreenControl.Button(SLACK_NEW_DM_LABEL) {
+            setNewDmDialogOpen(true)
+            drawn { it.newDmDialogOpen }
+        })
+        add(ScreenControl.Button(SLACK_MENU_LABEL) {
+            setMenuOpen(true)
+            drawn { it.menuOpen && it.activeChannelId == null }
+        })
+        for (section in SlackSection.entries.filterNot { it == state.section }) {
+            add(ScreenControl.Button(section.label) {
+                setSection(section)
+                drawn { it.activeChannelId == null && it.section == section && !it.loadingConversations }
+            })
+        }
+    })
 }

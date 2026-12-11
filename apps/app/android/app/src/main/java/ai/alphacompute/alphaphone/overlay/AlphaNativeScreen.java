@@ -175,6 +175,9 @@ final class AlphaNativeScreen {
     private static final Set<Control> PHOTOS_TABS = withButtons(PHOTOS_SEARCH, "Library", "Albums", "Videos");
     private static final Pattern PHOTOS_ALBUM_POSITION = Pattern.compile("Open album in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern PHOTOS_ITEM_POSITION = Pattern.compile("Open item in position (?:[1-9]|[1-5][0-9]|60)");
+    private static final ComponentName NATIVE_SLACK = new ComponentName("ai.alphacompute.native.slack",
+        "ai.alphacompute.nativeapp.slack.SlackActivity");
+    private static final Control SLACK_MESSAGE = new Control("field", "Message");
     private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
@@ -398,6 +401,13 @@ final class AlphaNativeScreen {
             "photos-viewer", withButtons(Set.of(), "Close photo", "Previous photo", "Next photo", "Photo info", "Info",
                 "Play", "Pause", "Mute", "Unmute"),
             "photos-info", Set.of(new Control("button", "Close info")))),
+        new App(NATIVE_SLACK, "Slack", Map.of(
+            "slack-channels", withButtons(Set.of(new Control("field", "Search Slack"), CLEAR_SEARCH),
+                "New message", "More Slack options", "All", "Unread", "Mentions", "Channels", "Direct"),
+            "slack-menu", Set.of(new Control("button", "Refresh")),
+            "slack-new-dm", Set.of(new Control("field", "Find a person"), new Control("button", "Close")),
+            "slack-conversation", Set.of(SLACK_MESSAGE, new Control("button", "Back to channels")),
+            "slack-thread", Set.of(SLACK_MESSAGE, new Control("button", "Back to channel")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
                 NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.RESIDENT_AGENT),
@@ -489,6 +499,7 @@ final class AlphaNativeScreen {
             return PHOTOS_ITEM_POSITION.matcher(control.label()).matches()
                 || ("photos-viewer".equals(layer) && Set.of("Previous photo", "Next photo", "Play", "Unmute").contains(control.label()));
         }
+        if (NATIVE_SLACK.equals(app.activity())) return SLACK_MESSAGE.equals(control);
         if (NATIVE_TELEGRAM.equals(app.activity())) {
             return TELEGRAM_CONVERSATION.equals(layer) && (TELEGRAM_BACK.equals(control) || TELEGRAM_MESSAGE.equals(control));
         }
@@ -666,6 +677,11 @@ final class AlphaNativeScreen {
                 case "photos-tools" -> "Photos tools";
                 case "photos-viewer" -> "Photo viewer";
                 case "photos-info" -> "Photo info";
+                case "slack-channels" -> "Slack conversations";
+                case "slack-menu" -> "Slack options";
+                case "slack-new-dm" -> "New direct message";
+                case "slack-conversation" -> "Slack conversation";
+                case "slack-thread" -> "Slack thread";
                 case CONTACTS_LIST, CONTACTS_FAVORITES -> "Contacts";
                 case "contacts-detail" -> "Contact details";
                 case CONTACTS_NEW -> "New contact";

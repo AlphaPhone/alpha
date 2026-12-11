@@ -252,14 +252,36 @@ class SlackAppTest {
         store.refreshAll()
 
         val frameCache = SlackScreenFrameCache()
-        val actions = ScreenActions<Any, SlackScreenFrame> { store.slackScreenSurface(it) }
+        val actions = ScreenActions<Any, SlackScreenFrame> { frame ->
+            store.slackScreenSurface(frame) { matches -> matches(store.uiState.value) }
+        }
         val assistant = Any()
+        fun offer() = actions.offer(assistant, frameCache.frame(store.uiState.value))
+        suspend fun act(label: String, input: ScreenInput = ScreenInput.Press): Boolean? {
+            val id = requireNotNull(offer()).targets.single { it.label == label }.id
+            return actions.perform(assistant, frameCache.frame(store.uiState.value), id, input)
+        }
+        assertNull(offer())
+        probe.draftOpen = false
+        store.refreshAll()
         val listFrame = requireNotNull(frameCache.frame(store.uiState.value))
         val listOffer = requireNotNull(actions.offer(assistant, listFrame))
         assertEquals("slack-channels", listOffer.layer)
         val searchId = listOffer.targets.single { it.label == SLACK_SEARCH_LABEL }.id
         assertTrue(actions.perform(assistant, frameCache.frame(store.uiState.value), searchId, ScreenInput.Fill("design")) == true)
         assertEquals("design", store.uiState.value.searchQuery)
+        assertEquals(false, actions.perform(assistant, frameCache.frame(store.uiState.value), searchId, ScreenInput.Fill("stale")))
+        assertEquals(true, act("Clear search"))
+        assertEquals(true, act("Channels"))
+        assertEquals(SlackSection.CHANNELS, store.uiState.value.section)
+        assertEquals(true, act("More Slack options"))
+        assertEquals(listOf("Refresh"), offer()?.targets?.map { it.label })
+        assertEquals(true, act("Refresh"))
+        assertEquals(true, act("New message"))
+        assertEquals(true, act("Find a person", ScreenInput.Fill("ana")))
+        assertEquals("ana", store.uiState.value.newDmQuery)
+        assertEquals(true, act("Close"))
+        assertTrue(store.uiState.value.newDmQuery.isEmpty())
 
         val replies = mutableListOf<Pair<Boolean, String?>>()
         val verified = VerifiedAgentOpen(
@@ -279,6 +301,22 @@ class SlackAppTest {
         val ctx = SlackContextBuilder.fromState(store.uiState.value)
         assertFalse(ctx.sensitive)
         assertEquals("C1", ctx.focusedEntityId)
+        assertEquals(listOf("Message"), offer()?.targets?.map { it.label })
+        assertEquals(true, act("Message", ScreenInput.Fill("Unsent")))
+        assertEquals("Unsent", store.uiState.value.composerText)
+        store.updateComposer("")
+        val back = requireNotNull(offer()).targets.single { it.label == "Back to channels" }
+        store.openThread("1700000002.000100")
+        assertEquals(false, actions.perform(assistant, frameCache.frame(store.uiState.value), back.id, ScreenInput.Press))
+        assertEquals("slack-thread", offer()?.layer)
+        assertEquals(true, act("Message", ScreenInput.Fill("Thread draft")))
+        assertEquals(listOf("Message"), offer()?.targets?.map { it.label })
+        store.updateComposer("")
+        assertEquals(true, act("Back to channel"))
+        assertEquals("slack-conversation", offer()?.layer)
+        assertEquals(true, act("Back to channels"))
+        assertEquals("slack-channels", offer()?.layer)
+        assertTrue(probe.postedMessages.isEmpty())
     }
 
     @Test

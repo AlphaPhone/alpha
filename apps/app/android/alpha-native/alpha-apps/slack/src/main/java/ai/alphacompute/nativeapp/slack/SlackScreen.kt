@@ -80,10 +80,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -105,6 +102,7 @@ internal fun SlackScreen(
     onCancelConnect: () -> Unit,
     onSelectWorkspace: (String) -> Unit,
     onWorkspaceSwitcherChange: (Boolean) -> Unit,
+    onMenuChange: (Boolean) -> Unit,
     onToggleChannelsCollapsed: () -> Unit,
     onToggleDirectMessagesCollapsed: () -> Unit,
     onSectionChange: (SlackSection) -> Unit,
@@ -207,6 +205,7 @@ internal fun SlackScreen(
                 uiState = uiState,
                 onSelectWorkspace = onSelectWorkspace,
                 onWorkspaceSwitcherChange = onWorkspaceSwitcherChange,
+                onMenuChange = onMenuChange,
                 onToggleChannelsCollapsed = onToggleChannelsCollapsed,
                 onToggleDirectMessagesCollapsed = onToggleDirectMessagesCollapsed,
                 onConnectAnother = onConnectWorkspace,
@@ -234,7 +233,7 @@ internal fun SlackScreen(
                     OutlinedTextField(
                         value = uiState.newDmQuery,
                         onValueChange = onNewDmQueryChange,
-                        label = { Text("Find a person") },
+                        label = { Text(SLACK_PERSON_LABEL) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -438,6 +437,7 @@ private fun SlackChannelsListScreen(
     uiState: SlackUiState,
     onSelectWorkspace: (String) -> Unit,
     onWorkspaceSwitcherChange: (Boolean) -> Unit,
+    onMenuChange: (Boolean) -> Unit,
     onToggleChannelsCollapsed: () -> Unit,
     onToggleDirectMessagesCollapsed: () -> Unit,
     onConnectAnother: () -> Unit,
@@ -457,7 +457,6 @@ private fun SlackChannelsListScreen(
         SlackChannelGrouping.partition(uiState.conversations, uiState.section, uiState.searchQuery)
     }
     val showWorkspaceRail = uiState.workspaceSwitcherOpen || uiState.accounts.size > 1
-    var overflowOpen by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -526,36 +525,36 @@ private fun SlackChannelsListScreen(
                         )
                     }
                     Box {
-                        IconButton(onClick = { overflowOpen = true }) {
+                        IconButton(onClick = { onMenuChange(true) }) {
                             Icon(
                                 Icons.Rounded.MoreHoriz,
-                                contentDescription = "More Slack options",
+                                contentDescription = SLACK_MENU_LABEL,
                                 tint = MaterialTheme.colorScheme.onBackground,
                             )
                         }
                         DropdownMenu(
-                            expanded = overflowOpen,
-                            onDismissRequest = { overflowOpen = false },
+                            expanded = uiState.menuOpen,
+                            onDismissRequest = { onMenuChange(false) },
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Refresh") },
+                                text = { Text(SLACK_REFRESH_LABEL) },
                                 onClick = {
-                                    overflowOpen = false
+                                    onMenuChange(false)
                                     onRefresh()
                                 },
                             )
                             DropdownMenuItem(
                                 text = { Text("Add workspace") },
                                 onClick = {
-                                    overflowOpen = false
+                                    onMenuChange(false)
                                     onConnectAnother()
                                 },
                             )
                             DropdownMenuItem(
                                 text = { Text("Sign out") },
                                 onClick = {
-                                    overflowOpen = false
+                                    onMenuChange(false)
                                     onSignOutClick()
                                 },
                             )

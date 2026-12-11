@@ -509,6 +509,21 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(nativeAction("photos", "photos-viewer", "button", "Share")), 5));
     }
 
+    @Test public void bindsSlackDraftReviewToTheLoadedConversationOrThread() throws Exception {
+        var slack = new ComponentName("ai.alphacompute.native.slack", "ai.alphacompute.nativeapp.slack.SlackActivity");
+        var person = nativeAction("slack", "slack-new-dm", "field", "Find a person");
+        assertNotNull(AlphaNativeScreen.Offer.parse(slack, List.of(person), 1));
+        for (String layer : List.of("slack-conversation", "slack-thread")) {
+            var draft = nativeAction("slack", layer, "field", "Message");
+            var offer = AlphaNativeScreen.Offer.parse(slack, List.of(draft), 2);
+            assertNotNull(offer);
+            JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, offer));
+            assertEquals("destructive", metadata.getJSONObject("screen").getJSONArray("controls").getJSONObject(0).getString("consequence"));
+            assertNull(AlphaNativeScreen.Offer.parse(slack, List.of(draft, person), 2));
+            assertNull(AlphaNativeScreen.Offer.parse(slack, List.of(draft, nativeAction("slack", layer, "button", "Send")), 2));
+        }
+    }
+
     private static DirectAction nativeAction(String view, String layer, String role, String label) {
         Bundle extras = new Bundle();
         extras.putString("protocol", "ai.alphacompute.screen.v1");
