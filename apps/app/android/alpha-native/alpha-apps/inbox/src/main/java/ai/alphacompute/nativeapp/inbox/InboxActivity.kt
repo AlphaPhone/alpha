@@ -36,6 +36,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var cacheDb: AlphaInboxCacheDatabase
     private lateinit var remoteImageLoader: InboxRemoteImageLoader
+    private lateinit var avatarLoader: InboxSenderAvatarLoader
     private lateinit var store: InboxStore
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: InboxUiState? = null
@@ -50,9 +51,11 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         contextPublisher = AlphaContextPublisher.create(applicationContext, "inbox")
         cacheDb = AlphaInboxCacheDatabase(applicationContext)
         remoteImageLoader = InboxRemoteImageLoader()
+        avatarLoader = InboxSenderAvatarLoader(applicationContext, remoteImageLoader)
         store = InboxStore(
             cloudClient = InboxCloudClient(cloudProbe),
             cache = SqliteInboxCachePersistence(cacheDb),
+            attachmentSink = MediaStoreAttachmentSink(applicationContext),
         )
         handleIncomingIntent(intent)
 
@@ -87,6 +90,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                 InboxScreen(
                     uiState = uiState,
                     remoteImageLoader = remoteImageLoader,
+                    avatarLoader = avatarLoader,
                     onSearchChange = store::updateSearchQuery,
                     onSearchSubmit = { lifecycleScope.launch { store.submitSearch() } },
                     onSelectAccount = { id -> lifecycleScope.launch { store.selectAccount(id) } },
@@ -103,9 +107,16 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                     onToggleStar = { id -> lifecycleScope.launch { store.toggleStar(id) } },
                     onArchive = { id -> lifecycleScope.launch { store.archiveMessage(id) } },
                     onTrash = { id -> lifecycleScope.launch { store.trashMessage(id) } },
+                    onRestore = { id -> lifecycleScope.launch { store.restoreMessage(id) } },
+                    onUndoAction = { lifecycleScope.launch { store.undoLastAction() } },
+                    onClearPendingUndo = store::clearPendingUndo,
                     onMarkUnread = { id -> lifecycleScope.launch { store.markReadState(id, unread = true) } },
+                    onDownloadAttachment = { msgId, att ->
+                        lifecycleScope.launch { store.downloadAttachment(msgId, att) }
+                    },
                     onOpenCompose = { store.openCompose() },
                     onOpenReply = { summary, all -> store.openReply(summary, replyAll = all) },
+                    onOpenForward = { summary -> store.openForward(summary) },
                     onUpdateDraft = store::updateComposeDraft,
                     onSendDraft = { lifecycleScope.launch { store.sendCurrentDraft() } },
                     onCloseCompose = store::closeCompose,
@@ -163,7 +174,10 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         isActivityResumed = true
         lifecycleScope.launch {
             val allowed = withContext(Dispatchers.IO) { AlphaShareChoices.readImagesAllowed(applicationContext) }
-            if (!allowed) remoteImageLoader.clear()
+            if (!allowed) {
+                remoteImageLoader.clear()
+                avatarLoader.clearRemoteCache()
+            }
             store.readSettingsImages(allowed)
         }
         if (cloudProbe.isConnected) {
@@ -185,6 +199,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     }
 
     override fun onDestroy() {
+        avatarLoader.clearAll()
         remoteImageLoader.clear()
         contextPublisher.close()
         cacheDb.close()

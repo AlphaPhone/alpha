@@ -16,6 +16,8 @@ import android.os.SystemClock;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.json.JSONTokener;
@@ -92,6 +94,7 @@ public final class AlphaContextRegistryService extends Service {
     }
 
     private static final Object STATE_LOCK = new Object();
+    private static final CopyOnWriteArrayList<CountDownLatch> CONTEXT_CHANGE_WAITERS = new CopyOnWriteArrayList<>();
     private static volatile ActiveContext currentContext;
     private static volatile String foregroundRegisteredPackage = "";
     private static volatile String foregroundRegisteredView = "";
@@ -132,9 +135,16 @@ public final class AlphaContextRegistryService extends Service {
             );
             String wire;
             boolean notifyOverlay;
+            boolean stateChanged;
             synchronized (STATE_LOCK) {
-                boolean wasAssistant = currentContext != null
-                    && AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(currentContext.packageName());
+                ActiveContext previous = currentContext;
+                boolean wasAssistant = previous != null
+                    && AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(previous.packageName());
+                stateChanged = previous == null
+                    || !previous.packageName().equals(next.packageName())
+                    || !previous.view().equals(next.view())
+                    || !previous.route().equals(next.route())
+                    || !previous.snapshotJson().equals(next.snapshotJson());
                 currentContext = next;
                 foregroundRegisteredPackage = callingPkg;
                 foregroundRegisteredView = view;
@@ -142,6 +152,9 @@ public final class AlphaContextRegistryService extends Service {
                 boolean isAssistant = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(callingPkg);
                 notifyOverlay = wasAssistant != isAssistant;
                 wire = next.toWireJson();
+            }
+            if (stateChanged) {
+                notifyContextChangeWaiters();
             }
             broadcastContext(wire);
             if (notifyOverlay) {
@@ -170,6 +183,7 @@ public final class AlphaContextRegistryService extends Service {
                 }
             }
             if (changed) {
+                notifyContextChangeWaiters();
                 broadcastContext(null);
                 if (notifyOverlay) {
                     notifyForegroundAppBarChanged();
@@ -310,6 +324,28 @@ public final class AlphaContextRegistryService extends Service {
         }
     }
 
+    /** Registers a one-shot latch released when the active native context state changes or clears. */
+    public static void registerContextChangeLatch(CountDownLatch latch) {
+        if (latch != null) {
+            CONTEXT_CHANGE_WAITERS.add(latch);
+        }
+    }
+
+    /** Unregisters a previously registered context-change latch. */
+    public static void unregisterContextChangeLatch(CountDownLatch latch) {
+        if (latch != null) {
+            CONTEXT_CHANGE_WAITERS.remove(latch);
+        }
+    }
+
+    private static void notifyContextChangeWaiters() {
+        if (CONTEXT_CHANGE_WAITERS.isEmpty()) return;
+        for (CountDownLatch latch : CONTEXT_CHANGE_WAITERS) {
+            CONTEXT_CHANGE_WAITERS.remove(latch);
+            latch.countDown();
+        }
+    }
+
     private static boolean isPackageRegisteredOrUnbound(String pkg) {
         if (pkg == null || pkg.isEmpty()) return false;
         AlphaContextRegistryService instance = liveInstance;
@@ -397,6 +433,7 @@ public final class AlphaContextRegistryService extends Service {
             }
         }
         if (changed) {
+            notifyContextChangeWaiters();
             AlphaContextRegistryService instance = liveInstance;
             if (instance != null) {
                 instance.broadcastContext(null);

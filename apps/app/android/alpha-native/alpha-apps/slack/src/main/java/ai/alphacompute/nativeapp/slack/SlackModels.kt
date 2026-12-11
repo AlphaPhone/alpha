@@ -55,6 +55,120 @@ data class SlackReaction(
     val mine: Boolean,
 )
 
+data class SlackFile(
+    val id: String,
+    val name: String,
+    val title: String? = null,
+    val mimeType: String? = null,
+    val size: Int = 0,
+) {
+    val displayName: String
+        get() = title?.takeIf { it.isNotBlank() } ?: name.ifBlank { "File" }
+}
+
+data class SlackPendingUpload(
+    val fileName: String,
+    val mimeType: String,
+    val bytes: ByteArray,
+) {
+    val sizeBytes: Int
+        get() = bytes.size
+
+    val isImage: Boolean
+        get() = mimeType.startsWith("image/", ignoreCase = true)
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SlackPendingUpload) return false
+        return fileName == other.fileName && mimeType == other.mimeType && bytes.contentEquals(other.bytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = fileName.hashCode()
+        result = 31 * result + mimeType.hashCode()
+        result = 31 * result + bytes.contentHashCode()
+        return result
+    }
+}
+
+data class SlackUploadedFile(
+    val fileId: String,
+    val fileName: String,
+    val mimeType: String,
+    val size: Int,
+    val channelId: String,
+    val threadTs: String? = null,
+)
+
+object SlackUploadPolicy {
+    const val MAX_UPLOAD_BYTES = 4 * 1024 * 1024
+
+    private val mimePattern = Regex("^[a-z0-9][a-z0-9!#\$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#\$&^_.+-]{0,63}\$")
+
+    private val extensionMime = mapOf(
+        "jpg" to "image/jpeg",
+        "jpeg" to "image/jpeg",
+        "png" to "image/png",
+        "webp" to "image/webp",
+        "gif" to "image/gif",
+        "pdf" to "application/pdf",
+        "txt" to "text/plain",
+        "md" to "text/markdown",
+        "csv" to "text/csv",
+        "json" to "application/json",
+        "zip" to "application/zip",
+        "mp3" to "audio/mpeg",
+        "m4a" to "audio/mp4",
+        "ogg" to "audio/ogg",
+        "webm" to "audio/webm",
+    )
+
+    fun sanitizeFileName(raw: String?, fallback: String = "file"): String {
+        val base = raw.orEmpty().substringAfterLast('/').substringAfterLast('\\').trim()
+        if (base.isEmpty() || base == "." || base == "..") return fallback
+        val clean = buildString {
+            for (ch in base) {
+                if (length >= 255) break
+                if (ch.code > 0x1F && ch.code != 0x7F) append(ch)
+            }
+        }
+        return if (clean.isEmpty() || clean == "." || clean == "..") fallback else clean
+    }
+
+    fun resolveMimeType(rawType: String?, fileName: String): String {
+        val base = rawType.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
+        if (base == "image/jpg") return "image/jpeg"
+        if (mimePattern.matches(base) && base != "application/octet-stream") return base
+        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext.isNotEmpty()) {
+            extensionMime[ext]?.let { return it }
+        }
+        return if (mimePattern.matches(base)) base else "application/octet-stream"
+    }
+
+    fun formatSize(bytes: Int): String {
+        if (bytes <= 0) return ""
+        return when {
+            bytes < 1024 -> "$bytes B"
+            bytes < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+            else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        }
+    }
+
+    fun validate(bytes: ByteArray, rawFileName: String?, rawMimeType: String?): Pair<SlackPendingUpload?, String?> {
+        if (bytes.isEmpty()) return null to "That file is empty."
+        if (bytes.size > MAX_UPLOAD_BYTES) return null to "Attachments must be 4 MB or smaller."
+        val safeName = sanitizeFileName(rawFileName, fallback = "file")
+        val mime = resolveMimeType(rawMimeType, safeName)
+        val resolvedName = if (rawFileName.isNullOrBlank() && mime.startsWith("image/")) "photo.jpg" else safeName
+        return SlackPendingUpload(
+            fileName = resolvedName,
+            mimeType = mime,
+            bytes = bytes,
+        ) to null
+    }
+}
+
 data class SlackMessage(
     val ts: String,
     val user: String,
@@ -64,6 +178,7 @@ data class SlackMessage(
     val replyCount: Int = 0,
     val latestReply: String? = null,
     val reactions: List<SlackReaction> = emptyList(),
+    val files: List<SlackFile> = emptyList(),
     val edited: Boolean = false,
     val own: Boolean = false,
 ) {

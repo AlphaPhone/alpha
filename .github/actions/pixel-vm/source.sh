@@ -11,4 +11,4 @@ board=$(git show "$PIXEL_SOURCE:apps/app/aosp/pixel10a.json" | jq -er .releaseCo
 test "$board" = "$(jq -er .releaseConfig apps/app/aosp/pixel10a.json)"
 git diff --exit-code --name-only "$GITHUB_SHA" "$PIXEL_SOURCE" -- \
   eliza.lock.json apps/app/aosp/pixel10a-release.json apps/app/aosp/pixel10a-ota-channel.json \
-  apps/app/aosp/pixel10a-enrollment.json apps/app/aosp/pilot-system-update-enrollment.json apps/app/aosp/signing
+  apps/app/aosp/pixel10a-enrollment.json apps/app/aosp/pixel10a-qualification.json apps/app/aosp/pilot-system-update-enrollment.json apps/app/aosp/signing
