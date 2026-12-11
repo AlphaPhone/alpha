@@ -21,6 +21,7 @@ data class SignalUiState(
     val deviceNameInput: String = SignalApiClient.DEFAULT_DEVICE_NAME,
     val linkingBusy: Boolean = false,
     val activeLink: SignalLinkStart? = null,
+    val linkDismissed: Boolean = false,
     val filter: SignalChatFilter = SignalChatFilter.ALL,
     val searchQuery: String = "",
     val chats: List<SignalChat> = emptyList(),
@@ -77,6 +78,19 @@ data class SignalUiState(
         get() = (composerText.isNotBlank() || pendingAttachments.isNotEmpty()) && !sendingMessage
 }
 
+private fun SignalStatus.holdsLinkSession(): Boolean =
+    !isLinked && (isLinking || !provisioningUri.isNullOrBlank() || authStage == "LinkSecondaryNaming")
+
+private fun SignalStatus.withoutLinkSession(): SignalStatus =
+    copy(
+        state = SignalConnectionState.DISCONNECTED,
+        linking = false,
+        provisioningUri = null,
+        authStage = null,
+        error = null,
+        troubleCode = null,
+    )
+
 class SignalStore(
     private val api: SignalApiClient,
 ) {
@@ -89,9 +103,11 @@ class SignalStore(
         }
         when (val res = api.getStatus()) {
             is SignalApiResult.Ok -> {
-                val status = res.value
                 _uiState.update { current ->
+                    val stillDismissed = current.linkDismissed && res.value.holdsLinkSession()
+                    val status = if (stillDismissed) res.value.withoutLinkSession() else res.value
                     val shouldClearLink = status.isLinked ||
+                        status.authStage == "LinkSecondaryNaming" ||
                         (!status.isLinking && status.provisioningUri.isNullOrBlank())
                     val nextLink = if (shouldClearLink) null else current.activeLink
                     val nextError = when {
@@ -102,12 +118,14 @@ class SignalStore(
                     current.copy(
                         status = status,
                         activeLink = nextLink,
+                        linkDismissed = stillDismissed,
                         notOffered = false,
                         unreachable = false,
                         loadingStatus = false,
                         errorBanner = nextError,
                     )
                 }
+                val status = _uiState.value.status ?: res.value
                 if (status.isLinked) {
                     refreshChats(isBackgroundPoll = isBackgroundPoll)
                     refreshProposal()
@@ -170,7 +188,7 @@ class SignalStore(
             _uiState.update { it.copy(errorBanner = "Signal is not set up on this phone.") }
             return false
         }
-        _uiState.update { it.copy(linkingBusy = true, errorBanner = null, statusMessage = null) }
+        _uiState.update { it.copy(linkingBusy = true, linkDismissed = false, errorBanner = null, statusMessage = null) }
         val deviceName = _uiState.value.deviceNameInput.trim().ifEmpty { SignalApiClient.DEFAULT_DEVICE_NAME }
         return when (val res = api.startQrLink(deviceName)) {
             is SignalApiResult.Ok -> {
@@ -220,16 +238,11 @@ class SignalStore(
 
     fun cancelDeviceLinking() {
         _uiState.update { current ->
-            val resetStatus = current.status?.takeIf { !it.isLinked }?.copy(
-                state = SignalConnectionState.DISCONNECTED,
-                linking = false,
-                provisioningUri = null,
-                error = null,
-                troubleCode = null,
-            )
+            val resetStatus = current.status?.takeIf { !it.isLinked }?.withoutLinkSession()
             current.copy(
                 status = resetStatus ?: current.status,
                 activeLink = null,
+                linkDismissed = resetStatus != null,
                 linkingBusy = false,
                 errorBanner = null,
                 statusMessage = null,
