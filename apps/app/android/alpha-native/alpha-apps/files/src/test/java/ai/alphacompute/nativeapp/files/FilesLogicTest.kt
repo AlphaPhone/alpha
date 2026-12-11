@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -155,6 +156,7 @@ class FilesLogicTest {
     @Test
     fun agentOpenAndContextSnapshotReflectActiveFilesState() {
         val store = FilesStore()
+        store.setPermissions(hasAllFiles = true, hasMedia = true)
         store.replaceEntries(sampleEntries)
 
         var switchedResult = false
@@ -216,12 +218,19 @@ class FilesLogicTest {
             FILES_SEARCH_LABEL, FILES_CLOSE_FILTER_LABEL, FILES_CLEAR_FILTER_LABEL, FILES_OPTIONS_LABEL,
             FILES_FILTER_LABEL, FILES_PREVIEW_LABEL, FILES_CLOSE_PREVIEW_LABEL, FILES_PREV_PAGE_LABEL,
             FILES_NEXT_PAGE_LABEL, FILES_PREVIEW_MENU_LABEL, FILES_DETAILS_LABEL, FILES_CLOSE_INFO_LABEL,
-            FILES_DELETE_LABEL, FilesSection.DOCUMENTS.label, FILES_UP_FOLDER_LABEL,
+            FILES_DELETE_LABEL, FilesSection.DOCUMENTS.label, FILES_UP_FOLDER_LABEL, FILES_REFRESH_LABEL,
         )
         var ready = true
-        fun frame(visible: Set<String> = labels) = FilesScreenFrame(store.uiState.value, visible, ready)
+        val visit = MutableStateFlow<FilesVisit?>(FilesVisit())
+        fun frame(visible: Set<String> = labels) =
+            FilesScreenFrame(store.uiState.value, visible, ready, requireNotNull(visit.value))
+        var beforeDraw: () -> Unit = {}
         val actions = ScreenActions<Any, FilesScreenFrame> { before ->
-            store.filesScreenSurface(before, handlers) { matches -> true.takeIf { matches(frame()) } }
+            store.filesScreenSurface(before, handlers) { matches ->
+                val expected = store.uiState.value
+                beforeDraw()
+                store.confirmFilesFrame(before.visit, visit, expected, MutableStateFlow(frame()), { frame() }, matches)
+            }
         }
         val caller = Any()
         suspend fun act(label: String, input: ScreenInput = ScreenInput.Press): Boolean? {
@@ -240,12 +249,28 @@ class FilesLogicTest {
         assertEquals(true, act(FilesSection.DOCUMENTS.label))
         assertEquals(true, act(FILES_OPTIONS_LABEL))
         assertEquals(true, act(FILES_FILTER_LABEL))
+        beforeDraw = { visit.value = FilesVisit() }
+        assertNull(act(FILES_SEARCH_LABEL, ScreenInput.Fill("invoice")))
+        beforeDraw = {
+            store.updateSearch("unrelated")
+            store.updateSearch("document")
+        }
+        assertNull(act(FILES_SEARCH_LABEL, ScreenInput.Fill("document")))
+        beforeDraw = {}
         assertEquals(true, act(FILES_SEARCH_LABEL, ScreenInput.Fill("readme")))
         assertEquals("readme", store.uiState.value.searchQuery)
         assertEquals(1, store.uiState.value.visibleEntries.size)
         assertEquals(true, act(FILES_CLEAR_FILTER_LABEL))
         assertEquals(true, act(FILES_CLOSE_FILTER_LABEL))
 
+        store.selectSection(FilesSection.TRASH)
+        beforeDraw = {
+            store.setLoading(true)
+            store.replaceEntries(sampleEntries)
+        }
+        assertNull(act(FILES_REFRESH_LABEL))
+        beforeDraw = {}
+        assertEquals(true, act(FILES_REFRESH_LABEL))
         store.openInfo(sampleEntries[1])
         assertEquals(true, act(FILES_PREVIEW_LABEL))
         ready = false
@@ -329,6 +354,7 @@ class FilesLogicTest {
         assertEquals(FilesSection.TRASH, FilesSection.fromWire("FILES_TRASH"))
 
         val store = FilesStore()
+        store.setPermissions(hasAllFiles = true, hasMedia = true)
         var replyResult: String? = null
         val trashOpen = VerifiedAgentOpen(
             uri = "alpha://files/trash",
@@ -400,16 +426,42 @@ class FilesLogicTest {
         assertTrue(FilesOrganizer.formatFreeSpace(summary).contains("free of"))
     }
 
+    // spec/app/files/index.md, "Story: Browse my storage"
     @Test
-    fun filesContextPublishesVisibleItemNamesAndAgentRoutesSupportOpenAndMkdir() {
+    fun filesContextWithholdsNamesAndAgentRoutesSupportOpenAndMkdir() {
         val store = FilesStore()
+        store.setPermissions(hasAllFiles = true, hasMedia = true)
         store.setRootPath("/storage/emulated/0")
         store.selectSection(FilesSection.DOCUMENTS)
         store.replaceEntries(sampleEntries)
 
         val ctx = FilesContextBuilder.fromState(store.uiState.value)
-        assertTrue(ctx.summary.contains("readme.md"))
-        assertTrue(ctx.metadata["visibleItems"].orEmpty().contains("readme.md"))
+        assertFalse(ctx.summary.contains("readme.md"))
+        assertFalse("visibleItems" in ctx.metadata)
+        assertEquals(sampleEntries.size.toString(), ctx.metadata["itemCount"])
+        val entry = sampleEntries[2]
+        val state = store.uiState.value
+        for (privateView in listOf(
+            state.copy(selectedInfoEntry = entry),
+            state.copy(previewState = QuickPreviewState.Text(entry, "private body", false)),
+            state.copy(section = FilesSection.BROWSE, currentDirectoryPath = "/storage/emulated/0/Private"),
+        )) {
+            val snapshot = FilesContextBuilder.fromState(privateView)
+            assertNull(snapshot.focusedEntityId)
+            assertFalse(snapshot.toString().contains(entry.name))
+            assertFalse(snapshot.toString().contains("Private"))
+            assertFalse(snapshot.toString().contains("private body"))
+        }
+        for (blocked in listOf(
+            state.copy(isOpenDocumentMode = true),
+            state.copy(hasAllFilesAccess = false),
+            state.copy(deleteTarget = entry),
+        )) {
+            val snapshot = FilesContextBuilder.fromState(blocked)
+            assertTrue(snapshot.sensitive)
+            assertTrue(snapshot.metadata.isEmpty())
+            assertNull(snapshot.focusedEntityId)
+        }
 
         var openedEntry: FileEntry? = null
         val openVerified = VerifiedAgentOpen(

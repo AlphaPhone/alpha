@@ -6,6 +6,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -37,22 +38,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private val store = FilesStore()
 
-    private var topResumed = false
+    private val visit = MutableStateFlow<FilesVisit?>(null)
     private var displayedState: FilesUiState? = null
     private var displayedBitmap: Bitmap? = null
     private val placements = ScreenPlacements(FilesControlGroup.MAIN) { currentScreen() }
     private val mounted = MutableStateFlow<FilesScreenFrame?>(null)
-    private var listingJob: Job? = null
-    private var previewJob: Job? = null
+    private var listingJob: Deferred<FilesUiState?>? = null
+    private var previewJob: Deferred<FilesUiState?>? = null
     private val handlers = FilesScreenHandlers(
         selectSection = { section ->
             store.selectSection(section)
@@ -240,6 +241,8 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (visit.value != null) visit.value = FilesVisit()
+        currentScreen()
         setIntent(intent)
         handleIncomingIntent(intent)
     }
@@ -259,6 +262,8 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        visit.value = null
+        currentScreen()
         contextPublisher.clear()
         super.onPause()
     }
@@ -275,13 +280,14 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
-        this.topResumed = topResumed
+        visit.value = if (topResumed) visit.value ?: FilesVisit() else null
         currentScreen()
     }
 
     override fun currentScreen(): FilesScreenFrame? {
+        val active = visit.value
         val frame = displayedState?.takeIf {
-            topResumed && it === store.uiState.value && it.hasAllFilesAccess &&
+            active != null && it === store.uiState.value && it.hasAllFilesAccess &&
                 !it.isOpenDocumentMode && displayedBitmap === previewBitmap
         }?.let { state ->
             val visible = placements.visible(state.controlGroup)
@@ -290,19 +296,27 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 is QuickPreviewState.Text -> true
                 else -> false
             }
-            mounted.value?.takeIf { it.state === state && it.visible == visible && it.previewReady == ready }
-                ?: FilesScreenFrame(state, visible, ready)
+            mounted.value?.takeIf {
+                it.visit === active && it.state === state && it.visible == visible && it.previewReady == ready
+            } ?: FilesScreenFrame(state, visible, ready, requireNotNull(active))
         }
         screenRendered(frame)
         mounted.value = frame
         return frame
     }
 
-    override fun describeScreen(state: FilesScreenFrame) =
-        store.filesScreenSurface(state, handlers) { matches ->
-            val drawn = mounted.first { it != null && it.state === store.uiState.value && matches(it) }
-            true.takeIf { drawn != null && drawn === currentScreen() }
+    override fun describeScreen(state: FilesScreenFrame): ScreenSurface? {
+        val listing = listingJob
+        val preview = previewJob
+        return store.filesScreenSurface(state, handlers) { matches ->
+            val expected = when {
+                previewJob != null && previewJob !== preview -> previewJob?.await()
+                listingJob !== listing -> listingJob?.await()
+                else -> store.uiState.value
+            } ?: return@filesScreenSurface null
+            store.confirmFilesFrame(state.visit, visit, expected, mounted, ::currentScreen, matches)
         }
+    }
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
@@ -392,64 +406,31 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         finish()
     }
 
-    private fun openBuiltInPreview(entry: FileEntry) {
+    private fun openBuiltInPreview(entry: FileEntry) = loadPreview(entry, pageIndex = 0)
+
+    private fun loadPreview(entry: FileEntry, pageIndex: Int) {
         previewJob?.cancel()
         previewBitmap = null
         store.setPreviewState(QuickPreviewState.Loading(entry))
-        previewJob = lifecycleScope.launch {
-            when (entry.kind) {
-                FileKind.TEXT -> {
-                    val loaded = AndroidFilesRepository.readTextPreview(applicationContext, entry)
-                    if (loaded != null) {
-                        store.setPreviewState(
-                            QuickPreviewState.Text(
-                                entry = entry,
-                                text = loaded.text,
-                                truncated = loaded.truncated,
-                            ),
-                        )
-                    } else {
-                        store.setPreviewState(QuickPreviewState.Error(entry, "Unable to read text file"))
-                    }
-                }
-                FileKind.IMAGE -> {
-                    val loaded = AndroidFilesRepository.loadImagePreview(applicationContext, entry)
-                    if (loaded != null) {
-                        previewBitmap = loaded.bitmap
-                        store.setPreviewState(
-                            QuickPreviewState.Image(
-                                entry = entry,
-                                width = loaded.width,
-                                height = loaded.height,
-                            ),
-                        )
-                    } else {
-                        store.setPreviewState(QuickPreviewState.Error(entry, "Unable to decode image"))
-                    }
-                }
-                FileKind.PDF -> {
-                    loadPdfPage(entry, pageIndex = 0)
-                }
-                else -> {
-                    store.setPreviewState(QuickPreviewState.Error(entry, "No built-in preview for ${entry.mimeType}"))
-                }
+        val started = store.uiState.value
+        previewJob = lifecycleScope.async {
+            val result = when (entry.kind) {
+                FileKind.TEXT -> AndroidFilesRepository.readTextPreview(applicationContext, entry)?.let {
+                    QuickPreviewState.Text(entry, it.text, it.truncated)
+                } ?: QuickPreviewState.Error(entry, "Unable to read text file")
+                FileKind.IMAGE -> AndroidFilesRepository.loadImagePreview(applicationContext, entry)?.let {
+                    previewBitmap = it.bitmap
+                    QuickPreviewState.Image(entry, it.width, it.height)
+                } ?: QuickPreviewState.Error(entry, "Unable to decode image")
+                FileKind.PDF -> AndroidFilesRepository.renderPdfPage(applicationContext, entry, pageIndex)?.let {
+                    previewBitmap = it.bitmap
+                    QuickPreviewState.Pdf(entry, it.pageIndex, it.pageCount)
+                } ?: QuickPreviewState.Error(entry, "Unable to render PDF document")
+                else -> QuickPreviewState.Error(entry, "No built-in preview for ${entry.mimeType}")
             }
-        }
-    }
-
-    private suspend fun loadPdfPage(entry: FileEntry, pageIndex: Int) {
-        val rendered = AndroidFilesRepository.renderPdfPage(applicationContext, entry, pageIndex)
-        if (rendered != null) {
-            previewBitmap = rendered.bitmap
-            store.setPreviewState(
-                QuickPreviewState.Pdf(
-                    entry = entry,
-                    pageIndex = rendered.pageIndex,
-                    pageCount = rendered.pageCount,
-                ),
-            )
-        } else {
-            store.setPreviewState(QuickPreviewState.Error(entry, "Unable to render PDF document"))
+            val unchanged = store.uiState.value === started
+            store.setPreviewState(result)
+            store.uiState.value.takeIf { unchanged && result !is QuickPreviewState.Error }
         }
     }
 
@@ -457,17 +438,13 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         val current = store.uiState.value.previewState as? QuickPreviewState.Pdf ?: return false
         val target = (current.pageIndex + delta).coerceIn(0, (current.pageCount - 1).coerceAtLeast(0))
         if (target == current.pageIndex) return false
-        previewJob?.cancel()
-        previewBitmap = null
-        store.setPreviewState(QuickPreviewState.Loading(current.entry))
-        previewJob = lifecycleScope.launch {
-            loadPdfPage(current.entry, target)
-        }
+        loadPreview(current.entry, target)
         return true
     }
 
     private fun closePreview() {
         previewJob?.cancel()
+        previewJob = null
         previewBitmap = null
         store.closePreview()
     }
@@ -662,16 +639,18 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     private fun refreshActiveListing() {
-        val state = store.uiState.value
         listingJob?.cancel()
-        listingJob = lifecycleScope.launch {
-            store.setLoading(true)
+        store.setLoading(true)
+        val state = store.uiState.value
+        listingJob = lifecycleScope.async {
             val entries = AndroidFilesRepository.loadSection(
                 context = applicationContext,
                 section = state.section,
                 directoryPath = state.currentDirectoryPath,
             )
+            val unchanged = store.uiState.value === state
             store.replaceEntries(entries)
+            store.uiState.value.takeIf { unchanged }
         }
     }
 }

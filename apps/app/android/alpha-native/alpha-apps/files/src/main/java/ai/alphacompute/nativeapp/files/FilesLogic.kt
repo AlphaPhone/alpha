@@ -624,69 +624,26 @@ class FilesStore(
 
 object FilesContextBuilder {
     fun fromState(state: FilesUiState): ForegroundContextSnapshot {
-        val preview = state.previewState
-        if (preview != null) {
-            return ForegroundContextSnapshot(
-                view = "files",
-                route = "/files/preview/${preview.entry.name}",
-                screen = "preview",
-                focusedEntityId = preview.entry.displayLocation,
-                summary = "Previewing ${preview.entry.name} (${preview.entry.kind.label})",
-                sensitive = false,
-                metadata = mapOf(
-                    "mimeType" to preview.entry.mimeType,
-                    "kind" to preview.entry.kind.label,
-                    "sizeBytes" to preview.entry.sizeBytes.toString(),
-                ),
-            )
+        val screen = when {
+            !state.hasAllFilesAccess || state.isOpenDocumentMode || state.hasOwnerDialog -> "protected"
+            state.selectedInfoEntry != null -> "info"
+            state.menu != null -> "tools"
+            state.previewState != null -> "preview"
+            state.atHome -> "home"
+            else -> state.section.wireId
         }
-        val info = state.selectedInfoEntry
-        if (info != null) {
-            return ForegroundContextSnapshot(
-                view = "files",
-                route = "/files/info/${info.name}",
-                screen = "info",
-                focusedEntityId = info.displayLocation,
-                summary = "${info.name} (${FilesOrganizer.formatSize(info.sizeBytes)})",
-                sensitive = false,
-                metadata = mapOf(
-                    "kind" to info.kind.label,
-                    "mimeType" to info.mimeType,
-                ),
-            )
-        }
-        val route = if (state.section == FilesSection.BROWSE) {
-            "/files/browse/${state.breadcrumbs.lastOrNull()?.label.orEmpty()}"
-        } else {
-            "/files/${state.section.wireId}"
-        }
-        val visibleItems = state.visibleEntries.take(15).map { entry ->
-            if (entry.isDirectory) "${entry.name}/" else entry.name
-        }
-        val overflowCount = (state.visibleEntries.size - visibleItems.size).coerceAtLeast(0)
-        val summaryText = if (visibleItems.isEmpty()) {
-            "${state.visibleEntries.size} items in ${state.section.label}"
-        } else {
-            val suffix = if (overflowCount > 0) " (+$overflowCount more)" else ""
-            "${state.visibleEntries.size} items in ${state.section.label}: ${visibleItems.joinToString(", ")}$suffix"
-        }
+        val listing = screen == state.section.wireId && !state.isLoading
         return ForegroundContextSnapshot(
             view = "files",
-            route = route,
-            screen = state.section.wireId,
-            focusedEntityId = if (state.section == FilesSection.BROWSE) state.currentDirectoryPath else null,
-            summary = summaryText,
-            sensitive = false,
-            metadata = buildMap {
-                put("section", state.section.wireId)
-                put("sortField", state.sortField.wireId)
-                put("itemCount", state.visibleEntries.size.toString())
-                put("searchActive", state.searchQuery.isNotBlank().toString())
-                put("openDocumentMode", state.isOpenDocumentMode.toString())
-                if (visibleItems.isNotEmpty()) {
-                    put("visibleItems", visibleItems.joinToString("\n"))
-                }
-            },
+            route = "/files/$screen",
+            screen = screen,
+            sensitive = screen == "protected",
+            summary = if (listing) state.section.label else "Files",
+            metadata = if (listing) mapOf(
+                "section" to state.section.wireId,
+                "sortField" to state.sortField.wireId,
+                "itemCount" to state.visibleEntries.size.toString(),
+            ) else emptyMap(),
         )
     }
 }

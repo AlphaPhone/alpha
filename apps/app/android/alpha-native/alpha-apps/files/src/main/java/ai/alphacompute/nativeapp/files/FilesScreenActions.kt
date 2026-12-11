@@ -2,6 +2,9 @@ package ai.alphacompute.nativeapp.files
 
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 
 internal const val FILES_SEARCH_LABEL = "Search files"
 internal const val FILES_SCAN_DOCUMENT_LABEL = "Scan document"
@@ -39,11 +42,33 @@ internal val FilesUiState.controlGroup: FilesControlGroup
         else -> FilesControlGroup.MAIN
     }
 
+internal class FilesVisit
+
 class FilesScreenFrame internal constructor(
     internal val state: FilesUiState,
     internal val visible: Set<String>,
     internal val previewReady: Boolean = false,
+    internal val visit: FilesVisit = FilesVisit(),
 )
+
+internal suspend fun FilesStore.confirmFilesFrame(
+    original: FilesVisit,
+    visit: StateFlow<FilesVisit?>,
+    expected: FilesUiState,
+    mounted: StateFlow<FilesScreenFrame?>,
+    current: () -> FilesScreenFrame?,
+    matches: (FilesScreenFrame) -> Boolean,
+): Boolean? {
+    fun confirmed(active: FilesVisit?, live: FilesUiState, frame: FilesScreenFrame?): Boolean? {
+        if (active !== original || live !== expected) return false
+        return true.takeIf {
+            frame != null && frame.visit === original && frame.state === expected &&
+                frame.visible.isNotEmpty() && matches(frame)
+        }
+    }
+    val drawn = combine(visit, uiState, mounted, ::confirmed).first { it != null }
+    return true.takeIf { drawn == true && confirmed(visit.value, uiState.value, current()) == true }
+}
 
 internal class FilesScreenHandlers(
     val selectSection: (FilesSection) -> Unit,
@@ -64,6 +89,7 @@ internal fun FilesStore.filesScreenSurface(
 ): ScreenSurface? {
     val state = frame.state
     if (!state.hasAllFilesAccess || state.isOpenDocumentMode || state.hasOwnerDialog) return null
+    if (state.isLoading && state.previewState == null && state.selectedInfoEntry == null) return null
 
     val controls = mutableListOf<ScreenControl>()
     val preview = state.previewState
