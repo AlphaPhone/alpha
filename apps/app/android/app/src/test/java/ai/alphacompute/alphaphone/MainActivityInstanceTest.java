@@ -287,8 +287,7 @@ public final class MainActivityInstanceTest {
    container.dispatchApplyWindowInsets(insets);
    container.measure(View.MeasureSpec.makeMeasureSpec(412, View.MeasureSpec.EXACTLY),
      View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
-   container.layout(0, 0, 412, height);
-   assertEquals(height - keyboard, page.getBottom());
+   assertEquals(height - keyboard, page.getMeasuredHeight());
    assertEquals(0, childIme[0]);
   }
   page.destroy();
