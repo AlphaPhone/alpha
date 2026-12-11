@@ -147,6 +147,15 @@ jobs:
           path: apps/app/android/alpha-native/**/build/reports/tests/
           if-no-files-found: ignore
           retention-days: 3
+      - name: Archive native companion APKs for a Core device replay
+        if: github.event_name == 'workflow_dispatch' && inputs.flavor == 'core'
+        uses: actions/upload-artifact@v5
+        with:
+          name: alpha-native-companion-debug-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: apps/app/android/alpha-native/alpha-apps/*/build/outputs/apk/debug/*-debug.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
 
   build:
     needs: changes
