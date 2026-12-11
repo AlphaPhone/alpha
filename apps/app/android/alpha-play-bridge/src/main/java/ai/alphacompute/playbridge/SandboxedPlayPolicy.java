@@ -540,6 +540,12 @@ public final class SandboxedPlayPolicy {
                 return ValidationOutcome.fail("INVALID_APK_SHA256", "Malformed split APK SHA-256");
             }
         }
+        SplitApkSpec primary = splits.get(0);
+        if (!entry.apkFileName().equals(primary.apkFileName())
+            || entry.sizeBytes() != primary.sizeBytes()
+            || !constantTimeHexEquals(entry.apkSha256(), primary.apkSha256())) {
+            return ValidationOutcome.fail("PRIMARY_SPLIT_MISMATCH", "Primary APK and first split metadata disagree");
+        }
         return ValidationOutcome.pass();
     }
 

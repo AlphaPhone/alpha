@@ -3,7 +3,6 @@
     package="ai.alphacompute.playinstaller">
     <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="37"/>
     <uses-permission android:name="android.permission.INSTALL_PACKAGES"/>
-    <uses-permission android:name="android.permission.DELETE_PACKAGES"/>
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"/>
     <queries>
         <package android:name="ai.alphacompute.alphaphone"/>

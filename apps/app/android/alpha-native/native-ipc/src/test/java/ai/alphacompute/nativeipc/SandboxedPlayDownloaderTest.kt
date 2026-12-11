@@ -429,11 +429,17 @@ class SandboxedPlayDownloaderTest {
             assertEquals(0L, Files.list(staging).use { it.count() })
 
             val installed = mutableMapOf<String, SandboxedPlayPolicy.PackageInspection>()
+            var auditUnavailable = false
+            var removal = "pending"
+            var attempts = 0
             val installedOrder = mutableListOf<String>()
             val splitCountsByPkg = mutableMapOf<String, Int>()
             val bridge = AlphaPlayBridge(
                 object : AlphaPlayBridge.PackageInspector {
-                    override fun isGmsCompatPresent(): Boolean = true
+                    override fun isGmsCompatPresent(): Boolean {
+                        if (auditUnavailable) throw IllegalStateException("Package service unavailable")
+                        return true
+                    }
                     override fun isInstallerServicePresent(): Boolean = true
                     override fun inspect(packageName: String): SandboxedPlayPolicy.PackageInspection =
                         installed[packageName] ?: SandboxedPlayPolicy.PackageInspection.absent(packageName)
@@ -462,6 +468,17 @@ class SandboxedPlayDownloaderTest {
                     }
 
                     override fun uninstallPackage(packageName: String): SandboxedPlayPolicy.ValidationOutcome {
+                        attempts++
+                        when (removal) {
+                            "pending" -> return SandboxedPlayPolicy.ValidationOutcome.fail(
+                                "UNINSTALL_PENDING", "Confirm removal in Android",
+                            )
+                            "denied" -> return SandboxedPlayPolicy.ValidationOutcome.fail("DENIED", "Removal denied")
+                            "lost" -> {
+                                auditUnavailable = true
+                                throw IllegalStateException("Lost installer")
+                            }
+                        }
                         installed.remove(packageName)
                         return SandboxedPlayPolicy.ValidationOutcome.pass()
                     }
@@ -480,6 +497,9 @@ class SandboxedPlayDownloaderTest {
             assertTrue(refreshed.await()?.installerServiceReady == true)
 
             client.startSandboxedPlayInstall()
+            assertTrue(client.state.value.sandboxedPlay.isBusy)
+            client.startSandboxedPlayInstall()
+            client.uninstallSandboxedPlay()
             advanceUntilIdle()
 
             assertEquals(SandboxedPlayPolicy.REQUIRED_INSTALL_ORDER, installedOrder)
@@ -492,6 +512,36 @@ class SandboxedPlayDownloaderTest {
             assertEquals(0, client.state.value.sandboxedPlay.privilegedGrantCount)
             assertEquals("/data/app", client.state.value.sandboxedPlay.installPartition)
             assertEquals(0L, Files.list(staging).use { it.count() })
+            client.uninstallSandboxedPlay()
+            assertEquals(PlayInstallPhase.UNINSTALLING, client.state.value.sandboxedPlay.phase)
+            client.uninstallSandboxedPlay()
+            advanceUntilIdle()
+            assertEquals(1, attempts)
+            assertEquals(PlayInstallPhase.INSTALLED, client.state.value.sandboxedPlay.phase)
+            installed.remove(SandboxedPlayPolicy.PACKAGE_VENDING)
+            client.refreshSandboxedPlay()
+            advanceUntilIdle()
+            assertTrue(client.state.value.sandboxedPlay.hasInstalledComponents)
+            assertFalse(client.state.value.sandboxedPlay.isFullyInstalled)
+
+            removal = "denied"
+            client.uninstallSandboxedPlay()
+            advanceUntilIdle()
+            assertEquals(PlayInstallPhase.FAILED, client.state.value.sandboxedPlay.phase)
+            assertEquals("Removal denied", client.state.value.sandboxedPlay.failureMessage)
+            removal = "lost"
+            client.uninstallSandboxedPlay()
+            advanceUntilIdle()
+            assertEquals(PlayInstallPhase.FAILED, client.state.value.sandboxedPlay.phase)
+            assertFalse(client.state.value.sandboxedPlay.supportsChanges)
+            auditUnavailable = false
+            client.refreshSandboxedPlay()
+            advanceUntilIdle()
+            removal = "success"
+            client.uninstallSandboxedPlay()
+            advanceUntilIdle()
+            assertEquals(PlayInstallPhase.IDLE, client.state.value.sandboxedPlay.phase)
+            assertFalse(client.state.value.sandboxedPlay.hasInstalledComponents)
             client.close()
         } finally {
             Files.walk(staging).use { stream ->

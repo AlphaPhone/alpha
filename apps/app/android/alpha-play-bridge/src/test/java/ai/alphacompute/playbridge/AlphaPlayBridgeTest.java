@@ -59,6 +59,9 @@ public final class AlphaPlayBridgeTest {
         boolean installerPresent = true;
         boolean failVerify = false;
         String failPackage = "";
+        boolean acknowledgeOnly;
+        boolean waitForRemoval;
+        String observedSigner;
         boolean injectPrivGrantOnGms = false;
         SandboxedPlayPolicy.InstallManifestSpec stagedManifest = null;
         final Map<String, SandboxedPlayPolicy.PackageInspection> installed = new HashMap<>();
@@ -97,6 +100,7 @@ public final class AlphaPlayBridgeTest {
                     SandboxedPlayPolicy.ManifestPackageSpec entry
                 ) {
                     installCalls.add(entry.packageName());
+                    if (acknowledgeOnly) return SandboxedPlayPolicy.ValidationOutcome.pass();
                     if (entry.packageName().equals(failPackage)) {
                         return SandboxedPlayPolicy.ValidationOutcome.fail("INSTALL_SESSION_FAILED", "Simulated session failure");
                     }
@@ -110,19 +114,96 @@ public final class AlphaPlayBridgeTest {
                         false,
                         privileged,
                         false,
-                        List.of(GOOGLE_CERT)
+                        List.of(observedSigner == null ? entry.signerSha256() : observedSigner)
                     ));
                     return SandboxedPlayPolicy.ValidationOutcome.pass();
                 }
 
                 @Override public SandboxedPlayPolicy.ValidationOutcome uninstallPackage(String packageName) {
                     uninstallCalls.add(packageName);
-                    installed.remove(packageName);
+                    if (!waitForRemoval) installed.remove(packageName);
                     return SandboxedPlayPolicy.ValidationOutcome.pass();
                 }
             };
             return new AlphaPlayBridge(inspector, gateway);
         }
+    }
+
+    @Test
+    public void testInstallRequiresObservedVersionAndPreservesUpgradeOrder() throws Exception {
+        FakeDevice device = new FakeDevice();
+        AlphaPlayBridge bridge = device.createBridge();
+        JSONObject manifest = validManifestJson();
+        device.acknowledgeOnly = true;
+        JSONObject noOp = bridge.installSuite(manifest, null);
+        check(!noOp.getBoolean("ok") && "POST_INSTALL_INCOMPLETE".equals(noOp.getString("failureCode")),
+            "an acknowledged but missing package cannot advance installation");
+        check(device.installCalls.equals(List.of(SandboxedPlayPolicy.PACKAGE_GSF)), "stop at first missing receipt");
+        device.acknowledgeOnly = false;
+        check(bridge.installSuite(manifest, null).getBoolean("ok"), "initial suite");
+        manifest.getJSONArray("entries").getJSONObject(0).put("versionCode", 38L);
+        device.installCalls.clear();
+        device.acknowledgeOnly = true;
+        check(!bridge.installPackage(SandboxedPlayPolicy.PACKAGE_GSF, manifest).getBoolean("ok"), "no-op single update");
+        check(!bridge.installSuite(manifest, null).getBoolean("ok"), "installed but stale version");
+        check(device.installCalls.equals(List.of(SandboxedPlayPolicy.PACKAGE_GSF, SandboxedPlayPolicy.PACKAGE_GSF)),
+            "only the obsolete component is requested");
+        device.acknowledgeOnly = false;
+        check(bridge.installPackage(SandboxedPlayPolicy.PACKAGE_GSF, manifest).getBoolean("ok"), "single upgrade");
+        check(bridge.audit().gsf().versionCode() == 38L, "package manager confirmed the latest version");
+    }
+
+    @Test
+    public void testSinglePackageIpcAndReceiptAgreeWithVerifiedManifest() throws Exception {
+        FakeDevice device = new FakeDevice();
+        AlphaPlayBridge bridge = device.createBridge();
+        JSONObject manifest = validManifestJson();
+        JSONObject primary = manifest.getJSONArray("entries").getJSONObject(0);
+        JSONObject split = new JSONObject()
+            .put("apkFileName", primary.getString("apkFileName"))
+            .put("apkSha256", SHA_GMS)
+            .put("sizeBytes", primary.getLong("sizeBytes"));
+        primary.put("splits", new JSONArray().put(split));
+        JSONObject mismatch = bridge.installPackage(SandboxedPlayPolicy.PACKAGE_GSF, manifest);
+        check("PRIMARY_SPLIT_MISMATCH".equals(mismatch.getString("failureCode")), "different primary digest");
+        check(device.installCalls.isEmpty(), "mismatched metadata never sent");
+        split.put("apkSha256", primary.getString("apkSha256"));
+        device.observedSigner = SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_V3_SHA256;
+        JSONObject receipt = bridge.installPackage(SandboxedPlayPolicy.PACKAGE_GSF, manifest);
+        check(!receipt.getBoolean("ok") && "SIGNING_CERT_MISMATCH".equals(receipt.getString("failureCode")),
+            "even a trusted alternate certificate cannot confirm this exact request");
+    }
+
+    @Test
+    public void testOwnerCancellationStopsBeforeNextPackage() throws Exception {
+        FakeDevice device = new FakeDevice();
+        AlphaPlayBridge bridge = device.createBridge();
+        try {
+            bridge.installSuite(validManifestJson(), (phase, pkg, code) -> {
+                if ("installing_gms".equals(phase)) throw new java.util.concurrent.CancellationException();
+            });
+            throw new AssertionError("Owner cancellation swallowed");
+        } catch (java.util.concurrent.CancellationException expected) {
+            check(device.installCalls.equals(List.of(SandboxedPlayPolicy.PACKAGE_GSF)), "no dispatch after cancellation");
+        }
+        check(bridge.installSuite(validManifestJson(), null).getBoolean("ok"), "owner can resume after cancellation");
+        check(device.installCalls.equals(SandboxedPlayPolicy.REQUIRED_INSTALL_ORDER), "verified prefix retained");
+    }
+
+    @Test
+    public void testUninstallPausesForAndroidOwnerConfirmation() throws Exception {
+        FakeDevice device = new FakeDevice();
+        AlphaPlayBridge bridge = device.createBridge();
+        check(bridge.installSuite(validManifestJson(), null).getBoolean("ok"), "initial suite");
+        device.waitForRemoval = true;
+        JSONObject pending = bridge.uninstallSuite();
+        check(!pending.getBoolean("ok") && "UNINSTALL_PENDING".equals(pending.getString("failureCode")),
+            "opening Android confirmation does not prove removal");
+        check(device.uninstallCalls.equals(List.of(SandboxedPlayPolicy.PACKAGE_VENDING)), "only one prompt");
+        device.installed.remove(SandboxedPlayPolicy.PACKAGE_VENDING);
+        device.waitForRemoval = false;
+        check(bridge.uninstallSuite().getBoolean("ok"), "continue after owner confirms");
+        check(device.uninstallCalls.equals(SandboxedPlayPolicy.REQUIRED_UNINSTALL_ORDER), "resumed in reverse order");
     }
 
     /** Verifies 1-tap happy path installs strictly in GSF -> GMS -> Play Store order and uninstalls in reverse. */
@@ -370,6 +451,8 @@ public final class AlphaPlayBridgeTest {
             !suiteBlocked.getBoolean("ok") && "SIGNING_CERT_MISMATCH".equals(suiteBlocked.getString("failureCode")),
             "installSuite refuses when existing installed Google package has untrusted signer"
         );
+        check(!spoofedBridge.uninstallSuite().getBoolean("ok") && spoofedDevice.uninstallCalls.isEmpty(),
+            "uninstall refuses untrusted signers");
         check(spoofedDevice.installCalls.isEmpty(), "no packages installed when pre-existing signer is untrusted");
 
         FakeDevice listenerCrashDevice = new FakeDevice();
@@ -565,6 +648,10 @@ public final class AlphaPlayBridgeTest {
     /** Standalone JVM entry point for fast verification without Gradle overhead. */
     public static void main(String[] args) throws Exception {
         AlphaPlayBridgeTest suite = new AlphaPlayBridgeTest();
+        suite.testInstallRequiresObservedVersionAndPreservesUpgradeOrder();
+        suite.testSinglePackageIpcAndReceiptAgreeWithVerifiedManifest();
+        suite.testOwnerCancellationStopsBeforeNextPackage();
+        suite.testUninstallPausesForAndroidOwnerConfirmation();
         suite.testVerifiedInstallOrderAndReverseUninstall();
         suite.testFailClosedManifestAndEnvironmentChecks();
         suite.testMidInstallFailureAndPrivilegedGrantRefusal();

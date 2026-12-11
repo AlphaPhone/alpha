@@ -4,6 +4,7 @@ import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeipc.AlphaOsUiState
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
+import ai.alphacompute.nativeipc.PlayInstallPhase
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
 import ai.alphacompute.nativeui.components.SettingsActionRow
 import ai.alphacompute.nativeui.components.SettingsCardGroup
@@ -88,6 +89,8 @@ internal fun HubScreen(
     }
 
     val playSummary = when {
+        !state.sandboxedPlay.supportsChanges -> "Sandboxed Play unavailable"
+        state.sandboxedPlay.phase == PlayInstallPhase.UNINSTALLING -> "Removing Google Play…"
         state.sandboxedPlay.isFullyInstalled -> "Installed in user sandbox"
         state.sandboxedPlay.isBusy -> "Installing Google Play..."
         else -> "Optional sandboxed Google services"

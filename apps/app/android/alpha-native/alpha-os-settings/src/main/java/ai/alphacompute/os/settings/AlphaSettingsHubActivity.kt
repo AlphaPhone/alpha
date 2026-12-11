@@ -24,7 +24,13 @@ import ai.alphacompute.os.settings.screens.SystemUpdatesScreen
 import ai.alphacompute.os.settings.screens.ThemesScreen
 import ai.alphacompute.os.settings.screens.VisibleSettingsChoices
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import ai.alphacompute.nativeipc.SandboxedPlayStateMachine
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.platform.LocalContext
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
@@ -515,6 +521,20 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.SANDBOXED_PLAY) { entry ->
+            val context = LocalContext.current
+            LifecycleResumeEffect(entry, context) {
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(context: Context, intent: Intent) {
+                        if (intent.data?.schemeSpecificPart in SandboxedPlayStateMachine.REQUIRED_INSTALL_ORDER) {
+                            viewModel.refreshSandboxedPlay()
+                        }
+                    }
+                }
+                val filter = IntentFilter(Intent.ACTION_PACKAGE_REMOVED).apply { addDataScheme("package") }
+                ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+                viewModel.refreshSandboxedPlay()
+                onPauseOrDispose { context.unregisterReceiver(receiver) }
+            }
             val listState = rememberLazyListState()
             val choices = remember(entry, listState) { VisibleSettingsChoices(listState) }
             SettingsDetail(SettingsHubSection.SANDBOXED_PLAY, entry, navController, onRouteRendered, readChoices = choices::read) { back ->

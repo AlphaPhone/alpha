@@ -28,6 +28,7 @@ public final class NativeSettingsScreen {
     public static final String CANCEL_PREVIEW = "Cancel";
     public static final String INSTALL_PLAY = "Install Play services";
     public static final String INSTALLING_PLAY = "Installing…";
+    public static final String REMOVING_PLAY = "Removing…";
     public static final String INSTALLED_PLAY = "Installed in /data/app";
     public static final String REMOVE_PLAY = "Remove";
 
@@ -42,7 +43,7 @@ public final class NativeSettingsScreen {
 
     private static final Set<String> EXECUTION_MODES = Set.of("Foreground display", "Background VirtualDisplay");
     private static final Set<String> PROFILE_PREVIEWS = Set.of(PREVIEW_FOCUS, PREVIEW_RECORDING);
-    private static final Set<String> PLAY_CONTROLS = Set.of(INSTALL_PLAY, INSTALLING_PLAY, INSTALLED_PLAY, REMOVE_PLAY);
+    private static final Set<String> PLAY_CONTROLS = Set.of(INSTALL_PLAY, INSTALLING_PLAY, REMOVING_PLAY, INSTALLED_PLAY, REMOVE_PLAY);
 
     public record Choice(String label, boolean selected) {}
 

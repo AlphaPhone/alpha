@@ -49,6 +49,9 @@ class SandboxedPlayVerifierTest(unittest.TestCase):
 
         android_ns = '{http://schemas.android.com/apk/res/android}'
         installer_manifest = ET.fromstring((INSTALLER_ROOT / 'AndroidManifest.xml').read_text())
+        self.assertNotIn('android.permission.DELETE_PACKAGES', {
+            node.attrib[android_ns + 'name'] for node in installer_manifest.findall('uses-permission')
+        })
         queries = installer_manifest.find('queries')
         self.assertIsNotNone(queries)
         queried_packages = {node.attrib[android_ns + 'name'] for node in queries.findall('package')}
@@ -64,7 +67,6 @@ class SandboxedPlayVerifierTest(unittest.TestCase):
         granted = {node.attrib['name'] for node in blocks[0].findall('permission')}
         self.assertEqual(granted, {
             'android.permission.INSTALL_PACKAGES',
-            'android.permission.DELETE_PACKAGES',
             'android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION',
         })
 
@@ -131,6 +133,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public final class PlayVerifierUnitTest {
@@ -200,6 +203,36 @@ public final class PlayVerifierUnitTest {
         var multiSigner = PlayPackageVerifier.verifyApk(gsfEntry, gsfApk, multiSignerFacts);
         check(!multiSigner.ok() && "MULTIPLE_SIGNERS_REFUSED".equals(multiSigner.failureCode()),
                 "multi-signer APK rejected");
+
+        String gsf = PlayPackageVerifier.PACKAGE_GSF;
+        String gms = PlayPackageVerifier.PACKAGE_GMS;
+        var verified = new PlayPackageVerifier.InstalledPackage(validGsfFacts, true);
+        var installed = Map.of(gsf, verified);
+        check(PlayPackageVerifier.verifyInstallTransition(gsf, 36L, Map.of()).ok(), "first install");
+        check(PlayPackageVerifier.verifyInstallTransition(gsf, 37L, installed).ok(), "verified app can update");
+        check(!PlayPackageVerifier.verifyInstallTransition(gsf, 36L, installed).ok(), "equal version cannot replace");
+        check(!PlayPackageVerifier.verifyInstallTransition(gsf, 35L, installed).ok(), "installed downgrade refused");
+        check(!PlayPackageVerifier.verifyInstallTransition(gms, 2510L, Map.of()).ok(), "missing dependency refused");
+        check(PlayPackageVerifier.verifyInstallTransition(gms, 2510L, installed).ok(), "verified dependency");
+        check(!PlayPackageVerifier.verifyInstallTransition(PlayPackageVerifier.PACKAGE_VENDING, 4500L, installed).ok(),
+                "store cannot skip GMS");
+        for (var invalid : List.of(
+                new PlayPackageVerifier.InstalledPackage(validGsfFacts, false),
+                new PlayPackageVerifier.InstalledPackage(null, true),
+                new PlayPackageVerifier.InstalledPackage(attackerFacts, true),
+                new PlayPackageVerifier.InstalledPackage(multiSignerFacts, true))) {
+            check(!PlayPackageVerifier.verifyInstallTransition(gms, 2510L, Map.of(gsf, invalid)).ok(),
+                    "invalid installed dependency refused");
+            check(!PlayPackageVerifier.verifyInstallTransition(gsf, 37L, Map.of(gsf, invalid)).ok(),
+                    "invalid installed app cannot update");
+            check(!PlayPackageVerifier.verifyInstallReceipt(gsf, 36L, googleCert, invalid).ok(),
+                    "invalid installed app cannot confirm receipt");
+        }
+        check(PlayPackageVerifier.verifyInstallReceipt(gsf, 36L, googleCert, verified).ok(), "observed receipt");
+        check(!PlayPackageVerifier.verifyInstallReceipt(gsf, 36L, googleCert, null).ok(), "missing receipt");
+        check(!PlayPackageVerifier.verifyInstallReceipt(gsf, 37L, googleCert, verified).ok(), "stale receipt");
+        check(!PlayPackageVerifier.verifyInstallReceipt(gms, 36L, googleCert, verified).ok(), "wrong package receipt");
+        check(!PlayPackageVerifier.verifyInstallReceipt(gsf, 36L, attackerCert, verified).ok(), "wrong signer receipt");
 
         var swappedPkgFacts = new PlayPackageVerifier.ApkArchiveFacts(
                 "com.evil.spoof", 36L, false, List.of(googleCert));
@@ -322,20 +355,31 @@ public final class PlayVerifierUnitTest {
                 "gms__split_config.xxhdpi.apk", PlayPackageVerifier.sha256File(gmsDpi), gmsDpiBytes.length);
         var multiGms = new PlayPackageVerifier.MultiSplitPackageEntry(
                 PlayPackageVerifier.PACKAGE_GMS, 263234035L, gmsV3Cert, List.of(sBase, sEn, sDpi));
-        var validSplitFacts = List.of(
-                new PlayPackageVerifier.ApkArchiveFacts(PlayPackageVerifier.PACKAGE_GMS, 263234035L, false, List.of(gmsV3Cert)),
-                new PlayPackageVerifier.ApkArchiveFacts(PlayPackageVerifier.PACKAGE_GMS, 263234035L, false, List.of(gmsV3Cert)),
-                new PlayPackageVerifier.ApkArchiveFacts(PlayPackageVerifier.PACKAGE_GMS, 263234035L, false, List.of(gmsV3Cert)));
-        check(PlayPackageVerifier.verifySplitPackage(multiGms, List.of(gmsBase, gmsEn, gmsDpi), validSplitFacts).ok(),
-                "valid multi-split GMS package with rotated v3 Google cert passes");
+        var validSplitFacts = new PlayPackageVerifier.ApkArchiveFacts(
+                PlayPackageVerifier.PACKAGE_GMS, 263234035L, false, List.of(gmsV3Cert));
+        var validNames = new String[] { "config.en", "config.xxhdpi" };
+        check(PlayPackageVerifier.verifySplitFiles(multiGms, List.of(gmsBase, gmsEn, gmsDpi)).ok(),
+                "all files match the signed manifest");
+        check(PlayPackageVerifier.verifyPackageCluster(multiGms, validSplitFacts, validNames).ok(),
+                "GMS base and two configuration splits with rotated v3 Google cert pass");
+        check(!PlayPackageVerifier.verifyPackageCluster(multiGms, null, validNames).ok(),
+                "no standalone configuration APK is accepted as the package");
+        check(!PlayPackageVerifier.verifyPackageCluster(multiGms, validSplitFacts, null).ok(),
+                "base alone cannot satisfy a multi-split manifest");
+        check(!PlayPackageVerifier.verifyPackageCluster(multiGms, validSplitFacts,
+                new String[] { "config.en", "config.en" }).ok(), "duplicate Android split refused");
+        check(!PlayPackageVerifier.verifyPackageCluster(multiGms, validSplitFacts,
+                new String[] { "config.en", "config.xxhdpi", "unexpected" }).ok(), "extra Android split refused");
+        var singleGms = new PlayPackageVerifier.MultiSplitPackageEntry(
+                PlayPackageVerifier.PACKAGE_GMS, 263234035L, gmsV3Cert, List.of(sBase));
+        check(PlayPackageVerifier.verifyPackageCluster(singleGms, validSplitFacts, null).ok(),
+                "one base without configuration splits still passes");
 
-        var wrongSignerSplitFacts = List.of(
-                new PlayPackageVerifier.ApkArchiveFacts(PlayPackageVerifier.PACKAGE_GMS, 263234035L, false, List.of(gmsV3Cert)),
-                new PlayPackageVerifier.ApkArchiveFacts(PlayPackageVerifier.PACKAGE_GMS, 263234035L, false, List.of(v3Cert)),
-                new PlayPackageVerifier.ApkArchiveFacts(PlayPackageVerifier.PACKAGE_GMS, 263234035L, false, List.of(gmsV3Cert)));
-        var mismatchedSplitCert = PlayPackageVerifier.verifySplitPackage(multiGms, List.of(gmsBase, gmsEn, gmsDpi), wrongSignerSplitFacts);
+        var wrongSigner = new PlayPackageVerifier.ApkArchiveFacts(
+                PlayPackageVerifier.PACKAGE_GMS, 263234035L, false, List.of(v3Cert));
+        var mismatchedSplitCert = PlayPackageVerifier.verifyPackageCluster(multiGms, wrongSigner, validNames);
         check(!mismatchedSplitCert.ok() && "SIGNING_CERT_MISMATCH".equals(mismatchedSplitCert.failureCode()),
-                "split signed by different cert than manifest entry rejected");
+                "a split package signed by another Google cert than the manifest is refused");
 
         var dupSplits = new PlayPackageVerifier.MultiSplitPackageEntry(
                 PlayPackageVerifier.PACKAGE_GMS, 263234035L, gmsV3Cert, List.of(sBase, sBase));
@@ -355,7 +399,7 @@ public final class PlayVerifierUnitTest {
         byte[] tamperedEn = gmsEnBytes.clone();
         tamperedEn[0] ^= 0x01;
         Files.write(gmsEn, tamperedEn);
-        var tamperedSplit = PlayPackageVerifier.verifySplitPackage(multiGms, List.of(gmsBase, gmsEn, gmsDpi), validSplitFacts);
+        var tamperedSplit = PlayPackageVerifier.verifySplitFiles(multiGms, List.of(gmsBase, gmsEn, gmsDpi));
         check(!tamperedSplit.ok() && "APK_DIGEST_MISMATCH".equals(tamperedSplit.failureCode()),
                 "tampered split APK digest rejected");
 

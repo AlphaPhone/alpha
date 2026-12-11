@@ -14,6 +14,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -130,6 +131,9 @@ public final class PlayPackageVerifier {
             long archiveVersionCode,
             boolean hasMultipleSigners,
             List<String> signerCertificateSha256s) {}
+
+    /** PackageManager facts for an installed component, including the unprivileged storage check. */
+    record InstalledPackage(ApkArchiveFacts facts, boolean sandboxed) {}
 
     /** Structured outcome of a verification check. */
     public record VerificationResult(boolean ok, String failureCode, String message) {
@@ -312,6 +316,56 @@ public final class PlayPackageVerifier {
         return null;
     }
 
+    /** Requires a trusted installed prefix and allows strictly newer updates of a verified user app. */
+    static VerificationResult verifyInstallTransition(
+            String target, long versionCode, Map<String, InstalledPackage> installed) {
+        if (target == null || !REQUIRED_INSTALL_ORDER.contains(target) || versionCode <= 0L) {
+            return VerificationResult.fail("INVALID_TARGET", "Invalid Google Play installation target");
+        }
+        boolean preceding = true;
+        for (String pkg : REQUIRED_INSTALL_ORDER) {
+            final InstalledPackage app = installed.get(pkg);
+            if (target.equals(pkg)) preceding = false;
+            if (app == null) {
+                if (preceding) {
+                    return VerificationResult.fail("ORDER_INVARIANT_BROKEN", "Missing prerequisite " + pkg);
+                }
+                continue;
+            }
+            final VerificationResult trusted = verifyInstalledPackage(pkg, app);
+            if (!trusted.ok()) return trusted;
+            if (target.equals(pkg) && app.facts().archiveVersionCode() >= versionCode) {
+                return VerificationResult.fail("VERSION_NOT_NEWER", "Refusing to replace an equal or newer " + pkg);
+            }
+        }
+        return VerificationResult.pass();
+    }
+
+    /** A successful session must also produce the requested verified user application. */
+    static VerificationResult verifyInstallReceipt(
+            String target, long versionCode, String signer, InstalledPackage app) {
+        if (app == null) {
+            return VerificationResult.fail("POST_INSTALL_INCOMPLETE", "Package not installed: " + target);
+        }
+        final VerificationResult trusted = verifyInstalledPackage(target, app);
+        if (!trusted.ok()) return trusted;
+        return verifyArchiveFactsForPackage(target, versionCode, signer, app.facts());
+    }
+
+    private static VerificationResult verifyInstalledPackage(String pkg, InstalledPackage app) {
+        if (!app.sandboxed()) {
+            return VerificationResult.fail("UNSANDBOXED_PARTITION", "Not an unprivileged /data/app package: " + pkg);
+        }
+        final ApkArchiveFacts facts = app.facts();
+        if (facts == null || !pkg.equals(facts.archivePackageName()) || facts.archiveVersionCode() < 1L
+                || facts.hasMultipleSigners() || facts.signerCertificateSha256s() == null
+                || facts.signerCertificateSha256s().size() != 1
+                || !isOfficialGoogleSigner(facts.signerCertificateSha256s().get(0))) {
+            return VerificationResult.fail("SIGNING_CERT_MISMATCH", "Cannot verify installed Google package " + pkg);
+        }
+        return VerificationResult.pass();
+    }
+
     /**
      * Verifies a staged APK file on disk against its manifest entry and extracted
      * package archive facts before installation into {@code /data/app}.
@@ -331,37 +385,43 @@ public final class PlayPackageVerifier {
         return verifyArchiveFacts(entry, archiveFacts);
     }
 
-    /** Verifies every staged split APK file and extracted archive facts for one multi-split package. */
-    public static VerificationResult verifySplitPackage(
-            MultiSplitPackageEntry entry,
-            List<Path> stagedPaths,
-            List<ApkArchiveFacts> archiveFactsList) {
+    /** Verify each split against the trusted manifest before Android reads any package metadata. */
+    static VerificationResult verifySplitFiles(MultiSplitPackageEntry entry, List<Path> stagedPaths) {
         final VerificationResult entryCheck = validateMultiSplitEntry(entry);
-        if (!entryCheck.ok()) {
-            return entryCheck;
-        }
+        if (!entryCheck.ok()) return entryCheck;
         final List<SplitApkEntry> splits = entry.splits();
         if (stagedPaths == null || stagedPaths.size() != splits.size()) {
             return VerificationResult.fail(
                     "SPLIT_COUNT_MISMATCH", "Staged split path count does not match manifest");
         }
-        if (archiveFactsList == null || archiveFactsList.size() != splits.size()) {
-            return VerificationResult.fail(
-                    "MISSING_ARCHIVE_FACTS", "Split APK archive metadata count mismatch");
-        }
         for (int index = 0; index < splits.size(); index++) {
             final VerificationResult fileCheck =
                     verifySplitFile(entry.packageName(), splits.get(index), stagedPaths.get(index));
-            if (!fileCheck.ok()) {
-                return fileCheck;
-            }
-            final VerificationResult factsCheck = verifyArchiveFactsForPackage(
-                    entry.packageName(),
-                    entry.versionCode(),
-                    entry.signerSha256(),
-                    archiveFactsList.get(index));
-            if (!factsCheck.ok()) {
-                return factsCheck;
+            if (!fileCheck.ok()) return fileCheck;
+        }
+        return VerificationResult.pass();
+    }
+
+    /**
+     * Check the package parsed by Android from the entire staging directory. Configuration splits are
+     * not standalone base APKs. PackageInstaller enforces matching signatures across the session.
+     */
+    static VerificationResult verifyPackageCluster(
+            MultiSplitPackageEntry entry, ApkArchiveFacts facts, String[] splitNames) {
+        final VerificationResult identity = verifyArchiveFactsForPackage(
+                entry.packageName(), entry.versionCode(), entry.signerSha256(), facts);
+        if (!identity.ok()) return identity;
+        final int splitCount = splitNames == null ? 0 : splitNames.length;
+        if (splitCount != entry.splits().size() - 1) {
+            return VerificationResult.fail(
+                    "SPLIT_COUNT_MISMATCH", "Expected one base APK and all declared configuration splits");
+        }
+        if (splitNames != null) {
+            final Set<String> unique = new HashSet<>();
+            for (String name : splitNames) {
+                if (name == null || name.isBlank() || !unique.add(name)) {
+                    return VerificationResult.fail("INVALID_SPLIT_NAME", "Missing or repeated Android split name");
+                }
             }
         }
         return VerificationResult.pass();

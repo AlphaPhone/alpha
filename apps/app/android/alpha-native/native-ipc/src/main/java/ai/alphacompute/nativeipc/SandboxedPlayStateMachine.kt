@@ -48,6 +48,16 @@ class SandboxedPlayStateMachine(
 
     fun currentState(): SandboxedPlayState = state
 
+    fun auditUnavailable(): SandboxedPlayState {
+        installerServiceReady = false
+        state = state.copy(
+            installerServiceReady = false,
+            liveDeviceAuditSummary = "Package status unavailable",
+            officialGoogleSignerVerified = false,
+        )
+        return onBridgePhase("failed", "Could not verify Google Play components.")
+    }
+
     /**
      * Ingest a live [SandboxedPlayPolicy.SandboxAudit] produced by Phase 1's [AlphaPlayBridge.audit].
      *
@@ -73,6 +83,8 @@ class SandboxedPlayStateMachine(
             val auditSummary = when {
                 audit.googlePrivAppGrants() > 0 ->
                     "Live audit failed: ${audit.googlePrivAppGrants()} privileged Google grant(s) detected"
+                !audit.installerPresent() -> "The sandboxed Play installer is unavailable."
+                mappedPhase == PlayInstallPhase.FAILED -> "Google Play verification failed."
                 mappedPhase == PlayInstallPhase.INSTALLED ->
                     "AlphaPlayBridge verified · 3/3 packages in /data/app · 0 privileged grants"
                 else ->
@@ -116,15 +128,20 @@ class SandboxedPlayStateMachine(
                 "PackageManager: 0/3 Google packages installed · GmsCompat target ready"
         }
         state = createInitialState(
-            gsfInstalled = false,
-            gmsInstalled = false,
-            storeInstalled = false,
+            gsfInstalled = audit.gsf().installed(),
+            gmsInstalled = audit.gms().installed(),
+            storeInstalled = audit.store().installed(),
             usingStockRomPreview = true,
             systemInstalledGoogleCount = systemGoogleCount,
             liveDeviceAuditSummary = auditSummary,
             gsfLiveNote = formatLivePackageNote(audit.gsf()),
             gmsLiveNote = formatLivePackageNote(audit.gms()),
             storeLiveNote = formatLivePackageNote(audit.store()),
+        ).copy(
+            phase = PlayInstallPhase.IDLE,
+            privilegedGrantCount = audit.googlePrivAppGrants(),
+            installPartition = if (audit.sandboxedInDataApp()) "/data/app" else "unsandboxed",
+            officialGoogleSignerVerified = audit.signersVerified(),
         )
         return state
     }
@@ -240,6 +257,12 @@ class SandboxedPlayStateMachine(
                 progressDetail = null,
                 downloadProgressFraction = null,
                 failureMessage = failureMessage ?: "Sandboxed Play install failed",
+                steps = state.steps.map { step ->
+                    if (step.status == PlayStepStatus.IN_PROGRESS) step.copy(
+                        status = PlayStepStatus.FAILED,
+                        liveDeviceStatus = null,
+                    ) else step
+                },
             )
             else -> state
         }

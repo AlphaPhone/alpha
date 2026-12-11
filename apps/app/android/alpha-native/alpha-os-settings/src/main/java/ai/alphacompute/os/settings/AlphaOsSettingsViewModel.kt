@@ -247,6 +247,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     fun setAppNotificationSummarize(packageName: String, enabled: Boolean) =
         client.setAppNotificationSummarize(packageName, enabled)
 
+    fun refreshSandboxedPlay() = client.refreshSandboxedPlay()
+
     fun startSandboxedPlayInstall() = client.startSandboxedPlayInstall()
 
     fun uninstallSandboxedPlay() = client.uninstallSandboxedPlay()

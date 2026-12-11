@@ -255,6 +255,12 @@ data class SandboxedPlayState(
             phase == PlayInstallPhase.INSTALLING_STORE ||
             phase == PlayInstallPhase.UNINSTALLING
 
+    val supportsChanges: Boolean
+        get() = !usingStockRomPreview && gmsCompatPresent && installerServiceReady
+
+    val hasInstalledComponents: Boolean
+        get() = steps.any { it.status == PlayStepStatus.INSTALLED }
+
     val isFullyInstalled: Boolean
         get() = phase == PlayInstallPhase.INSTALLED
 }
