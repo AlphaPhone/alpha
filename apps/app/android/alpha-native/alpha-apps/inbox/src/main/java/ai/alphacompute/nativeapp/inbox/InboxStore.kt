@@ -61,6 +61,14 @@ class InboxStore(
         _uiState.update { it.copy(pendingAuthUrl = null) }
     }
 
+    fun setSearchOpen(open: Boolean) {
+        _uiState.update { it.copy(searchOpen = open, searchQuery = if (open) it.searchQuery else "") }
+    }
+
+    fun setMenuOpen(open: Boolean) {
+        _uiState.update { it.copy(menuOpen = open) }
+    }
+
     fun updateSearchQuery(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
     }
@@ -276,6 +284,7 @@ class InboxStore(
         _uiState.update {
             it.copy(
                 selectedMessageId = messageId,
+                menuOpen = false,
                 threadMessages = initialMessages,
                 shownImageMessageIds = emptySet(),
                 isLoadingThread = true,
@@ -464,7 +473,7 @@ class InboxStore(
     }
 
     fun openCompose(initial: ComposeDraft = ComposeDraft()) {
-        _uiState.update { it.copy(composeDraft = initial) }
+        _uiState.update { it.copy(composeDraft = initial, menuOpen = false) }
     }
 
     fun openReply(message: MailSummary, replyAll: Boolean = false) {

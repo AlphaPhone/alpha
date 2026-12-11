@@ -524,6 +524,22 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    @Test public void distinguishesMailboxNavigationFromChangesToAnOpenEmail() throws Exception {
+        var inbox = new ComponentName("ai.alphacompute.native.inbox", "ai.alphacompute.nativeapp.inbox.InboxActivity");
+        assertNotNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-list", "button", "Archive")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-message", "button", "Archive")), 2));
+        var subject = nativeAction("inbox", "inbox-compose", "field", "Subject");
+        subject.getExtras().putString("value", "internal subject");
+        var draft = AlphaNativeScreen.Offer.parse(inbox, List.of(subject, nativeAction("inbox", "inbox-compose", "button", "Close compose")), 3);
+        assertNotNull(draft);
+        JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, draft));
+        assertFalse(metadata.toString().contains("internal subject"));
+        var controls = metadata.getJSONObject("screen").getJSONArray("controls");
+        assertEquals("destructive", controls.getJSONObject(0).getString("consequence"));
+        assertEquals("destructive", controls.getJSONObject(1).getString("consequence"));
+        assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(subject, nativeAction("inbox", "inbox-compose", "button", "Send")), 4));
+    }
+
     private static DirectAction nativeAction(String view, String layer, String role, String label) {
         Bundle extras = new Bundle();
         extras.putString("protocol", "ai.alphacompute.screen.v1");

@@ -7,7 +7,10 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -18,6 +21,7 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -27,6 +31,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -39,7 +46,10 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private lateinit var store: InboxStore
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: InboxUiState? = null
-    private val screenFrames = InboxScreenFrames()
+    private var topResumed = false
+    private val placements = ScreenPlacements(InboxGroup.MAIN) { currentScreen() }
+    private val mounted = MutableStateFlow<InboxScreenFrame?>(null)
+    private val searchPills = SearchPillFrames<InboxUiState> { it.searchQuery }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -84,50 +94,58 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                     }
                 }
 
-                InboxScreen(
-                    uiState = uiState,
-                    remoteImageLoader = remoteImageLoader,
-                    onSearchChange = store::updateSearchQuery,
-                    onSearchSubmit = { lifecycleScope.launch { store.submitSearch() } },
-                    onSelectAccount = { id -> lifecycleScope.launch { store.selectAccount(id) } },
-                    onSelectFolder = { folder -> lifecycleScope.launch { store.selectFolder(folder) } },
-                    onToggleUnreadOnly = {
-                        store.toggleUnreadOnly()
-                        lifecycleScope.launch { store.refreshFolderList() }
-                    },
-                    onShowImages = store::showImages,
-                    onRefresh = { lifecycleScope.launch { store.refreshAll() } },
-                    onLoadMore = { lifecycleScope.launch { store.refreshFolderList(loadMore = true) } },
-                    onOpenMessage = { id -> lifecycleScope.launch { store.openMessage(id) } },
-                    onCloseMessage = store::closeMessage,
-                    onToggleStar = { id -> lifecycleScope.launch { store.toggleStar(id) } },
-                    onArchive = { id -> lifecycleScope.launch { store.archiveMessage(id) } },
-                    onTrash = { id -> lifecycleScope.launch { store.trashMessage(id) } },
-                    onMarkUnread = { id -> lifecycleScope.launch { store.markReadState(id, unread = true) } },
-                    onOpenCompose = { store.openCompose() },
-                    onOpenReply = { summary, all -> store.openReply(summary, replyAll = all) },
-                    onUpdateDraft = store::updateComposeDraft,
-                    onSendDraft = { lifecycleScope.launch { store.sendCurrentDraft() } },
-                    onCloseCompose = store::closeCompose,
-                    onConnectGoogle = {
-                        lifecycleScope.launch {
-                            val url = store.startGoogleConnect()
-                            if (url == null) {
-                                openAlphaSettings()
+                CompositionLocalProvider(LocalInboxPlacements provides placements) {
+                    InboxScreen(
+                        uiState = uiState,
+                        remoteImageLoader = remoteImageLoader,
+                        onSearchOpen = store::setSearchOpen,
+                        onMenuOpen = store::setMenuOpen,
+                        onSearchPlaced = { pill, visible ->
+                            searchPills.placed(pill, visible)
+                            currentScreen()
+                        },
+                        onSearchChange = store::updateSearchQuery,
+                        onSearchSubmit = { lifecycleScope.launch { store.submitSearch() } },
+                        onSelectAccount = { id -> lifecycleScope.launch { store.selectAccount(id) } },
+                        onSelectFolder = { folder -> lifecycleScope.launch { store.selectFolder(folder) } },
+                        onToggleUnreadOnly = {
+                            store.toggleUnreadOnly()
+                            lifecycleScope.launch { store.refreshFolderList() }
+                        },
+                        onShowImages = store::showImages,
+                        onRefresh = { lifecycleScope.launch { store.refreshAll() } },
+                        onLoadMore = { lifecycleScope.launch { store.refreshFolderList(loadMore = true) } },
+                        onOpenMessage = { id -> lifecycleScope.launch { store.openMessage(id) } },
+                        onCloseMessage = store::closeMessage,
+                        onToggleStar = { id -> lifecycleScope.launch { store.toggleStar(id) } },
+                        onArchive = { id -> lifecycleScope.launch { store.archiveMessage(id) } },
+                        onTrash = { id -> lifecycleScope.launch { store.trashMessage(id) } },
+                        onMarkUnread = { id -> lifecycleScope.launch { store.markReadState(id, unread = true) } },
+                        onOpenCompose = { store.openCompose() },
+                        onOpenReply = { summary, all -> store.openReply(summary, replyAll = all) },
+                        onUpdateDraft = store::updateComposeDraft,
+                        onSendDraft = { lifecycleScope.launch { store.sendCurrentDraft() } },
+                        onCloseCompose = store::closeCompose,
+                        onConnectGoogle = {
+                            lifecycleScope.launch {
+                                val url = store.startGoogleConnect()
+                                if (url == null) {
+                                    openAlphaSettings()
+                                }
                             }
-                        }
-                    },
-                    onOpenSettings = ::openAlphaSettings,
-                    onOpenLink = ::openMailLink,
-                    onAskAlphaAboutMessage = { summary ->
-                        val sender = MailTextUtils.senderDisplayName(summary.from)
-                        AlphaCrossAppIntents.launchAskAlpha(
-                            context = this,
-                            initialPrompt = "Help me reply to \"$sender\" about \"${summary.subject}\"",
-                        )
-                    },
-                    onClearNotice = store::clearStatusNotice,
-                )
+                        },
+                        onOpenSettings = ::openAlphaSettings,
+                        onOpenLink = ::openMailLink,
+                        onAskAlphaAboutMessage = { summary ->
+                            val sender = MailTextUtils.senderDisplayName(summary.from)
+                            AlphaCrossAppIntents.launchAskAlpha(
+                                context = this,
+                                initialPrompt = "Help me reply to \"$sender\" about \"${summary.subject}\"",
+                            )
+                        },
+                        onClearNotice = store::clearStatusNotice,
+                    )
+                }
 
                 SideEffect {
                     displayedState = uiState
@@ -191,12 +209,40 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         super.onDestroy()
     }
 
-    override fun currentScreen(): InboxScreenFrame? {
-        val state = displayedState?.takeIf { it === store.uiState.value }
-        return screenFrames.capture(state).also(::screenRendered)
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        this.topResumed = topResumed
+        searchPills.foregroundChanged(topResumed)
+        currentScreen()
     }
 
-    override fun describeScreen(state: InboxScreenFrame) = store.inboxScreenSurface(state)
+    override fun currentScreen(): InboxScreenFrame? {
+        val state = displayedState?.takeIf { topResumed && it === store.uiState.value }
+        val search = searchPills.capture(state?.takeIf {
+            it.showsSearch && !it.menuOpen && it.composeDraft == null && it.selectedMessageId == null
+        })
+        val frame = state?.let {
+            val group = if (state.menuOpen) InboxGroup.MENU else InboxGroup.MAIN
+            val visible = placements.visible(group).toMutableSet()
+            if (search != null && INBOX_CLOSE_SEARCH in visible) {
+                visible.add(INBOX_SEARCH_LABEL)
+                if (search.clearVisible) visible.add(CLEAR_SEARCH_LABEL)
+            }
+            mounted.value?.takeIf { it.state === state && it.visible == visible && it.search === search }
+                ?: InboxScreenFrame(state, visible, search)
+        }
+        screenRendered(frame)
+        mounted.value = frame
+        return frame
+    }
+
+    override fun describeScreen(state: InboxScreenFrame) =
+        store.inboxScreenSurface(state, lifecycleScope) { expected, matches ->
+            val result = combine(store.uiState, mounted) { live, rendered ->
+                if (live !== expected) false
+                else true.takeIf { rendered != null && rendered.state === expected && matches(rendered) }
+            }.first { it != null }
+            true.takeIf { result == true && currentScreen()?.let { it.state === expected && matches(it) } == true }
+        }
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return

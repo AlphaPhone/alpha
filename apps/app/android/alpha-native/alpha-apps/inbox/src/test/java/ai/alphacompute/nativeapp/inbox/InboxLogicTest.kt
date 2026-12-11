@@ -244,24 +244,55 @@ class InboxLogicTest {
         assertEquals("Full boarding details: SFO to PDX, Seat 7A.", store.uiState.value.threadMessages.single().bodyText)
     }
 
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
     @Test
     fun screenActionsContextAndAgentOpenSupportComposeAndSearch() = runTest {
         val probe = FakeCloudProbe(isConnected = false) { null }
         val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
         val assistant = Any()
-        val actions = ScreenActions<Any, InboxScreenFrame>(store::inboxScreenSurface)
-        val frames = InboxScreenFrames()
-        fun frame() = frames.capture(store.uiState.value)
-
-        val offer = requireNotNull(actions.offer(assistant, frame()))
-        val searchField = offer.targets.single { it.label == INBOX_SEARCH_LABEL }
-        assertTrue(actions.perform(assistant, frame(), searchField.id, ScreenInput.Fill("invoice")) == true)
+        val list = setOf(INBOX_SEARCH_LABEL, INBOX_NEW, INBOX_OPTIONS)
+        val search = list + INBOX_CLOSE_SEARCH
+        val compose = setOf("To", "Cc", "Subject", INBOX_BODY, INBOX_CLOSE_COMPOSE, "Send")
+        fun frame(labels: Set<String>) = InboxScreenFrame(store.uiState.value, labels)
+        var rendered = search
+        val actions = ScreenActions<Any, InboxScreenFrame> { before ->
+            store.inboxScreenSurface(before, this) { expected, matches ->
+                true.takeIf { store.uiState.value === expected && matches(frame(rendered)) }
+            }
+        }
+        suspend fun act(visible: Set<String>, label: String, input: ScreenInput = ScreenInput.Press): Boolean? {
+            val current = frame(visible)
+            val target = requireNotNull(actions.offer(assistant, current)).targets.single { it.label == label }
+            return actions.perform(assistant, current, target.id, input)
+        }
+        assertNull(actions.offer(assistant, frame(emptySet())))
+        assertEquals(false, act(list, INBOX_SEARCH_LABEL, ScreenInput.Fill("hidden")))
+        assertEquals(true, act(list, INBOX_SEARCH_LABEL))
+        assertEquals(true, act(search, INBOX_SEARCH_LABEL, ScreenInput.Fill("invoice")))
         assertEquals("invoice", store.uiState.value.searchQuery)
 
-        val nextOffer = requireNotNull(actions.offer(assistant, frame()))
-        val composeBtn = nextOffer.targets.single { it.label == "Compose" }
-        assertTrue(actions.perform(assistant, frame(), composeBtn.id, ScreenInput.Press) == true)
+        rendered = compose
+        assertEquals(true, act(search, INBOX_NEW))
         assertNotNull(store.uiState.value.composeDraft)
+        assertNull(actions.offer(assistant, frame(setOf("Send"))))
+        val stale = frame(compose)
+        val field = requireNotNull(actions.offer(assistant, stale)).targets.single { it.label == "Subject" }
+        assertEquals(true, act(compose, "To", ScreenInput.Fill("owner@example.org")))
+        assertEquals(false, actions.perform(assistant, frame(compose), field.id, ScreenInput.Fill("stale")))
+        assertEquals(true, act(compose, "Cc", ScreenInput.Fill("team@example.org")))
+        assertEquals(true, act(compose, "Subject", ScreenInput.Fill("Invoice")))
+        assertEquals(true, act(compose, INBOX_BODY, ScreenInput.Fill("Hello\nTeam")))
+        assertEquals(
+            ComposeDraft(
+                toText = "owner@example.org",
+                ccText = "team@example.org",
+                subject = "Invoice",
+                bodyText = "Hello\nTeam",
+            ),
+            store.uiState.value.composeDraft,
+        )
+        rendered = emptySet()
+        assertNull(act(compose, "Subject", ScreenInput.Fill("Awaiting redraw")))
 
         val ctx = InboxContextBuilder.fromState(store.uiState.value)
         assertEquals("inbox", ctx.view)

@@ -178,6 +178,12 @@ final class AlphaNativeScreen {
     private static final ComponentName NATIVE_SLACK = new ComponentName("ai.alphacompute.native.slack",
         "ai.alphacompute.nativeapp.slack.SlackActivity");
     private static final Control SLACK_MESSAGE = new Control("field", "Message");
+    private static final ComponentName NATIVE_INBOX = new ComponentName("ai.alphacompute.native.inbox",
+        "ai.alphacompute.nativeapp.inbox.InboxActivity");
+    private static final Set<Control> INBOX_LIST = withButtons(Set.of(), "New email", "More mail options", "Inbox",
+        "Starred", "Sent", "Archive", "All Mail", "Clear unread filter", "Load older messages");
+    private static final String INBOX_COMPOSE = "inbox-compose";
+    private static final Control INBOX_CLOSE = new Control("button", "Close compose");
     private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
@@ -408,6 +414,13 @@ final class AlphaNativeScreen {
             "slack-new-dm", Set.of(new Control("field", "Find a person"), new Control("button", "Close")),
             "slack-conversation", Set.of(SLACK_MESSAGE, new Control("button", "Back to channels")),
             "slack-thread", Set.of(SLACK_MESSAGE, new Control("button", "Back to channel")))),
+        new App(NATIVE_INBOX, "Inbox", Map.of(
+            "inbox-list", withButtons(INBOX_LIST, "Search mail"),
+            "inbox-search", withButtons(withField(INBOX_LIST, "Search mail"), "Clear search", "Close search", "Search"),
+            "inbox-menu", withButtons(Set.of(), "Refresh mail", "Unread only", "Show all mail"),
+            "inbox-message", withButtons(Set.of(), "Back", "Reply", "Reply all"),
+            INBOX_COMPOSE, Set.of(INBOX_CLOSE, new Control("field", "To"), new Control("field", "Cc"),
+                new Control("field", "Subject"), new Control("field", "Write your message")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
                 NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.RESIDENT_AGENT),
@@ -432,6 +445,12 @@ final class AlphaNativeScreen {
     private static Set<Control> withButtons(Set<Control> controls, String... labels) {
         var extended = new HashSet<>(controls);
         for (String label : labels) extended.add(new Control("button", label));
+        return Set.copyOf(extended);
+    }
+
+    private static Set<Control> withField(Set<Control> controls, String label) {
+        var extended = new HashSet<>(controls);
+        extended.add(new Control("field", label));
         return Set.copyOf(extended);
     }
 
@@ -500,6 +519,7 @@ final class AlphaNativeScreen {
                 || ("photos-viewer".equals(layer) && Set.of("Previous photo", "Next photo", "Play", "Unmute").contains(control.label()));
         }
         if (NATIVE_SLACK.equals(app.activity())) return SLACK_MESSAGE.equals(control);
+        if (NATIVE_INBOX.equals(app.activity())) return INBOX_COMPOSE.equals(layer);
         if (NATIVE_TELEGRAM.equals(app.activity())) {
             return TELEGRAM_CONVERSATION.equals(layer) && (TELEGRAM_BACK.equals(control) || TELEGRAM_MESSAGE.equals(control));
         }
@@ -682,6 +702,11 @@ final class AlphaNativeScreen {
                 case "slack-new-dm" -> "New direct message";
                 case "slack-conversation" -> "Slack conversation";
                 case "slack-thread" -> "Slack thread";
+                case "inbox-list" -> "Inbox";
+                case "inbox-search" -> "Search mail";
+                case "inbox-menu" -> "Mail options";
+                case "inbox-message" -> "Email";
+                case INBOX_COMPOSE -> "Compose email";
                 case CONTACTS_LIST, CONTACTS_FAVORITES -> "Contacts";
                 case "contacts-detail" -> "Contact details";
                 case CONTACTS_NEW -> "New contact";
@@ -873,6 +898,9 @@ final class AlphaNativeScreen {
                 if ("photos".equals(app) && layer.startsWith("photos-")) {
                     return "Photos\n\nThis can play the selected video with sound.";
                 }
+                if ("inbox".equals(app) && INBOX_COMPOSE.equals(layer) && INBOX_CLOSE.equals(control)) {
+                    return "Inbox\n\nClosing the composer can discard this unsent email.";
+                }
                 if ("telegram".equals(app) && TELEGRAM_CONVERSATION.equals(layer) && TELEGRAM_BACK.equals(control)) {
                     return "Telegram\n\nGoing back can discard the current unsent message.";
                 }
@@ -913,6 +941,9 @@ final class AlphaNativeScreen {
                     : "Notes\n\nGoing back can save changes to the note.";
             }
             String text = value.isEmpty() ? "Clear the field." : value;
+            if ("inbox".equals(app) && INBOX_COMPOSE.equals(layer)) {
+                return text + "\n\nInbox\n\nThis replaces the field in the open draft. It won’t send the email.";
+            }
             if ("notes".equals(app)) return text + "\n\nNotes\n\nThis edit can be saved automatically.";
             if ("maps".equals(app)) return text + "\n\nMaps\n\nThis replaces the place name draft on the open card.";
             if ("messages".equals(app)) return text + "\n\nMessages\n\n" + switch (layer) {

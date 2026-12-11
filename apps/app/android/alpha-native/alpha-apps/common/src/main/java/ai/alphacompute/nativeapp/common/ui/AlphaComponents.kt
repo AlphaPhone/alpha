@@ -120,6 +120,7 @@ fun <T> AlphaSegmentedFilterRail(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     badgeOf: (T) -> Int = { 0 },
+    itemModifier: @Composable (T) -> Modifier = { Modifier },
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -140,6 +141,7 @@ fun <T> AlphaSegmentedFilterRail(
                 val badge = badgeOf(item)
                 Surface(
                     onClick = { onSelect(item) },
+                    modifier = itemModifier(item),
                     shape = CircleShape,
                     color = if (isSelected) MaterialTheme.colorScheme.onBackground else Color.Transparent,
                     tonalElevation = 0.dp,
