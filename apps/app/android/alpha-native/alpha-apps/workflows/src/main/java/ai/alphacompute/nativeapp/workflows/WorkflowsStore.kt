@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,7 +46,20 @@ class WorkflowsStore(
 
     suspend fun refreshAll(): Boolean {
         _uiState.update { it.copy(isLoading = true, agentLive = agentClient.isLive) }
-        val payload = agentClient.fetchAll()
+        val payload = try {
+            agentClient.fetchAll()
+        } catch (e: CancellationException) {
+            _uiState.update { it.copy(isLoading = false) }
+            throw e
+        } catch (_: Throwable) {
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    agentLive = agentClient.isLive,
+                )
+            }
+            return false
+        }
         if (!payload.ok) {
             _uiState.update {
                 it.copy(
@@ -87,34 +101,43 @@ class WorkflowsStore(
                 isLoadingDetail = true,
             )
         }
-        val freshLogs = when (routine.kind) {
-            AutomationKind.WORKFLOW -> agentClient.fetchWorkflowExecutions(routine.id, routine.name)
-            AutomationKind.TRIGGER -> agentClient.fetchTriggerRuns(routine.id, routine.name)
-            AutomationKind.SCHEDULED_TASK -> {
-                if (!routine.lastFiredAt.isNullOrBlank() || !routine.lastDecisionLog.isNullOrBlank()) {
-                    listOf(
-                        WorkflowExecutionLog(
-                            id = "task-log-${routine.id}",
-                            automationId = routine.id,
-                            automationName = routine.name,
-                            automationKind = AutomationKind.SCHEDULED_TASK,
-                            status = routine.status,
-                            startedAt = routine.lastFiredAt.orEmpty(),
-                            finished = routine.status != "scheduled",
-                            output = routine.lastDecisionLog.orEmpty(),
-                        ),
-                    )
-                } else {
-                    emptyList()
+        val (freshLogs, extraApprovals) = try {
+            val loadedLogs = when (routine.kind) {
+                AutomationKind.WORKFLOW -> agentClient.fetchWorkflowExecutions(routine.id, routine.name)
+                AutomationKind.TRIGGER -> agentClient.fetchTriggerRuns(routine.id, routine.name)
+                AutomationKind.SCHEDULED_TASK -> {
+                    if (!routine.lastFiredAt.isNullOrBlank() || !routine.lastDecisionLog.isNullOrBlank()) {
+                        listOf(
+                            WorkflowExecutionLog(
+                                id = "task-log-${routine.id}",
+                                automationId = routine.id,
+                                automationName = routine.name,
+                                automationKind = AutomationKind.SCHEDULED_TASK,
+                                status = routine.status,
+                                startedAt = routine.lastFiredAt.orEmpty(),
+                                finished = routine.status != "scheduled",
+                                output = routine.lastDecisionLog.orEmpty(),
+                            ),
+                        )
+                    } else {
+                        emptyList()
+                    }
                 }
             }
-        }
-        val extraApprovals = if (routine.kind == AutomationKind.WORKFLOW) {
-            freshLogs
-                .filter { !it.finished || it.status.equals("waiting-approval", ignoreCase = true) }
-                .flatMap { agentClient.fetchExecutionApprovals(it.id) }
-        } else {
-            emptyList()
+            val loadedApprovals = if (routine.kind == AutomationKind.WORKFLOW) {
+                loadedLogs
+                    .filter { !it.finished || it.status.equals("waiting-approval", ignoreCase = true) }
+                    .flatMap { agentClient.fetchExecutionApprovals(it.id) }
+            } else {
+                emptyList()
+            }
+            loadedLogs to loadedApprovals
+        } catch (e: CancellationException) {
+            _uiState.update { it.copy(isLoadingDetail = false) }
+            throw e
+        } catch (_: Throwable) {
+            _uiState.update { it.copy(isLoadingDetail = false) }
+            return true
         }
         _uiState.update { state ->
             val mergedLogs = if (freshLogs.isNotEmpty()) freshLogs else existingLogs
@@ -141,16 +164,16 @@ class WorkflowsStore(
     suspend fun toggleRoutineEnabled(routineId: String): Boolean {
         val routine = _uiState.value.routines.firstOrNull { it.id == routineId } ?: return false
         val targetEnabled = !routine.enabled
-        markBusy(routineId, true)
-        val ok = when (routine.kind) {
-            AutomationKind.WORKFLOW -> agentClient.toggleWorkflow(routine, targetEnabled)
-            AutomationKind.TRIGGER -> agentClient.toggleTrigger(routine, targetEnabled) != null
-            AutomationKind.SCHEDULED_TASK -> {
-                val verb = if (targetEnabled) "reopen" else "skip"
-                agentClient.applyScheduledTaskVerb(routine.id, verb)
+        val ok = runWhileBusy(routineId) {
+            when (routine.kind) {
+                AutomationKind.WORKFLOW -> agentClient.toggleWorkflow(routine, targetEnabled)
+                AutomationKind.TRIGGER -> agentClient.toggleTrigger(routine, targetEnabled) != null
+                AutomationKind.SCHEDULED_TASK -> {
+                    val verb = if (targetEnabled) "reopen" else "skip"
+                    agentClient.applyScheduledTaskVerb(routine.id, verb)
+                }
             }
         }
-        markBusy(routineId, false)
         if (ok) {
             _uiState.update { state ->
                 val updated = state.routines.map {
@@ -179,29 +202,29 @@ class WorkflowsStore(
 
     suspend fun runRoutineNow(routineId: String): Boolean {
         val routine = _uiState.value.routines.firstOrNull { it.id == routineId } ?: return false
-        markBusy(routineId, true)
-        val started = when (routine.kind) {
-            AutomationKind.WORKFLOW -> {
-                val run = agentClient.runWorkflowNow(routine)
-                if (run != null) {
-                    _uiState.update { state ->
-                        val logs = listOf(run) + state.runLogs.filterNot { it.id == run.id }
-                        val selLogs = if (state.selectedRoutineId == routineId) {
-                            listOf(run) + state.selectedRoutineLogs.filterNot { it.id == run.id }
-                        } else {
-                            state.selectedRoutineLogs
+        val started = runWhileBusy(routineId) {
+            when (routine.kind) {
+                AutomationKind.WORKFLOW -> {
+                    val run = agentClient.runWorkflowNow(routine)
+                    if (run != null) {
+                        _uiState.update { state ->
+                            val logs = listOf(run) + state.runLogs.filterNot { it.id == run.id }
+                            val selLogs = if (state.selectedRoutineId == routineId) {
+                                listOf(run) + state.selectedRoutineLogs.filterNot { it.id == run.id }
+                            } else {
+                                state.selectedRoutineLogs
+                            }
+                            state.copy(runLogs = logs, selectedRoutineLogs = selLogs)
                         }
-                        state.copy(runLogs = logs, selectedRoutineLogs = selLogs)
+                        true
+                    } else {
+                        false
                     }
-                    true
-                } else {
-                    false
                 }
+                AutomationKind.TRIGGER -> agentClient.executeTriggerNow(routine.id)
+                AutomationKind.SCHEDULED_TASK -> agentClient.fireScheduledTask(routine.id)
             }
-            AutomationKind.TRIGGER -> agentClient.executeTriggerNow(routine.id)
-            AutomationKind.SCHEDULED_TASK -> agentClient.fireScheduledTask(routine.id)
         }
-        markBusy(routineId, false)
         if (started) {
             _uiState.update { it.copy(statusNotice = "Started ${routine.name}") }
             refreshAll()
@@ -212,9 +235,7 @@ class WorkflowsStore(
     }
 
     suspend fun stopExecution(runId: String, workflowId: String): Boolean {
-        markBusy(runId, true)
-        val ok = agentClient.cancelExecution(runId, workflowId)
-        markBusy(runId, false)
+        val ok = runWhileBusy(runId) { agentClient.cancelExecution(runId, workflowId) }
         if (ok) {
             _uiState.update { it.copy(statusNotice = "Cancellation requested") }
             refreshAll()
@@ -226,9 +247,7 @@ class WorkflowsStore(
 
     suspend fun decideApproval(approvalId: String, approve: Boolean): Boolean {
         val item = _uiState.value.approvals.firstOrNull { it.id == approvalId } ?: return false
-        markBusy(approvalId, true)
-        val ok = agentClient.decideApproval(item, approve)
-        markBusy(approvalId, false)
+        val ok = runWhileBusy(approvalId) { agentClient.decideApproval(item, approve) }
         if (ok) {
             _uiState.update { state ->
                 state.copy(
@@ -301,10 +320,16 @@ class WorkflowsStore(
             _uiState.update { it.copy(statusNotice = "Name and instructions are required") }
             return false
         }
-        val saved = if (draft.editingTriggerId == null) {
-            agentClient.createTrigger(draft)
-        } else {
-            agentClient.updateTrigger(draft.editingTriggerId, draft)
+        val saved = try {
+            if (draft.editingTriggerId == null) {
+                agentClient.createTrigger(draft)
+            } else {
+                agentClient.updateTrigger(draft.editingTriggerId, draft)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
         }
         if (saved != null) {
             _uiState.update { state ->
@@ -327,9 +352,7 @@ class WorkflowsStore(
         val trigger = _uiState.value.routines.firstOrNull {
             it.id == triggerId && it.kind == AutomationKind.TRIGGER
         } ?: return false
-        markBusy(triggerId, true)
-        val ok = agentClient.deleteTrigger(trigger.id, trigger.revision)
-        markBusy(triggerId, false)
+        val ok = runWhileBusy(triggerId) { agentClient.deleteTrigger(trigger.id, trigger.revision) }
         if (ok) {
             _uiState.update { state ->
                 val remaining = state.routines.filterNot { it.id == triggerId }
@@ -344,6 +367,19 @@ class WorkflowsStore(
         }
         _uiState.update { it.copy(statusNotice = "Could not delete ${trigger.name}") }
         return false
+    }
+
+    private suspend inline fun runWhileBusy(id: String, block: () -> Boolean): Boolean {
+        markBusy(id, true)
+        return try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        } finally {
+            markBusy(id, false)
+        }
     }
 
     private fun markBusy(id: String, busy: Boolean) {

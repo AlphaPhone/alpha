@@ -1359,13 +1359,17 @@ class NotesStore(
                 remoteRevision = fresh.revision
                 persistSyncMetaLocked()
             }
+            val needle = noteId.trim()
+            val matchedTrash = fresh.trash.firstOrNull { it.note.id == needle }
+                ?: fresh.trash.firstOrNull { it.note.title.trim().equals(needle, ignoreCase = true) }
+            val resolvedNoteId = matchedTrash?.note?.id ?: needle
             val resolvedDeletedAt = deletedAtIso?.takeIf { it.isNotBlank() }
-                ?: fresh.trash.firstOrNull { it.note.id == noteId }?.deletedAtIso
-            val outcome = restoreWithConflictRetryLocked(client, noteId, resolvedDeletedAt)
+                ?: matchedTrash?.deletedAtIso
+            val outcome = restoreWithConflictRetryLocked(client, resolvedNoteId, resolvedDeletedAt)
             if (!outcome.ok) return@withLock false
             synchronized(metaLock) {
-                pendingDeleteIds.remove(noteId)
-                syncedRemoteIds.add(noteId)
+                pendingDeleteIds.remove(resolvedNoteId)
+                syncedRemoteIds.add(resolvedNoteId)
                 outcome.snapshot?.let { remoteRevision = it.revision }
                 persistSyncMetaLocked()
             }
@@ -1803,8 +1807,27 @@ object NotesAgentOpenHandler {
             return true
         }
         if (firstLower == "move") {
-            val noteQuery = target.queryOrPayload("noteId", "id", "title")
-            val targetNote = resolveNoteByIdOrTitle(store, noteQuery)
+            val noteCandidates = listOfNotNull(
+                target.queryOrPayload("noteId", "id")?.takeIf { it.isNotBlank() },
+                target.queryOrPayload("title")?.takeIf { it.isNotBlank() },
+            ).distinct()
+            var targetNote = noteCandidates.firstNotNullOfOrNull { resolveNoteByIdOrTitle(store, it) }
+            val needsFolderSync = !requestedFolder.isNullOrBlank() && store.resolveFolderByIdOrName(requestedFolder) == null
+            if ((targetNote == null || needsFolderSync) && noteCandidates.isNotEmpty()) {
+                try {
+                    store.syncBeforeExplicitNoteOpen(
+                        noteId = noteCandidates.first(),
+                        brokerWaitTimeoutMs = brokerWaitTimeoutMs,
+                        syncTimeoutMs = syncTimeoutMs,
+                    )
+                } catch (e: CancellationException) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    throw e
+                }
+                if (targetNote == null) {
+                    targetNote = noteCandidates.firstNotNullOfOrNull { resolveNoteByIdOrTitle(store, it) }
+                }
+            }
             if (targetNote == null) {
                 verified.reply(false, null, "NotFound")
                 return false
@@ -1828,29 +1851,44 @@ object NotesAgentOpenHandler {
             return moved
         }
         if (firstLower == "restore") {
-            val noteQuery = target.queryOrPayload("noteId", "id", "title")
+            val restoreCandidates = listOfNotNull(
+                target.queryOrPayload("noteId", "id")?.takeIf { it.isNotBlank() },
+                target.queryOrPayload("title")?.takeIf { it.isNotBlank() },
+            ).distinct()
+            val noteQuery = restoreCandidates.firstOrNull()
             if (noteQuery.isNullOrBlank()) {
                 verified.reply(false, null, "NotFound")
                 return false
             }
-            val trashedMatch = store.uiState.value.trashedNotes.firstOrNull { item ->
-                item.note.id == noteQuery || item.note.title.equals(noteQuery, ignoreCase = true)
-            }
-            val targetId = trashedMatch?.note?.id ?: noteQuery
-            val restored = if (trashedMatch != null) {
-                store.restoreTrashedNote(trashedMatch.note.id, trashedMatch.deletedAtIso)
-            } else {
-                val recent = store.uiState.value.recentlyDeletedNote
-                if (recent != null && (recent.id == noteQuery || recent.title.equals(noteQuery, ignoreCase = true))) {
-                    store.undoDelete()
-                    true
-                } else {
-                    store.restoreTrashedNote(targetId, null)
+            val trashedMatch = restoreCandidates.firstNotNullOfOrNull { candidate ->
+                store.uiState.value.trashedNotes.firstOrNull { item ->
+                    item.note.id == candidate || item.note.title.trim().equals(candidate.trim(), ignoreCase = true)
                 }
             }
+            val targetId = trashedMatch?.note?.id ?: noteQuery
+            val restored = try {
+                if (trashedMatch != null) {
+                    store.restoreTrashedNote(trashedMatch.note.id, trashedMatch.deletedAtIso)
+                } else {
+                    val recent = store.uiState.value.recentlyDeletedNote
+                    if (recent != null && restoreCandidates.any { c ->
+                            recent.id == c || recent.title.trim().equals(c.trim(), ignoreCase = true)
+                        }
+                    ) {
+                        store.undoDelete()
+                        true
+                    } else {
+                        restoreCandidates.any { candidate -> store.restoreTrashedNote(candidate, null) }
+                    }
+                }
+            } catch (e: CancellationException) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                throw e
+            }
+            val resolvedId = restoreCandidates.firstNotNullOfOrNull { resolveNoteByIdOrTitle(store, it)?.id } ?: targetId
             verified.reply(
                 restored,
-                """{"view":"notes","action":"restore","noteId":"${BinderJsonCodec.escape(targetId)}"}""",
+                """{"view":"notes","action":"restore","noteId":"${BinderJsonCodec.escape(resolvedId)}"}""",
                 if (restored) null else "NotFound",
             )
             return restored
@@ -1878,20 +1916,21 @@ object NotesAgentOpenHandler {
             else -> target.queryOrPayload("id", "noteId")
         }
         if (!explicitNoteId.isNullOrBlank()) {
-            val exists = try {
-                store.syncBeforeExplicitNoteOpen(
-                    noteId = explicitNoteId,
-                    brokerWaitTimeoutMs = brokerWaitTimeoutMs,
-                    syncTimeoutMs = syncTimeoutMs,
-                )
-            } catch (e: CancellationException) {
-                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
-                throw e
-            }
-            val resolvedId = if (exists) {
-                explicitNoteId
+            val localMatchId = resolveNoteByIdOrTitle(store, explicitNoteId)?.id
+            val resolvedId = if (localMatchId != null) {
+                localMatchId
             } else {
-                resolveNoteByIdOrTitle(store, explicitNoteId)?.id
+                val exists = try {
+                    store.syncBeforeExplicitNoteOpen(
+                        noteId = explicitNoteId,
+                        brokerWaitTimeoutMs = brokerWaitTimeoutMs,
+                        syncTimeoutMs = syncTimeoutMs,
+                    )
+                } catch (e: CancellationException) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    throw e
+                }
+                if (exists) explicitNoteId else resolveNoteByIdOrTitle(store, explicitNoteId)?.id
             }
             if (resolvedId == null) {
                 verified.reply(false, null, "NotFound")

@@ -965,9 +965,24 @@ class SignalAppTest {
         store.cancelDeviceLinking()
         assertFalse(store.uiState.value.isLinkingFlow)
         assertNull(store.uiState.value.activeLink)
+        store.refreshStatusAndData()
+        assertFalse(store.uiState.value.isLinkingFlow)
 
+        assertTrue(store.startDeviceLinking())
         stage = "LinkSecondaryNaming"
         trouble = "Fine"
+        qrUri = null
+        store.refreshStatusAndData()
+        assertTrue(store.uiState.value.needsLinkNamingConfirmation)
+        store.cancelDeviceLinking()
+        assertFalse(store.uiState.value.needsLinkNamingConfirmation)
+        assertFalse(store.uiState.value.isLinkingFlow)
+        store.refreshStatusAndData()
+        assertFalse(store.uiState.value.needsLinkNamingConfirmation)
+        assertFalse(store.uiState.value.isLinkingFlow)
+
+        assertTrue(store.startDeviceLinking())
+        stage = "LinkSecondaryNaming"
         qrUri = null
         store.refreshStatusAndData()
         assertTrue(store.uiState.value.needsLinkNamingConfirmation)

@@ -3,11 +3,12 @@ package ai.alphacompute.nativeapp.inbox
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
 
 object InboxCacheSchema {
     const val DB_NAME = "alpha_inbox_cache.db"
-    const val DB_VERSION = 1
+    const val DB_VERSION = 2
 
     const val TABLE_ACCOUNTS = "accounts"
     const val TABLE_MESSAGES = "messages"
@@ -40,6 +41,7 @@ object InboxCacheSchema {
             is_starred INTEGER NOT NULL DEFAULT 0,
             has_attachments INTEGER NOT NULL DEFAULT 0,
             history_id TEXT,
+            draft_id TEXT,
             sort_index INTEGER NOT NULL DEFAULT 0
         )
     """.trimIndent()
@@ -116,6 +118,13 @@ class AlphaInboxCacheDatabase(context: Context) : SQLiteOpenHelper(
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            try {
+                db.execSQL("ALTER TABLE ${InboxCacheSchema.TABLE_MESSAGES} ADD COLUMN draft_id TEXT")
+            } catch (e: SQLiteException) {
+                if (e.message?.contains("duplicate column", ignoreCase = true) != true) throw e
+            }
+        }
         onCreate(db)
     }
 }
@@ -177,7 +186,7 @@ class SqliteInboxCachePersistence(
             arrayOf(
                 "message_id", "thread_id", "subject", "sender", "to_json", "cc_json",
                 "snippet", "received_at", "labels_json", "is_unread", "is_starred",
-                "has_attachments", "history_id",
+                "has_attachments", "history_id", "draft_id",
             ),
             "account_id = ? AND folder = ?",
             arrayOf(accountId, folder.name),
@@ -200,6 +209,7 @@ class SqliteInboxCachePersistence(
                     isStarred = cursor.getInt(10) == 1,
                     hasAttachments = cursor.getInt(11) == 1,
                     historyId = if (cursor.isNull(12)) null else cursor.getString(12),
+                    draftId = if (cursor.isNull(13)) null else cursor.getString(13),
                 )
             }
         }
@@ -233,6 +243,7 @@ class SqliteInboxCachePersistence(
                     put("is_starred", if (msg.isStarred) 1 else 0)
                     put("has_attachments", if (msg.hasAttachments) 1 else 0)
                     if (msg.historyId == null) putNull("history_id") else put("history_id", msg.historyId)
+                    if (msg.draftId == null) putNull("draft_id") else put("draft_id", msg.draftId)
                     put("sort_index", idx)
                 }
                 db.insertWithOnConflict(InboxCacheSchema.TABLE_MESSAGES, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
