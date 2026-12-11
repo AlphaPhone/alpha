@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 enum class WalletSheet {
     NONE,
@@ -112,6 +114,8 @@ class WalletStore(
     )
     val uiState: StateFlow<WalletUiState> = _uiState.asStateFlow()
     private var refreshGeneration: Long = 0L
+    private val passMutex = Mutex()
+    private var passesLoaded = false
 
     suspend fun refresh() {
         val generation = ++refreshGeneration
@@ -613,6 +617,17 @@ class WalletStore(
     }
 
     suspend fun loadPasses() {
+        passMutex.withLock { ensurePassesLoaded() }
+    }
+
+    private suspend fun <T> withLoadedPasses(block: suspend () -> T): T = passMutex.withLock {
+        ensurePassesLoaded()
+        block()
+    }
+
+    private suspend fun ensurePassesLoaded() {
+        if (passesLoaded) return
+        passesLoaded = true
         val loaded = try {
             passRepository.load()
         } catch (e: CancellationException) {
@@ -624,9 +639,7 @@ class WalletStore(
             loaded.none { WalletPassSecurity.containsPaymentCardData(it) } &&
             loaded.distinctBy { it.id }.size == loaded.size
         if (!allValid) return
-        _uiState.update { state ->
-            if (state.passes.isNotEmpty()) state else state.copy(passes = loaded)
-        }
+        _uiState.update { it.copy(passes = loaded) }
     }
 
     fun openAddPassSheet(mode: AddPassMode = AddPassMode.MANUAL) {
@@ -817,24 +830,24 @@ class WalletStore(
         }
     }
 
-    suspend fun togglePinPass(id: String) {
+    suspend fun togglePinPass(id: String) = withLoadedPasses {
         val current = _uiState.value.passes
-        val target = current.firstOrNull { it.id == id } ?: return
-        if (target.archived) return
+        val target = current.firstOrNull { it.id == id } ?: return@withLoadedPasses
+        if (target.archived) return@withLoadedPasses
         val updated = current.map { pass ->
             if (pass.id == id) pass.copy(pinned = !pass.pinned) else pass
         }
         val err = savePassesSafely(updated)
         if (err != null) {
             _uiState.update { it.copy(passErrorMessage = err, passNoticeMessage = null) }
-            return
+            return@withLoadedPasses
         }
         _uiState.update { it.copy(passes = updated, passErrorMessage = null) }
     }
 
-    suspend fun toggleArchivePass(id: String) {
+    suspend fun toggleArchivePass(id: String) = withLoadedPasses {
         val current = _uiState.value.passes
-        if (current.none { it.id == id }) return
+        if (current.none { it.id == id }) return@withLoadedPasses
         val updated = current.map { pass ->
             if (pass.id == id) {
                 val nextArchived = !pass.archived
@@ -846,19 +859,19 @@ class WalletStore(
         val err = savePassesSafely(updated)
         if (err != null) {
             _uiState.update { it.copy(passErrorMessage = err, passNoticeMessage = null) }
-            return
+            return@withLoadedPasses
         }
         _uiState.update { it.copy(passes = updated, passErrorMessage = null) }
     }
 
-    suspend fun deletePass(id: String) {
+    suspend fun deletePass(id: String) = withLoadedPasses {
         val current = _uiState.value.passes
-        if (current.none { it.id == id }) return
+        if (current.none { it.id == id }) return@withLoadedPasses
         val remaining = current.filterNot { it.id == id }
         val err = savePassesSafely(remaining)
         if (err != null) {
             _uiState.update { it.copy(passErrorMessage = err, passNoticeMessage = null) }
-            return
+            return@withLoadedPasses
         }
         val closingSelected = _uiState.value.selectedPassId == id
         _uiState.update { state ->
@@ -878,18 +891,18 @@ class WalletStore(
         }
     }
 
-    private suspend fun persistNewPass(record: WalletPassRecord, notice: String): PassSaveResult {
+    private suspend fun persistNewPass(record: WalletPassRecord, notice: String): PassSaveResult = withLoadedPasses {
         val current = _uiState.value.passes
         if (current.size >= WalletPassSecurity.MAX_PASSES) {
             val msg = "Pass limit reached (${WalletPassSecurity.MAX_PASSES}). Delete an old pass first."
             _uiState.update { it.copy(passErrorMessage = msg, passNoticeMessage = null) }
-            return PassSaveResult.Rejected(msg)
+            return@withLoadedPasses PassSaveResult.Rejected(msg)
         }
         val updated = current + record
         val err = savePassesSafely(updated)
         if (err != null) {
             _uiState.update { it.copy(passErrorMessage = err, passNoticeMessage = null) }
-            return PassSaveResult.Rejected(err)
+            return@withLoadedPasses PassSaveResult.Rejected(err)
         }
         _uiState.update {
             it.copy(
@@ -902,7 +915,7 @@ class WalletStore(
                 passErrorMessage = null,
             )
         }
-        return PassSaveResult.Saved(record)
+        PassSaveResult.Saved(record)
     }
 
     private suspend fun savePassesSafely(passes: List<WalletPassRecord>): String? {

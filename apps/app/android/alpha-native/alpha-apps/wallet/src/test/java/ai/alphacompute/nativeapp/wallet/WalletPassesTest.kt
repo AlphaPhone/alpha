@@ -21,6 +21,11 @@ import java.util.EnumMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.ceil
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -420,6 +425,50 @@ class WalletPassesTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    private class GatedWalletPassRepository(initial: List<WalletPassRecord>) : WalletPassRepository {
+        val loadGate = CompletableDeferred<Unit>()
+        val saveGate = CompletableDeferred<Unit>()
+        var stored: List<WalletPassRecord> = initial
+
+        override suspend fun load(): List<WalletPassRecord> {
+            loadGate.await()
+            return stored
+        }
+
+        override suspend fun save(passes: List<WalletPassRecord>) {
+            saveGate.await()
+            stored = passes
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun walletStoreKeepsStoredPassesWhenMutationsRaceTheFirstLoadAndEachOther() = runTest {
+        val existing = listOf(
+            WalletPassRecord(id = "pass-a", kind = PassKind.GENERIC, title = "Library card", addedAtMs = 1L),
+            WalletPassRecord(id = "pass-b", kind = PassKind.GENERIC, title = "Gym", addedAtMs = 2L),
+        )
+        val repo = GatedWalletPassRepository(existing)
+        val store = newStore(repo = repo)
+
+        launch { store.loadPasses() }
+        val added = async { store.addManualPass(ManualPassDraft(kind = PassKind.GENERIC, title = "Museum")) }
+        launch { store.togglePinPass("pass-a") }
+        launch { store.deletePass("pass-b") }
+        runCurrent()
+        assertTrue(store.uiState.value.passes.isEmpty())
+
+        repo.loadGate.complete(Unit)
+        repo.saveGate.complete(Unit)
+        val saved = added.await()
+        runCurrent()
+
+        assertTrue(saved is PassSaveResult.Saved)
+        val expected = listOf("pass-a" to true, (saved as PassSaveResult.Saved).pass.id to false)
+        assertEquals(expected, store.uiState.value.passes.map { it.id to it.pinned })
+        assertEquals(expected, repo.stored.map { it.id to it.pinned })
     }
 
     @Test
