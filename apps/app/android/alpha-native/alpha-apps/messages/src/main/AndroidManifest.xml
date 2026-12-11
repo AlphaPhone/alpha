@@ -14,6 +14,8 @@
 
     <application
         android:allowBackup="true"
+        android:fullBackupContent="@xml/exclude_receipt_state_legacy"
+        android:dataExtractionRules="@xml/exclude_receipt_state"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"

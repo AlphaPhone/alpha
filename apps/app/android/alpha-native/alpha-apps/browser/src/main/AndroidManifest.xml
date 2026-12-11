@@ -31,6 +31,8 @@
 
     <application
         android:allowBackup="true"
+        android:fullBackupContent="@xml/exclude_webview_profiles_legacy"
+        android:dataExtractionRules="@xml/exclude_webview_profiles"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
