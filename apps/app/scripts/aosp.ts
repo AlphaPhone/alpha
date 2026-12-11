@@ -1375,7 +1375,7 @@ const productionFieldBundle = Schema.Struct({
 });
 const fieldObservation = Schema.Struct({
   schema: Schema.Literal(1), source: fieldSource, previousInput: Schema.Struct({
-    selectedKeyboardTheme: Schema.Literal("Alpha light"), navigation: Schema.Literal("0"),
+    keyboard: Schema.Struct({ theme: Schema.Literal(3) }), navigation: Schema.Literal("0"),
   }), installedUpdaterSha256: reviewDigest,
   confirmation: Schema.Literal("OwnerConfirmed"), osInstall: Schema.Literal("NativeUnattended"),
   targetFingerprint: Schema.String, appliedOtaSha256: reviewDigest, markerBefore: reviewDigest, markerAfter: reviewDigest,
