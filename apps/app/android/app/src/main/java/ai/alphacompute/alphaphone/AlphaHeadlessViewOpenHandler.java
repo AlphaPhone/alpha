@@ -88,7 +88,7 @@ public final class AlphaHeadlessViewOpenHandler {
     private static final long MAPS_ACTION_CALLBACK_TIMEOUT_MS = 8_000L;
     private static final long SAVED_NOTE_CALLBACK_TIMEOUT_MS = 3_000L;
     private static final long HANDOFF_DEDUP_WINDOW_MS = 3_000L;
-    private static final long BACK_TRANSITION_TIMEOUT_MS = 350L;
+    private static final long BACK_TRANSITION_TIMEOUT_MS = 1_000L;
 
     private static final Pattern CLIENT_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
     private static final Pattern VIEW_ID_PATTERN = Pattern.compile("^[a-z][a-z0-9_-]{0,63}$");
@@ -2058,6 +2058,7 @@ public final class AlphaHeadlessViewOpenHandler {
         String foregroundPackage();
         String foregroundActivity();
         String activeContextSnapshot();
+        String windowSignature();
         boolean isLauncherPackage(String packageName);
         void prepareTransitionWatch();
         boolean dispatchBack();
@@ -2066,19 +2067,20 @@ public final class AlphaHeadlessViewOpenHandler {
         boolean launchHome();
     }
 
-    /** Executes Back and falls back cleanly to Home only if the same non-Home root state stayed unchanged. */
+    /** Executes Back and goes Home only when Back was a no-op: same non-Home package, activity, context, windows and node tree. */
     static boolean performBackWithRootFallback(BackNavigationProbe probe, long transitionWaitMs) {
         if (probe == null) return false;
         String beforePkg = normalizeBackToken(probe.foregroundPackage());
         String beforeAct = normalizeBackToken(probe.foregroundActivity());
         String beforeCtx = canonicalContextState(probe.activeContextSnapshot());
+        String beforeWindows = normalizeBackToken(probe.windowSignature());
         probe.prepareTransitionWatch();
         try {
             boolean dispatched = probe.dispatchBack();
             if (!dispatched) {
                 return probe.launchHome();
             }
-            if (beforePkg.isEmpty() || probe.isLauncherPackage(beforePkg)) {
+            if (beforePkg.isEmpty() || beforeWindows.isEmpty() || probe.isLauncherPackage(beforePkg)) {
                 return true;
             }
             probe.awaitTransition(Math.max(0L, transitionWaitMs));
@@ -2087,7 +2089,8 @@ public final class AlphaHeadlessViewOpenHandler {
             String afterCtx = canonicalContextState(probe.activeContextSnapshot());
             boolean unchanged = beforePkg.equals(afterPkg)
                 && beforeAct.equals(afterAct)
-                && beforeCtx.equals(afterCtx);
+                && beforeCtx.equals(afterCtx)
+                && beforeWindows.equals(normalizeBackToken(probe.windowSignature()));
             if (unchanged) {
                 return probe.launchHome();
             }
@@ -2892,6 +2895,10 @@ public final class AlphaHeadlessViewOpenHandler {
                 } catch (Exception timedOut) {
                     return true;
                 }
+                if (!isRootRoute(route)) {
+                    clearLastLaunchedView();
+                    return false;
+                }
             }
             if (!savedNote && executor.launchPackage(pkg)) {
                 recordLaunchedView(route.canonicalViewId());
@@ -2906,6 +2913,11 @@ public final class AlphaHeadlessViewOpenHandler {
             }
         }
         return false;
+    }
+
+    private static boolean isRootRoute(ViewTarget route) {
+        String path = route.agentOpenPath();
+        return path == null || path.isEmpty() || "/".equals(path);
     }
 
     static boolean shouldForceCollapseOverlayForView(ViewTarget route) {
@@ -3234,6 +3246,11 @@ public final class AlphaHeadlessViewOpenHandler {
 
                     @Override public String activeContextSnapshot() {
                         return AlphaContextRegistryService.currentActiveContextJson();
+                    }
+
+                    @Override public String windowSignature() {
+                        AlphaAccessibilityService live = AlphaAccessibilityService.live();
+                        return live == null ? "" : live.windowSignature();
                     }
 
                     @Override public boolean isLauncherPackage(String packageName) {

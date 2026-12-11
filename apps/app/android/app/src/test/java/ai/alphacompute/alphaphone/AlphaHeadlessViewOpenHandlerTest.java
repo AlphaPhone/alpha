@@ -1523,12 +1523,14 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         final String[] ctx = { "{\"packageName\":\"ai.alphacompute.native.notes\",\"view\":\"notes\",\"route\":\"/notes\",\"snapshot\":{\"screen\":\"list\"},\"updatedAt\":100,\"expiresAt\":200}" };
         final boolean[] dispatchOk = { true };
         final int[] homeLaunches = { 0 };
+        final String[] windows = { "12:1:0;(FrameLayout#null(ComposeView#null))" };
 
         AlphaHeadlessViewOpenHandler.BackNavigationProbe unchangedRootProbe =
             new AlphaHeadlessViewOpenHandler.BackNavigationProbe() {
                 @Override public String foregroundPackage() { return pkg[0]; }
                 @Override public String foregroundActivity() { return act[0]; }
                 @Override public String activeContextSnapshot() { return ctx[0]; }
+                @Override public String windowSignature() { return windows[0]; }
                 @Override public boolean isLauncherPackage(String packageName) { return "com.google.android.apps.nexuslauncher".equals(packageName); }
                 @Override public void prepareTransitionWatch() { events.add("prepare"); }
                 @Override public boolean dispatchBack() {
@@ -1553,6 +1555,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
                 @Override public String foregroundPackage() { return pkg[0]; }
                 @Override public String foregroundActivity() { return act[0]; }
                 @Override public String activeContextSnapshot() { return ctx[0]; }
+                @Override public String windowSignature() { return windows[0]; }
                 @Override public boolean isLauncherPackage(String packageName) { return false; }
                 @Override public void prepareTransitionWatch() { events.add("prepare"); }
                 @Override public boolean dispatchBack() {
@@ -1574,6 +1577,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
                 @Override public String foregroundPackage() { return currentPkg; }
                 @Override public String foregroundActivity() { return "Activity"; }
                 @Override public String activeContextSnapshot() { return ""; }
+                @Override public String windowSignature() { return "1:1:0;(FrameLayout#null)"; }
                 @Override public boolean isLauncherPackage(String packageName) { return false; }
                 @Override public void prepareTransitionWatch() {}
                 @Override public boolean dispatchBack() {
@@ -1593,6 +1597,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
                 @Override public String foregroundPackage() { return "com.google.android.apps.nexuslauncher"; }
                 @Override public String foregroundActivity() { return "Launcher"; }
                 @Override public String activeContextSnapshot() { return ""; }
+                @Override public String windowSignature() { return "1:1:0;(FrameLayout#null)"; }
                 @Override public boolean isLauncherPackage(String packageName) { return true; }
                 @Override public void prepareTransitionWatch() {}
                 @Override public boolean dispatchBack() { return true; }
@@ -1603,6 +1608,33 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertTrue(AlphaHeadlessViewOpenHandler.performBackWithRootFallback(launcherProbe, 350L));
         assertEquals(0, homeLaunches[0]);
 
+        events.clear();
+        homeLaunches[0] = 0;
+        windows[0] = "12:1:0;31:1:1;(FrameLayout#null(ComposeView#null))";
+        AlphaHeadlessViewOpenHandler.BackNavigationProbe dialogDismissProbe =
+            new AlphaHeadlessViewOpenHandler.BackNavigationProbe() {
+                @Override public String foregroundPackage() { return pkg[0]; }
+                @Override public String foregroundActivity() { return act[0]; }
+                @Override public String activeContextSnapshot() { return ctx[0]; }
+                @Override public String windowSignature() { return windows[0]; }
+                @Override public boolean isLauncherPackage(String packageName) { return false; }
+                @Override public void prepareTransitionWatch() {}
+                @Override public boolean dispatchBack() {
+                    windows[0] = "12:1:0;(FrameLayout#null(ComposeView#null))";
+                    return true;
+                }
+                @Override public boolean awaitTransition(long timeoutMs) { return false; }
+                @Override public void finishTransitionWatch() {}
+                @Override public boolean launchHome() { homeLaunches[0]++; return true; }
+            };
+        assertTrue(AlphaHeadlessViewOpenHandler.performBackWithRootFallback(dialogDismissProbe, 350L));
+        assertEquals(0, homeLaunches[0]);
+
+        windows[0] = "";
+        assertTrue(AlphaHeadlessViewOpenHandler.performBackWithRootFallback(unchangedRootProbe, 350L));
+        assertEquals(0, homeLaunches[0]);
+
+        windows[0] = "12:1:0;(FrameLayout#null(ComposeView#null))";
         homeLaunches[0] = 0;
         dispatchOk[0] = false;
         assertTrue(AlphaHeadlessViewOpenHandler.performBackWithRootFallback(unchangedRootProbe, 350L));
@@ -1616,6 +1648,12 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, contactsExec, "contacts", "claim-contacts-1", false, null));
         assertEquals(List.of("ai.alphacompute.native.contacts"), contactsExec.agentOpenPackages);
         assertEquals(List.of("ai.alphacompute.native.contacts"), contactsExec.launchedPackages);
+
+        RecordingExecutor filesExec = new RecordingExecutor(Set.of("ai.alphacompute.native.files"));
+        filesExec.callbackOutcome = Boolean.FALSE;
+        assertFalse(AlphaHeadlessViewOpenHandler.launchView(policy, filesExec, "files-trash", "claim-trash-1", false, null));
+        assertEquals(List.of("ai.alphacompute.native.files"), filesExec.agentOpenPackages);
+        assertEquals(List.of(), filesExec.launchedPackages);
 
         String clientId = AlphaHeadlessViewOpenHandler.newClientId();
         JSONArray mapsSearchTurn = new JSONArray()

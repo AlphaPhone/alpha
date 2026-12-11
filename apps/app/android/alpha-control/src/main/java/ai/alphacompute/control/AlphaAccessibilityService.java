@@ -422,6 +422,29 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         windowChangeWaiters.unregister(latch);
     }
 
+    /** Fingerprints the windows other than Alpha's and the primary window's node tree, so a closed dialog, sheet, menu or keyboard reads as a change. */
+    public String windowSignature() {
+        StringBuilder signature = new StringBuilder();
+        List<AccessibilityWindowInfo> windows = getWindows();
+        for (AccessibilityWindowInfo window : windows) {
+            if (window.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue;
+            AccessibilityNodeInfo root = window.getRoot();
+            if (root != null && isSelfNode(root)) continue;
+            signature.append(window.getId()).append(':').append(window.getType()).append(':').append(window.getLayer()).append(';');
+        }
+        AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
+        AccessibilityNodeInfo primaryRoot = primary == null ? null : primary.getRoot();
+        if (primaryRoot != null) appendTreeShape(primaryRoot, signature, new int[] { 256 });
+        return signature.toString();
+    }
+
+    private static void appendTreeShape(AccessibilityNodeInfo node, StringBuilder signature, int[] budget) {
+        if (node == null || budget[0]-- <= 0) return;
+        signature.append('(').append(node.getClassName()).append('#').append(node.getViewIdResourceName());
+        for (int i = 0; i < node.getChildCount(); i++) appendTreeShape(node.getChild(i), signature, budget);
+        signature.append(')');
+    }
+
     ForegroundTarget liveForegroundTarget() {
         List<AccessibilityWindowInfo> windows = getWindows();
         String securityOverlayPkg = findSystemSecurityOverlayPackage(windows);
