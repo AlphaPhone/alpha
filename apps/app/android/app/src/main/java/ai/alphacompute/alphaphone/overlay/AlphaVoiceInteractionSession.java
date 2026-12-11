@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
+import ai.alphacompute.alphaphone.AlphaPageInsets;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
@@ -145,16 +146,17 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             var bars = incoming.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
             float density = getContext().getResources().getDisplayMetrics().density;
             if (!Float.isFinite(density) || density <= 0f) density = 1f;
+            boolean keyboard = incoming.isVisible(WindowInsetsCompat.Type.ime());
             InsetsSnapshot measured = new InsetsSnapshot(
                 Math.round(bars.top / density),
-                Math.round(bars.bottom / density),
-                incoming.isVisible(WindowInsetsCompat.Type.ime())
+                keyboard ? 0 : Math.round(bars.bottom / density),
+                keyboard
             );
             if (!measured.equals(lastInsets)) {
                 lastInsets = measured;
                 webViewPool.publishInsets(measured.top(), measured.bottom(), measured.keyboard());
             }
-            return ViewCompat.onApplyWindowInsets(view, incoming);
+            return AlphaPageInsets.fitKeyboard(view, incoming);
         });
         ViewCompat.requestApplyInsets(root);
         return root;

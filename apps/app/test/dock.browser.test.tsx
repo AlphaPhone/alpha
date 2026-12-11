@@ -740,7 +740,8 @@ describe("Ask Alpha dock", () => {
   // spec/app/assistant/dock.md, "The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again"
   it("Keep the dock on the keyboard (spec/app/assistant/dock.md, \"Story: Type without losing the composer\")", async () => {
     await page.viewport(412, 915);
-    const { runtime } = await mountDock({ view: "Home" });
+    const world = { ...scene(), phone: true };
+    const { runtime } = await mountDock({ view: "Home", over: world });
     const field = page.getByRole("textbox", { name: "Message Alpha" });
     const canvasReaches = (ok: (state: CanvasState) => boolean) =>
       runtime.runPromise(Effect.flatMap(Canvas, (machine) => Stream.runHead(Stream.filter(machine.changes, ok))));
@@ -761,6 +762,14 @@ describe("Ask Alpha dock", () => {
     await assertDockOnFrame(575);
     await page.viewport(412, 555);
     await assertDockOnFrame(555);
+    await field.fill("How is the weather?");
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    await expect.element(send).toBeEnabled();
+    const bounds = send.element().getBoundingClientRect();
+    expect(bounds.bottom).toBeLessThanOrEqual(555);
+    expect(send.element().contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2))).toBe(true);
+    await send.click();
+    await expect.element(page.getByText("How is the weather?", { exact: true })).toBeVisible();
   });
 
   // spec/app/phone/comms.md, "Story: Address the person or Alpha from one bar"; spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "Story: Type without losing the composer"
