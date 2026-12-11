@@ -152,6 +152,7 @@ public final class AlphaDevicePlugin extends Plugin {
   JSObject out=new JSObject();
   out.put("androidRelease",Build.VERSION.RELEASE);
   out.put("systemUpdaterAvailable", systemUpdaterAvailable(getContext()));
+  out.put("fieldUpdaterEligible", FieldSystemUpdate.verifiedIntent(getContext()) != null);
   try {
    int boot=Settings.Global.getInt(getContext().getContentResolver(),Settings.Global.BOOT_COUNT,-1);
    if(boot>=0)out.put("bootCount",boot);
@@ -301,6 +302,18 @@ public final class AlphaDevicePlugin extends Plugin {
     try{activity.startActivity(handOff(new Intent(Settings.ACTION_SETTINGS)));}
     catch(RuntimeException unavailable){call.reject("This Android settings page is unavailable");return;}
     JSObject out=new JSObject();out.put("status","opened");out.put("page",page);out.put("specific",true);call.resolve(out);
+   });
+   return;
+  }
+  if (FieldSystemUpdate.PAGE.equals(page)) {
+   android.app.Activity activity = getActivity();
+   Intent install = activity == null ? null : FieldSystemUpdate.verifiedIntent(activity);
+   if (install == null) { call.reject("This system update offer is unavailable"); return; }
+   activity.runOnUiThread(() -> {
+    if (!shareForeground(activity)) { call.reject("Open and unlock Alpha first"); return; }
+    try { activity.startActivity(install); }
+    catch (RuntimeException unavailable) { call.reject("Android could not open the system installer"); return; }
+    call.resolve(new JSObject().put("status", "opened").put("page", page).put("specific", true));
    });
    return;
   }
