@@ -98,7 +98,7 @@ function assets(release: Release): Asset[] {
 }
 function smallAsset(list: Asset[], name: string) {
   const found = list.filter(a => a.name === name);
-  if (found.length !== 1 || found[0].state !== "uploaded" || found[0].bytes > (name === bundleName ? 1024 * 1024 : 65536)) throw new Error("Missing verified " + name);
+  if (found.length !== 1 || found[0].state !== "uploaded" || found[0].bytes > (name === bundleName || name === "release-record.json" ? 1024 * 1024 : 65536)) throw new Error("Missing verified " + name);
   const a = found[0];
   const raw = github(["api", "repos/" + repo + "/releases/assets/" + a.id, "-H", "Accept: application/octet-stream"]);
   if (raw.length !== a.bytes || hash(raw) !== a.sha256) throw new Error("Downloaded release record differs");
@@ -349,7 +349,7 @@ async function linkOrCopy(source: string, destination: string) {
   }
 }
 
-async function stageVerifiedPolicyRecord(dir: string, sign: Json, input: ReturnType<typeof pixelBundleInputs>) {
+async function stageVerifiedPolicyRecord(dir: string, { build, sign }: PixelPublication, input: ReturnType<typeof pixelBundleInputs>) {
   if (!input.signedRecord || !sign.finalImagePolicy) throw new Error("Missing final Pixel factory and OTA policy verification");
   const proof = record(sign.finalImagePolicy);
   const signedTargets = stored(sign.targetFiles, path.posix.join(path.posix.dirname(input.image.object), "signed-target-files.zip"), "signed-target-files.zip");
@@ -359,6 +359,11 @@ async function stageVerifiedPolicyRecord(dir: string, sign: Json, input: ReturnT
   }
   await getObject(input.signedRecord, dir);
   const data = await json(path.join(dir, input.signedRecord.name));
+  const checked = string(build.inputDefaultsTargetFilesSha256, sha, "keyboard and gesture input defaults evidence");
+  const built = stored(build.targetFiles, pixelObjectPrefix("release", input.id, input.attempt, input.buildAttempt) + "/build/target-files.zip", "target-files.zip");
+  if (checked !== built.sha256 || checked !== record(data.inputs).unsignedTargetFilesSha256) {
+    throw new Error("Keyboard and gesture input defaults evidence names different target files");
+  }
   const policies = record(data.macPermissions);
   const names = Object.keys(policies).sort();
   if (proof.policyCount !== names.length || !names.includes("SYSTEM/etc/selinux/plat_mac_permissions.xml") ||
@@ -376,7 +381,7 @@ async function finalize(dir: string, root: string, publication: PixelPublication
   if (ota.hostedOnVersioned && ota.tag !== targetTag) {
     throw new Error("Signed OTA URL tag does not match its versioned Pixel release");
   }
-  if (operation !== "readback") await stageVerifiedPolicyRecord(dir, publication.sign, input);
+  if (operation !== "readback") await stageVerifiedPolicyRecord(dir, publication, input);
   let release = green;
   if (needsOsRelease) {
     const found = releaseFor(root, targetTag, source);
@@ -434,7 +439,8 @@ async function finalize(dir: string, root: string, publication: PixelPublication
   const parts = await bundleParts(image, dir);
   const index = {
     schema: "alpha-release-bundle/v1", version, launcherSource: launcher, launcherCI: { run: verified.ciRun, attempt: verified.ciAttempt },
-    pixel: { ...attempt, source, sdk: pins.sdk, sourceInventorySha256: pins.inventory, ci: osCI, buildNumber: input.buildNumber, fingerprint: input.fingerprint },
+    pixel: { ...attempt, source, sdk: pins.sdk, sourceInventorySha256: pins.inventory, ci: osCI, buildNumber: input.buildNumber, fingerprint: input.fingerprint,
+      ...(publication.build.inputDefaultsTargetFilesSha256 === undefined ? {} : { inputDefaultsTargetFilesSha256: publication.build.inputDefaultsTargetFilesSha256 }) },
     ...(input.signedRecord ? { signedRecord: publicFile(input.signedRecord) } : {}),
     apk: publicFile(apk), fastboot: { ...publicFile(image), parts }, avb: publicFile(avb), ota: { url: ota.url, bytes: ota.bytes, sha256: ota.sha256 },
   };
@@ -530,6 +536,9 @@ function markLatestDownload(root: string) {
   }
   compareAssets(files, expected, true);
   if (item.isLatest === true && api("releases/latest").id === release.id) return;
+  const checked = string(record(index.pixel).inputDefaultsTargetFilesSha256, sha, "latest keyboard and gesture input defaults evidence");
+  const signed = smallAsset(files, indexedFile(index.signedRecord).name).data;
+  if (checked !== record(signed.inputs).unsignedTargetFilesSha256) throw new Error("Latest keyboard and gesture check names different target files");
   api("releases/" + release.id, { make_latest: "true" }, "PATCH");
   const latest = api("releases/latest");
   if (latest.id !== release.id || latest.tag_name !== tag) throw new Error("GitHub Latest does not identify the newest numbered bundle");
@@ -716,7 +725,7 @@ export const pixelBundleCommand = defineCommand({
       if (!(await readFile(manifestFile)).equals(formatManifest(publication.manifest))) throw new Error("Stable manifest bytes differ from the protected reservation");
       const work = await mkdtemp(path.join(tmpdir(), "pixel-stable-claim-"));
       try {
-        await stageVerifiedPolicyRecord(work, publication.sign, bundleInputs(publication));
+        await stageVerifiedPolicyRecord(work, publication, bundleInputs(publication));
         return { ok: true, data: { sha256: publication.manifest.sha256 } };
       } finally { await rm(work, { recursive: true, force: true }); }
     }
