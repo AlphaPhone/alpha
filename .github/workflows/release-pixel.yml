@@ -184,11 +184,23 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/compare/$commit...$GITHUB_SHA" |
             jq -e --arg commit "$commit" '.merge_base_commit.sha == $commit'
           manifest=$(jq -er '.manifestFile | strings' "$RUNNER_TEMP/pixel-enrollment.json")
-          if [[ "$PIXEL_PURPOSE" == qualification ]]; then
+          if [[ "$PIXEL_PURPOSE" == qualification ]] || jq -e '.historical != null' "$RUNNER_TEMP/pixel-enrollment.json" >/dev/null; then
             read -r run attempt < <(jq -r '[.publishRun,.publishAttempt] | @tsv' "$RUNNER_TEMP/pixel-enrollment.json")
             gh run download "$run" --repo "$GITHUB_REPOSITORY" -n "os-publish-ledger-$run-$attempt" -D "$RUNNER_TEMP/prior-os"
             jq -en --slurpfile approved "$manifest" --slurpfile published "$RUNNER_TEMP/prior-os/alpha-os-update.json" '$approved == $published'
           fi
+          while IFS=$'\t' read -r run attempt signed controller digest qualifier; do
+            origin="repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/$signed"
+            gh api "$origin" | jq -e --arg sha "$controller" '.head_sha == $sha and .head_branch == "main" and
+              .head_repository.id == 1396333361 and .event == "workflow_dispatch" and .path == ".github/workflows/release-pixel.yml"'
+            gh api "repos/$GITHUB_REPOSITORY/compare/$controller...$GITHUB_SHA" | jq -e --arg sha "$controller" '.merge_base_commit.sha == $sha'
+            gh api --paginate --slurp "$origin/jobs?per_page=100" | jq -e '[.[].jobs[] | select(.name == "compute / sign / sign" and .conclusion == "success")] | length == 1'
+            prefix=pixel-sign
+            if [[ "$qualifier" == true ]]; then prefix=pixel-qualification-sign; fi
+            evidence=$(mktemp -d "$RUNNER_TEMP/historical-sign.XXXXXX")
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" -n "$prefix-$attempt" -D "$evidence"
+            printf '%s  %s\n' "$digest" "$evidence/sign-receipt.json" | sha256sum --check --status
+          done < <(jq -r '.historical.signers[]? | [.run,.attempt,.signAttempt,.controllerCommit,.receiptSha256,.qualification] | @tsv' "$RUNNER_TEMP/pixel-enrollment.json")
           timestamp=$(jq -er '.buildTimestamp | select(type == "number" and . > 0)' "$manifest")
           asset_tag=$(jq -er '.url | capture("^https://github\\.com/AlphaPhone/alpha/releases/download/(?<tag>os-stable|alpha-v[1-9][0-9]*|alpha-os-alpha\\.[1-9][0-9]*\\.[1-9][0-9]*)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.zip$").tag' "$manifest")
           id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$asset_tag" --jq '.id')
