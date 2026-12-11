@@ -932,7 +932,13 @@ object ContactsAgentOpenHandler {
                 val requested = target.secondSegment()
                     ?: target.queryOrPayload("id", "contactId", "q", "query", "name")
                 val resolved = requested?.let { store.resolveAndOpenContact(it) }
-                resolved != null && resolved !is ContactDisambiguationResult.None
+                if (resolved == null || resolved is ContactDisambiguationResult.None) {
+                    store.closeDetail()
+                    store.closeDraft()
+                    false
+                } else {
+                    true
+                }
             }
             else -> false
         }

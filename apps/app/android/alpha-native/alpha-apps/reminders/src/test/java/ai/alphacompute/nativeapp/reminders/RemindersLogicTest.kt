@@ -417,4 +417,14 @@ class RemindersLogicTest {
         ).map { it.title }
         assertEquals(listOf("Beta", "Alpha"), descTitles)
     }
+
+    @Test
+    fun syncWithAgentClearsIsSyncingWhenBrokerThrows() = runTest {
+        val throwingProbe = FakeRemindersProbe(connected = true) {
+            error("broker disconnected mid-call")
+        }
+        val store = newStore(probe = throwingProbe)
+        assertFalse(store.syncWithAgent())
+        assertFalse(store.uiState.value.isSyncing)
+    }
 }

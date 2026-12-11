@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.time.ZoneId
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -570,7 +571,20 @@ class RemindersStore(
 
     suspend fun syncWithAgent(): Boolean {
         _uiState.update { it.copy(isSyncing = true, agentLive = agentClient.isLive) }
-        val result = agentClient.fetchSnapshotAndTasks()
+        val result = try {
+            agentClient.fetchSnapshotAndTasks()
+        } catch (e: CancellationException) {
+            _uiState.update { it.copy(isSyncing = false) }
+            throw e
+        } catch (_: Throwable) {
+            _uiState.update {
+                it.copy(
+                    isSyncing = false,
+                    agentLive = agentClient.isLive,
+                )
+            }
+            return false
+        }
         if (!result.ok) {
             _uiState.update {
                 it.copy(

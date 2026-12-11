@@ -240,4 +240,57 @@ class CameraLogicTest {
         assertEquals(CameraLens.FRONT, store.uiState.value.lens)
         assertEquals(verified, capturedRef)
     }
+
+    @Test
+    fun agentOpenCaptureRefusesWhenRequestedLensUnavailableOrModeLocked() {
+        val noFrontStore = CameraStore()
+        noFrontStore.updateHardwareCapabilities(
+            hasBackCamera = true,
+            hasFrontCamera = false,
+            hasFlashUnit = true,
+            minZoomRatio = 1.0f,
+            maxZoomRatio = 4.0f,
+            currentZoomRatio = 1.0f,
+        )
+        var captured = false
+        var replyError: String? = null
+        val frontCapture = VerifiedAgentOpen(
+            uri = "alpha://camera/capture?lens=front",
+            claimId = "cam-cap-2",
+            ticket = 2,
+            nonce = "n-cam-2",
+            payload = null,
+            replySink = { _, _, _, err -> replyError = err },
+        )
+        assertFalse(
+            CameraAgentOpenHandler.apply(
+                store = noFrontStore,
+                verified = frontCapture,
+                onTriggerPhotoCapture = { captured = true },
+            ),
+        )
+        assertFalse(captured)
+        assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, replyError)
+
+        val lockedVideoStore = CameraStore()
+        lockedVideoStore.applyLaunchIntent(CameraIntentParser.parse(CameraIntentParser.ACTION_VIDEO_CAPTURE))
+        var lockedError: String? = null
+        val captureWhileVideoLocked = VerifiedAgentOpen(
+            uri = "alpha://camera/capture",
+            claimId = "cam-cap-3",
+            ticket = 3,
+            nonce = "n-cam-3",
+            payload = null,
+            replySink = { _, _, _, err -> lockedError = err },
+        )
+        assertFalse(
+            CameraAgentOpenHandler.apply(
+                store = lockedVideoStore,
+                verified = captureWhileVideoLocked,
+                onTriggerPhotoCapture = { captured = true },
+            ),
+        )
+        assertFalse(captured)
+        assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, lockedError)
+    }
 }
