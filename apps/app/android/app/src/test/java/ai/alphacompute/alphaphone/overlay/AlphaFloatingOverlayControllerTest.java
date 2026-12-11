@@ -400,6 +400,8 @@ public final class AlphaFloatingOverlayControllerTest {
         var reminders = new ComponentName("ai.alphacompute.native.reminders", "ai.alphacompute.nativeapp.reminders.RemindersActivity");
         var overview = nativeAction("reminders", "reminders-overview", "field", "Search reminders");
         assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(overview), 1));
+        assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(overview,
+            nativeAction("reminders", "reminders-overview", "button", "Clear")), 1));
         var quick = nativeAction("reminders", "reminders-list", "field", "New reminder...");
         assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(quick), 2));
         assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(quick,

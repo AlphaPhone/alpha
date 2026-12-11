@@ -361,7 +361,7 @@ final class AlphaNativeScreen {
             CONTACTS_NEW, CONTACTS_DRAFT,
             CONTACTS_EDIT, CONTACTS_DRAFT)),
         new App(NATIVE_REMINDERS, "Reminders", Map.of(
-            "reminders-overview", Set.of(REMINDERS_NEW, new Control("field", "Search reminders"),
+            "reminders-overview", Set.of(REMINDERS_NEW, new Control("field", "Search reminders"), new Control("button", "Clear"),
                 new Control("button", "Today"), new Control("button", "Scheduled"), new Control("button", "All"),
                 new Control("button", "Overdue"), new Control("button", "Completed")),
             "reminders-search", Set.of(REMINDERS_NEW, new Control("field", "Search reminders"), new Control("button", "Clear")),
