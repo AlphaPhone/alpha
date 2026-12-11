@@ -193,7 +193,7 @@ class BrowserWebViewPool(
     private val onPageFinished: (tabId: String, url: String, title: String?, canGoBack: Boolean, canGoForward: Boolean) -> Unit,
     private val onNavigationError: (tabId: String, description: String) -> Unit,
     private val onFindMatches: (activeOrdinal: Int, totalMatches: Int) -> Unit,
-    private val onExternalScheme: (uri: Uri) -> Boolean,
+    private val onExternalScheme: (tabId: String, uri: Uri) -> Boolean,
     private val onPageTextExtracted: (tabId: String, url: String, text: String, truncated: Boolean, sensitiveWithheld: Boolean) -> Unit = { _, _, _, _, _ -> },
 ) {
     private data class ManagedWebView(
@@ -301,7 +301,7 @@ class BrowserWebViewPool(
 
     fun clearAllBrowsingData(onComplete: (Boolean) -> Unit) {
         val cacheCleared = runCatching {
-            entries.values.forEach {
+            entries.values.filterNot { it.isPrivate }.forEach {
                 it.webView.stopLoading()
                 it.webView.clearCache(true)
                 it.webView.clearHistory()
@@ -316,12 +316,11 @@ class BrowserWebViewPool(
                 }
             }
         }.isSuccess
-        entries.values.forEach(::destroyManaged)
-        entries.clear()
+        val normalIds = entries.filterValues { !it.isPrivate }.keys
+        normalIds.forEach { entries.remove(it)?.let(::destroyManaged) }
         _thumbnails.value = emptyMap()
-        val privateCleared = releasePrivateProfile()
         val faviconsCleared = faviconCache.clear()
-        val ok = cacheCleared && privateCleared && faviconsCleared
+        val ok = cacheCleared && faviconsCleared
         runCatching {
             val storage = WebStorage.getInstance()
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
@@ -373,6 +372,9 @@ class BrowserWebViewPool(
             }
             setBackgroundColor(Color.BLACK)
             importantForAutofill = BrowserAutofillPolicy.importantForAutofill(tab.isPrivate)
+            if (tab.isPrivate && android.os.Build.VERSION.SDK_INT >= 30) {
+                importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+            }
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = !tab.isPrivate
@@ -408,11 +410,11 @@ class BrowserWebViewPool(
 
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    onProgressChanged(tab.id, newProgress)
+                    if (entries[tab.id]?.webView === view) onProgressChanged(tab.id, newProgress)
                 }
 
                 override fun onReceivedTitle(view: WebView?, title: String?) {
-                    if (!title.isNullOrBlank()) {
+                    if (!title.isNullOrBlank() && entries[tab.id]?.webView === view) {
                         onTitleChanged(tab.id, title)
                     }
                 }
@@ -438,7 +440,8 @@ class BrowserWebViewPool(
                         WebNavigationPolicy.EXTERNAL_HANDOFF -> {
                             val uri = request?.url ?: return true
                             if (request.isForMainFrame == false) return true
-                            val launched = onExternalScheme(uri)
+                            if (entries[tab.id]?.webView !== view) return true
+                            val launched = onExternalScheme(tab.id, uri)
                             if (BrowserUrlEngine.isAlphaAppLinkCallback(rawUrl)) launched else true
                         }
                         WebNavigationPolicy.BLOCK -> {
@@ -449,21 +452,17 @@ class BrowserWebViewPool(
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                    entries[tab.id]?.let { it.navigationGen += 1L }
+                    val current = entries[tab.id]?.takeIf { it.webView === view } ?: return
+                    current.navigationGen += 1L
                     if (!url.isNullOrBlank()) {
                         onPageStarted(tab.id, url)
                     }
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    val managed = entries[tab.id]
-                    val expectedGen = if (managed != null) {
-                        managed.navigationGen += 1L
-                        managed.navigationGen
-                    } else {
-                        0L
-                    }
-                    val finishedUrl = url.orEmpty()
+                    val managed = entries[tab.id]?.takeIf { it.webView === view } ?: return
+                    val finishedUrl = url?.takeIf { it == managed.webView.url } ?: return
+                    val expectedGen = ++managed.navigationGen
                     onPageFinished(
                         tab.id,
                         finishedUrl,
@@ -471,18 +470,18 @@ class BrowserWebViewPool(
                         view?.canGoBack() == true,
                         view?.canGoForward() == true,
                     )
-                    if (!tab.isPrivate && managed != null && view != null && finishedUrl.isNotBlank()) {
+                    if (!tab.isPrivate && view != null && finishedUrl.isNotBlank()) {
                         view.postDelayed({ captureThumbnail(tab.id) }, 250L)
                         view.postDelayed({ captureThumbnail(tab.id) }, 900L)
                         runCatching {
                             view.evaluateJavascript(BrowserFaviconCodec.FAVICON_URL_EXTRACTION_SCRIPT) { raw ->
+                                if (entries[tab.id] !== managed || managed.navigationGen != expectedGen) return@evaluateJavascript
                                 val iconUrl = BrowserFaviconCodec.parseExtractedFaviconUrl(raw)
                                 faviconCache.ensureFavicon(finishedUrl, iconUrl)
                             }
                         }
                     }
                     if (!tab.isPrivate &&
-                        managed != null &&
                         view != null &&
                         finishedUrl.isNotBlank() &&
                         BrowserUrlEngine.isEligibleForPageTextExtraction(finishedUrl)
@@ -502,7 +501,7 @@ class BrowserWebViewPool(
                     request: WebResourceRequest?,
                     error: WebResourceError?,
                 ) {
-                    if (request?.isForMainFrame == true) {
+                    if (request?.isForMainFrame == true && entries[tab.id]?.webView === view) {
                         val desc = error?.description?.toString().orEmpty()
                         onNavigationError(tab.id, desc.ifBlank { "Unable to reach page." })
                     }

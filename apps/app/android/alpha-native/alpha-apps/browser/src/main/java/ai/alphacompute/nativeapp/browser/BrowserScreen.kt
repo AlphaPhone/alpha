@@ -168,8 +168,8 @@ fun BrowserScreen(
     onForward: () -> Unit,
     onReloadOrStop: () -> Unit,
     onToggleBookmark: () -> Unit,
-    onAskAlphaPage: () -> Unit,
-    onSharePage: () -> Unit,
+    onAskAlphaPage: (BrowserTab?) -> Unit,
+    onSharePage: (BrowserTab?) -> Unit,
     onOpenPasswords: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenSheet: (BrowserSheet) -> Unit,
@@ -337,6 +337,7 @@ fun BrowserScreen(
         }
 
         if (uiState.activeSheet == BrowserSheet.MENU) {
+            val reviewedPage = remember { activeTab }
             BrowserOverflowMenuOverlay(
                 palette = palette,
                 uiState = uiState,
@@ -365,7 +366,7 @@ fun BrowserScreen(
                 },
                 onSharePage = {
                     onDismissSheet()
-                    onSharePage()
+                    onSharePage(reviewedPage)
                 },
                 onOpenPasswords = {
                     onDismissSheet()
@@ -373,7 +374,7 @@ fun BrowserScreen(
                 },
                 onAskPage = {
                     onDismissSheet()
-                    onAskAlphaPage()
+                    onAskAlphaPage(reviewedPage)
                 },
             )
         }
@@ -847,7 +848,7 @@ private fun BrowserOverflowMenuOverlay(
             BrowserOverflowItem(
                 label = "Share",
                 icon = BrowserOgIcons.Share2,
-                enabled = hasPage,
+                enabled = activeTab?.shareable == true,
                 onClick = onSharePage,
             ),
         )
@@ -857,7 +858,7 @@ private fun BrowserOverflowMenuOverlay(
                 BrowserOverflowItem(
                     label = "Ask",
                     icon = BrowserOgIcons.AlphaStarburst,
-                    enabled = hasPage,
+                    enabled = activeTab?.canAskAlpha == true,
                     onClick = onAskPage,
                 ),
             )
@@ -1649,7 +1650,7 @@ private fun BrowserLibraryOverlay(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Close all tabs and clear history, cache, and cookies?",
+                    text = "Close normal tabs and clear their history, cache and cookies? Bookmarks and private tabs will stay.",
                     color = palette.foreground,
                     fontSize = 14.5.sp,
                     fontWeight = FontWeight.Medium,

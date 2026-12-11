@@ -34,7 +34,7 @@ internal fun BrowserStore.browserScreenSurface(
 ): ScreenSurface? {
     val state = frame.state
     val active = state.activeTab ?: return null
-    if (active.isPrivate) return null
+    if (active.isPrivate || state.clearing) return null
     if (state.activeSheet != BrowserSheet.NONE) {
         return ScreenSurface(
             view = "browser",
@@ -83,6 +83,8 @@ internal fun BrowserStore.browserScreenSurface(
                     true
                 },
             )
+        }
+        if (active.canAskAlpha) {
             add(
                 ScreenControl.Button("Ask Alpha") {
                     onAskAlpha()

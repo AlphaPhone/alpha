@@ -50,9 +50,16 @@ data class BrowserTab(
     val pageTextCapturedAtMs: Long = 0L,
     val pageTextRevision: Long = 0L,
     val pageTextSensitive: Boolean = false,
+    val committed: Boolean = false,
 ) {
     val isBlank: Boolean
         get() = url.isBlank()
+
+    val shareable: Boolean
+        get() = committed && !isLoading && !isBlank && errorMessage == null
+
+    val canAskAlpha: Boolean
+        get() = shareable && !isPrivate && !pageTextSensitive && !BrowserUrlEngine.isSensitivePageUrl(url)
 
     val displayHost: String
         get() = BrowserUrlEngine.displayHost(url)
@@ -88,6 +95,7 @@ data class BrowserUiState(
     val statusBanner: String? = null,
     val privateDataClearNonce: Long = 0L,
     val allDataClearNonce: Long = 0L,
+    val clearing: Boolean = false,
 ) {
     val activeTab: BrowserTab?
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
@@ -181,6 +189,7 @@ class BrowserStore(
     }
 
     fun navigateActiveTab(rawUrl: String): Boolean {
+        if (_uiState.value.clearing && _uiState.value.activeTab?.isPrivate != true) return false
         val safeUrl = BrowserUrlEngine.sanitizeWebUrl(rawUrl)
         if (safeUrl == null) {
             _uiState.update { it.copy(statusBanner = "Blocked unsafe URL.") }
@@ -197,6 +206,7 @@ class BrowserStore(
                             url = safeUrl,
                             title = tab.title.takeIf { it != "New Tab" } ?: BrowserUrlEngine.displayHost(safeUrl),
                             isLoading = true,
+                            committed = false,
                             progress = 10,
                             isSecure = BrowserUrlEngine.isSecureUrl(safeUrl),
                             errorMessage = null,
@@ -229,6 +239,7 @@ class BrowserStore(
     }
 
     fun openNewTab(isPrivate: Boolean = false): String? {
+        if (!isPrivate && _uiState.value.clearing) return null
         if (_uiState.value.tabs.size >= MAX_BROWSER_TABS) {
             _uiState.update { it.copy(statusBanner = "Close a tab before opening another. You can have up to eight tabs.") }
             return null
@@ -366,6 +377,7 @@ class BrowserStore(
                     tab.copy(
                         url = safeUrl,
                         isLoading = true,
+                        committed = false,
                         progress = tab.progress.coerceAtLeast(15),
                         isSecure = BrowserUrlEngine.isSecureUrl(safeUrl),
                         errorMessage = null,
@@ -425,6 +437,7 @@ class BrowserStore(
         val safeUrl = BrowserUrlEngine.sanitizeWebUrl(url)
         val stamp = nowMs()
         val targetBefore = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        if (targetBefore.errorMessage != null) return
         val effectiveUrl = safeUrl ?: targetBefore.url
         val effectiveTitle = title?.trim()?.takeIf { it.isNotEmpty() }
             ?: targetBefore.title.takeIf { it != "New Tab" }
@@ -461,6 +474,7 @@ class BrowserStore(
                         title = effectiveTitle,
                         isLoading = false,
                         progress = 100,
+                        committed = safeUrl != null,
                         canGoBack = canGoBack,
                         canGoForward = canGoForward,
                         isSecure = BrowserUrlEngine.isSecureUrl(effectiveUrl),
@@ -499,6 +513,7 @@ class BrowserStore(
                             isLoading = false,
                             progress = 0,
                             errorMessage = message,
+                            committed = false,
                             pageText = "",
                             pageTextTruncated = false,
                             pageTextCapturedAtMs = 0L,
@@ -612,27 +627,39 @@ class BrowserStore(
         _uiState.update { it.copy(history = persistence.loadHistory()) }
     }
 
-    fun clearAllBrowsingData() {
-        persistence.clearHistory()
-        val fresh = createFreshTab(isPrivate = false)
-        _uiState.update { state ->
-            BrowserUiState(
-                tabs = listOf(fresh),
-                activeTabId = fresh.id,
-                bookmarks = state.bookmarks,
-                searchEngine = state.searchEngine,
-                privateDataClearNonce = state.privateDataClearNonce + 1,
-                allDataClearNonce = state.allDataClearNonce + 1,
-                statusBanner = "History cleared. Clearing site data…",
-            )
+    fun clearAllBrowsingData(): Long? {
+        val state = _uiState.value
+        if (state.clearing) return null
+        try {
+            persistence.clearHistoryAndTabs()
+        } catch (_: Exception) {
+            _uiState.value = state.copy(statusBanner = "History could not be cleared.", activeSheet = BrowserSheet.NONE)
+            return null
         }
-        persistNormalTabs()
+        val currentPrivate = state.activeTab?.takeIf { it.isPrivate }
+        val active = currentPrivate ?: createFreshTab(isPrivate = false)
+        val request = state.allDataClearNonce + 1L
+        _uiState.value = BrowserUiState(
+            tabs = if (currentPrivate == null) state.privateTabs + active else state.privateTabs,
+            activeTabId = active.id,
+            omniboxText = active.url,
+            bookmarks = state.bookmarks,
+            searchEngine = state.searchEngine,
+            privateDataClearNonce = state.privateDataClearNonce,
+            allDataClearNonce = request,
+            clearing = true,
+            statusBanner = "History cleared. Clearing site data…",
+        )
+        return request
     }
 
     fun finishClearingData(request: Long, success: Boolean) {
         _uiState.update { state ->
-            if (state.allDataClearNonce != request) return@update state
-            state.copy(statusBanner = if (success) "Browsing data cleared." else "History cleared. Some site data may remain.")
+            if (!state.clearing || state.allDataClearNonce != request) return@update state
+            state.copy(
+                clearing = false,
+                statusBanner = if (success) "Browsing data cleared." else "History cleared. Some site data may remain.",
+            )
         }
     }
 
@@ -702,14 +729,16 @@ class BrowserStore(
         _uiState.update { it.copy(statusBanner = null) }
     }
 
-    fun buildAskAlphaPromptForActivePage(): String? {
-        val active = _uiState.value.activeTab ?: return null
-        if (active.url.isBlank()) return null
+    fun reviewedPage(expected: BrowserTab?): BrowserTab? =
+        _uiState.value.activeTab?.takeIf { it === expected && it.shareable }
+
+    fun buildAskAlphaPromptForActivePage(expected: BrowserTab? = _uiState.value.activeTab): String? {
+        val active = reviewedPage(expected)?.takeIf { it.canAskAlpha } ?: return null
         return BrowserUrlEngine.buildAskAlphaPrompt(active.title, active.url)
     }
 
-    suspend fun askAlphaAboutActivePage(): Boolean {
-        val prompt = buildAskAlphaPromptForActivePage() ?: return false
+    suspend fun askAlphaAboutActivePage(expected: BrowserTab? = _uiState.value.activeTab): Boolean {
+        val prompt = buildAskAlphaPromptForActivePage(expected) ?: return false
         val opened = try {
             askAlphaDispatcher?.openOverlay("browser", prompt, false) == true
         } catch (e: CancellationException) {
@@ -717,7 +746,7 @@ class BrowserStore(
         } catch (_: Throwable) {
             false
         }
-        if (!opened) {
+        if (!opened && reviewedPage(expected) != null) {
             _uiState.update {
                 it.copy(
                     statusBanner = "Ask Alpha overlay is not available right now.",
@@ -740,6 +769,7 @@ class BrowserStore(
     }
 
     private fun persistNormalTabs() {
+        if (_uiState.value.clearing) return
         val normal = _uiState.value.tabs
             .filterNot { it.isPrivate }
             .mapIndexed { index, tab ->

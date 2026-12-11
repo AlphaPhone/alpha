@@ -84,7 +84,7 @@ interface BrowserPersistence {
     fun loadHistory(): List<HistoryEntry>
     fun recordHistory(entry: HistoryEntry)
     fun deleteHistoryEntry(id: String)
-    fun clearHistory()
+    fun clearHistoryAndTabs()
 
     fun loadTabs(): List<PersistedTabEntry>
     fun replaceTabs(tabs: List<PersistedTabEntry>)
@@ -121,8 +121,9 @@ class InMemoryBrowserPersistence : BrowserPersistence {
         history.removeAll { it.id == id }
     }
 
-    override fun clearHistory() {
+    override fun clearHistoryAndTabs() {
         history.clear()
+        tabs.clear()
     }
 
     override fun loadTabs(): List<PersistedTabEntry> =
@@ -285,9 +286,16 @@ class SqliteBrowserPersistence(
         )
     }
 
-    override fun clearHistory() {
+    override fun clearHistoryAndTabs() {
         val db = dbHelper.writableDatabase
-        db.delete(BrowserDbSchema.TABLE_HISTORY, null, null)
+        db.beginTransaction()
+        try {
+            db.delete(BrowserDbSchema.TABLE_HISTORY, null, null)
+            db.delete(BrowserDbSchema.TABLE_TABS, null, null)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     override fun loadTabs(): List<PersistedTabEntry> {

@@ -10,11 +10,14 @@ import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
+import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.LaunchedEffect
@@ -38,6 +41,8 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     private lateinit var webViewPool: BrowserWebViewPool
     private var isActivityResumed by mutableStateOf(false)
     private var browserPageShared by mutableStateOf(false)
+    private var shareLookup: kotlinx.coroutines.Job? = null
+    private var privateReview: AlertDialog? = null
     private var displayedState: BrowserUiState? = null
     private val screenFrames = BrowserScreenFrames()
 
@@ -63,7 +68,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             onPageFinished = store::onWebPageFinished,
             onNavigationError = store::onWebNavigationError,
             onFindMatches = store::onFindMatchesUpdated,
-            onExternalScheme = { uri -> BrowserWebViewPool.launchSafeExternalScheme(this, uri) },
+            onExternalScheme = ::openExternalLink,
             onPageTextExtracted = store::onWebPageTextExtracted,
         )
 
@@ -115,8 +120,8 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onForward = store::goForward,
                     onReloadOrStop = store::reloadOrStop,
                     onToggleBookmark = { store.toggleBookmarkForActiveTab() },
-                    onAskAlphaPage = { triggerAskAlphaAboutActivePage() },
-                    onSharePage = { shareActivePage() },
+                    onAskAlphaPage = { if (!triggerAskAlphaAboutPage(it)) pageChanged() },
+                    onSharePage = ::sharePage,
                     onOpenPasswords = { openPasswordsManager() },
                     onOpenDownloads = { openDownloadsManager() },
                     onOpenSheet = { sheet ->
@@ -147,9 +152,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onDeleteBookmark = store::deleteBookmark,
                     onDeleteHistory = store::deleteHistoryEntry,
                     onClearAllData = {
-                        store.clearAllBrowsingData()
-                        val request = store.uiState.value.allDataClearNonce
-                        webViewPool.clearAllBrowsingData { ok -> store.finishClearingData(request, ok) }
+                        if (isActivityResumed && store.uiState.value.activeSheet == BrowserSheet.HISTORY) {
+                            store.clearAllBrowsingData()?.let { request ->
+                                webViewPool.clearAllBrowsingData { ok -> store.finishClearingData(request, ok) }
+                            }
+                        }
                     },
                     onLibrarySearchChange = store::updateLibrarySearch,
                     onToggleDesktopMode = store::toggleDesktopMode,
@@ -163,6 +170,10 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 )
 
                 SideEffect {
+                    val secure = uiState.activeTab?.isPrivate == true ||
+                        (uiState.activeSheet == BrowserSheet.TABS && uiState.privateTabs.isNotEmpty())
+                    val flag = WindowManager.LayoutParams.FLAG_SECURE
+                    window.setFlags(if (secure) flag else 0, flag)
                     displayedState = uiState
                     currentScreen()
                 }
@@ -187,13 +198,16 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         super.onResume()
         isActivityResumed = true
         webViewPool.onResume()
-        lifecycleScope.launch {
+        shareLookup?.cancel()
+        shareLookup = lifecycleScope.launch {
             browserPageShared = withContext(Dispatchers.IO) { AlphaShareChoices.readBrowserPageAllowed(applicationContext) }
         }
     }
 
     override fun onPause() {
         isActivityResumed = false
+        privateReview?.dismiss()
+        shareLookup?.cancel()
         browserPageShared = false
         contextPublisher.clear()
         webViewPool.onPause()
@@ -220,28 +234,63 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     }
 
     override fun describeScreen(state: BrowserScreenFrame) =
-        store.browserScreenSurface(state, onAskAlpha = ::triggerAskAlphaAboutActivePage)
+        store.browserScreenSurface(state) { triggerAskAlphaAboutPage(state.state.activeTab) }
 
     private fun coverChanged(token: Any, mounted: Boolean) {
         screenFrames.coverChanged(token, mounted)
         currentScreen()
     }
 
-    private fun triggerAskAlphaAboutActivePage(): Boolean {
-        if (store.buildAskAlphaPromptForActivePage() == null) return false
-        lifecycleScope.launch { store.askAlphaAboutActivePage() }
+    private fun triggerAskAlphaAboutPage(expected: BrowserTab?): Boolean {
+        if (!isActivityResumed || store.buildAskAlphaPromptForActivePage(expected) == null) return false
+        lifecycleScope.launch { store.askAlphaAboutActivePage(expected) }
         return true
     }
 
-    private fun shareActivePage() {
-        val active = store.uiState.value.activeTab ?: return
-        val url = BrowserUrlEngine.sanitizeWebUrl(active.url) ?: return
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, active.title)
-            putExtra(Intent.EXTRA_TEXT, url)
+    private fun pageChanged() {
+        Toast.makeText(this, "Page changed. Review it and try again.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun leavePrivatePage(page: BrowserTab, action: String, proceed: () -> Unit) {
+        if (!isActivityResumed || privateReview != null) return
+        privateReview = AlertDialog.Builder(this)
+            .setTitle(action)
+            .setMessage("Another app will receive a link from ${page.displayHost} in this private tab.")
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton("Continue") { _, _ ->
+                if (isActivityResumed && store.uiState.value.activeTab === page) proceed() else pageChanged()
+            }
+            .setOnDismissListener { privateReview = null }
+            .create().also { it.show() }
+    }
+
+    private fun openExternalLink(tabId: String, uri: Uri): Boolean {
+        val page = store.uiState.value.activeTab ?: return true
+        if (page.id != tabId || !isActivityResumed) return true
+        if (!page.isPrivate) return BrowserWebViewPool.launchSafeExternalScheme(this, uri)
+        leavePrivatePage(page, "Open in another app?") {
+            if (!BrowserWebViewPool.launchSafeExternalScheme(this, uri)) {
+                Toast.makeText(this, "No app could open this link.", Toast.LENGTH_SHORT).show()
+            }
         }
-        runCatching { startActivity(Intent.createChooser(shareIntent, "Share page")) }
+        return true
+    }
+
+    private fun sharePage(expected: BrowserTab?) {
+        if (!isActivityResumed) return
+        val page = store.reviewedPage(expected) ?: return pageChanged()
+        val url = BrowserUrlEngine.sanitizeWebUrl(page.url) ?: return
+        fun share() {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, page.title)
+                putExtra(Intent.EXTRA_TEXT, url)
+            }
+            runCatching { startActivity(Intent.createChooser(intent, "Share page")) }.onFailure {
+                Toast.makeText(this, "Could not open sharing.", Toast.LENGTH_SHORT).show()
+            }
+        }
+        if (page.isPrivate) leavePrivatePage(page, "Share private page?", ::share) else share()
     }
 
     private fun openPasswordsManager() {

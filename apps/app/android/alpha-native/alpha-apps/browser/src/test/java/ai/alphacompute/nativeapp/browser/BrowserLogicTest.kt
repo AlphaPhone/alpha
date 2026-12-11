@@ -59,19 +59,51 @@ class BrowserLogicTest {
     }
 
     @Test
-    fun clearClosesTabsAndDropsOldCallbacksAcrossRestartButRetainsBookmarks() {
+    fun clearClosesNormalTabsAndDropsOldCallbacksButRetainsBookmarksAndLivePrivateTabs() {
         val db = InMemoryBrowserPersistence()
         val store = createStore(db)
         val id = requireNotNull(store.openUrlInNewTab("https://example.org/page"))
         assertTrue(store.toggleBookmarkForActiveTab())
-        store.openNewTab(isPrivate = true)
-        store.clearAllBrowsingData()
+        val privateId = requireNotNull(store.openUrlInNewTab("https://private.example.org", isPrivate = true))
+        val active = store.uiState.value.activeTab
+        val request = requireNotNull(store.clearAllBrowsingData())
+        assertNull(store.clearAllBrowsingData())
+        assertNull(store.openNewTab())
+        assertTrue(db.loadTabs().isEmpty())
+        store.finishClearingData(request - 1, true)
+        assertTrue(store.uiState.value.clearing)
+        store.finishClearingData(request, true)
+        assertFalse(store.uiState.value.clearing)
         store.onWebPageFinished(id, "https://example.org/page", "Page", false, false)
         val restored = createStore(db).uiState.value
         assertTrue(restored.tabs.single().isBlank)
         assertTrue(restored.history.isEmpty())
         assertEquals("https://example.org/page", restored.bookmarks.single().url)
-        assertTrue(store.uiState.value.privateTabs.isEmpty())
+        assertEquals(privateId, store.uiState.value.activeTabId)
+        assertTrue(store.uiState.value.privateTabs.single() === active)
+        assertTrue(store.uiState.value.normalTabs.isEmpty())
+    }
+
+    @Test
+    fun clearingNormalPageRetainsOtherPrivatePagesAndFailedErasePreservesTheSession() {
+        val store = createStore()
+        val privateId = store.openUrlInNewTab("https://private.example.org/", isPrivate = true)
+        assertNotNull(store.openUrlInNewTab("https://example.org/"))
+        val request = requireNotNull(store.clearAllBrowsingData())
+        store.finishClearingData(request, true)
+        assertTrue(store.uiState.value.normalTabs.single().isBlank)
+        assertEquals(privateId, store.uiState.value.privateTabs.single().id)
+        assertFalse(requireNotNull(store.uiState.value.activeTab).isPrivate)
+
+        val failedDb = object : BrowserPersistence by InMemoryBrowserPersistence() {
+            override fun clearHistoryAndTabs() = error("DB unavailable")
+        }
+        val failed = createStore(failedDb)
+        assertTrue(failed.navigateActiveTab("https://example.org/"))
+        val prior = failed.uiState.value.tabs
+        assertNull(failed.clearAllBrowsingData())
+        assertFalse(failed.uiState.value.clearing)
+        assertEquals(prior, failed.uiState.value.tabs)
     }
 
     @Test
@@ -184,6 +216,8 @@ class BrowserLogicTest {
         assertEquals(true, actions.perform(assistant, frames.capture(store.uiState.value), addressId, ScreenInput.Fill("alphacompute.ai")))
         assertEquals("https://alphacompute.ai", store.uiState.value.activeTab?.url)
 
+        assertNull(store.buildAskAlphaPromptForActivePage())
+        store.onWebPageFinished(store.uiState.value.activeTabId, "https://alphacompute.ai", "Alpha", false, false)
         val pageOffer = requireNotNull(actions.offer(assistant, frames.capture(store.uiState.value)))
         val askId = pageOffer.targets.single { it.label == "Ask Alpha" }.id
         assertEquals(true, actions.perform(assistant, frames.capture(store.uiState.value), askId, ScreenInput.Press))
@@ -227,6 +261,7 @@ class BrowserLogicTest {
         assertFalse(BrowserAgentOpenHandler.apply(store, rejected))
         assertEquals(false to "RouteRefused", replies.last())
 
+        store.onWebPageFinished(store.uiState.value.activeTabId, "https://alphacompute.ai", "Alpha", false, false)
         val prompt = requireNotNull(store.buildAskAlphaPromptForActivePage())
         assertTrue(prompt.contains("https://alphacompute.ai"))
 
@@ -271,6 +306,23 @@ class BrowserLogicTest {
         assertTrue(overlayCalls.single().second.contains("https://alphacompute.ai/docs"))
         assertFalse(overlayCalls.single().third)
         assertFalse(recordedBrokerPaths.any { it.startsWith("/api/conversations") || it.startsWith("/api/chat") })
+        val reviewed = store.uiState.value.activeTab
+        assertNotNull(store.reviewedPage(reviewed))
+        val id = store.uiState.value.activeTabId
+        store.onWebPageStarted(id, "https://example.org")
+        store.onWebProgressChanged(id, 100)
+        assertNull(store.reviewedPage(store.uiState.value.activeTab))
+        store.onWebPageFinished(id, "https://example.org", "Example", true, false)
+        assertFalse(store.askAlphaAboutActivePage(reviewed))
+        assertNull(store.reviewedPage(reviewed))
+        store.onWebNavigationError(id, "Offline")
+        store.onWebPageFinished(id, "https://example.org", "Example", true, false)
+        assertNull(store.reviewedPage(store.uiState.value.activeTab))
+        assertFalse(store.askAlphaAboutActivePage())
+        val privateId = requireNotNull(store.openUrlInNewTab("https://private.example.org", isPrivate = true))
+        store.onWebPageFinished(privateId, "https://private.example.org", "Private", false, false)
+        assertFalse(store.askAlphaAboutActivePage())
+        assertEquals(1, overlayCalls.size)
     }
 
     @Test
