@@ -2,4 +2,5 @@
 <paths>
     <cache-path name="private_camera" path="browser-private-camera/" />
     <cache-path name="overlay_camera" path="overlay-camera/" />
+    <cache-path name="field_system_update" path="field-system-update/" />
 </paths>

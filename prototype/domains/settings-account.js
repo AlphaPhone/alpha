@@ -121,6 +121,7 @@ function createSettingsState() {
       screenLock: "Biometric + PIN",
     },
     update: {
+      field: "unavailable",
       auto: true,
       permissionGranted: true,
       status: "upToDate", // upToDate | checking | available | downloading | failed
@@ -664,6 +665,8 @@ function renderUpdateRows(S) {
     id: "settings-update-rows",
     heading: "Alpha updates",
     rows: [
+      ...(U.field === "eligible" ? [ui.listRow({ id: "field-update-row", title: "Enable system updates", act: "sys-field-update" })]
+        : U.field === "enabled" ? [ui.listRow({ id: "system-update-row", title: "System update", act: "sys-open-system-update" })] : []),
       ui.listRow({
         id: "update-auto-row",
         title: "Automatic updates",
@@ -1388,6 +1391,7 @@ P.registerDomain("settings-account", {
   },
 
   scenarios: {
+    "field-updater": (S) => { S.sys.update.field = "eligible"; },
     update: (S, ctx) => {
       S.sys.update.status = "available";
       S.sys.page = "General";
@@ -1583,6 +1587,17 @@ P.registerDomain("settings-account", {
     },
 
     /* UpdateRows actions */
+    "sys-field-update": (S, _el, ctx) => {
+      if (S.sys.update.field !== "eligible") return;
+      ctx.openConfirm({
+        id: "system-updater-install",
+        title: "Update System Updater?",
+        confirmLabel: "Update",
+        cancelLabel: "Cancel",
+        onConfirm: () => { S.sys.update.field = "enabled"; },
+      });
+    },
+    "sys-open-system-update": (_S, _el, ctx) => { ctx.showToast("Opened Android system update settings"); },
     "sys-update-toggle-auto": (S) => { S.sys.update.auto = !S.sys.update.auto; },
     "sys-update-allow": (S, _el, ctx) => { S.sys.update.permissionGranted = true; ctx.showToast("Automatic updates allowed"); },
     "sys-update-check": (S, _el, ctx) => {

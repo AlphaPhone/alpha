@@ -43,9 +43,10 @@ function handed(fx: Pages.Effect): Job<Pages.Event, AccessSurface | AccessStart 
   }
 }
 
-/** Where the owner is in Settings, from launch: a notice or Ask Alpha may open a section of it. */
+/** Where the owner is in Settings and the Android handoffs available from Home or Settings, from launch. */
 export const pages = together(
   reacting(Pages, { open: admitting, carry: handed }),
+  reacting(Android, { carry: startAndroid, timers: androidTimers }),
   // spec/app/settings/index.md, "A notice or Ask Alpha may open a section directly, at its top, and Back from it goes to its parent": leaving Settings puts it back at its first page, so opening it from Home shows that page.
   following(Shell, settingsShowing, Pages.Machine, (shown): Pages.Event | undefined => (shown ? undefined : { type: "openSection", page: "Top" })),
 )
@@ -121,8 +122,6 @@ function androidTimers(state: Android.Android) {
   return state.start.read.status === "Loading" ? [due<Android.Event, []>("start", state.start.due, { type: "giveUpOnAndroid", now: untimed })] : []
 }
 
-const androidMachine = reacting(Android, { carry: startAndroid, timers: androidTimers })
-
 const autofillShown = following(
   Pages.Machine,
   (state) => state.phone && Pages.passwordPage(state.page),
@@ -130,5 +129,5 @@ const autofillShown = following(
   (showing): Facts.Event | undefined => showing ? { type: "refresh", at: untimed } : undefined,
 )
 
-/** What the Settings screen reads beside where the owner is: the phone's facts and the hand-overs to Android's own pages. */
-export const facts = together(factsMachine, factsShown, factsResumed, autofillShown, androidMachine, vaultTurn, vaultPresence, passwordProvider)
+/** The phone facts and password services the Settings screen reads. */
+export const facts = together(factsMachine, factsShown, factsResumed, autofillShown, vaultTurn, vaultPresence, passwordProvider)
