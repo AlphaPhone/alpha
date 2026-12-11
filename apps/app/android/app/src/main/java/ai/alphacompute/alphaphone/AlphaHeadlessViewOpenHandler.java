@@ -371,6 +371,9 @@ public final class AlphaHeadlessViewOpenHandler {
         default void collapseOverlayForBrowserPage() {
             collapseOverlay();
         }
+        default void collapseOverlayForBack() {
+            collapseOverlayForBrowserPage();
+        }
     }
 
     /** Minimal agent RPC seam for claiming and settling view interactions. */
@@ -2747,7 +2750,7 @@ public final class AlphaHeadlessViewOpenHandler {
             clearLastLaunchedView();
             AlphaContextRegistryService.clearForegroundRegistered();
             AlphaAgentBrokerService.clearRecentNativeCaller();
-            executor.collapseOverlay();
+            executor.collapseOverlayForBack();
             return executor.performBack();
         }
         if (route.systemSettingsAction() != null && !route.systemSettingsAction().isBlank()) {
@@ -3172,6 +3175,22 @@ public final class AlphaHeadlessViewOpenHandler {
                 if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
                 try {
                     AlphaFloatingOverlayController.shared(appContext).collapseToPillForViewOpen(true);
+                } catch (RuntimeException ignored) {
+                }
+            }
+
+            @Override public void collapseOverlayForBack() {
+                if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
+                try {
+                    boolean collapsedSheet = AlphaFloatingOverlayController.shared(appContext)
+                        .collapseToPillForBackSync(250L);
+                    if (collapsedSheet) {
+                        try {
+                            Thread.sleep(150L);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
                 } catch (RuntimeException ignored) {
                 }
             }

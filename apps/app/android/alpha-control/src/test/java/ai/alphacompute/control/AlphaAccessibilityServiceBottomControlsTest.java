@@ -1,8 +1,15 @@
 package ai.alphacompute.control;
 
+import android.view.accessibility.AccessibilityWindowInfo;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -186,5 +193,81 @@ public final class AlphaAccessibilityServiceBottomControlsTest {
         Assert.assertFalse(
             AlphaAccessibilityService.hasBottomInteractiveControls(fixedBar, "ai.alphacompute.native.browser", SCREEN_HEIGHT, DENSITY)
         );
+    }
+
+    @Test
+    public void skipsOverlayImeDividerAndSelfWindowsBeforeQueryingWindowRoot() {
+        Assert.assertTrue(AlphaAccessibilityService.shouldSkipWindowRoot(
+            AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY,
+            null
+        ));
+        Assert.assertTrue(AlphaAccessibilityService.shouldSkipWindowRoot(
+            AccessibilityWindowInfo.TYPE_INPUT_METHOD,
+            "Gboard"
+        ));
+        Assert.assertTrue(AlphaAccessibilityService.shouldSkipWindowRoot(
+            AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER,
+            null
+        ));
+        Assert.assertTrue(AlphaAccessibilityService.shouldSkipWindowRoot(
+            AccessibilityWindowInfo.TYPE_APPLICATION,
+            "AskAlphaOverlay"
+        ));
+        Assert.assertTrue(AlphaAccessibilityService.shouldSkipWindowRoot(
+            AccessibilityWindowInfo.TYPE_SYSTEM,
+            "AskAlphaOverlaySheet"
+        ));
+        Assert.assertTrue(AlphaAccessibilityService.shouldSkipWindowRoot(
+            AccessibilityWindowInfo.TYPE_APPLICATION,
+            "ai.alphacompute.alphaphone/Overlay"
+        ));
+        Assert.assertFalse(AlphaAccessibilityService.shouldSkipWindowRoot(
+            AccessibilityWindowInfo.TYPE_APPLICATION,
+            "Notes"
+        ));
+        Assert.assertFalse(AlphaAccessibilityService.shouldSkipWindowRoot(
+            AccessibilityWindowInfo.TYPE_SYSTEM,
+            "NotificationShade"
+        ));
+    }
+
+    @Test
+    public void coalescingRunnerExecutesOffCallerThreadAndCoalescesBursts() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            long callerThreadId = Thread.currentThread().getId();
+            AtomicInteger executions = new AtomicInteger(0);
+            AtomicReference<Long> workerThreadId = new AtomicReference<>(0L);
+            CountDownLatch firstStarted = new CountDownLatch(1);
+            CountDownLatch releaseFirst = new CountDownLatch(1);
+            CountDownLatch secondFinished = new CountDownLatch(1);
+
+            AlphaAccessibilityService.CoalescingRunner runner = new AlphaAccessibilityService.CoalescingRunner(executor, () -> {
+                workerThreadId.set(Thread.currentThread().getId());
+                int count = executions.incrementAndGet();
+                if (count == 1) {
+                    firstStarted.countDown();
+                    try {
+                        releaseFirst.await(2, TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                } else {
+                    secondFinished.countDown();
+                }
+            });
+
+            runner.request();
+            Assert.assertTrue(firstStarted.await(2, TimeUnit.SECONDS));
+            for (int i = 0; i < 40; i++) {
+                runner.request();
+            }
+            releaseFirst.countDown();
+            Assert.assertTrue(secondFinished.await(2, TimeUnit.SECONDS));
+            Assert.assertNotEquals(Long.valueOf(callerThreadId), workerThreadId.get());
+            Assert.assertEquals(2, executions.get());
+        } finally {
+            executor.shutdownNow();
+        }
     }
 }
