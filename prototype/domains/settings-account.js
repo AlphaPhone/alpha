@@ -269,7 +269,7 @@ function accountStatusDot(S) {
   const signedIn = A.signedIn && S.scenario !== "signed-out";
   if (S.scenario === "offline") return ui.statusDot({ status: "warn", label: "Offline" });
   if (signedIn) return ui.statusDot({ status: "ok", label: "Signed in" });
-  if (A.ai.modelMode === "local") return ui.statusDot({ status: "ok", label: "On-device AI" });
+  if (A.ai.modelMode === "local" && activeChatModel(A.ai)) return ui.statusDot({ status: "ok", label: "On-device AI" });
   return ui.statusDot({ status: "idle", label: "Signed out" });
 }
 
@@ -319,11 +319,15 @@ function renderSignInView(S) {
   });
 }
 
+function activeChatModel(ai) {
+  return ai.models.find(m => m.id === ai.activeModelId && m.status === "active" && !m.badges.includes("Embeddings"));
+}
+
 function renderAccountOverview(S) {
   const A = S.account;
   const signedIn = A.signedIn && S.scenario !== "signed-out";
-  const modelSummary = A.ai.modelMode === "local" ? "This phone (Gemma 4)"
-    : A.ai.modelMode === "key" ? "Your key (Cerebras)"
+  const modelSummary = A.ai.modelMode === "local" ? activeChatModel(A.ai)?.name || "Choose a model"
+    : A.ai.modelMode === "key" ? (A.ai.keys.cerebras.saved ? "Your key (Cerebras)" : "Save a key to finish setup")
     : signedIn ? "Alpha Cloud" : "Sign in needed";
   const rec = A.records;
   const agentStatus = S.scenario === "offline" ? "Offline" : rec.agentState;
@@ -391,13 +395,13 @@ function renderAccountOverview(S) {
 function renderAccountBilling(S) {
   const B = S.account.billing;
   const signedIn = S.account.signedIn && S.scenario !== "signed-out";
-  const standing = !signedIn ? "SignInRefused"
-    : S.scenario === "offline" ? "OfflineGrace"
+  if (!signedIn) return ui.alert({ id: "billing-signed-out", variant: "info", text: "Sign in to see your plan and invoices." });
+  const standing = S.scenario === "offline" ? "OfflineGrace"
     : S.scenario === "loading" ? "Checking"
     : B.standing;
 
   const metered = ["Credits", "NoPlan", "BillingNeeded"].includes(standing);
-  const aiDot = S.account.ai.modelMode === "local"
+  const aiDot = S.account.ai.modelMode === "local" && activeChatModel(S.account.ai)
     ? ui.statusDot({ status: "ok", label: "On-device AI" })
     : standing === "Active" || standing === "Credits" || standing === "OfflineGrace"
       ? ui.statusDot({ status: "ok", label: "AI on" })
@@ -514,8 +518,8 @@ function renderAccountAi(S) {
         items: [["local", "On-Device"], ["cloud", "Alpha Cloud"], ["key", "Own API Key"]],
       })}
       <div style="font-size:var(--text-caption);color:var(--muted-foreground)">
-        ${AI.modelMode === "local" ? "On-Device (Gemma 4) — runs privately on this phone, even offline."
-          : AI.modelMode === "key" ? "Own API Key — uses your saved Cerebras text key."
+        ${AI.modelMode === "local" ? (activeChatModel(AI) ? esc(activeChatModel(AI).name) + " runs on this phone." : "Activate a downloaded chat model to finish setup.")
+          : AI.modelMode === "key" ? (AI.keys.cerebras.saved ? "Using your saved Cerebras text key." : "Save a text key to finish setup.")
           : signedIn ? "Alpha Cloud — routed through your Alpha account." : "Sign in to Alpha to use Alpha Cloud."}
       </div>
       ${AI.modelMode === "cloud" && !signedIn ? ui.button({ label: "Sign in", size: "sm", variant: "primary", act: "acct-signin-begin", id: "ai-cloud-signin-btn" }) : ""}`,
@@ -555,10 +559,10 @@ function renderAccountAi(S) {
           ${m.status === "active"
             ? ui.button({ label: "Unload", size: "sm", variant: "secondary", act: "acct-model-unload", attrs: { "data-id": m.id }, id: `ai-model-unload-${m.id}` })
             : m.status === "ready"
-              ? `${ui.button({ label: "Activate", size: "sm", variant: "primary", act: "acct-model-activate", attrs: { "data-id": m.id }, id: `ai-model-act-${m.id}` })}${ui.iconBtn({ icon: "trash", ariaLabel: `Delete ${m.name}`, act: "acct-model-ask-delete", attrs: { "data-id": m.id }, id: `ai-model-del-${m.id}` })}`
+              ? `${ui.button({ label: "Activate", disabled: m.badges.includes("Embeddings"), size: "sm", variant: "primary", act: "acct-model-activate", attrs: { "data-id": m.id }, id: `ai-model-act-${m.id}` })}${ui.iconBtn({ icon: "trash", ariaLabel: `Delete ${m.name}`, act: "acct-model-ask-delete", attrs: { "data-id": m.id }, id: `ai-model-del-${m.id}` })}`
               : m.status === "downloading"
                 ? ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "acct-model-cancel", attrs: { "data-id": m.id }, id: `ai-model-cancel-${m.id}` })
-                : ui.button({ label: "Download", size: "sm", variant: "secondary", act: "acct-model-download", attrs: { "data-id": m.id }, id: `ai-model-dl-${m.id}` })}
+                : ui.button({ label: "Download", disabled: m.badges.includes("Needs more RAM"), size: "sm", variant: "secondary", act: "acct-model-download", attrs: { "data-id": m.id }, id: `ai-model-dl-${m.id}` })}
         </span>
       </div>`),
     })}
@@ -1394,8 +1398,15 @@ P.registerDomain("settings-account", {
       ctx.navTo("Settings", { settingsPage: "General" });
     },
     "signed-out": (S) => {
-      S.account.signedIn = false;
-      S.account.notice = "Signed out";
+      const ai = S.account.ai;
+      for (const slot of Object.values(ai.keys)) {
+        slot.editing = false;
+        slot.draft = "";
+      }
+      S.account = { ...createAccountState(), ai, signedIn: false, notice: "Signed out" };
+      S.account.records.count = 0;
+      S.account.records.agentState = "Stopped";
+      S.account.google = { accounts: [], waitingBrowser: false, gmailChanges: false, calendarEdits: false };
     },
     happy: (S) => {
       S.account.signedIn = true;
@@ -1710,16 +1721,19 @@ P.registerDomain("settings-account", {
     "acct-dismiss-notice": (S) => { S.account.notice = null; },
     "acct-retry-session": (S) => { S.account.trouble = null; },
     "acct-ask-signout": (S, _el, ctx) => {
+      const reviewed = S.account;
+      const email = reviewed.email;
       ctx.openConfirm({
         id: "account-signout-dialog",
         title: "Sign out of Alpha?",
-        description: "Removes saved Alpha Cloud sign-in on this device.",
+        description: `Sign out ${email} on this device? Listening and pending actions will stop.`,
         confirmLabel: "Sign out",
         cancelLabel: "Keep signed in",
         danger: true,
         onConfirm: () => {
-          S.account.signedIn = false;
-          S.account.notice = "Signed out";
+          if (S.account !== reviewed || !reviewed.signedIn || email !== reviewed.email) return;
+          ctx.applyScenario("signed-out");
+          ctx.navTo("Settings", { settingsPage: "Account" });
           ctx.showToast("Signed out");
         },
       });
@@ -1815,12 +1829,13 @@ P.registerDomain("settings-account", {
     "acct-voice-mode": (S, el) => { S.account.ai.voiceMode = el.dataset.mode || "cloud"; },
     "acct-model-download": (S, el, ctx) => {
       const m = S.account.ai.models.find((x) => x.id === el.dataset.id);
-      if (!m) return;
+      if (!m || m.status !== "available" || m.badges.includes("Needs more RAM")) return;
+      const attempt = m.attempt = (m.attempt || 0) + 1;
       m.status = "downloading";
       m.progress = 45;
       ctx.render();
       setTimeout(() => {
-        if (m.status === "downloading") { m.status = "ready"; m.progress = 100; ctx.showToast(`${m.name} ready`); }
+        if (m.attempt === attempt && m.status === "downloading" && S.account.ai.models.includes(m)) { m.status = "ready"; m.progress = 100; ctx.showToast(`${m.name} ready`); }
       }, 650);
       return false;
     },
@@ -1829,6 +1844,9 @@ P.registerDomain("settings-account", {
       if (m) { m.status = "available"; m.progress = 0; }
     },
     "acct-model-activate": (S, el, ctx) => {
+      const target = S.account.ai.models.find(m => m.id === el.dataset.id);
+      if (!target || target.status !== "ready" || target.badges.includes("Embeddings")) return;
+      S.account.ai.modelMode = "local";
       S.account.ai.models.forEach((m) => {
         if (m.status === "active") m.status = "ready";
         if (m.id === el.dataset.id) m.status = "active";
@@ -1838,7 +1856,9 @@ P.registerDomain("settings-account", {
     },
     "acct-model-unload": (S, el) => {
       const m = S.account.ai.models.find((x) => x.id === el.dataset.id);
-      if (m) m.status = "ready";
+      if (m?.status !== "active") return;
+      m.status = "ready";
+      S.account.ai.activeModelId = null;
     },
     "acct-model-ask-delete": (S, el, ctx) => {
       const id = el.dataset.id;
@@ -1850,7 +1870,13 @@ P.registerDomain("settings-account", {
         confirmLabel: "Delete",
         cancelLabel: "Keep",
         danger: true,
-        onConfirm: () => { if (m) { m.status = "available"; m.progress = 0; ctx.showToast("Model deleted"); } },
+        onConfirm: () => {
+          if (m?.status !== "ready" || !S.account.ai.models.includes(m)) return;
+          m.status = "available";
+          m.progress = 0;
+          if (S.account.ai.activeModelId === id) S.account.ai.activeModelId = null;
+          ctx.showToast("Model deleted");
+        },
       });
     },
     "acct-key-edit": (S, el) => { const k = el.dataset.key; if (S.account.ai.keys[k]) S.account.ai.keys[k].editing = !S.account.ai.keys[k].editing; },

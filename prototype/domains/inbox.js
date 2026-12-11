@@ -1171,7 +1171,7 @@ P.registerDomain("inbox", {
   },
 
   scenarios: {
-    "signed-out": (S) => { S.inbox.openId = null; S.inbox.composeOpen = false; syncInboxBadge(S); },
+    "signed-out": (S) => { S.inbox = createInboxState().inbox; syncInboxBadge(S); },
     "*": (S) => { S.inbox.optionsOpen = false; syncInboxBadge(S); },
   },
 

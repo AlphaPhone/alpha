@@ -1311,7 +1311,7 @@ function renderHomeSignalCard(S) {
 }
 
 function renderAssistantSignalSlot(S) {
-  if (S.scenario === "empty") return "";
+  if (S.scenario === "empty" || S.scenario === "signed-out" || S.signal.stage !== "authenticated" || S.view === "Signal") return "";
   const pending = S.signal.proposals.find((p) => p.status === "pending");
   if (!pending) return "";
   return `<div style="margin-top:0.5rem" data-proto-id="assistant-signal-draft">${renderProposalCard(pending, { compact: true, protoId: `asst-signal-proposal-${pending.id}` })}</div>`;
@@ -1879,7 +1879,8 @@ P.registerDomain("signal", {
     "sig-proposal-approve": (S, el, ctx) => {
       const sig = S.signal;
       const prop = sig.proposals.find((p) => p.id === el.dataset.id);
-      if (!prop || prop.status !== "pending") return;
+      if (sig.stage !== "authenticated" || !prop || prop.status !== "pending") return;
+      if (prop.kind !== "link-device" && !sig.chats.some(c => c.id === prop.chatId)) return;
       prop.status = "approved";
       if (prop.kind === "send") {
         const tc = sig.chats.find((c) => c.id === prop.chatId);
@@ -1904,7 +1905,7 @@ P.registerDomain("signal", {
     },
     "sig-proposal-edit": (S, el) => {
       const prop = S.signal.proposals.find((p) => p.id === el.dataset.id);
-      if (prop && prop.chatId) {
+      if (S.signal.stage === "authenticated" && prop?.status === "pending" && prop.kind === "send" && prop.chatId) {
         S.signal.activeChatId = prop.chatId;
         S.signal.stagedDraft = { chatId: prop.chatId, text: prop.text, proposalId: prop.id };
         S.signal.alphaPanelOpen = false;
@@ -1918,9 +1919,10 @@ P.registerDomain("signal", {
     "sig-staged-send": (S, _el, ctx) => {
       const chat = getActiveChat(S.signal);
       const sd = S.signal.stagedDraft;
-      if (!sd || !chat) return;
+      if (!sd || !chat || S.signal.stage !== "authenticated" || sd.chatId !== chat.id || !sd.text.trim()) return;
       const prop = S.signal.proposals.find((p) => p.id === sd.proposalId);
-      if (prop) prop.status = "approved";
+      if (!prop || prop.kind !== "send" || prop.status !== "pending" || prop.chatId !== chat.id) return;
+      prop.status = "approved";
       chat.messages.push({ id: `sm-${Date.now()}`, from: "me", senderName: "You", text: sd.text, time: "Just now", status: "delivered" });
       chat.lastTime = "Just now";
       S.signal.stagedDraft = null;
@@ -2142,6 +2144,8 @@ P.registerDomain("signal", {
       sig.alphaPanelOpen = false;
       sig.actionMsgId = null;
       if (name === "signed-out") {
+        sig.stagedDraft = null;
+        sig.proposals = [];
         sig.stage = "onboarding";
         sig.activeChatId = null;
       } else {

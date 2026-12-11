@@ -96,11 +96,11 @@ function defaultPasswordsState() {
     vaultState: "locked", // "locked" | "unlocking" | "unlocked" | "damaged"
     query: "",
     autofillEnabled: true,
-    autofillOffer: null, // { host, entryId, username }
     notice: null,
     editor: null, // { mode: "new"|"edit", id?, name, username, website, password, revealed, confirmDelete, error }
     revealedIds: {},
     entries: [
+      { id: "pw-demo", name: "Bank demo", username: "alex@example.com", website: "bank.example.com", password: "demo-only" },
       { id: "pw-1", name: "GitHub", username: "alex@alpha.phone", website: "github.com", password: "k9#vQ2!mLp7@xR4nWz8e" },
       { id: "pw-2", name: "Fastmail", username: "alex@fastmail.com", website: "fastmail.com", password: "T4$bN8&yH2*cF6^jK9pL" },
       { id: "pw-3", name: "Stripe Dashboard", username: "ops@studio.co", website: "dashboard.stripe.com", password: "W7!qZ3@xM5#vB9%nR2tY" },
@@ -1014,21 +1014,6 @@ function renderPasswordsSheet(S) {
   });
 }
 
-function renderAutofillBar(S) {
-  const PW = S.passwords;
-  if (S.view !== "Browser" || !PW.autofillOffer || !PW.autofillEnabled) return "";
-  const offer = PW.autofillOffer;
-  return `<div class="autofill-bar" role="region" aria-label="Autofill password" data-proto-id="browser-autofill-bar">
-    <span class="autofill-ico">${ui.icon("key", "ico-sm")}</span>
-    <div class="autofill-copy">
-      <strong>${esc(offer.host)}</strong>
-      <span>${esc(offer.username || "Saved login")}</span>
-    </div>
-    ${ui.button({ label: "Fill password", variant: "primary", size: "sm", act: "pw-autofill-apply", id: "autofill-apply-btn" })}
-    <button type="button" class="icon-btn" data-act="pw-autofill-dismiss" aria-label="Dismiss autofill" data-proto-id="autofill-dismiss-btn">${ui.icon("x", "ico-xs")}</button>
-  </div>`;
-}
-
 /* ============================================================================
    6. UpdateHolding Full-Screen Light Dialog (Non-Dismissible)
    ============================================================================ */
@@ -1108,7 +1093,6 @@ P.registerDomain("overlays", {
 
     const notice = [
       renderUndoBar(S),
-      renderAutofillBar(S),
     ].filter(Boolean).join("");
 
     return { top, modal, notice };
@@ -1522,15 +1506,6 @@ P.registerDomain("overlays", {
       S.passwords.editor = null;
       ctx.showToast("Deleted password");
     },
-    "pw-autofill-apply": (S, _el, ctx) => {
-      const host = S.passwords.autofillOffer ? S.passwords.autofillOffer.host : "site";
-      S.passwords.autofillOffer = null;
-      ctx.showToast(`Filled password for ${host}`);
-    },
-    "pw-autofill-dismiss": (S) => {
-      S.passwords.autofillOffer = null;
-    },
-
     /* UpdateHolding */
     "update-start-holding": (S) => {
       S.updateHolding = true;
@@ -1662,7 +1637,8 @@ P.registerDomain("overlays", {
       S.control.state = "idle";
       S.passwords.open = false;
       S.passwords.editor = null;
-      S.passwords.autofillOffer = null;
+      S.passwords.vaultState = "locked";
+      S.passwords.revealedIds = {};
       S.notices.askDialogItem = null;
       S.notices.deletions = [];
       S.notices.collectionPickerOpen = false;
@@ -1672,14 +1648,6 @@ P.registerDomain("overlays", {
       S.startup.accessReviewMode = false;
       S.updatePaused = false;
     },
-  },
-
-  onNavigate: (S, nextView) => {
-    if (nextView === "Browser" && S.passwords.autofillEnabled && !S.passwords.autofillOffer) {
-      S.passwords.autofillOffer = { host: "github.com", entryId: "pw-1", username: "alex@alpha.phone" };
-    } else if (nextView !== "Browser") {
-      S.passwords.autofillOffer = null;
-    }
   },
 
   onBack: (S) => {

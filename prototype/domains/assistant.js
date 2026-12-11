@@ -1956,6 +1956,11 @@ P.registerDomain("assistant", {
         text: "Send Jordan the revised agenda for 3 PM.",
       };
     },
+    "signed-out": (S) => {
+      S.assistant.conversations = [{ id: "local", title: "New conversation", messages: [], updated: "Now" }];
+      S.assistant.conversationId = "local";
+      S.assistant.emailDraftReview = null;
+    },
     empty: (S) => {
       S.assistant = defaultAssistantState();
       S.assistant.conversations[0].messages = [];

@@ -409,7 +409,6 @@ function makeInitialBrowserState() {
     agentPageCard: null, // null | { url, host, reason }
     agentTakeover: false,
     privateExtConfirm: null, // null | { url }
-    autofillFilledHost: "",
     bookmarks: [
       { id: "bm-1", title: "Alpha Phone — On-Device Privacy & Specs", url: "https://alpha.local/guide" },
       { id: "bm-2", title: "Show HN: Local-first formal specs", url: "https://news.ycombinator.com/item?id=42091" },
@@ -478,6 +477,13 @@ function activeTabOf(B) {
   return B.tabs.find((t) => t.id === B.activeTabId) || B.tabs[0];
 }
 
+function autofillEntry(S, tab, page) {
+  const vault = S.passwords;
+  if (!vault?.autofillEnabled || vault.open || tab.private || tab.status !== "shown" || !page?.isLogin || !page.https ||
+      S.browser.addressOpen || S.browser.tabsOpen || S.browser.libraryOpen || S.browser.agentTakeover) return null;
+  return vault.entries.find(entry => entry.website === page.host) || null;
+}
+
 function renderBrowser(S, ctx) {
   const B = S.browser;
   const tab = activeTabOf(B);
@@ -487,12 +493,10 @@ function renderBrowser(S, ctx) {
   const isBookmarked = Boolean(tab.url && B.bookmarks.some((b) => b.url === tab.url));
   const matchCount = B.findOpen && page ? countFindMatches(page.paragraphs, B.findQuery) : 0;
 
-  // Check passwords state defensively (integrates with overlays.js when loaded)
-  const pwUnlocked = Boolean(
-    (S.passwords && (S.passwords.state === "Unlocked" || S.passwords.unlocked))
-    || B.autofillUnlockedFallback
-  );
-  const showAutofillBar = Boolean(tab.status === "shown" && page && page.isLogin && !B.addressOpen && !B.tabsOpen && !B.libraryOpen);
+  const entry = autofillEntry(S, tab, page);
+  const pwUnlocked = S.passwords?.vaultState === "unlocked";
+  const showAutofillBar = Boolean(entry);
+  const filled = entry && pwUnlocked && tab.filledId === entry.id && tab.filledUrl === tab.url;
 
   const canBack = tab.historyIdx > 0;
   const canForward = tab.historyIdx >= 0 && tab.historyIdx < tab.history.length - 1;
@@ -642,8 +646,8 @@ function renderBrowser(S, ctx) {
 
         ${page.isLogin ? `<div class="card-quiet" style="display:flex;flex-direction:column;gap:0.5rem" data-proto-id="browser-login-form">
           <div style="font-size:var(--text-xs);font-weight:var(--weight-semibold);color:var(--muted-foreground)">Sign-in fields</div>
-          <input type="text" class="field" readonly value="${B.autofillFilledHost === page.host ? "alex@alpha.phone" : ""}" placeholder="Username or email" aria-label="Site username" data-proto-id="browser-login-user" />
-          <input type="password" class="field" readonly value="${B.autofillFilledHost === page.host ? "••••••••••••" : ""}" placeholder="Password" aria-label="Site password" data-proto-id="browser-login-pass" />
+          <input type="text" class="field" readonly value="${filled ? esc(entry.username) : ""}" placeholder="Username or email" aria-label="Site username" data-proto-id="browser-login-user" />
+          <input type="password" class="field" readonly value="${filled ? "••••••••••••" : ""}" placeholder="Password" aria-label="Site password" data-proto-id="browser-login-pass" />
           ${ui.button({ label: "Sign in", variant: "primary", size: "sm", act: "br-login-submit", id: "browser-login-submit" })}
         </div>` : ""}
       </article>
@@ -987,7 +991,7 @@ function renderBrowser(S, ctx) {
         <div class="mw-inline-row" style="min-width:0;flex:1">
           ${icon("key", "ico-sm")}
           <span class="truncate" style="font-size:var(--text-sm)">
-            ${pwUnlocked ? `Autofill alex@alpha.phone for ${esc(page.host)}` : `Passwords locked for ${esc(page.host)}`}
+            ${pwUnlocked ? `Autofill ${esc(entry.username)} for ${esc(page.host)}` : `Passwords locked for ${esc(page.host)}`}
           </span>
         </div>
         ${pwUnlocked
@@ -1586,6 +1590,7 @@ P.registerDomain("browser-maps", {
   onNavigate: (S, nextView, opts) => {
     if (nextView === "Browser" && opts && opts.url) {
       const tab = activeTabOf(S.browser);
+      tab.filledId = null;
       tab.url = opts.url;
       tab.status = "shown";
       tab.history = [...tab.history.slice(0, tab.historyIdx + 1), opts.url];
@@ -1672,6 +1677,7 @@ P.registerDomain("browser-maps", {
         return;
       }
       const tab = activeTabOf(S.browser);
+      tab.filledId = null;
       tab.url = v.url;
       tab.status = "shown";
       tab.history = [...tab.history.slice(0, tab.historyIdx + 1), v.url];
@@ -1687,6 +1693,7 @@ P.registerDomain("browser-maps", {
       const url = el.dataset.url;
       if (!url) return;
       const tab = activeTabOf(S.browser);
+      tab.filledId = null;
       tab.url = url;
       tab.status = "shown";
       tab.history = [...tab.history.slice(0, tab.historyIdx + 1), url];
@@ -1703,6 +1710,7 @@ P.registerDomain("browser-maps", {
       const tab = activeTabOf(S.browser);
       if (tab.historyIdx > 0) {
         tab.historyIdx -= 1;
+        tab.filledId = null;
         tab.url = tab.history[tab.historyIdx];
         tab.status = "shown";
       }
@@ -1711,6 +1719,7 @@ P.registerDomain("browser-maps", {
       const tab = activeTabOf(S.browser);
       if (tab.historyIdx < tab.history.length - 1) {
         tab.historyIdx += 1;
+        tab.filledId = null;
         tab.url = tab.history[tab.historyIdx];
         tab.status = "shown";
       }
@@ -1926,6 +1935,7 @@ P.registerDomain("browser-maps", {
       S.browser.agentPageCard = null;
       if (!url) return;
       const tab = activeTabOf(S.browser);
+      tab.filledId = null;
       tab.url = url;
       tab.status = "shown";
       tab.history = [...tab.history.slice(0, tab.historyIdx + 1), url];
@@ -1938,23 +1948,17 @@ P.registerDomain("browser-maps", {
     },
     "br-open-passwords": (S, _el, ctx) => {
       S.browser.menuOpen = false;
-      if (S.passwords && typeof S.passwords === "object") {
-        S.passwords.open = true;
-        if (S.passwords.state === "Locked") S.passwords.state = "Unlocked";
-        S.passwords.unlocked = true;
-        ctx.showToast("Passwords vault unlocked");
-      } else {
-        S.browser.autofillUnlockedFallback = true;
-        ctx.showToast("Passwords unlocked for autofill");
-      }
+      if (S.passwords) S.passwords.open = true;
+      else ctx.showToast("Passwords unavailable");
     },
     "br-autofill-apply": (S, _el, ctx) => {
       const tab = activeTabOf(S.browser);
-      const p = tab.url ? pageForUrl(tab.url) : null;
-      if (p) {
-        S.browser.autofillFilledHost = p.host;
-        ctx.showToast(`Autofilled credentials for ${p.host}`);
-      }
+      const page = tab.url ? pageForUrl(tab.url) : null;
+      const entry = autofillEntry(S, tab, page);
+      if (!entry || S.passwords.vaultState !== "unlocked") return;
+      tab.filledId = entry.id;
+      tab.filledUrl = tab.url;
+      ctx.showToast(`Autofilled credentials for ${page.host}`);
     },
     "br-login-submit": (_S, _el, ctx) => { ctx.showToast("Demo sign-in (no credentials sent)"); },
     "br-copilot-toggle": (S) => { S.browser.copilot.passiveCapture = !S.browser.copilot.passiveCapture; },
