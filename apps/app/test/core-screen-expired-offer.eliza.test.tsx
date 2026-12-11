@@ -24,7 +24,7 @@ it('Reports expired screen actions and reviews Core cannot show (spec/app/assist
   const route = forward(mine.agent.origin, mine.agent.token, exchanges);
   let lease = crypto.randomUUID();
   let current = true;
-  let blocked: "proposal" | "preparation" | undefined;
+  let blocked: "proposal" | "preparation" | "presentation" | undefined;
   const agent: typeof route = async (request) => {
     const response = await route(request);
     if (response.ok && new URL(request.url).pathname === "/api/client-devices/proposals") {
@@ -51,7 +51,11 @@ it('Reports expired screen actions and reviews Core cannot show (spec/app/assist
         ready: () => Promise.resolve(),
         current: ({ lease: requested }: { lease: string }) => Promise.resolve({ current: requested === lease && current }),
         prepare: (requested: (typeof preparations)[number]) => { preparations.push(requested); return Promise.resolve({}); },
-        review: (card: unknown) => { cards.push(card); return Promise.resolve({ approved: false }); },
+        review: (card: unknown) => {
+          if (blocked === "presentation") return Promise.reject(new Error("SCREEN_REVIEW_UNAVAILABLE"));
+          cards.push(card);
+          return Promise.resolve({ approved: false });
+        },
         commit: (action: unknown) => { actions.push(action); return Promise.resolve({ applied: false }); },
         reply: (reply: (typeof replies)[number]) => { replies.push(reply); return Promise.resolve(); },
       };
@@ -59,6 +63,9 @@ it('Reports expired screen actions and reviews Core cannot show (spec/app/assist
     AlphaOverlayHost: () => ({
       getNativeScreen: () => Promise.resolve({ screen: blocked === undefined ? {
         view: "notes", layer: "notes-list", revision: 1, lease, actionable: [0], controls: [{ role: "button", label: layout }],
+      } : blocked === "presentation" ? {
+        view: "calendar", layer: "calendar-new-event", revision: 3, lease, actionable: [0], requiresOwnerReview: [0],
+        controls: [{ role: "button", label: "Cancel", consequence: "destructive" }],
       } : {
         view: "reminders", layer: "reminders-list-draft", revision: 2, lease, actionable: [], reviewable: [0],
         controls: [{ role: "button", label: "Create list", consequence: "outward" }],
@@ -98,6 +105,12 @@ it('Reports expired screen actions and reviews Core cannot show (spec/app/assist
         cards: [], actions: [],
       });
     }
+    blocked = "presentation";
+    current = true;
+    lease = crypto.randomUUID();
+    const missing = await ask("missing-card", "Press Cancel", "Cancel", "Review pressing Cancel on your phone.");
+    expect(missing).toMatchObject({ kind: "finished", text: "I couldn’t show the approval card, so the screen action didn’t run." });
+    expect({ actions, cards }).toEqual({ actions: [], cards: [] });
   } finally {
     unplug();
   }

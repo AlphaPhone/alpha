@@ -78,8 +78,10 @@ class ScreenActions<Caller : Any, State : Any>(private val describe: (State) -> 
         return run()
     }
 
-    fun invalidate() {
+    fun invalidate(): Caller? {
+        val caller = live?.caller
         live = null
+        return caller
     }
 }
 

@@ -362,7 +362,8 @@ class MessagesLogicTest {
         assertFalse(perform(removedGrant.id, ScreenInput.Press))
         assertTrue(requireNotNull(offer()).conversationRows().isEmpty())
         provider.perms = grants
-        actions.invalidate()
+        assertTrue(actions.invalidate() === assistant)
+        assertNull(actions.invalidate())
         val oldPosition = requireNotNull(offer()).conversationRows().single().id
         store.updateSearch("Harbor Read Fixture")
         searchDrawing = SearchPillDrawing("Harbor Read Fixture", clearVisible = true)

@@ -100,6 +100,7 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   const askBeforeActing = tryPromise(askFirst) catch () => true
   const controller = new TurnController(runtime)
   try ignore(tryPromise(() => controller.bind(input.conversation)))
+  if (!(try tryPromise(current))) return screenNoLongerCurrent
   setController(controller)
   const metadata = encodeTurnContext({
     observation: { view: offer.view, revision: offer.revision, sensitive: false },
@@ -142,9 +143,11 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
     const control = offer.controls[index]
     return control?.label === operation.label && (control.role === "field") === (operation.type === "screen_fill")
   }) === true
-  const approved = direct || (try tryPromise(() => port.review({
+  const review = direct ? { approved: true } : (tryPromise(() => port.review({
     id: input.id, ...words, ...(reviewedDraft ? { action: nativeAction(operation) } : {}),
-  }))).approved === true
+  })) catch () => undefined)
+  if (review === undefined) return screenReviewUnavailable
+  const approved = review.approved === true
   if (!(try tryPromise(current))) return screenNoLongerCurrent
   if (!(try tryPromise(enrolled.sameOwner))) return finished
   if (!approved) {
