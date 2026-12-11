@@ -1409,6 +1409,33 @@ class OverlayStateTest {
     }
 
     @Test
+    fun incomingSharesClearPriorContextAndDoNotOverwriteDraftsOrVoice() {
+        val previous = AlphaOverlayBrokerProtocol.extractAssistContext("https://old.example/", "browser")!!
+        val state = AssistSheetReducer.withForegroundContext(AssistSheetState(), previous)
+        val share = AlphaOverlayBrokerProtocol.extractSharedPrompt(
+            action = "android.intent.action.SEND",
+            mimeType = "text/plain",
+            subject = null,
+            text = "new content",
+            streamUris = emptyList(),
+        )!!
+        val result = AssistSheetReducer.applySharedPayload(state, share)
+        assertEquals(listOf(share.context), result.contexts)
+        assertTrue(result.composerText.contains("new content"))
+        for (busy in listOf(
+            state.copy(composerText = "draft"),
+            state.copy(isVoiceListening = true),
+            state.copy(isSending = true),
+            state.copy(replyQuoteText = "quote"),
+            state.copy(editingTurnId = 1),
+            state.copy(sharedAttachments = listOf("content://prior/file")),
+        )) assertEquals(busy, AssistSheetReducer.applySharedPayload(busy, share))
+        for (url in listOf("file://disk/sample", "content://media/1", "https://name:password@site.example/")) {
+            assertNull(AlphaOverlayBrokerProtocol.extractAssistContext(url, null))
+        }
+    }
+
+    @Test
     fun assistContext_extractsForegroundWebUriAndPackageCleanly() {
         val webContext = AlphaOverlayBrokerProtocol.extractAssistContext(
             webUri = "https://www.developer.android.com/guide/appfunctions",

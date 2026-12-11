@@ -198,6 +198,28 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
+    public void localLaunchSurvivesProcessRestartAndClockRollbackWithoutReusingHandoffEpochs() {
+        var store = app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE);
+        long prior = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(1);
+        assertTrue(store.edit().putLong("last-local-epoch", prior).commit());
+        var runner = ReflectionHelpers.callConstructor(AlphaLocalAgentRunner.class,
+            ReflectionHelpers.ClassParameter.from(Context.class, app));
+        long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+            ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        assertTrue(epoch > prior);
+        try {
+            boolean ready = ReflectionHelpers.callInstanceMethod(runner, "publishReadyChannel",
+                ReflectionHelpers.ClassParameter.from(long.class, epoch),
+                ReflectionHelpers.ClassParameter.from(Path.class, app.getCacheDir().toPath().resolve("local.sock")),
+                ReflectionHelpers.ClassParameter.from(String.class, "local"));
+            assertTrue(ready);
+            assertEquals(epoch, store.getLong("last-local-epoch", 0L));
+        } finally {
+            AgentService.channel().retire(epoch);
+        }
+    }
+
+    @Test
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void signingOutInLocalModeRestoresTheRunnerUnlessAnUpdateHoldsIt() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));

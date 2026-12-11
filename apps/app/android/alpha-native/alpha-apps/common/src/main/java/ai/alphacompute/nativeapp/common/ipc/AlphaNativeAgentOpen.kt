@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.Parcel
 import android.os.RemoteException
+import android.os.SystemClock
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -217,7 +218,6 @@ class AlphaNativeAgentOpenActivity : Activity() {
             ),
         )
         launch.action = AlphaAgentOpenContract.ACTION_AGENT_OPEN
-        launch.data = incoming.data
         launch.putExtra(AlphaAgentOpenContract.EXTRA_INTERNAL_HANDOFF, token)
         launch.addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -257,29 +257,32 @@ class AlphaNativeAgentOpenActivity : Activity() {
 
         private val pendingHandoffs = ConcurrentHashMap<String, PendingEntry>()
 
-        fun enqueueHandoff(verified: VerifiedAgentOpen, nowMs: Long = System.currentTimeMillis()): String {
+        @Synchronized
+        internal fun enqueueHandoff(verified: VerifiedAgentOpen, nowMs: Long = SystemClock.elapsedRealtime()): String {
             evictStaleLocked(nowMs)
             val token = UUID.randomUUID().toString()
             pendingHandoffs[token] = PendingEntry(verified, nowMs)
             return token
         }
 
-        fun consumeHandoffToken(token: String?, nowMs: Long = System.currentTimeMillis()): VerifiedAgentOpen? {
+        internal fun consumeHandoffToken(token: String?, nowMs: Long = SystemClock.elapsedRealtime()): VerifiedAgentOpen? {
             if (token.isNullOrEmpty()) return null
             val entry = pendingHandoffs.remove(token) ?: return null
-            if (nowMs - entry.createdAtMs > HANDOFF_TTL_MS) {
+            if (!fresh(entry.createdAtMs, nowMs)) {
                 entry.verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
                 return null
             }
             return entry.verified
         }
 
+        private fun fresh(createdAtMs: Long, nowMs: Long): Boolean =
+            createdAtMs in 0L..nowMs && nowMs - createdAtMs <= HANDOFF_TTL_MS
+
         private fun evictStaleLocked(nowMs: Long) {
             val iterator = pendingHandoffs.entries.iterator()
             while (iterator.hasNext()) {
                 val item = iterator.next()
-                if (nowMs - item.value.createdAtMs > HANDOFF_TTL_MS) {
-                    iterator.remove()
+                if (!fresh(item.value.createdAtMs, nowMs) && pendingHandoffs.remove(item.key, item.value)) {
                     item.value.verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
                 }
             }

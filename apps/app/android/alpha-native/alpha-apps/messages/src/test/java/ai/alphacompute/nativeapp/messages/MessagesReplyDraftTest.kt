@@ -33,6 +33,11 @@ class MessagesReplyDraftTest {
         var connected: Boolean = true,
         var handler: suspend (BrokerRequestFrame) -> BrokerResponseFrame? = { null },
     ) : BinderBrokerProbe {
+        override val ownerSession = kotlinx.coroutines.flow.MutableStateFlow(
+            ai.alphacompute.nativeapp.common.ipc.ResidentSession.read(
+                """{"state":"running","epoch":1,"ownerScope":"${"f".repeat(64)}"}""",
+            ),
+        )
         val requests = mutableListOf<BrokerRequestFrame>()
         override val isConnected: Boolean
             get() = connected
@@ -251,7 +256,7 @@ class MessagesReplyDraftTest {
         val requestStarted = CompletableDeferred<Unit>()
         val probe = FakeReplyDraftProbe(connected = true) { frame ->
             requestStarted.complete(Unit)
-            releaseDraft.await()
+            releaseDraft.await().copy(callId = frame.callId)
         }
         val thread = MessageThread(
             id = "t-race",
@@ -291,6 +296,20 @@ class MessagesReplyDraftTest {
 
         assertFalse(pending.await())
         assertEquals("Owner started typing", store.uiState.value.composerText)
+        assertFalse(store.uiState.value.isDraftingReply)
+
+        val pendingAfterReopen = CompletableDeferred<Unit>()
+        probe.handler = { frame ->
+            pendingAfterReopen.await()
+            BrokerResponseFrame(frame.callId, 200, """{"draft":"Outdated"}""")
+        }
+        store.updateComposer("")
+        val original = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.generateAiReplyDraft() }
+        store.closeThread()
+        store.openThread(thread.id)
+        pendingAfterReopen.complete(Unit)
+        assertFalse(original.await())
+        assertEquals("", store.uiState.value.composerText)
         assertFalse(store.uiState.value.isDraftingReply)
     }
 }

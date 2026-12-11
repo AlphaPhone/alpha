@@ -88,6 +88,12 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
             ensureResidentAgentStarted(context);
         }
         Bundle payload = args == null ? new Bundle() : new Bundle(args);
+        if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            String query = payload.getString(EXTRA_INITIAL_QUERY);
+            boolean talk = (query == null || query.isBlank()) && payload.getBoolean(EXTRA_START_VOICE, false);
+            return AlphaFloatingOverlayController.shared(service).requestTrustedAssist(query, talk
+                ? AlphaFloatingOverlayController.PillAction.TALK : AlphaFloatingOverlayController.PillAction.TYPE);
+        }
         try {
             service.showSession(
                 payload,
@@ -106,6 +112,7 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
 
     /** Shows the active Ask Alpha overlay, expanding {@link AlphaFloatingOverlayController} in headless {@code core} mode or falling back to {@link MainActivity#openTextAsk}. */
     public static boolean showOverlay(Context context, Bundle args) {
+        if (showActiveOverlay(context, args)) return true;
         if (BuildConfig.ALPHA_CORE_HEADLESS && context != null) {
             ensureResidentAgentStarted(context);
             Bundle payload = args == null ? new Bundle() : new Bundle(args);
@@ -117,7 +124,6 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
             );
             return true;
         }
-        if (showActiveOverlay(context, args)) return true;
         return MainActivity.openTextAsk(context);
     }
 

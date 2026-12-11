@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 
 class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
@@ -41,16 +42,19 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     private var isActivityResumed by mutableStateOf(false)
     private var smsObserverRegistered = false
     private var smsChangeJob: Job? = null
+    private var smsRefreshJob: Job? = null
+    private val refreshRequests = Channel<Unit>(Channel.CONFLATED)
+    private var pendingIntent: Intent? = null
     private val smsContentObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) {
-            store.refreshFromSystemTelephony()
+            requestRefresh()
         }
     }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
-        store.refreshFromSystemTelephony()
+        requestRefresh()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,8 +72,8 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
             replyDraftClient = BinderMessagesReplyDraftClient(probe = brokerProbe),
             notificationController = notifications,
         )
-        store.refreshFromSystemTelephony()
-        handleIntent(intent)
+        pendingIntent = intent
+        requestRefresh()
 
         setContent {
             AlphaAppTheme {
@@ -136,8 +140,13 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        store.refreshFromSystemTelephony()
-        handleIntent(intent)
+        pendingIntent = intent
+        requestRefresh()
+    }
+
+    private fun requestRefresh() {
+        store.discardRevokedRows()
+        refreshRequests.trySend(Unit)
     }
 
     override fun onStart() {
@@ -146,9 +155,21 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
         contextPublisher.connect()
         registerSmsObserver()
         smsChangeJob?.cancel()
+        smsRefreshJob = lifecycleScope.launch {
+            for (request in refreshRequests) {
+                if (!store.refreshOffMainThread()) {
+                    requestRefresh()
+                    continue
+                }
+                pendingIntent?.let { queued ->
+                    pendingIntent = null
+                    handleIntent(queued)
+                }
+            }
+        }
         smsChangeJob = lifecycleScope.launch {
             SmsStoreChangeBus.events.collect {
-                store.refreshFromSystemTelephony()
+                requestRefresh()
             }
         }
     }
@@ -157,7 +178,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
         super.onResume()
         isActivityResumed = true
         registerSmsObserver()
-        store.refreshFromSystemTelephony()
+        requestRefresh()
     }
 
     override fun onPause() {
@@ -169,6 +190,8 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     override fun onStop() {
         smsChangeJob?.cancel()
         smsChangeJob = null
+        smsRefreshJob?.cancel()
+        smsRefreshJob = null
         unregisterSmsObserver()
         contextPublisher.disconnect()
         transport.disconnect()
@@ -185,6 +208,8 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
             )
             contentResolver.registerContentObserver(Telephony.Mms.CONTENT_URI, true, smsContentObserver)
             smsObserverRegistered = true
+        }.onFailure {
+            runCatching { contentResolver.unregisterContentObserver(smsContentObserver) }
         }
     }
 

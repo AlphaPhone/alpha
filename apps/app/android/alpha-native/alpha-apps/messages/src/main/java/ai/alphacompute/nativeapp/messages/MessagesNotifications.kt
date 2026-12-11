@@ -111,6 +111,23 @@ class MessagesNotificationHelper(
         sink.ensureChannel(MessagesNotificationContract.defaultChannelSpec)
     }
 
+    fun notifyIncomingMedia(sender: String?, timestampMs: Long) {
+        if (!hasPostNotificationsPermission()) return
+        ensureChannel()
+        val address = sender.orEmpty().trim()
+        sink.post(
+            IncomingSmsNotificationPayload(
+                notificationId = MessagesNotificationContract.notificationIdForAddress(address.ifBlank { "Unknown" }),
+                channelId = MessagesNotificationContract.CHANNEL_ID,
+                address = address,
+                title = address.takeIf { it.isNotBlank() }?.let(resolveContactName) ?: "New message",
+                body = "Multimedia message",
+                timestampMs = timestampMs,
+                badgeCount = queryUnreadSmsCount().coerceAtLeast(1),
+            ),
+        )
+    }
+
     fun notifyIncomingMessages(records: List<SmsPersistenceRecord>): List<IncomingSmsNotificationPayload> {
         if (records.isEmpty()) return emptyList()
         if (!hasPostNotificationsPermission()) return emptyList()
@@ -136,7 +153,7 @@ class MessagesNotificationHelper(
             val contactName = resolveContactName(address)?.trim()?.takeIf { it.isNotEmpty() }
             val title = contactName ?: MessagesNotificationContract.formatAddressForDisplay(address)
             val body = bucket
-                .map { it.body.trim() }
+                .map { MessagesOrganizer.redactSensitiveTokens(it.body.trim()) }
                 .filter { it.isNotEmpty() }
                 .joinToString(separator = "\n")
                 .ifEmpty { "New text message" }
@@ -201,8 +218,10 @@ class AndroidMessagesNotificationSink(
             return
         }
         val openIntent = Intent(appContext, MessagesActivity::class.java).apply {
-            action = Intent.ACTION_SENDTO
-            data = Uri.fromParts("smsto", payload.address, null)
+            if (payload.address.isNotBlank()) {
+                action = Intent.ACTION_SENDTO
+                data = Uri.fromParts("smsto", payload.address, null)
+            }
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP

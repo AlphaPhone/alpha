@@ -57,7 +57,6 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -101,7 +100,9 @@ public final class AlphaLocalAgentRunner {
   private final Context appContext;
   private final AgentSocketClient socketClient = AgentSocketClient.android();
   private final ScheduledThreadPoolExecutor serial = createSerialExecutor("AlphaLocalAgentRunner");
-  private final AtomicLong nextEpoch = new AtomicLong(1_000L);
+  private static final String LAST_LOCAL_EPOCH = "last-local-epoch";
+  private static final long MAX_SAFE_EPOCH = 9_007_199_254_740_991L;
+  private long lastEpoch;
   private final Object lifecycleLock = new Object();
 
   private record Status(Phase phase, long epoch, String failure, String detail) {
@@ -230,7 +231,10 @@ public final class AlphaLocalAgentRunner {
   private long beginLaunch(boolean handoff) {
     var policy = AgentService.channel().policy();
     if (handoff) handoffEpoch = policy.servingEpoch();
-    long epoch = nextEpoch.updateAndGet(current -> policy.firstOpenable(current + 1L));
+    var store = appContext.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE);
+    long previous = Math.max(lastEpoch, store.getLong(LAST_LOCAL_EPOCH, 0L));
+    long epoch = policy.firstOpenable(Math.max(System.currentTimeMillis(), previous + 1L));
+    lastEpoch = epoch;
     status = Status.starting(epoch);
     notifyObservers();
     return epoch;
@@ -566,6 +570,14 @@ public final class AlphaLocalAgentRunner {
   }
 
   private boolean publishReadyChannel(long epoch, Path socketPath, String token) {
+    Status snapshot = status;
+    if (snapshot.epoch() != epoch || snapshot.phase() != Phase.STARTING) return false;
+    var store = appContext.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE);
+    if (epoch <= store.getLong(LAST_LOCAL_EPOCH, 0L) || epoch > MAX_SAFE_EPOCH
+        || !store.edit().putLong(LAST_LOCAL_EPOCH, epoch).commit()) {
+      failLocked(epoch, "storage", "Could not reserve local agent epoch");
+      return false;
+    }
     synchronized (lifecycleLock) {
       if (status.epoch() != epoch || status.phase() != Phase.STARTING) return false;
       AgentChannel channel = AgentService.channel();

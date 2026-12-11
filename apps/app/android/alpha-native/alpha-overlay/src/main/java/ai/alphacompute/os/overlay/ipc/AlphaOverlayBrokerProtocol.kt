@@ -1169,7 +1169,11 @@ object AlphaOverlayBrokerProtocol {
         val sensitivePkg = rawPkg.isNotEmpty() &&
             NotificationPrivacyFilter.classifyPackage(rawPkg) != NotificationPrivacyFilter.Sensitivity.CLEAR
         if (cleanUri.isNotEmpty()) {
-            val host = runCatching { URI(cleanUri).host?.removePrefix("www.") }.getOrNull().orEmpty()
+            val host = runCatching {
+                URI(cleanUri).takeIf {
+                    it.userInfo == null && (it.scheme.equals("https", true) || it.scheme.equals("http", true))
+                }?.host?.removePrefix("www.")
+            }.getOrNull().orEmpty()
             if (host.isNotEmpty()) {
                 val pkg = rawPkg.ifEmpty { "android.intent.category.BROWSABLE" }
                 val cleanTitle = webTitle?.trim().orEmpty()

@@ -662,6 +662,22 @@ class MessagesLogicTest {
     }
 
     @Test
+    fun delayedTelephonyReadCannotRestoreRowsAfterPermissionRevocation() = runTest {
+        val row = fixtureThreads().first().copy(id = "sys-thread-7")
+        val provider = FakeSmsSystemProvider(SmsPermissionsSnapshot(readSms = true), listOf(row))
+        val store = MessagesStore(provider)
+        store.refreshFromSystemTelephony()
+        assertEquals(row, store.uiState.value.threads.single())
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        val pending = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.refreshOffMainThread(dispatcher) }
+        provider.perms = SmsPermissionsSnapshot()
+        store.discardRevokedRows()
+        assertTrue(store.uiState.value.threads.isEmpty())
+        assertFalse(pending.await())
+        assertTrue(store.uiState.value.threads.isEmpty())
+    }
+
+    @Test
     fun mmsNotificationKeepsTheReferenceAndRejectsMalformedOrUntrustedInput() {
         fun field(text: String) = text.toByteArray() + byteArrayOf(0)
         fun bytes(vararg values: Int) = values.map(Int::toByte).toByteArray()

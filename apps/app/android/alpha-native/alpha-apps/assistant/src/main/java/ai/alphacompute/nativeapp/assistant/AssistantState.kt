@@ -312,7 +312,10 @@ class AssistantStore(
     fun applySharedDraft(draft: String) {
         val clean = draft.trim()
         if (clean.isEmpty()) return
-        _uiState.update { it.copy(composerText = clean, selectedTurnId = null) }
+        _uiState.update {
+            if (it.canChangeThread) it.copy(composerText = clean, selectedTurnId = null)
+            else it.copy(attachmentNotice = "Finish the current message before starting another.")
+        }
     }
 
     fun setAttachSheetOpen(open: Boolean) {
@@ -1199,6 +1202,13 @@ object AssistantAgentOpenHandler {
             first == "thread" -> target.secondSegment()
             else -> target.queryOrPayload("threadId", "id")
         }
+        val prompt = target.queryOrPayload("prompt", "draft", "text")
+        if ((first == "new" || !explicitThreadId.isNullOrBlank() || !prompt.isNullOrBlank()) &&
+            !store.uiState.value.canChangeThread
+        ) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            return false
+        }
         when {
             first == "new" -> store.startNewThread()
             !explicitThreadId.isNullOrBlank() -> {
@@ -1210,7 +1220,6 @@ object AssistantAgentOpenHandler {
                 store.selectThread(explicitThreadId)
             }
         }
-        val prompt = target.queryOrPayload("prompt", "draft", "text")
         if (!prompt.isNullOrBlank()) {
             store.applySharedDraft(prompt)
         }

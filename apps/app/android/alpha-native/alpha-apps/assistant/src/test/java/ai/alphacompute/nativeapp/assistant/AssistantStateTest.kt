@@ -558,6 +558,28 @@ class AssistantStateTest {
     }
 
     @Test
+    fun incomingSharesAndAgentOpenDoNotOverwriteAnActiveDraft() = runTest {
+        val store = createStore()
+        store.updateComposer("owner draft")
+        store.applySharedDraft("new message")
+        assertEquals("owner draft", store.uiState.value.composerText)
+        assertTrue(store.uiState.value.attachmentNotice != null)
+        val replies = mutableListOf<Boolean>()
+        val incoming = VerifiedAgentOpen(
+            uri = "alpha://assistant/new?prompt=lost",
+            claimId = "a",
+            ticket = 1,
+            nonce = "b",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, _ -> replies.add(switched) },
+        )
+        assertFalse(AssistantAgentOpenHandler.apply(store, incoming))
+        assertEquals(listOf(false), replies)
+        assertEquals("owner draft", store.uiState.value.composerText)
+        assertTrue(store.uiState.value.threads.isEmpty())
+    }
+
+    @Test
     fun contextBuilderOmitsRawTurnBodiesAndAgentOpenHandlesNewAndPromptDraft() = runTest {
         val store = createStore()
         store.submitPrompt(explicitPrompt = "Private prompt secret-body-9921")

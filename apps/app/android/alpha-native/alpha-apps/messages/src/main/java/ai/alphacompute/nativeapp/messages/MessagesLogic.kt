@@ -7,6 +7,10 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.io.ByteArrayOutputStream
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -95,6 +99,7 @@ data class MessagesUiState(
     val digestDismissed: Boolean = false,
     val lastSendError: String? = null,
     val isDraftingReply: Boolean = false,
+    internal val draftRevision: Long = 0L,
     val replyDraftStatus: String? = null,
     val readConversationVisit: ReadConversationVisit? = null,
 ) {
@@ -302,6 +307,7 @@ class MessagesStore(
     val uiState: StateFlow<MessagesUiState> = _uiState.asStateFlow()
 
     private var messageCounter = 100
+    private var providerRevision = 0L
     private var epochClock = System.currentTimeMillis() / 1_000L
 
     /**
@@ -311,6 +317,31 @@ class MessagesStore(
     fun refreshFromSystemTelephony() {
         val perms = smsProvider.permissionsSnapshot()
         val sysThreads = if (perms.readSms) smsProvider.readSystemThreads() else null
+        applySnapshot(perms, sysThreads)
+    }
+
+    internal fun discardRevokedRows() {
+        val current = smsProvider.permissionsSnapshot()
+        val previous = _uiState.value.permissions
+        if ((previous.readSms && !current.readSms) || (previous.readContacts && !current.readContacts)) {
+            providerRevision++
+            applySnapshot(current.copy(readSms = false), null)
+        }
+    }
+
+    internal suspend fun refreshOffMainThread(dispatcher: CoroutineDispatcher = Dispatchers.IO): Boolean {
+        val revision = providerRevision
+        val perms = smsProvider.permissionsSnapshot()
+        val threads = if (perms.readSms) withContext(dispatcher) { smsProvider.readSystemThreads() } else null
+        if (perms != smsProvider.permissionsSnapshot() || revision != providerRevision) {
+            discardRevokedRows()
+            return false
+        }
+        applySnapshot(perms, threads)
+        return true
+    }
+
+    private fun applySnapshot(perms: SmsPermissionsSnapshot, sysThreads: List<MessageThread>?) {
         if (perms.readSms && sysThreads == null) return
         var syncedTotalUnread: Int? = null
         _uiState.update { state ->
@@ -338,7 +369,8 @@ class MessagesStore(
                     state.activeThreadId != null && mergedThreads.any { it.id == state.activeThreadId } -> state.activeThreadId
                     else -> null
                 }
-                state.copy(
+                val before = if (state.activeThreadId != null && nextActiveId == null) state.enterThread(null) else state
+                before.copy(
                     permissions = perms,
                     threads = mergedThreads,
                     activeThreadId = nextActiveId,
@@ -371,6 +403,7 @@ class MessagesStore(
     fun openThread(threadId: String) {
         val openedThread = _uiState.value.threads.firstOrNull { it.id == threadId } ?: return
         val marked = !threadId.startsWith("sys-thread-") || smsProvider.markThreadRead(threadId)
+        if (marked && threadId.startsWith("sys-thread-")) providerRevision++
         var remainingUnread = 0
         _uiState.update { state ->
             val updated = state.threads.map { thread ->
@@ -423,6 +456,7 @@ class MessagesStore(
 
     private fun MessagesUiState.enterThread(threadId: String?) = copy(
         activeThreadId = threadId,
+        draftRevision = draftRevision + 1,
         composerText = "",
         attachmentVisit = null,
         lastSendError = null,
@@ -469,7 +503,7 @@ class MessagesStore(
             val after = if (before.composerText == text && before.replyDraftStatus == null) {
                 before
             } else {
-                before.copy(composerText = text, replyDraftStatus = null)
+                before.copy(composerText = text, replyDraftStatus = null, draftRevision = before.draftRevision + 1, isDraftingReply = false)
             }
             if (_uiState.compareAndSet(before, after)) return after
         }
@@ -478,56 +512,37 @@ class MessagesStore(
     suspend fun generateAiReplyDraft(): Boolean {
         val current = _uiState.value
         val thread = current.activeThread ?: return false
-        if (current.composerText.isNotBlank()) return false
-        if (!MessagesReplyDraftCodec.canDraftForThread(thread)) {
+        if (current.isDraftingReply || current.composerText.isNotBlank() || !MessagesReplyDraftCodec.canDraftForThread(thread)) {
             return false
         }
-        _uiState.update { it.copy(isDraftingReply = true, replyDraftStatus = null) }
-        val result = replyDraftClient.requestReplyDraft(thread)
-        return when (result) {
-            is MessagesReplyDraftOutcome.Drafted -> {
-                var applied = false
-                _uiState.update { state ->
-                    if (state.activeThreadId == thread.id && state.composerText.isBlank()) {
-                        applied = true
-                        state.copy(
-                            composerText = result.draft,
-                            isDraftingReply = false,
-                            replyDraftStatus = null,
-                        )
-                    } else {
-                        state.copy(isDraftingReply = false)
-                    }
-                }
-                applied
-            }
-            MessagesReplyDraftOutcome.Empty -> {
-                _uiState.update { state ->
-                    if (state.activeThreadId != thread.id || state.composerText.isNotBlank()) {
-                        state.copy(isDraftingReply = false)
-                    } else {
-                        state.copy(
-                            isDraftingReply = false,
-                            replyDraftStatus = "No reply needed for this thread.",
-                        )
-                    }
-                }
-                false
-            }
-            is MessagesReplyDraftOutcome.Error -> {
-                _uiState.update { state ->
-                    if (state.activeThreadId != thread.id || state.composerText.isNotBlank()) {
-                        state.copy(isDraftingReply = false)
-                    } else {
-                        state.copy(
-                            isDraftingReply = false,
-                            replyDraftStatus = result.message,
-                        )
-                    }
-                }
-                false
-            }
+        val revision = current.draftRevision + 1
+        _uiState.update { it.copy(isDraftingReply = true, draftRevision = revision, replyDraftStatus = null) }
+        val result = try {
+            replyDraftClient.requestReplyDraft(thread)
+        } catch (e: CancellationException) {
+            _uiState.update { if (it.draftRevision == revision) it.copy(isDraftingReply = false) else it }
+            throw e
+        } catch (_: Exception) {
+            MessagesReplyDraftOutcome.Error("Reply drafting unavailable.")
         }
+        val state = _uiState.value
+        if (revision != state.draftRevision) return false
+        if (state.activeThread != thread || state.composerText.isNotBlank()) {
+            _uiState.update { it.copy(isDraftingReply = false) }
+            return false
+        }
+        _uiState.update {
+            it.copy(
+                isDraftingReply = false,
+                composerText = (result as? MessagesReplyDraftOutcome.Drafted)?.draft.orEmpty(),
+                replyDraftStatus = when (result) {
+                    MessagesReplyDraftOutcome.Empty -> "No reply needed for this thread."
+                    is MessagesReplyDraftOutcome.Error -> result.message
+                    is MessagesReplyDraftOutcome.Drafted -> null
+                },
+            )
+        }
+        return result is MessagesReplyDraftOutcome.Drafted
     }
 
     fun dismissDigest() {
@@ -589,6 +604,7 @@ class MessagesStore(
             body = body,
             userInitiatedTap = true,
         )
+        providerRevision++
         val delivery = when (outcome) {
             SmsDispatchOutcome.SUBMITTED_TO_CARRIER -> "Awaiting confirmation · SMS"
             SmsDispatchOutcome.SENT_VIA_CARRIER -> "Sent · SMS"
@@ -709,6 +725,9 @@ class MessagesStore(
             state.copy(
                 threads = nextThreads,
                 activeThreadId = newId,
+                draftRevision = state.draftRevision + 1,
+                isDraftingReply = false,
+                replyDraftStatus = null,
                 readConversationVisit = null,
                 newChatDraft = null,
                 attachmentVisit = null,

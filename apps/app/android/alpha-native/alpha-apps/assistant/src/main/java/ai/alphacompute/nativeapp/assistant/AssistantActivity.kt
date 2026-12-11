@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.ConversationRoute
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
@@ -288,6 +289,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         voiceEntry.retire()
+        requestingMic = false
         setIntent(intent)
         handleIncomingIntent(intent)
     }
@@ -588,7 +590,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         }
     }
 
-    private fun decodeAndAttachPickedUris(uris: List<Uri>) {
+    private fun decodeAndAttachPickedUris(uris: List<Uri>, suggestedDisplayName: String? = null) {
         if (uris.isEmpty()) return
         val remaining = store.uiState.value.remainingAttachmentSlots
         if (remaining <= 0) {
@@ -605,12 +607,11 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                         context = applicationContext,
                         uri = uri,
                         fallbackIndex = index + 1,
+                        suggestedDisplayName = suggestedDisplayName,
                     )
                 }
             }
-            if (decoded.isNotEmpty()) {
-                store.attachScreenshots(decoded)
-            }
+            if (decoded.isNotEmpty()) store.attachScreenshots(decoded)
             if (decoded.size < cappedUris.size) {
                 store.setAttachmentNotice("Some files could not be attached (unsupported type or over limit).")
             } else if (overflowed) {
@@ -622,57 +623,58 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            AssistantAgentOpenHandler.apply(store, verified)
+            if (!AlphaCrossAppIntents.isUnlocked(this) || screenshotDecodeJob?.isActive == true) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            } else {
+                AssistantAgentOpenHandler.apply(store, verified)
+            }
             return
         }
+        if (!AlphaCrossAppIntents.isUnlocked(this)) return
         val explicitPrompt = intent.getStringExtra(EXTRA_PROMPT)
             ?: intent.getStringExtra(EXTRA_LEGACY_INITIAL_QUERY)
         val streamUris = extractStreamUris(intent)
+        val isShare = intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE ||
+            intent.action == AssistantScreenshotCodec.ACTION_ADD_SCREENSHOT_TO_CHAT || streamUris.isNotEmpty()
+        val startVoice = !isShare && AlphaCrossAppIntents.isTrustedAsk(this, intent) &&
+            (intent.getBooleanExtra(EXTRA_START_VOICE, false) || intent.getBooleanExtra(EXTRA_LEGACY_START_VOICE, false))
+        if ((isShare || !explicitPrompt.isNullOrBlank() || startVoice) &&
+            (!store.uiState.value.canChangeThread || screenshotDecodeJob?.isActive == true)
+        ) {
+            store.setAttachmentNotice("Finish the current message before starting another.")
+            return
+        }
+        val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
         val sourcePackage = intent.getStringExtra(AssistantScreenshotCodec.EXTRA_SCREENSHOT_SOURCE_PACKAGE)
             ?: intent.getStringExtra(AssistantScreenshotCodec.EXTRA_LEGACY_SOURCE_PACKAGE)
         val sharePayload = AssistantShareIntentParser.extractSharePayload(
             action = intent.action,
             mimeType = intent.type,
             subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
-            text = intent.getStringExtra(Intent.EXTRA_TEXT),
+            text = sharedText,
             streamUris = streamUris,
             explicitPrompt = explicitPrompt,
             sourcePackage = sourcePackage,
         )
-        if (sharePayload != null && (sharePayload.isScreenshotAction || sharePayload.imageUris.isNotEmpty())) {
-            if (!sharePayload.blockedSelfCapture && sharePayload.imageUris.isNotEmpty()) {
-                if (sharePayload.draftText.isNotEmpty()) {
-                    store.applySharedDraft(sharePayload.draftText)
-                }
-                decodeAndAttachScreenshots(
-                    rawUris = sharePayload.imageUris,
-                    suggestedDisplayName = sharePayload.suggestedDisplayName,
-                )
-            } else if (sharePayload.draftText.isNotEmpty()) {
-                store.applySharedDraft(sharePayload.draftText)
+        if (sharePayload != null && (sharePayload.isScreenshotAction || streamUris.isNotEmpty())) {
+            store.applySharedDraft(sharePayload.draftText)
+            val files = sharePayload.imageUris + sharePayload.nonImageUris
+            if (!sharePayload.blockedSelfCapture && files.isNotEmpty()) {
+                decodeAndAttachPickedUris(files.map { Uri.parse(it) }, sharePayload.suggestedDisplayName)
+            } else if (!sharePayload.blockedSelfCapture) {
+                store.setAttachmentNotice("This attachment could not be opened.")
             }
             return
         }
-        if (sharePayload != null && sharePayload.nonImageUris.isNotEmpty()) {
-            val supportedDocUris = sharePayload.nonImageUris.filter { uri ->
-                AssistantScreenshotCodec.isSupportedDocument(intent.type, uri)
-            }
-            if (supportedDocUris.isNotEmpty()) {
-                if (sharePayload.draftText.isNotEmpty()) {
-                    store.applySharedDraft(sharePayload.draftText)
-                }
-                decodeAndAttachScreenshots(
-                    rawUris = supportedDocUris,
-                    suggestedDisplayName = sharePayload.suggestedDisplayName,
-                )
-                return
-            }
+        if (streamUris.isNotEmpty()) {
+            store.setAttachmentNotice("This attachment could not be opened.")
+            return
         }
         val draft = AssistantShareIntentParser.extractDraft(
             action = intent.action,
             mimeType = intent.type,
             subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
-            text = intent.getStringExtra(Intent.EXTRA_TEXT),
+            text = sharedText,
             streamUris = streamUris,
             explicitPrompt = explicitPrompt,
         )
@@ -680,38 +682,9 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             store.applySharedDraft(draft)
             return
         }
-        val startVoice = intent.getBooleanExtra(EXTRA_START_VOICE, false)
-            || intent.getBooleanExtra(EXTRA_LEGACY_START_VOICE, false)
-        if (startVoice && AlphaCrossAppIntents.isTrustedAsk(this, intent)) {
+        if (startVoice) {
             voiceEntry.request(SystemClock.elapsedRealtime(), AlphaCrossAppIntents.isUnlocked(this))
             takeVoiceEntry()
-        }
-    }
-
-    private fun decodeAndAttachScreenshots(
-        rawUris: List<String>,
-        suggestedDisplayName: String? = null,
-    ) {
-        if (rawUris.isEmpty()) return
-        screenshotDecodeJob?.cancel()
-        val parsedUris = rawUris
-            .take(AssistantScreenshotCodec.MAX_ATTACHMENTS)
-            .mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
-        if (parsedUris.isEmpty()) return
-        screenshotDecodeJob = lifecycleScope.launch {
-            val decoded = withContext(Dispatchers.IO) {
-                parsedUris.mapIndexedNotNull { index, uri ->
-                    AssistantScreenshotCodec.decodeAttachmentFromContentUri(
-                        context = applicationContext,
-                        uri = uri,
-                        fallbackIndex = index + 1,
-                        suggestedDisplayName = suggestedDisplayName,
-                    )
-                }
-            }
-            if (decoded.isNotEmpty()) {
-                store.attachScreenshots(decoded)
-            }
         }
     }
 

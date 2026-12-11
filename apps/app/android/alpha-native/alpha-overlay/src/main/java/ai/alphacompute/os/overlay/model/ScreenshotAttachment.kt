@@ -168,6 +168,7 @@ object ScreenshotAttachmentCodec {
         text: String?,
         streamUris: List<String>,
         sourcePackage: String? = null,
+        trustedPrompt: String? = null,
     ): ScreenshotIntentPayload? {
         val isScreenshotAction = action == ACTION_ADD_SCREENSHOT_TO_CHAT
         val isSendAction = action == "android.intent.action.SEND" || action == "android.intent.action.SEND_MULTIPLE"
@@ -179,7 +180,9 @@ object ScreenshotAttachmentCodec {
         if (!isScreenshotAction && !isSendAction && !isAssistWithStreams) return null
 
         val cleanSubject = subject?.trim().orEmpty()
-        val cleanText = text?.trim().orEmpty()
+        val cleanText = text?.trim().orEmpty().ifEmpty {
+            if (isAssistWithStreams) trustedPrompt?.trim().orEmpty() else ""
+        }
 
         val validUris = streamUris
             .map { it.trim() }

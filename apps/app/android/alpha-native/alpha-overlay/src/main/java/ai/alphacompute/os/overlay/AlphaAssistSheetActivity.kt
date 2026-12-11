@@ -510,6 +510,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         voiceEntry.retire()
+        requestingMic = false
+        keepLaunchDraft()
         setIntent(intent)
         applyIncomingIntent(intent)
     }
@@ -969,9 +971,30 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     private fun applyIncomingIntent(intent: Intent?) {
         if (intent == null) return
-        ownerComposer.retire()
+        if (!AlphaCrossAppIntents.isUnlocked(this)) return
         val trusted = AlphaCrossAppIntents.isTrustedAsk(this, intent)
         val streamUris = extractStreamUris(intent)
+        val launchRequest = parseLaunchRequest(
+            promptExtra = intent.getStringExtra(EXTRA_INITIAL_PROMPT),
+            legacyPromptExtra = intent.getStringExtra(EXTRA_LEGACY_PROMPT),
+            legacyQueryExtra = intent.getStringExtra(EXTRA_LEGACY_INITIAL_QUERY),
+            startVoiceExtra = intent.getBooleanExtra(EXTRA_START_VOICE, false),
+            legacyStartVoiceExtra = intent.getBooleanExtra(EXTRA_LEGACY_START_VOICE, false),
+        )
+        val initialQuery = launchRequest.initialPrompt
+        val isShare = intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE ||
+            intent.action == ScreenshotAttachmentCodec.ACTION_ADD_SCREENSHOT_TO_CHAT || streamUris.isNotEmpty()
+        val newLaunch = isNewAssistLaunch(intent.action) || initialQuery != null || launchRequest.startVoice
+        if (isShare || newLaunch || trusted) {
+            if (!sheetState.canSwitchChat || attachmentDecodeJobs.any { it.isActive }) {
+                if (isShare || initialQuery != null || launchRequest.startVoice) {
+                    sheetState = sheetState.copy(statusMessage = "Finish the current message before starting another.")
+                }
+                return
+            }
+            ownerComposer.retire()
+        }
+        val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
         val sourcePackage = intent.getStringExtra(ScreenshotAttachmentCodec.EXTRA_SCREENSHOT_SOURCE_PACKAGE)
             ?: intent.getStringExtra(ScreenshotAttachmentCodec.EXTRA_LEGACY_SOURCE_PACKAGE)
             ?: intent.getStringExtra(EXTRA_ASSIST_PACKAGE)
@@ -979,12 +1002,13 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             action = intent.action,
             mimeType = intent.type,
             subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
-            text = intent.getStringExtra(Intent.EXTRA_TEXT),
+            text = sharedText,
             streamUris = streamUris,
             sourcePackage = sourcePackage,
+            trustedPrompt = initialQuery.takeIf { trusted },
         )
-        if (screenshotIntent != null && (screenshotIntent.isScreenshotAction || screenshotIntent.allAttachmentUris.isNotEmpty())) {
-            pendingInitialPrompt = null
+        if (isShare) sheetState = AssistSheetReducer.incomingContext(sheetState, null, true)
+        if (screenshotIntent != null && (screenshotIntent.isScreenshotAction || streamUris.isNotEmpty())) {
             if (!screenshotIntent.blockedSelfCapture && screenshotIntent.allAttachmentUris.isNotEmpty()) {
                 if (screenshotIntent.draftText.isNotEmpty()) {
                     sheetState = AssistSheetReducer.updateComposer(sheetState, screenshotIntent.draftText)
@@ -1011,15 +1035,18 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             return
         }
 
+        if (streamUris.isNotEmpty()) {
+            sheetState = sheetState.copy(statusMessage = "This attachment could not be opened.")
+            return
+        }
         val sharedPayload = AlphaOverlayBrokerProtocol.extractSharedPrompt(
             action = intent.action,
             mimeType = intent.type,
             subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
-            text = intent.getStringExtra(Intent.EXTRA_TEXT),
+            text = sharedText,
             streamUris = streamUris,
         )
         if (sharedPayload != null) {
-            pendingInitialPrompt = null
             sheetState = AssistSheetReducer.applySharedPayload(sheetState, sharedPayload)
             return
         }
@@ -1036,23 +1063,10 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             webTitle = webTitle,
         )
 
-        val launchRequest = parseLaunchRequest(
-            promptExtra = intent.getStringExtra(EXTRA_INITIAL_PROMPT),
-            legacyPromptExtra = intent.getStringExtra(EXTRA_LEGACY_PROMPT),
-            legacyQueryExtra = intent.getStringExtra(EXTRA_LEGACY_INITIAL_QUERY),
-            startVoiceExtra = intent.getBooleanExtra(EXTRA_START_VOICE, false),
-            legacyStartVoiceExtra = intent.getBooleanExtra(EXTRA_LEGACY_START_VOICE, false),
-        )
-        val initialQuery = launchRequest.initialPrompt
-        val newLaunch = isNewAssistLaunch(intent.action) || initialQuery != null || launchRequest.startVoice
-        if (newLaunch || incomingContext != null) pendingInitialPrompt = null
         sheetState = AssistSheetReducer.incomingContext(sheetState, incomingContext, newLaunch)
         if (!initialQuery.isNullOrEmpty()) {
-            if (!trusted || !AlphaCrossAppIntents.isUnlocked(this) || sheetState.composerText.isNotEmpty() ||
-                sheetState.attachedScreenshots.isNotEmpty() || sheetState.sharedAttachments.isNotEmpty() ||
-                sheetState.editingTurnId != null || sheetState.replyQuoteText != null || attachmentDecodeJobs.isNotEmpty()
-            ) {
-                if (sheetState.composerText.isEmpty()) sheetState = AssistSheetReducer.updateComposer(sheetState, initialQuery)
+            if (!trusted || isShare) {
+                sheetState = AssistSheetReducer.updateComposer(sheetState, initialQuery)
                 return
             }
             if (AssistSheetReducer.answersScreenReadLocally(sheetState, initialQuery, SubmissionOrigin.Launch)) {
@@ -1065,7 +1079,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     mainHandler.postDelayed({ if (pendingInitialPrompt === initialQuery) keepLaunchDraft() }, 5_000L)
                 }
             }
-        } else if (trusted && launchRequest.startVoice && !sheetState.isVoiceListening) {
+        } else if (trusted && !isShare && launchRequest.startVoice) {
             voiceEntry.request(SystemClock.elapsedRealtime(), AlphaCrossAppIntents.isUnlocked(this))
             takeVoiceEntry()
         }
@@ -1095,8 +1109,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     )
                 }
             }
-            if (decoded.isNotEmpty()) {
-                sheetState = AssistSheetReducer.attachScreenshots(sheetState, decoded)
+            sheetState = AssistSheetReducer.attachScreenshots(sheetState, decoded)
+            if (decoded.size < parsedUris.size) {
+                sheetState = sheetState.copy(statusMessage = "Some attachments could not be opened.")
             }
         }
     }

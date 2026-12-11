@@ -430,7 +430,8 @@ object AssistSheetReducer {
         state: AssistSheetState,
         payload: AlphaOverlayBrokerProtocol.SharedPromptPayload,
     ): AssistSheetState {
-        val withContext = withForegroundContext(state, payload.context)
+        if (!state.canSwitchChat) return state
+        val withContext = withForegroundContext(incomingContext(state, null, true), payload.context)
         return withContext.copy(
             composerText = payload.draftPrompt,
             sharedAttachments = payload.attachments,

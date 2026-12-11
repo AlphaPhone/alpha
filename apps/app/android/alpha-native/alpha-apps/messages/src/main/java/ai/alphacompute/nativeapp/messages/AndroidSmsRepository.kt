@@ -1,10 +1,6 @@
 package ai.alphacompute.nativeapp.messages
 
 import android.Manifest
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.app.role.RoleManager
 import android.content.BroadcastReceiver
@@ -409,14 +405,15 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
     }
 
     override fun markThreadRead(threadId: String): Boolean {
-        val rawThreadId = threadId.removePrefix("sys-thread-").takeIf { it.isNotBlank() && it.all(Char::isDigit) }
-            ?: return false
+        val rawThreadId = threadId.removePrefix("sys-thread-")
+        val noticeId = rawThreadId.takeIf { it.startsWith("mms-") }?.substringAfter("mms-")?.toLongOrNull()
+        if (noticeId == null && rawThreadId.toLongOrNull() == null) return false
         if (!isDefaultSmsApp(appContext)) return false
         val values = ContentValues().apply {
             put(Telephony.Sms.READ, 1)
             put(Telephony.Sms.SEEN, 1)
         }
-        val sms = runCatching {
+        val sms = noticeId == null && runCatching {
             appContext.contentResolver.update(
                 Telephony.Sms.CONTENT_URI,
                 values,
@@ -428,8 +425,9 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
             appContext.contentResolver.update(
                 Telephony.Mms.CONTENT_URI,
                 values,
-                "${Telephony.Mms.THREAD_ID} = ? AND ${Telephony.Mms.READ} = 0",
-                arrayOf(rawThreadId),
+                if (noticeId != null) "${Telephony.Mms._ID} = ? AND ${Telephony.Mms.READ} = 0"
+                else "${Telephony.Mms.THREAD_ID} = ? AND ${Telephony.Mms.READ} = 0",
+                arrayOf(noticeId?.toString() ?: rawThreadId),
             ) > 0
         }.getOrDefault(false)
         return sms || mms
@@ -437,7 +435,16 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
 
     override fun queryUnreadSmsCount(): Int {
         if (!isGranted(Manifest.permission.READ_SMS)) return 0
-        return runCatching {
+        val incomingMms = runCatching {
+            appContext.contentResolver.query(
+                Telephony.Mms.Inbox.CONTENT_URI,
+                arrayOf(Telephony.Mms._ID),
+                "${Telephony.Mms.READ} = 0 AND ${Telephony.Mms.MESSAGE_TYPE} = ?",
+                arrayOf(MmsNotification.TYPE.toString()),
+                null,
+            )?.use { it.count } ?: 0
+        }.getOrDefault(0)
+        return incomingMms + runCatching {
             appContext.contentResolver.query(
                 Telephony.Sms.Inbox.CONTENT_URI,
                 arrayOf(Telephony.Sms._ID),
@@ -569,35 +576,11 @@ class MmsDeliverReceiver : BroadcastReceiver() {
             intent.getIntExtra("subscription", SubscriptionManager.INVALID_SUBSCRIPTION_ID),
         )
         runCatching {
-            if (MmsInbox.insert(appContext, notice, subscription, now)) notifyIncoming(appContext)
+            if (MmsInbox.insert(appContext, notice, subscription, now)) {
+                SmsStoreChangeBus.notifyChanged()
+                AndroidMessagesNotifications.create(appContext).notifyIncomingMedia(notice.sender, now * 1_000L)
+            }
         }.onFailure { Log.w(SMS_REPO_LOG_TAG, "Could not store the incoming MMS notification") }
-    }
-}
-
-private fun notifyIncoming(context: Context) {
-    SmsStoreChangeBus.notifyChanged()
-    val manager = context.getSystemService(NotificationManager::class.java) ?: return
-    if (!manager.areNotificationsEnabled()) return
-    val channel = NotificationChannel("incoming", "Incoming messages", NotificationManager.IMPORTANCE_HIGH)
-    manager.createNotificationChannel(channel)
-    val open = PendingIntent.getActivity(
-        context,
-        0,
-        Intent(context, MessagesActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-    )
-    val alert = Notification.Builder(context, channel.id)
-        .setSmallIcon(android.R.drawable.stat_notify_chat)
-        .setContentTitle("New message")
-        .setContentIntent(open)
-        .setVisibility(Notification.VISIBILITY_PRIVATE)
-        .setCategory(Notification.CATEGORY_MESSAGE)
-        .setAutoCancel(true)
-        .build()
-    try {
-        manager.notify(1, alert)
-    } catch (_: SecurityException) {
-        Unit
     }
 }
 

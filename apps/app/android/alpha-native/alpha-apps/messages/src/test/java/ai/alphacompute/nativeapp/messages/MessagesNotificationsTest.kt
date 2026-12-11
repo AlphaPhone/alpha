@@ -160,6 +160,23 @@ class MessagesNotificationsTest {
     }
 
     @Test
+    fun multimediaAndTextShareBadgeAndCancellationIdentityAndRedactCodes() {
+        val sink = RecordingNotificationSink()
+        val helper = MessagesNotificationHelper(sink, { true }, { null }, { 2 })
+        helper.notifyIncomingMedia("+14155550142", 1_765_240_060_000L)
+        helper.notifyIncomingMessages(
+            listOf(SmsPersistenceRecord("+14155550142", "Code 453100", 1_765_240_070_000L, 1, 0, 0)),
+        )
+        assertEquals(2, sink.posted.size)
+        assertEquals("Multimedia message", sink.posted.first().body)
+        assertFalse(sink.posted.last().body.contains("453100"))
+        assertEquals(sink.posted.first().notificationId, sink.posted.last().notificationId)
+        assertTrue(sink.posted.all { it.badgeCount == 2 })
+        helper.cancelForAddress("+14155550142")
+        assertEquals(sink.posted.last().notificationId, sink.cancelledIds.single())
+    }
+
+    @Test
     fun notifyIncomingMessagesIsNoOpWhenPostNotificationsPermissionDenied() {
         val sink = RecordingNotificationSink()
         val helper = MessagesNotificationHelper(

@@ -19,6 +19,12 @@ import android.app.Application;
 import android.app.DirectAction;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.ClipData;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.SystemClock;
+import android.service.voice.VoiceInteractionSession;
+import ai.alphacompute.ipc.AlphaIpcContract;
 import android.os.Bundle;
 import android.os.Looper;
 import android.provider.Settings;
@@ -47,6 +53,79 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 35)
 public final class AlphaFloatingOverlayControllerTest {
+    @Test public void systemGestureOnlyAdmitsContextWhileVoiceRequiresAnUnconsumedTrustedEntry() {
+        int assist = VoiceInteractionSession.SHOW_WITH_ASSIST;
+        int gesture = VoiceInteractionSession.SHOW_SOURCE_ASSIST_GESTURE;
+        assertFalse(AlphaVoiceInteractionSession.admitsAssist(false, assist));
+        assertFalse(AlphaVoiceInteractionSession.admitsAssist(true, gesture));
+        assertTrue(AlphaVoiceInteractionSession.admitsAssist(false, assist | gesture));
+        assertTrue(AlphaVoiceInteractionSession.admitsAssist(true, assist));
+        assertEquals(AlphaFloatingOverlayController.PillAction.TYPE, AlphaVoiceInteractionSession.activation(null));
+        var host = Robolectric.buildActivity(Activity.class).setup();
+        try {
+            var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host.get()));
+            var request = new AlphaFloatingOverlayController.AssistEntry("once",
+                AlphaFloatingOverlayController.AssistSource.TRUSTED, AlphaFloatingOverlayController.PillAction.TALK,
+                SystemClock.uptimeMillis() + 1000L, null, null);
+            setField(overlay, "assistEntry", request);
+            assertNull(overlay.takeAssistEntry("other"));
+            assertEquals(AlphaFloatingOverlayController.PillAction.TALK, AlphaVoiceInteractionSession.activation(overlay.takeAssistEntry("once")));
+            assertNull(overlay.takeAssistEntry("once"));
+            setField(overlay, "assistEntry", request);
+            overlay.onResidentChanged();
+            assertNull(overlay.takeAssistEntry("once"));
+            setField(overlay, "assistEntry", new AlphaFloatingOverlayController.AssistEntry("old",
+                AlphaFloatingOverlayController.AssistSource.TRUSTED, AlphaFloatingOverlayController.PillAction.SEND,
+                SystemClock.uptimeMillis(), null, "stale"));
+            assertNull(overlay.takeAssistEntry("old"));
+        } finally {
+            host.pause().stop().destroy();
+        }
+    }
+
+    @Test public void stagedTranscriptIsPlainDraftWithoutControlFlagsOrOpaqueMetadata() {
+        var source = new Intent(AlphaIpcContract.ACTION_STAGE_ATTACHMENT)
+            .putExtra(AlphaIpcContract.EXTRA_ATTACHMENT_KIND, "speech")
+            .putExtra(AlphaIpcContract.EXTRA_ATTACHMENT_META, "{\"transcript\":\"hello\",\"private\":true}")
+            .putExtra("start_voice", true).putExtra("prompt", "send me");
+        var draft = AlphaOverlayIntakeActivity.draftIntent(source);
+        assertNotNull(draft);
+        assertEquals(Intent.ACTION_SEND, draft.getAction());
+        assertEquals("text/plain", draft.getType());
+        assertEquals("hello", draft.getStringExtra(Intent.EXTRA_TEXT));
+        assertEquals(1, draft.getExtras().size());
+        assertNull(AlphaOverlayIntakeActivity.draftIntent(source.putExtra(AlphaIpcContract.EXTRA_ATTACHMENT_META, "{}")));
+        assertNull(AlphaOverlayIntakeActivity.draftIntent(source.putExtra(AlphaIpcContract.EXTRA_ATTACHMENT_META, "[")));
+        source.removeExtra(AlphaIpcContract.EXTRA_ATTACHMENT_META);
+        assertNull(AlphaOverlayIntakeActivity.draftIntent(source.putExtra(Intent.EXTRA_TEXT, "a".repeat(AlphaIpcContract.MAX_INTENT_PAYLOAD_BYTES + 1))));
+        source.putExtra(Intent.EXTRA_TEXT, "before sending");
+        assertNotNull(AlphaOverlayIntakeActivity.draftIntent(source.putExtra(AlphaIpcContract.EXTRA_ATTACHMENT_KIND, "transcript")));
+        assertNull(AlphaOverlayIntakeActivity.draftIntent(source.putExtra(AlphaIpcContract.EXTRA_ATTACHMENT_KIND, "unknown")));
+    }
+
+    @Test public void stagedFileCarriesOnlyOneGrantedContentUri() {
+        Uri uri = Uri.parse("content://photos/one");
+        var source = new Intent(AlphaIpcContract.ACTION_STAGE_ATTACHMENT)
+            .putExtra(AlphaIpcContract.EXTRA_ATTACHMENT_KIND, "file")
+            .setType("image/png").addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        source.setClipData(ClipData.newRawUri("", uri));
+        assertNull(AlphaOverlayIntakeActivity.draftIntent(source));
+        source.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Intent draft = AlphaOverlayIntakeActivity.draftIntent(source);
+        assertNotNull(draft);
+        assertEquals(Intent.ACTION_SEND, draft.getAction());
+        assertEquals("image/png", draft.getType());
+        assertEquals(uri, draft.getClipData().getItemAt(0).getUri());
+        assertEquals(uri, draft.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class));
+        assertTrue((draft.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
+        assertEquals(0, draft.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        source.getClipData().addItem(new ClipData.Item(uri));
+        assertNull(AlphaOverlayIntakeActivity.draftIntent(source));
+        source.setClipData(null);
+        assertNull(AlphaOverlayIntakeActivity.draftIntent(source));
+        assertNull(AlphaOverlayIntakeActivity.draftIntent(source.setData(Uri.parse("file:///secret"))));
+    }
+
     @Test public void voiceContinuationRequiresAFreshRequestForTheServingOwnerAndEpoch() {
         var serving = new ai.alphacompute.alphaphone.AlphaAgentService.Session(8L, "current");
         var request = new android.content.Intent(AlphaFloatingOverlayService.ACTION_HANDOFF_VOICE)

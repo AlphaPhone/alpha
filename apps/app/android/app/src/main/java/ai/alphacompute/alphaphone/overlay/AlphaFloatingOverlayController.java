@@ -505,9 +505,10 @@ public final class AlphaFloatingOverlayController implements
 
     enum PillAction { OPEN, TYPE, TALK, SEND }
 
-    enum AssistSource { PILL, QUICK_SETTINGS }
+    enum AssistSource { PILL, QUICK_SETTINGS, TRUSTED }
 
-    record AssistEntry(String token, AssistSource source, PillAction action, long expires, AlphaOverlayChatClient.ScreenSnapshot openingScreen) {}
+    record AssistEntry(String token, AssistSource source, PillAction action, long expires,
+        AlphaOverlayChatClient.ScreenSnapshot openingScreen, String initialQuery) {}
 
     private record ComposerVisit(Object presentation, AlphaVoiceInteractionSession.CoreAssistVisit assist,
                                  LinearLayout sheet, EditText field) {}
@@ -523,6 +524,7 @@ public final class AlphaFloatingOverlayController implements
             if (intent == null || intent.getAction() == null) return;
             String action = intent.getAction();
             if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                AlphaAccessibilityService.clearAssistWebUri();
                 keyguardHidden = true;
                 interactionGeneration.incrementAndGet();
                 mainHandler.post(() -> {
@@ -905,11 +907,15 @@ public final class AlphaFloatingOverlayController implements
     /** Opens the sheet over an Alpha app that asked on the owner's behalf, sending its prompt, or starting voice when it has none. */
     public void askFromApp(String prompt, boolean startVoice) {
         String cleaned = prompt == null ? "" : prompt.trim();
-        if (!cleaned.isEmpty()) {
-            expandFromAssist(cleaned, PillAction.SEND, null);
-        } else {
-            expandFromAssist(null, startVoice ? PillAction.TALK : PillAction.OPEN, null);
-        }
+        PillAction action = !cleaned.isEmpty() ? PillAction.SEND : startVoice ? PillAction.TALK : PillAction.OPEN;
+        String query = cleaned.isEmpty() ? null : cleaned;
+        if (!requestTrustedAssist(query, action)) expandFromAssist(query, action, null);
+    }
+
+    boolean requestTrustedAssist(String query, PillAction action) {
+        if (!BuildConfig.ALPHA_CORE_HEADLESS || Build.VERSION.SDK_INT < 33 || Looper.myLooper() != Looper.getMainLooper()
+            || !AlphaFloatingOverlayService.isForegroundPrimaryUser(appContext) || isDeviceLocked()) return false;
+        return requestAssistEntry(AssistSource.TRUSTED, action, SystemClock.uptimeMillis() + ASSIST_ENTRY_TTL_MS, query);
     }
 
     private boolean pillVisible() {
@@ -919,7 +925,7 @@ public final class AlphaFloatingOverlayController implements
     boolean hasAssistEntry(String token) {
         return assistEntry != null && assistEntry.token().equals(token)
             && SystemClock.uptimeMillis() < assistEntry.expires() && !isDeviceLocked()
-            && (assistEntry.source() == AssistSource.QUICK_SETTINGS || pillVisible());
+            && (assistEntry.source() != AssistSource.PILL || pillVisible());
     }
 
     AssistEntry takeAssistEntry(String token) {
@@ -1017,8 +1023,12 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void requestAssistEntry(AssistSource source, PillAction action, long expires) {
-        var openingScreen = source == AssistSource.PILL ? prepareExternalScreen() : null;
-        AssistEntry opening = new AssistEntry(UUID.randomUUID().toString(), source, action, expires, openingScreen);
+        requestAssistEntry(source, action, expires, null);
+    }
+
+    private boolean requestAssistEntry(AssistSource source, PillAction action, long expires, String query) {
+        var openingScreen = source == AssistSource.QUICK_SETTINGS ? null : prepareExternalScreen();
+        AssistEntry opening = new AssistEntry(UUID.randomUUID().toString(), source, action, expires, openingScreen, query);
         assistEntry = opening;
         if (AlphaVoiceInteractionService.showScreenEntry(appContext, opening.token())) {
             mainHandler.postAtTime(() -> {
@@ -1026,10 +1036,11 @@ public final class AlphaFloatingOverlayController implements
                 cancelAssistEntry();
                 if (source == AssistSource.PILL && pillVisible()) expandFromAssist(null, action, null, opening.openingScreen());
             }, opening.expires());
-        } else {
-            cancelAssistEntry();
-            if (source == AssistSource.PILL) expandFromAssist(null, action, null, opening.openingScreen());
+            return true;
         }
+        cancelAssistEntry();
+        if (source == AssistSource.PILL) expandFromAssist(null, action, null, opening.openingScreen());
+        return false;
     }
 
     AlphaOverlayChatClient.ScreenSnapshot prepareExternalScreen() {
@@ -1044,7 +1055,7 @@ public final class AlphaFloatingOverlayController implements
         AlphaOverlayChatClient.ScreenSnapshot openingScreen) {
         long generation = interactionGeneration.get();
         mainHandler.post(() -> {
-            if (generation != interactionGeneration.get()) {
+            if (generation != interactionGeneration.get() || !AlphaFloatingOverlayService.isForegroundPrimaryUser(appContext)) {
                 if (visit != null) visit.dismiss();
                 return;
             }
@@ -1134,6 +1145,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     void endAssist(AlphaVoiceInteractionSession.CoreAssistVisit visit) {
+        AlphaAccessibilityService.clearAssistWebUri();
         if (pendingExpand != null && pendingExpand.visit() == visit) {
             takePendingExpand();
             return;
@@ -1172,14 +1184,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     void setSeeScreenEnabledForTest(boolean enabled) {
-        seeScreenEnabled = enabled;
-        if (!enabled) {
-            if (capturedScreen != null) capturedScreen = capturedScreen.withoutContent();
-            if (coreAssistVisit != null) coreAssistVisit.cancelCameraRetarget();
-            finishCoreScreenReview();
-            clearLeasePrompt();
-        }
-        updatePrivacyBadge();
+        applySeeScreenPreference(enabled);
     }
 
     int pendingAttachmentCount() {
@@ -1452,7 +1457,10 @@ public final class AlphaFloatingOverlayController implements
         }
         AlphaVoiceInteractionSession.CoreAssistVisit visit = coreAssistVisit;
         coreAssistVisit = null;
-        if (visit != null) visit.dismiss();
+        if (visit != null) {
+            AlphaAccessibilityService.clearAssistWebUri();
+            visit.dismiss();
+        }
     }
 
     /** Collapses an open sheet back down to the persistent floating dock. */
@@ -1530,6 +1538,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void clearResidentState() {
+        AlphaAccessibilityService.clearAssistWebUri();
         stopVoiceForProtectedOrLockedState();
         cancelAssistEntry();
         clearPendingExpand();
@@ -3343,6 +3352,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void detachWindow() {
+        AlphaAccessibilityService.clearAssistWebUri();
         uiTurnEpoch.incrementAndGet();
         clearLeasePrompt();
         pendingTransientSurface = false;
@@ -8737,10 +8747,14 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void refreshSeeScreenPreference() {
-        boolean next = querySeeScreenEnabled();
+        applySeeScreenPreference(querySeeScreenEnabled());
+    }
+
+    private void applySeeScreenPreference(boolean next) {
         if (next == seeScreenEnabled) return;
         seeScreenEnabled = next;
         if (!seeScreenEnabled) {
+            AlphaAccessibilityService.clearAssistWebUri();
             if (capturedScreen != null) capturedScreen = capturedScreen.withoutContent();
             if (coreAssistVisit != null) coreAssistVisit.cancelCameraRetarget();
             finishCoreScreenReview();
@@ -9435,7 +9449,7 @@ public final class AlphaFloatingOverlayController implements
 
     private boolean isDeviceLocked() {
         KeyguardManager keyguard = appContext.getSystemService(KeyguardManager.class);
-        return keyguard != null && (keyguard.isKeyguardLocked() || keyguard.isDeviceLocked());
+        return keyguard == null || keyguard.isKeyguardLocked() || keyguard.isDeviceLocked();
     }
 
     private int dp(int value) {

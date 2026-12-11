@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import java.util.UUID
@@ -169,7 +170,7 @@ class BinderMessagesReplyDraftClient(
     private val probe: BinderBrokerProbe,
 ) : MessagesReplyDraftClient {
     override val isLive: Boolean
-        get() = probe.isConnected
+        get() = probe.isConnected && probe.ownerSession.value != null
 
     override suspend fun requestReplyDraft(thread: MessageThread): MessagesReplyDraftOutcome {
         val prepared = MessagesReplyDraftCodec.prepareRequest(thread)
@@ -177,8 +178,9 @@ class BinderMessagesReplyDraftClient(
         if (!probe.isConnected) {
             return MessagesReplyDraftOutcome.Error("Alpha Agent is offline.")
         }
-        val response = runCatching {
-            probe.request(
+        val session = probe.ownerSession.value ?: return MessagesReplyDraftOutcome.Error("Alpha is connecting.")
+        val response = try {
+            probe.forSession(session).request(
                 BrokerRequestFrame(
                     callId = "msg-draft-${UUID.randomUUID().toString().take(8)}",
                     method = "POST",
@@ -187,7 +189,11 @@ class BinderMessagesReplyDraftClient(
                 ),
                 timeoutMs = AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS,
             )
-        }.getOrNull() ?: return MessagesReplyDraftOutcome.Error("Could not reach Alpha Agent.")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return MessagesReplyDraftOutcome.Error("Could not reach Alpha Agent.")
 
         if (!response.isSuccess) {
             return MessagesReplyDraftOutcome.Error(
