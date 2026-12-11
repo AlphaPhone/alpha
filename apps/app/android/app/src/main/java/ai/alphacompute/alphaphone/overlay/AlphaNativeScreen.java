@@ -144,6 +144,11 @@ final class AlphaNativeScreen {
         new Control("field", "Notes"), new Control("button", "List"), new Control("button", "Priority"),
         new Control("button", "Repeat"), new Control("button", "Alert"));
     private static final Set<Control> REMINDERS_EDITOR_PAGE = Set.of(REMINDERS_BACK);
+    private static final ComponentName NATIVE_TELEGRAM = new ComponentName("ai.alphacompute.native.telegram",
+        "ai.alphacompute.nativeapp.telegram.TelegramActivity");
+    private static final String TELEGRAM_CONVERSATION = "telegram-conversation";
+    private static final Control TELEGRAM_BACK = new Control("button", "Back to chats");
+    private static final Control TELEGRAM_MESSAGE = new Control("field", "Message");
     private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
@@ -332,6 +337,14 @@ final class AlphaNativeScreen {
             "reminders-editor-priority", REMINDERS_EDITOR_PAGE,
             "reminders-editor-repeat", REMINDERS_EDITOR_PAGE,
             "reminders-editor-alert", REMINDERS_EDITOR_PAGE)),
+        new App(NATIVE_TELEGRAM, "Telegram", Map.of(
+            "telegram-chats", Set.of(new Control("field", "Search Telegram"), new Control("button", "New chat"),
+                new Control("button", "More Telegram options"), new Control("button", "All"),
+                new Control("button", "Unread"), new Control("button", "Archived")),
+            "telegram-menu", Set.of(new Control("button", "Refresh")),
+            "telegram-new-chat", Set.of(new Control("field", "Username (e.g. @alex)"), new Control("button", "Cancel")),
+            TELEGRAM_CONVERSATION, Set.of(TELEGRAM_BACK, TELEGRAM_MESSAGE,
+                new Control("button", "Search in chat"), new Control("field", "Search messages in chat")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
                 NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.RESIDENT_AGENT),
@@ -394,6 +407,9 @@ final class AlphaNativeScreen {
     }
 
     private static boolean reviewsNativeDraftChange(App app, String layer, Control control) {
+        if (NATIVE_TELEGRAM.equals(app.activity())) {
+            return TELEGRAM_CONVERSATION.equals(layer) && (TELEGRAM_BACK.equals(control) || TELEGRAM_MESSAGE.equals(control));
+        }
         if (NATIVE_CONTACTS.equals(app.activity())) {
             return contactsDraft(layer) && CONTACTS_CANCEL.equals(control);
         }
@@ -533,6 +549,10 @@ final class AlphaNativeScreen {
                 case NATIVE_NEW_CONVERSATION -> "New conversation";
                 case SIGNAL_CHATS -> "Signal chats";
                 case SIGNAL_CONVERSATION -> "Signal conversation";
+                case "telegram-chats" -> "Telegram chats";
+                case "telegram-menu" -> "Telegram options";
+                case "telegram-new-chat" -> "New Telegram chat";
+                case TELEGRAM_CONVERSATION -> "Telegram conversation";
                 case CONTACTS_LIST, CONTACTS_FAVORITES -> "Contacts";
                 case "contacts-detail" -> "Contact details";
                 case CONTACTS_NEW -> "New contact";
@@ -708,6 +728,9 @@ final class AlphaNativeScreen {
 
         String draftReviewDetail(String app, String layer) {
             if (value == null) {
+                if ("telegram".equals(app) && TELEGRAM_CONVERSATION.equals(layer) && TELEGRAM_BACK.equals(control)) {
+                    return "Telegram\n\nGoing back can discard the current unsent message.";
+                }
                 if ("contacts".equals(app) && contactsDraft(layer) && CONTACTS_CANCEL.equals(control)) {
                     return "Contacts\n\nCancel can discard unsaved changes to the current contact.";
                 }

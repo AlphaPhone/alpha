@@ -294,6 +294,7 @@ class TelegramAppTest {
         assertTrue(store.uiState.value.chats.isEmpty())
     }
 
+    // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
     @Test
     fun screenActionsContextRedactionProposalsAndAgentOpenRespectSafety() = runTest {
         val probe = FakeTelegramProbe().apply {
@@ -311,7 +312,9 @@ class TelegramAppTest {
         assertNull(store.uiState.value.pendingProposal)
 
         val frameCache = TelegramScreenFrameCache()
-        val actions = ScreenActions<Any, TelegramScreenFrame> { store.telegramScreenSurface(it) }
+        val actions = ScreenActions<Any, TelegramScreenFrame> { frame ->
+            store.telegramScreenSurface(frame) { matches -> matches(store.uiState.value) }
+        }
         val assistant = Any()
         val listFrame = requireNotNull(frameCache.frame(store.uiState.value))
         val listOffer = requireNotNull(actions.offer(assistant, listFrame))
@@ -319,6 +322,17 @@ class TelegramAppTest {
         val searchId = listOffer.targets.single { it.label == TELEGRAM_SEARCH_LABEL }.id
         assertTrue(actions.perform(assistant, frameCache.frame(store.uiState.value), searchId, ScreenInput.Fill("Dinner")) == true)
         assertEquals("Dinner", store.uiState.value.searchQuery)
+        suspend fun act(label: String, input: ScreenInput = ScreenInput.Press) {
+            val frame = frameCache.frame(store.uiState.value)
+            val target = requireNotNull(actions.offer(assistant, frame)).targets.single { it.label == label }
+            assertEquals(true, actions.perform(assistant, frame, target.id, input))
+        }
+        act(TELEGRAM_NEW_CHAT_LABEL)
+        act(TELEGRAM_USERNAME_LABEL, ScreenInput.Fill("@synthetic"))
+        assertEquals("@synthetic", store.uiState.value.newChatUsername)
+        assertNull(store.uiState.value.activeChatId)
+        act("Cancel")
+        assertFalse(store.uiState.value.newChatDialogOpen)
 
         store.openChat("user:777000")
         assertNull(actions.offer(assistant, frameCache.frame(store.uiState.value)))
@@ -339,6 +353,12 @@ class TelegramAppTest {
         assertTrue(TelegramAgentOpenHandler.apply(store, verified))
         assertEquals("user:2", store.uiState.value.activeChatId)
         assertEquals("On my way", store.uiState.value.composerText)
+        act(TELEGRAM_CHAT_SEARCH_LABEL)
+        act(TELEGRAM_CHAT_QUERY_LABEL, ScreenInput.Fill("Dinner"))
+        act(TELEGRAM_MESSAGE_FIELD_LABEL, ScreenInput.Fill("Keep it unsent"))
+        assertEquals("Keep it unsent", store.uiState.value.composerText)
+        act(TELEGRAM_BACK_LABEL)
+        assertNull(store.uiState.value.activeChatId)
         assertTrue(probe.sentPayloads.isEmpty())
         assertEquals(true to null, replies.single())
     }

@@ -135,6 +135,7 @@ internal fun TelegramScreen(
     onInChatSearchQueryChange: (String) -> Unit,
     onRunInChatSearch: () -> Unit,
     onNewChatDialogChange: (Boolean) -> Unit,
+    onChatsMenuChange: (Boolean) -> Unit,
     onNewChatUsernameChange: (String) -> Unit,
     onResolveNewChat: () -> Unit,
     onApproveProposal: () -> Unit,
@@ -209,6 +210,7 @@ internal fun TelegramScreen(
                 onRunSearch = onRunSearch,
                 onOpenChat = onOpenChat,
                 onRefresh = onRetryStatus,
+                onChatsMenuChange = onChatsMenuChange,
                 onNewChatClick = { onNewChatDialogChange(true) },
                 onSignOutClick = { onSignOutConfirmChange(true) },
                 onApproveProposal = onApproveProposal,
@@ -227,7 +229,7 @@ internal fun TelegramScreen(
                 OutlinedTextField(
                     value = uiState.newChatUsername,
                     onValueChange = onNewChatUsernameChange,
-                    label = { Text("Username (e.g. @alex)") },
+                    label = { Text(TELEGRAM_USERNAME_LABEL) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -758,6 +760,7 @@ private fun TelegramChatsListScreen(
     onRunSearch: () -> Unit,
     onOpenChat: (String) -> Unit,
     onRefresh: () -> Unit,
+    onChatsMenuChange: (Boolean) -> Unit,
     onNewChatClick: () -> Unit,
     onSignOutClick: () -> Unit,
     onApproveProposal: () -> Unit,
@@ -765,7 +768,6 @@ private fun TelegramChatsListScreen(
     onDismissBanner: () -> Unit,
 ) {
     val unreadChats = remember(uiState.chats) { TelegramReceiptResolver.unreadChatCount(uiState.chats) }
-    var overflowOpen by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -795,29 +797,29 @@ private fun TelegramChatsListScreen(
                         )
                     }
                     Box {
-                        IconButton(onClick = { overflowOpen = true }) {
+                        IconButton(onClick = { onChatsMenuChange(true) }) {
                             Icon(
                                 Icons.Rounded.MoreHoriz,
-                                contentDescription = "More Telegram options",
+                                contentDescription = TELEGRAM_MENU_LABEL,
                                 tint = MaterialTheme.colorScheme.onBackground,
                             )
                         }
                         DropdownMenu(
-                            expanded = overflowOpen,
-                            onDismissRequest = { overflowOpen = false },
+                            expanded = uiState.chatsMenuOpen,
+                            onDismissRequest = { onChatsMenuChange(false) },
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Refresh") },
+                                text = { Text(TELEGRAM_REFRESH_LABEL) },
                                 onClick = {
-                                    overflowOpen = false
+                                    onChatsMenuChange(false)
                                     onRefresh()
                                 },
                             )
                             DropdownMenuItem(
                                 text = { Text("Disconnect Telegram") },
                                 onClick = {
-                                    overflowOpen = false
+                                    onChatsMenuChange(false)
                                     onSignOutClick()
                                 },
                             )
@@ -1209,7 +1211,7 @@ private fun TelegramConversationScreen(
                         IconButton(onClick = { onInChatSearchToggle(!uiState.inChatSearchOpen) }) {
                             Icon(
                                 Icons.Outlined.Search,
-                                contentDescription = "Search in chat",
+                                contentDescription = TELEGRAM_CHAT_SEARCH_LABEL,
                                 tint = MaterialTheme.colorScheme.onBackground,
                             )
                         }
@@ -1234,7 +1236,7 @@ private fun TelegramConversationScreen(
                                 onInChatSearchQueryChange(next)
                                 onRunInChatSearch()
                             },
-                            placeholder = "Search messages in chat",
+                            placeholder = TELEGRAM_CHAT_QUERY_LABEL,
                         )
                     }
                 }

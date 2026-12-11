@@ -21,6 +21,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -30,6 +32,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
     private lateinit var store: TelegramStore
     private val frameCache = TelegramScreenFrameCache()
     private var renderedState: TelegramUiState? = null
+    private val mountedState = MutableStateFlow<TelegramUiState?>(null)
     private var isActivityResumed by mutableStateOf(false)
     private var pendingIntent: Intent? = null
 
@@ -103,6 +106,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                     onInChatSearchQueryChange = store::updateInChatSearchQuery,
                     onRunInChatSearch = { lifecycleScope.launch { store.runInChatSearch() } },
                     onNewChatDialogChange = store::setNewChatDialogOpen,
+                    onChatsMenuChange = store::setChatsMenuOpen,
                     onNewChatUsernameChange = store::updateNewChatUsername,
                     onResolveNewChat = {
                         lifecycleScope.launch { store.resolveAndOpenUsername(store.uiState.value.newChatUsername) }
@@ -117,6 +121,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 SideEffect {
                     renderedState = uiState
                     currentScreen()
+                    mountedState.value = uiState
                 }
             }
         }
@@ -142,6 +147,9 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        renderedState = null
+        mountedState.value = null
+        screenRendered(null)
         contextPublisher.clear()
         super.onPause()
     }
@@ -161,7 +169,10 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
         return frameCache.frame(store.uiState.value.takeIf { it === renderedState }).also(::screenRendered)
     }
 
-    override fun describeScreen(state: TelegramScreenFrame) = store.telegramScreenSurface(state)
+    override fun describeScreen(state: TelegramScreenFrame) = store.telegramScreenSurface(state) { matches ->
+        val drawn = mountedState.first { it == null || (it === store.uiState.value && matches(it)) }
+        drawn != null
+    }
 
     private suspend fun handleIntent(intent: Intent?) {
         if (intent == null) return

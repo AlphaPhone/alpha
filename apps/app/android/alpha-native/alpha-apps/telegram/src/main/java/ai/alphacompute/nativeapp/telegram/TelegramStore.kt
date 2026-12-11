@@ -32,6 +32,7 @@ data class TelegramUiState(
     val openedFromChat: TelegramChat? = null,
     val messages: List<TelegramMessage> = emptyList(),
     val loadingMessages: Boolean = false,
+    val loadedChatId: String? = null,
     val inChatSearchOpen: Boolean = false,
     val inChatSearchQuery: String = "",
     val inChatSearchHits: List<TelegramMessage> = emptyList(),
@@ -40,6 +41,7 @@ data class TelegramUiState(
     val draftingReply: Boolean = false,
     val pendingProposal: TelegramProposal? = null,
     val proposalBusy: Boolean = false,
+    val chatsMenuOpen: Boolean = false,
     val newChatDialogOpen: Boolean = false,
     val newChatUsername: String = "",
     val signOutConfirmOpen: Boolean = false,
@@ -224,19 +226,22 @@ class TelegramStore(
     }
 
     suspend fun runSearch() {
-        val query = _uiState.value.searchQuery.trim()
+        val entered = _uiState.value.searchQuery
+        val query = entered.trim()
         if (query.isEmpty()) {
             _uiState.update { it.copy(searchResults = null) }
             refreshChats()
             return
         }
-        when (val res = api.search(query)) {
-            is TelegramApiResult.Ok -> {
-                _uiState.update { it.copy(searchResults = res.value, errorBanner = null) }
+        val result = api.search(query)
+        _uiState.update { current ->
+            if (!current.isSignedIn || current.searchQuery != entered) return@update current
+            when (result) {
+                is TelegramApiResult.Ok -> current.copy(searchResults = result.value, errorBanner = null)
+                is TelegramApiResult.Error -> current.copy(errorBanner = result.message)
+                is TelegramApiResult.Unreachable -> current.copy(unreachable = true, errorBanner = result.message)
+                TelegramApiResult.NotOffered -> current.copy(notOffered = true)
             }
-            is TelegramApiResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            is TelegramApiResult.Unreachable -> _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
-            TelegramApiResult.NotOffered -> _uiState.update { it.copy(notOffered = true) }
         }
     }
 
@@ -271,6 +276,8 @@ class TelegramStore(
                 openedFromChat = existing ?: state.openedFromChat?.takeIf { it.chat == chatId }
                     ?: TelegramChat(chat = chatId, title = chatId),
                 messages = emptyList(),
+                loadedChatId = null,
+                chatsMenuOpen = false,
                 inChatSearchOpen = false,
                 inChatSearchQuery = "",
                 inChatSearchHits = emptyList(),
@@ -289,6 +296,7 @@ class TelegramStore(
                 activeChatId = null,
                 openedFromChat = null,
                 messages = emptyList(),
+                loadedChatId = null,
                 inChatSearchOpen = false,
                 inChatSearchQuery = "",
                 inChatSearchHits = emptyList(),
@@ -430,23 +438,35 @@ class TelegramStore(
     suspend fun runInChatSearch() {
         val state = _uiState.value
         val chatId = state.activeChatId ?: return
+        if (!state.inChatSearchOpen) return
         val query = state.inChatSearchQuery.trim()
         if (query.isEmpty()) {
             _uiState.update { it.copy(inChatSearchHits = emptyList()) }
             return
         }
-        when (val res = api.search(query, chat = chatId)) {
-            is TelegramApiResult.Ok -> _uiState.update { it.copy(inChatSearchHits = res.value.messages) }
-            is TelegramApiResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            is TelegramApiResult.Unreachable -> _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
-            TelegramApiResult.NotOffered -> _uiState.update { it.copy(notOffered = true) }
+        val result = api.search(query, chat = chatId)
+        _uiState.update { current ->
+            if (!current.isSignedIn || current.activeChatId != chatId || !current.inChatSearchOpen ||
+                current.inChatSearchQuery != state.inChatSearchQuery
+            ) return@update current
+            when (result) {
+                is TelegramApiResult.Ok -> current.copy(inChatSearchHits = result.value.messages)
+                is TelegramApiResult.Error -> current.copy(errorBanner = result.message)
+                is TelegramApiResult.Unreachable -> current.copy(unreachable = true, errorBanner = result.message)
+                TelegramApiResult.NotOffered -> current.copy(notOffered = true)
+            }
         }
+    }
+
+    fun setChatsMenuOpen(open: Boolean) {
+        _uiState.update { it.copy(chatsMenuOpen = open) }
     }
 
     fun setNewChatDialogOpen(open: Boolean) {
         _uiState.update {
             it.copy(
                 newChatDialogOpen = open,
+                chatsMenuOpen = false,
                 newChatUsername = if (open) it.newChatUsername else "",
             )
         }
@@ -566,15 +586,16 @@ class TelegramStore(
     }
 
     private suspend fun loadHistory(chatId: String, markAsRead: Boolean) {
-        _uiState.update { it.copy(loadingMessages = true) }
+        _uiState.update { if (it.activeChatId == chatId) it.copy(loadingMessages = true) else it }
         when (val res = api.getHistory(chatId)) {
             is TelegramApiResult.Ok -> {
-                if (_uiState.value.activeChatId != chatId) return
+                if (!_uiState.value.isSignedIn || _uiState.value.activeChatId != chatId) return
                 val messages = res.value
                 _uiState.update {
                     it.copy(
                         messages = messages,
                         loadingMessages = false,
+                        loadedChatId = chatId,
                         errorBanner = null,
                     )
                 }
@@ -590,9 +611,15 @@ class TelegramStore(
                     }
                 }
             }
-            is TelegramApiResult.Error -> _uiState.update { it.copy(loadingMessages = false, errorBanner = res.message) }
-            is TelegramApiResult.Unreachable -> _uiState.update { it.copy(loadingMessages = false, unreachable = true, errorBanner = res.message) }
-            TelegramApiResult.NotOffered -> _uiState.update { it.copy(loadingMessages = false, notOffered = true) }
+            is TelegramApiResult.Error -> _uiState.update {
+                if (it.activeChatId == chatId) it.copy(loadingMessages = false, loadedChatId = null, errorBanner = res.message) else it
+            }
+            is TelegramApiResult.Unreachable -> _uiState.update {
+                if (it.activeChatId == chatId) it.copy(loadingMessages = false, loadedChatId = null, unreachable = true, errorBanner = res.message) else it
+            }
+            TelegramApiResult.NotOffered -> _uiState.update {
+                if (it.activeChatId == chatId) it.copy(loadingMessages = false, loadedChatId = null, notOffered = true) else it
+            }
         }
     }
 

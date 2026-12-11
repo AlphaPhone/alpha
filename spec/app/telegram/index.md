@@ -27,6 +27,17 @@ the same mounted list and filter. Only the owner's Open starts a contact
 lookup. The screen offer uses the fixed labels and keeps account identity,
 the draft and chat rows private.
 
+The signed native Telegram activity offers its mounted search, ordinary
+chat filters and **New chat**. The native dialog offers **Username
+(e.g. @alex)** and **Cancel**, and the owner uses **Open** to resolve the
+username. An ordinary loaded conversation offers **Search in chat**,
+the visible **Search messages in chat** field, and the unsent **Message**
+field. The owner reviews replacing the message draft or going **Back to
+chats**, which can discard it. Account setup, verification threads,
+pending send reviews and conversation history still loading withhold
+their controls. Descriptions share the labels without account details,
+queries, draft text or messages.
+
 When the owner opens an ordinary direct chat's profile in standalone
 Telegram, Ask Alpha can see the fixed Profile title and press Close profile.
 Closing returns to the same chat and timeline and retires any pending profile

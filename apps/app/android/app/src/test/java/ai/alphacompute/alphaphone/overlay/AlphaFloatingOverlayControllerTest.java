@@ -413,6 +413,28 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+    @Test public void readsSignedTelegramDraftsWithoutOfferingTheSendOrResolveButtons() throws Exception {
+        var telegram = new ComponentName("ai.alphacompute.native.telegram", "ai.alphacompute.nativeapp.telegram.TelegramActivity");
+        var username = nativeAction("telegram", "telegram-new-chat", "field", "Username (e.g. @alex)");
+        assertNotNull(AlphaNativeScreen.Offer.parse(telegram, List.of(username), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(username,
+            nativeAction("telegram", "telegram-new-chat", "button", "Open")), 1));
+        String layer = "telegram-conversation";
+        var draft = nativeAction("telegram", layer, "field", "Message");
+        draft.getExtras().putString("value", "private draft");
+        var conversation = AlphaNativeScreen.Offer.parse(telegram, List.of(draft,
+            nativeAction("telegram", layer, "field", "Search messages in chat")), 2);
+        assertNotNull(conversation);
+        JSONObject observation = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, conversation));
+        var controls = observation.getJSONObject("screen").getJSONArray("controls");
+        assertFalse(observation.toString().contains("private draft"));
+        assertEquals("destructive", controls.getJSONObject(0).getString("consequence"));
+        assertFalse(controls.getJSONObject(1).has("consequence"));
+        assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(draft,
+            nativeAction("telegram", layer, "button", "Send")), 2));
+    }
+
     private static DirectAction nativeAction(String view, String layer, String role, String label) {
         Bundle extras = new Bundle();
         extras.putString("protocol", "ai.alphacompute.screen.v1");
