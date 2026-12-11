@@ -160,7 +160,9 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
             }
 
             LaunchedEffect(isActivityResumed, contextSnapshot) {
-                if (isActivityResumed) {
+                if (isActivityResumed && store === this@SlackActivity.store &&
+                    activeSession != null && activeSession === agentClient.ownerSession.value
+                ) {
                     contextPublisher.publish(contextSnapshot)
                 }
             }
@@ -173,7 +175,8 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 }
             }
 
-            val avatarLoader = remember(store, uiState.activeAccountId, uiState.isConnected) {
+            val accountRevision = store.accountRevision
+            val avatarLoader = remember(store, accountRevision) {
                 SlackAvatarLoader.createBitmapLoader()
             }
             androidx.compose.runtime.DisposableEffect(avatarLoader) {
@@ -216,13 +219,15 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 onApproveDraft = { draft -> lifecycleScope.launch { store.approveDraft(draft) } },
                 onDeclineDraft = { draft -> lifecycleScope.launch { store.declineDraft(draft) } },
                 onSignOutConfirmChange = store::setSignOutConfirmOpen,
-                onSignOut = { lifecycleScope.launch { store.signOutActiveWorkspace() } },
+                onSignOut = { lifecycleScope.launch { store.signOutActiveWorkspace(accountRevision) } },
                 onDismissBanner = store::dismissBanner,
             )
 
             SideEffect {
-                renderedState = uiState
-                currentScreen()
+                if (store === this@SlackActivity.store && activeSession != null && activeSession === agentClient.ownerSession.value) {
+                    renderedState = uiState
+                    currentScreen()
+                }
             }
         }
     }

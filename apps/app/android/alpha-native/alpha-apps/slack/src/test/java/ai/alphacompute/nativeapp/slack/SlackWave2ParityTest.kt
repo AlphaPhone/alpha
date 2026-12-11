@@ -94,11 +94,12 @@ class SlackWave2ParityTest {
                         val name = body?.stringOrNull("fileName").orEmpty()
                         val mime = body?.stringOrNull("mimeType").orEmpty()
                         val threadTs = body?.stringOrNull("threadTs")
+                        val size = Base64.getDecoder().decode(body?.stringOrNull("base64").orEmpty()).size
                         val threadField = if (threadTs != null) ""","threadTs":"$threadTs"""" else ""
                         BrokerResponseFrame(
                             frame.callId,
                             200,
-                            """{"ok":true,"fileId":"F99","fileName":"$name","mimeType":"$mime","size":5,"channelId":"C1"$threadField}""",
+                            """{"ok":true,"fileId":"F99","fileName":"$name","mimeType":"$mime","size":$size,"channelId":"C1"$threadField}""",
                         )
                     }
                 }

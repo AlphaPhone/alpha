@@ -25,7 +25,7 @@ internal class TelegramScreenFrameCache {
 
 internal fun TelegramStore.telegramScreenSurface(frame: TelegramScreenFrame): ScreenSurface? {
     val state = frame.state
-    if (!state.isSignedIn || state.signOutConfirmOpen) return null
+    if (!state.isSignedIn || state.ownerSheetOpen) return null
     val active = state.activeChat
     if (active != null) {
         if (TelegramStore.isChatSensitive(active, state.messages)) return null

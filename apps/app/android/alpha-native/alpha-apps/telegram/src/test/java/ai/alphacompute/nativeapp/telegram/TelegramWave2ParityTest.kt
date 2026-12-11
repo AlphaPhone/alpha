@@ -66,9 +66,10 @@ class TelegramWave2ParityTest {
                     """.trimIndent(),
                 )
                 "/api/telegram/account/proposals" -> BrokerResponseFrame(frame.callId, 200, """{}""")
-                "/api/telegram/account/front",
-                "/api/telegram/account/read",
-                -> BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                "/api/telegram/account/front" -> BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                "/api/telegram/account/read" -> BrokerResponseFrame(
+                    frame.callId, 200, """{"chat":"user:42","readUpTo":11,"unread":0}""",
+                )
                 "/api/telegram/account/send" -> {
                     val text = body?.stringOrNull("text").orEmpty()
                     val replyTo = body?.longOrNull("replyTo")

@@ -1325,8 +1325,8 @@ private fun TelegramConversationScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var actionTarget by remember { mutableStateOf<TelegramMessage?>(null) }
-    var fullscreenPhoto by remember { mutableStateOf<Pair<ImageBitmap, String>?>(null) }
+    var actionTarget by remember(mediaLoader, chat.chat) { mutableStateOf<TelegramMessage?>(null) }
+    var fullscreenPhoto by remember(mediaLoader, chat.chat) { mutableStateOf<Pair<ImageBitmap, String>?>(null) }
     val listState = rememberLazyListState()
     val isSavedMessages = uiState.isSavedMessages(chat)
     val headerAvatar = if (isSavedMessages) null else rememberTelegramAvatar(mediaLoader, chat.chat, chat.photoVersion)

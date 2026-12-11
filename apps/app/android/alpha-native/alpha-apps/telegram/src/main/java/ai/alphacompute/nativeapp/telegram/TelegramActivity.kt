@@ -168,7 +168,9 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
             }
 
             LaunchedEffect(isActivityResumed, contextSnapshot) {
-                if (isActivityResumed) {
+                if (isActivityResumed && store === this@TelegramActivity.store &&
+                    activeSession != null && activeSession === agentClient.ownerSession.value
+                ) {
                     contextPublisher.publish(contextSnapshot)
                 }
             }
@@ -183,12 +185,14 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 }
             }
 
-            val mediaLoader = remember(store, store.accountRevision, uiState.isSignedIn) {
+            val accountRevision = store.accountRevision
+            val mediaLoader = remember(store, accountRevision, uiState.isSignedIn) {
                 TelegramMediaLoader.createBitmapLoader(store.api)
             }
             androidx.compose.runtime.DisposableEffect(mediaLoader) {
                 onDispose { mediaLoader.clearAll() }
             }
+            val displayedProposal = uiState.pendingProposal
             TelegramScreen(
                 uiState = uiState,
                 mediaLoader = mediaLoader,
@@ -251,16 +255,18 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 onResolveNewChat = {
                     lifecycleScope.launch { store.resolveAndOpenUsername(store.uiState.value.newChatUsername) }
                 },
-                onApproveProposal = { lifecycleScope.launch { store.approvePendingProposal() } },
-                onDeclineProposal = { lifecycleScope.launch { store.declinePendingProposal() } },
+                onApproveProposal = { lifecycleScope.launch { store.approvePendingProposal(displayedProposal) } },
+                onDeclineProposal = { lifecycleScope.launch { store.declinePendingProposal(displayedProposal) } },
                 onSignOutConfirmChange = store::setSignOutConfirmOpen,
-                onSignOut = { lifecycleScope.launch { store.signOut() } },
+                onSignOut = { lifecycleScope.launch { store.signOut(accountRevision) } },
                 onDismissBanner = store::dismissBanner,
             )
 
             SideEffect {
-                renderedState = uiState
-                currentScreen()
+                if (store === this@TelegramActivity.store && activeSession != null && activeSession === agentClient.ownerSession.value) {
+                    renderedState = uiState
+                    currentScreen()
+                }
             }
         }
     }

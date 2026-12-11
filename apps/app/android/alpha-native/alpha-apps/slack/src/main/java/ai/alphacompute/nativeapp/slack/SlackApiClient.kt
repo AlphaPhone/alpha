@@ -69,13 +69,20 @@ class SlackApiClient(
         }
     }
 
-    suspend fun signOut(accountId: String): SlackApiResult<Unit> {
-        val enc = UrlQueryCodec.encodeComponent(accountId)
-        return when (val res = agent.post("$ROOT/accounts/$enc/sign-out", "{}")) {
-            is AgentHttpResult.Success -> SlackApiResult.Ok(Unit)
+    private suspend fun postConfirmed(path: String, body: String): SlackApiResult<Unit> =
+        when (val res = agent.post(path, body)) {
+            is AgentHttpResult.Success -> if (res.json?.boolOrNull("ok") == true) {
+                SlackApiResult.Ok(Unit)
+            } else {
+                SlackApiResult.Error("Slack did not confirm this change.")
+            }
             is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
             is AgentHttpResult.Unreachable -> SlackApiResult.Unreachable(res.reason)
         }
+
+    suspend fun signOut(accountId: String): SlackApiResult<Unit> {
+        val enc = UrlQueryCodec.encodeComponent(accountId)
+        return postConfirmed("$ROOT/accounts/$enc/sign-out", "{}")
     }
 
     suspend fun listConversations(
@@ -146,22 +153,14 @@ class SlackApiClient(
         val encAcc = UrlQueryCodec.encodeComponent(accountId)
         val encCh = UrlQueryCodec.encodeComponent(channelId)
         val body = JsonWriter.obj { put("ts", ts) }
-        return when (val res = agent.post("$ROOT/accounts/$encAcc/conversations/$encCh/mark", body)) {
-            is AgentHttpResult.Success -> SlackApiResult.Ok(Unit)
-            is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
-            is AgentHttpResult.Unreachable -> SlackApiResult.Unreachable(res.reason)
-        }
+        return postConfirmed("$ROOT/accounts/$encAcc/conversations/$encCh/mark", body)
     }
 
     suspend fun setMuted(accountId: String, channelId: String, muted: Boolean): SlackApiResult<Unit> {
         val encAcc = UrlQueryCodec.encodeComponent(accountId)
         val encCh = UrlQueryCodec.encodeComponent(channelId)
         val body = JsonWriter.obj { put("muted", muted) }
-        return when (val res = agent.post("$ROOT/accounts/$encAcc/conversations/$encCh/mute", body)) {
-            is AgentHttpResult.Success -> SlackApiResult.Ok(Unit)
-            is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
-            is AgentHttpResult.Unreachable -> SlackApiResult.Unreachable(res.reason)
-        }
+        return postConfirmed("$ROOT/accounts/$encAcc/conversations/$encCh/mute", body)
     }
 
     suspend fun sendMessage(
@@ -181,8 +180,13 @@ class SlackApiClient(
         }
         return when (val res = agent.post("$ROOT/accounts/$encAcc/messages", body)) {
             is AgentHttpResult.Success -> {
-                val ts = res.json?.nonBlankStringOrNull("ts") ?: "${System.currentTimeMillis() / 1000}.000000"
-                SlackApiResult.Ok(ts)
+                val json = res.json
+                val ts = json?.nonBlankStringOrNull("ts")
+                when {
+                    json?.stringOrNull("kind") == "sent" && ts != null -> SlackApiResult.Ok(ts)
+                    json?.stringOrNull("kind") == "not_sent" -> SlackApiResult.Error("Slack could not send this message.")
+                    else -> SlackApiResult.Error("Slack did not confirm delivery. Check the conversation before trying again.")
+                }
             }
             is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
             is AgentHttpResult.Unreachable -> SlackApiResult.Unreachable(res.reason)
@@ -201,11 +205,7 @@ class SlackApiClient(
             put("ts", ts)
             put("text", text)
         }
-        return when (val res = agent.post("$ROOT/accounts/$encAcc/messages/edit", body)) {
-            is AgentHttpResult.Success -> SlackApiResult.Ok(Unit)
-            is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
-            is AgentHttpResult.Unreachable -> SlackApiResult.Unreachable(res.reason)
-        }
+        return postConfirmed("$ROOT/accounts/$encAcc/messages/edit", body)
     }
 
     suspend fun deleteMessage(
@@ -218,11 +218,7 @@ class SlackApiClient(
             put("channel", channelId)
             put("ts", ts)
         }
-        return when (val res = agent.post("$ROOT/accounts/$encAcc/messages/delete", body)) {
-            is AgentHttpResult.Success -> SlackApiResult.Ok(Unit)
-            is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
-            is AgentHttpResult.Unreachable -> SlackApiResult.Unreachable(res.reason)
-        }
+        return postConfirmed("$ROOT/accounts/$encAcc/messages/delete", body)
     }
 
     suspend fun uploadFile(
@@ -244,14 +240,22 @@ class SlackApiClient(
         return when (val res = agent.post("$ROOT/accounts/$encAcc/channels/$encCh/files", body, UPLOAD_TIMEOUT_MS)) {
             is AgentHttpResult.Success -> {
                 val json = res.json
+                val fileId = json?.nonBlankStringOrNull("fileId")
+                if (json == null || fileId == null || json.boolOrNull("ok") != true ||
+                    json.stringOrNull("channelId") != channelId ||
+                    json.nonBlankStringOrNull("threadTs") != threadTs?.trim()?.takeIf { it.isNotEmpty() } ||
+                    json.intOrNull("size") != upload.sizeBytes
+                ) {
+                    return SlackApiResult.Error("Slack did not confirm this upload. Check the conversation before trying again.")
+                }
                 SlackApiResult.Ok(
                     SlackUploadedFile(
-                        fileId = json?.nonBlankStringOrNull("fileId") ?: "",
-                        fileName = json?.nonBlankStringOrNull("fileName") ?: upload.fileName,
-                        mimeType = json?.nonBlankStringOrNull("mimeType") ?: upload.mimeType,
-                        size = json?.intOrNull("size") ?: upload.sizeBytes,
-                        channelId = json?.nonBlankStringOrNull("channelId") ?: channelId,
-                        threadTs = json?.nonBlankStringOrNull("threadTs") ?: threadTs,
+                        fileId = fileId,
+                        fileName = json.nonBlankStringOrNull("fileName") ?: upload.fileName,
+                        mimeType = json.nonBlankStringOrNull("mimeType") ?: upload.mimeType,
+                        size = upload.sizeBytes,
+                        channelId = channelId,
+                        threadTs = threadTs,
                     ),
                 )
             }
@@ -274,11 +278,7 @@ class SlackApiClient(
             put("name", name)
             put("add", add)
         }
-        return when (val res = agent.post("$ROOT/accounts/$encAcc/reactions", body)) {
-            is AgentHttpResult.Success -> SlackApiResult.Ok(Unit)
-            is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
-            is AgentHttpResult.Unreachable -> SlackApiResult.Unreachable(res.reason)
-        }
+        return postConfirmed("$ROOT/accounts/$encAcc/reactions", body)
     }
 
     suspend fun search(accountId: String, query: String): SlackApiResult<List<SlackSearchMatch>> {
@@ -339,20 +339,23 @@ class SlackApiClient(
             is AgentHttpResult.Unreachable -> SlackApiResult.Unreachable(res.reason)
         }
 
-    suspend fun approveDraft(draftId: String, revision: Int): SlackApiResult<Unit> {
-        val enc = UrlQueryCodec.encodeComponent(draftId)
-        val body = JsonWriter.obj { put("revision", revision) }
-        return when (val res = agent.post("$ROOT/drafts/$enc/approve", body)) {
-            is AgentHttpResult.Success -> SlackApiResult.Ok(Unit)
-            is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
-            is AgentHttpResult.Unreachable -> SlackApiResult.Unreachable(res.reason)
-        }
-    }
-
-    suspend fun declineDraft(draftId: String): SlackApiResult<Unit> {
-        val enc = UrlQueryCodec.encodeComponent(draftId)
-        return when (val res = agent.post("$ROOT/drafts/$enc/decline", "{}")) {
-            is AgentHttpResult.Success -> SlackApiResult.Ok(Unit)
+    suspend fun decideDraft(expected: SlackDraft, approve: Boolean): SlackApiResult<Unit> {
+        val enc = UrlQueryCodec.encodeComponent(expected.id)
+        val decision = if (approve) "approve" else "decline"
+        val body = if (approve) JsonWriter.obj { put("revision", expected.revision) } else "{}"
+        return when (val res = agent.post("$ROOT/drafts/$enc/$decision", body)) {
+            is AgentHttpResult.Success -> {
+                val receipt = res.json
+                val phase = if (approve) "sent" else "declined"
+                if (receipt == null || receipt.stringOrNull("id") != expected.id ||
+                    receipt.stringOrNull("accountId") != expected.accountId || receipt.stringOrNull("channel") != expected.channel ||
+                    receipt.intOrNull("revision") != expected.revision || receipt.stringOrNull("phase") != phase ||
+                    (approve && receipt.nonBlankStringOrNull("ts") == null)
+                ) {
+                    return SlackApiResult.Error("Slack did not confirm this decision. Check the channel before trying again.")
+                }
+                SlackApiResult.Ok(Unit)
+            }
             is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
             is AgentHttpResult.Unreachable -> SlackApiResult.Unreachable(res.reason)
         }
@@ -363,11 +366,7 @@ class SlackApiClient(
             putIfNotNull("accountId", accountId)
             putIfNotNull("channel", channelId)
         }
-        return when (val res = agent.post("$ROOT/front", body)) {
-            is AgentHttpResult.Success -> SlackApiResult.Ok(Unit)
-            is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
-            is AgentHttpResult.Unreachable -> SlackApiResult.Unreachable(res.reason)
-        }
+        return postConfirmed("$ROOT/front", body)
     }
 
     suspend fun requestReplyDraft(

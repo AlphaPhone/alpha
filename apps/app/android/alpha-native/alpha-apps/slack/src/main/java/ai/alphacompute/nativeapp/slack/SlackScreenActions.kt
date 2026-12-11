@@ -26,7 +26,7 @@ internal class SlackScreenFrameCache {
 
 internal fun SlackStore.slackScreenSurface(frame: SlackScreenFrame): ScreenSurface? {
     val state = frame.state
-    if (!state.isConnected || state.isOAuthInProgress || state.signOutConfirmOpen) return null
+    if (!state.isConnected || state.ownerSheetOpen) return null
     val conv = state.activeConversation
     if (conv != null) {
         val activeMsgs = if (state.activeThreadTs != null) state.threadReplies else state.messages

@@ -4,13 +4,13 @@ import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.JsonNumber
 import ai.alphacompute.nativeapp.chatkit.JsonObject
 import ai.alphacompute.nativeapp.chatkit.JsonParser
-import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
@@ -50,9 +50,12 @@ class TelegramWave3MediaAndProfileTest {
     private class Wave3TelegramProbe(
         private val jpegBytes: ByteArray,
         private val pngBytes: ByteArray,
-    ) : BinderBrokerProbe {
+    ) : TelegramAppTest.VerifiedProbe {
         val calls = mutableListOf<Pair<String, JsonObject?>>()
         var rawBinaryForMedia = false
+        var userId = 1001L
+        var beforeReply: suspend (String) -> Unit = {}
+        var overrideReply: String? = null
         private var meFirstName = "Nubs"
         private var meLastName = "Carson"
         private var meAbout = "Building Alpha"
@@ -71,11 +74,11 @@ class TelegramWave3MediaAndProfileTest {
             val basePath = frame.path.substringBefore('?')
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
             calls.add(frame.path to body)
-            return when (basePath) {
+            val response = when (basePath) {
                 "/api/telegram/account/status" -> BrokerResponseFrame(
                     frame.callId,
                     200,
-                    """{"configured":true,"now":1700000100000,"auth":{"stage":"Authenticated","work":"Idle","trouble":"Fine"},"user":{"id":1001,"firstName":"$meFirstName","lastName":"$meLastName","username":"nubs","photoVersion":"$mePhotoVersion"}}""",
+                    """{"configured":true,"now":1700000100000,"auth":{"stage":"Authenticated","work":"Idle","trouble":"Fine"},"user":{"id":$userId,"firstName":"$meFirstName","lastName":"$meLastName","username":"nubs","photoVersion":"$mePhotoVersion"}}""",
                 )
                 "/api/telegram/account/chats" -> BrokerResponseFrame(
                     frame.callId,
@@ -166,12 +169,81 @@ class TelegramWave3MediaAndProfileTest {
                     )
                 }
                 "/api/telegram/account/proposals" -> BrokerResponseFrame(frame.callId, 200, """{}""")
-                "/api/telegram/account/front",
-                "/api/telegram/account/read",
-                -> BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                "/api/telegram/account/front" -> BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                "/api/telegram/account/read" -> BrokerResponseFrame(
+                    frame.callId, 200, """{"chat":"user:42","readUpTo":11,"unread":0}""",
+                )
                 else -> BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"Missing"}}""")
             }
+            beforeReply(basePath)
+            return overrideReply?.let { response.copy(bodyJson = it) } ?: response
         }
+    }
+
+    @Test
+    fun lateMediaOperationsCannotCompleteOnAnotherAccountOrReopenedSheet() = runTest {
+        val probe = Wave3TelegramProbe(sampleJpegBytes, samplePngBytes)
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "media-race")))
+        store.refreshStatusAndData()
+        store.openChat("user:42")
+        val message = store.uiState.value.messages.first { it.id == 11L }
+        store.openForwardSheet(message)
+        assertNull(store.telegramScreenSurface(TelegramScreenFrame(store.uiState.value)))
+        assertTrue(TelegramContextBuilder.fromState(store.uiState.value).sensitive)
+        val gate = CompletableDeferred<Unit>()
+        probe.beforeReply = { path -> if (path.endsWith("/forward") || path.endsWith("/pin")) gate.await() }
+        val forward = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.forwardMessageTo("chat:88") }
+        val pin = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.pinMessage(11L) }
+        assertTrue(store.uiState.value.pinningMessage)
+        assertEquals("chat:88", store.uiState.value.forwardingToChatId)
+        probe.userId = 1002L
+        store.refreshStatusAndData()
+        store.openChat("user:42")
+        val replacement = store.uiState.value.messages.first { it.id == 11L }
+        store.openForwardSheet(replacement)
+        gate.complete(Unit)
+        assertFalse(pin.await())
+        assertFalse(forward.await())
+        assertNull(store.uiState.value.activePinnedMessageId)
+        assertTrue(store.uiState.value.forwardingMessage === replacement)
+        assertNull(store.uiState.value.statusMessage)
+        store.closeForwardSheet()
+
+        val profileGate = CompletableDeferred<Unit>()
+        probe.beforeReply = { path -> if (path.endsWith("/profile")) profileGate.await() }
+        val profile = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.openProfile("chat:88") }
+        store.closeProfile()
+        probe.beforeReply = {}
+        assertTrue(store.openProfile("chat:88"))
+        assertTrue(store.loadMoreProfileMembers())
+        profileGate.complete(Unit)
+        assertFalse(profile.await())
+        assertEquals(2, store.uiState.value.loadedProfile?.members?.size)
+    }
+
+    @Test
+    fun profileSaveCannotCloseAReplacementEditorAndEmptyReceiptsCannotConfirmActions() = runTest {
+        val probe = Wave3TelegramProbe(sampleJpegBytes, samplePngBytes)
+        val api = TelegramApiClient(BinderResidentAgentClient(probe, "profile-race"))
+        val store = TelegramStore(api)
+        store.refreshStatusAndData()
+        store.openEditProfile()
+        val gate = CompletableDeferred<Unit>()
+        probe.beforeReply = { path -> if (path.endsWith("/me/profile")) gate.await() }
+        val saving = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            store.saveMeProfile("Nubs", "Old", "Old")
+        }
+        store.closeEditProfile()
+        store.openEditProfile()
+        gate.complete(Unit)
+        assertFalse(saving.await())
+        assertTrue(store.uiState.value.editProfileOpen)
+        assertEquals("Building Alpha", store.uiState.value.meAbout)
+        probe.overrideReply = "{}"
+        assertTrue(api.forwardMessages("user:42", "chat:88", listOf(11L)) is TelegramApiResult.Error)
+        assertTrue(api.pinMessage("user:42", 11L) is TelegramApiResult.Error)
+        probe.overrideReply = """{"outcome":"delivered","chat":"user:43","message":11,"pinned":true}"""
+        assertTrue(api.pinMessage("user:42", 11L) is TelegramApiResult.Error)
     }
 
     @Test

@@ -38,6 +38,10 @@ class TelegramAppTest {
     private class FakeTelegramProbe : VerifiedProbe {
         var sendGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var stage = "SignedOut"
+        var userId = 7
+        var signOutGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        var readReceipt = """{"chat":"user:2","unread":0,"readUpTo":20}"""
+        var sendReceipt: String? = null
         var trouble = "Fine"
         var passwordRequired = true
         var qrUrl: String? = null
@@ -47,6 +51,8 @@ class TelegramAppTest {
         val frontCalls = mutableListOf<String>()
         val requestTimeouts = mutableListOf<Pair<String, Long>>()
         var proposalPending = false
+        var proposalGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        var proposalReceipt = "Delivered"
         var proposalApproved = false
         var proposalDeclined = false
 
@@ -61,7 +67,7 @@ class TelegramAppTest {
 
         private fun statusBody(): String {
             val userPart = if (stage == "Authenticated") {
-                ""","user":{"id":7,"firstName":"Nubs","username":"nubs"}"""
+                ""","user":{"id":$userId,"firstName":"Nubs","username":"nubs"}"""
             } else {
                 ""
             }
@@ -119,7 +125,9 @@ class TelegramAppTest {
                 "/api/telegram/account/sign-out" -> {
                     stage = "SignedOut"
                     qrUrl = null
-                    BrokerResponseFrame(frame.callId, 200, statusBody())
+                    val response = statusBody()
+                    signOutGate?.await()
+                    BrokerResponseFrame(frame.callId, 200, response)
                 }
                 "/api/telegram/account/chats" -> BrokerResponseFrame(
                     frame.callId,
@@ -182,6 +190,7 @@ class TelegramAppTest {
                     sendGate?.await()
                     val chat = body?.stringOrNull("chat").orEmpty()
                     val text = body?.stringOrNull("text").orEmpty()
+                    sendReceipt?.let { return BrokerResponseFrame(frame.callId, 200, it) }
                     sentPayloads.add("$chat:$text")
                     BrokerResponseFrame(
                         frame.callId,
@@ -191,7 +200,7 @@ class TelegramAppTest {
                 }
                 "/api/telegram/account/read" -> {
                     readCalls.add("${body?.stringOrNull("chat")}@${body?.longOrNull("upTo")}")
-                    BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                    BrokerResponseFrame(frame.callId, 200, readReceipt)
                 }
                 "/api/telegram/account/front" -> {
                     frontCalls.add(body?.stringOrNull("chat").orEmpty())
@@ -218,12 +227,13 @@ class TelegramAppTest {
                 "/api/telegram/account/proposals/approve" -> {
                     proposalPending = false
                     proposalApproved = true
-                    BrokerResponseFrame(frame.callId, 200, """{"id":1,"told":"Delivered"}""")
+                    proposalGate?.await()
+                    BrokerResponseFrame(frame.callId, 200, """{"id":1,"told":"$proposalReceipt"}""")
                 }
                 "/api/telegram/account/proposals/decline" -> {
                     proposalPending = false
                     proposalDeclined = true
-                    BrokerResponseFrame(frame.callId, 200, """{"id":1,"told":"Untold"}""")
+                    BrokerResponseFrame(frame.callId, 200, """{"id":1,"told":"NotDelivered"}""")
                 }
                 "/api/messages/reply-draft" -> BrokerResponseFrame(
                     frame.callId,
@@ -233,6 +243,78 @@ class TelegramAppTest {
                 else -> BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"Unknown"}}""")
             }
         }
+    }
+
+    @Test
+    fun onlyMatchingReceiptsCanUpdateUnreadCountsOrClearTheComposer() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "receipt")))
+        store.refreshStatusAndData()
+        probe.readReceipt = """{"chat":"user:3","unread":0,"readUpTo":20}"""
+        store.openChat("user:2")
+        assertEquals(2, store.uiState.value.activeChat?.unread)
+        probe.readReceipt = """{"chat":"user:2","unread":1,"readUpTo":20}"""
+        store.openChat("user:2")
+        assertEquals(1, store.uiState.value.activeChat?.unread)
+        store.updateComposer("preserve")
+        for (receipt in listOf(
+            """{"outcome":"delivered","message":{"id":21,"chat":"user:3","text":"wrong recipient"}}""",
+            """{"outcome":"unknown","message":{"id":21,"chat":"user:2","text":"unconfirmed"}}""",
+        )) {
+            probe.sendReceipt = receipt
+            assertFalse(store.sendMessage())
+            assertEquals("preserve", store.uiState.value.composerText)
+        }
+    }
+
+    @Test
+    fun lateSignOutCannotReplaceANewerAccountOrRetainAnUnidentifiedUser() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "auth")))
+        store.refreshStatusAndData()
+        store.openChat("user:2")
+        val revision = store.accountRevision
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.signOutGate = gate
+        val old = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.signOut(revision) }
+        assertFalse(store.signOut(revision))
+        probe.userId = 8
+        probe.stage = "Authenticated"
+        store.refreshStatusAndData()
+        gate.complete(Unit)
+        assertFalse(old.await())
+        assertFalse(store.signOut(revision))
+        assertEquals(8L, store.uiState.value.status?.user?.id)
+        assertNull(store.uiState.value.activeChat)
+        assertFalse(store.uiState.value.authBusy)
+        probe.userId = 0
+        store.refreshStatusAndData()
+        assertFalse(store.uiState.value.isSignedIn)
+        assertTrue(store.uiState.value.chats.isEmpty())
+    }
+
+    @Test
+    fun proposalRequiresTheDisplayedOpeningAndConfirmedDecision() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated"; proposalPending = true }
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "proposal")))
+        store.refreshStatusAndData()
+        val displayed = requireNotNull(store.uiState.value.pendingProposal)
+        assertFalse(store.approvePendingProposal(displayed.copy()))
+        assertFalse(probe.proposalApproved)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.proposalGate = gate
+        probe.proposalReceipt = "Unsure"
+        val approval = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            store.approvePendingProposal(displayed)
+        }
+        assertTrue(store.uiState.value.proposalBusy)
+        assertFalse(store.declinePendingProposal(displayed))
+        assertFalse(probe.proposalDeclined)
+        gate.complete(Unit)
+        assertFalse(approval.await())
+        assertNull(store.uiState.value.pendingProposal)
+        assertFalse(store.uiState.value.proposalBusy)
+        assertNotNull(store.uiState.value.errorBanner)
     }
 
     @Test
@@ -355,7 +437,7 @@ class TelegramAppTest {
         store.refreshStatusAndData()
 
         assertNotNull(store.uiState.value.pendingProposal)
-        assertTrue(store.approvePendingProposal())
+        assertTrue(store.approvePendingProposal(store.uiState.value.pendingProposal))
         assertTrue(probe.proposalApproved)
         assertNull(store.uiState.value.pendingProposal)
 
@@ -420,7 +502,7 @@ class TelegramAppTest {
         val store = TelegramStore(TelegramApiClient(client))
         store.refreshStatusAndData()
 
-        assertTrue(store.declinePendingProposal())
+        assertTrue(store.declinePendingProposal(store.uiState.value.pendingProposal))
         assertTrue(probe.proposalDeclined)
         assertNull(store.uiState.value.pendingProposal)
 

@@ -1126,7 +1126,7 @@ private fun SlackConversationScreen(
     onDismissBanner: () -> Unit,
 ) {
     val context = LocalContext.current
-    var actionTarget by remember { mutableStateOf<SlackMessage?>(null) }
+    var actionTarget by remember(avatarLoader, conversation.id, uiState.activeThreadTs) { mutableStateOf<SlackMessage?>(null) }
     val isThread = uiState.activeThreadTs != null
     val threadPresentation = remember(uiState.activeThreadTs, uiState.messages, uiState.threadReplies) {
         SlackChannelGrouping.buildThreadPresentation(

@@ -38,12 +38,18 @@ class SlackAppTest {
     private class FakeSlackProbe : VerifiedProbe {
         var sendGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var connectedWorkspace = false
+        var userId = "U1"
+        var sent = "sent"
+        var markAccepted = true
+        var signOutGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        var startGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var activeState = "state_valid_1234567890abcdef"
         val postedMessages = mutableListOf<String>()
         val markedChannels = mutableListOf<String>()
         val requestTimeouts = mutableListOf<Pair<String, Long>>()
         var draftOpen = true
         var approvedDrafts = 0
+        var decisionPhase = "sent"
         var replyDraft: String? = "Looking at the mockups now, will share notes shortly."
 
         override val isConnected: Boolean = true
@@ -59,10 +65,11 @@ class SlackAppTest {
             val path = frame.path.substringBefore('?')
             requestTimeouts.add(path to timeoutMs)
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
+            if (path == "/api/slack/oauth/start") startGate?.await()
             return when (path) {
                 "/api/slack/accounts" -> {
                     val list = if (connectedWorkspace) {
-                        """[{"accountId":"T1","teamId":"T1","teamName":"Acme","userId":"U1","userName":"nubs"}]"""
+                        """[{"accountId":"T1","teamId":"T1","teamName":"Acme","userId":"$userId","userName":"nubs"}]"""
                     } else {
                         "[]"
                     }
@@ -87,6 +94,7 @@ class SlackAppTest {
                 }
                 "/api/slack/accounts/T1/sign-out" -> {
                     connectedWorkspace = false
+                    signOutGate?.await()
                     BrokerResponseFrame(frame.callId, 200, """{"ok":true,"revoked":true}""")
                 }
                 "/api/slack/accounts/T1/conversations" -> BrokerResponseFrame(
@@ -126,12 +134,14 @@ class SlackAppTest {
                     """.trimIndent(),
                 )
                 "/api/slack/accounts/T1/conversations/C1/mark" -> {
+                    if (!markAccepted) return BrokerResponseFrame(frame.callId, 200, """{"ok":false}""")
                     markedChannels.add("C1@${body?.stringOrNull("ts")}")
                     BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
                 }
                 "/api/slack/accounts/T1/conversations/C1/mute" -> BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
                 "/api/slack/accounts/T1/messages" -> {
                     sendGate?.await()
+                    if (sent != "sent") return BrokerResponseFrame(frame.callId, 200, """{"kind":"$sent"}""")
                     val ch = body?.stringOrNull("channel").orEmpty()
                     val text = body?.stringOrNull("text").orEmpty()
                     val thread = body?.stringOrNull("threadTs")
@@ -161,7 +171,7 @@ class SlackAppTest {
                 "/api/slack/drafts/d1/approve" -> {
                     draftOpen = false
                     approvedDrafts += 1
-                    BrokerResponseFrame(frame.callId, 200, """{"id":"d1","phase":"sent"}""")
+                    BrokerResponseFrame(frame.callId, 200, """{"id":"d1","accountId":"T1","channel":"C1","revision":1,"phase":"$decisionPhase","ts":"1700.5"}""")
                 }
                 "/api/slack/front" -> BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
                 "/api/messages/reply-draft" -> BrokerResponseFrame(
@@ -172,6 +182,83 @@ class SlackAppTest {
                 else -> BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"No route"}}""")
             }
         }
+    }
+
+    @Test
+    fun rejectedReadOrUnconfirmedDeliveryCannotClearTheBadgeOrComposer() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true; markAccepted = false }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "delivery")))
+        store.refreshAll()
+        store.openConversation("C1")
+        assertEquals(2, store.uiState.value.activeConversation?.unread)
+        store.updateComposer("keep me")
+        for (outcome in listOf("not_sent", "unconfirmed", "unknown")) {
+            probe.sent = outcome
+            assertFalse(store.sendMessage())
+            assertEquals("keep me", store.uiState.value.composerText)
+            assertNotNull(store.uiState.value.errorBanner)
+        }
+    }
+
+    @Test
+    fun workspaceIdReuseDoesNotRetainAnotherUsersMessagesOrAcceptOldSignOut() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "replacement")))
+        store.refreshAll()
+        store.openConversation("C1")
+        store.updateComposer("private")
+        val revision = store.accountRevision
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.signOutGate = gate
+        val old = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.signOutActiveWorkspace(revision) }
+        assertFalse(store.signOutActiveWorkspace(revision))
+        probe.connectedWorkspace = true
+        probe.userId = "U2"
+        store.refreshAll()
+        assertNull(store.uiState.value.activeChannelId)
+        assertTrue(store.uiState.value.messages.isEmpty())
+        assertEquals("", store.uiState.value.composerText)
+        assertFalse(store.signOutActiveWorkspace(revision))
+        gate.complete(Unit)
+        assertFalse(old.await())
+        assertEquals("U2", store.uiState.value.activeAccount?.userId)
+    }
+
+    @Test
+    fun canceledSignInCannotLaunchTheBrowserOrSaveLateState() = runTest {
+        val probe = FakeSlackProbe()
+        val state = InMemorySlackOAuthStateStore()
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "oauth")), state)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.startGate = gate
+        val start = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.startWorkspaceConnect() }
+        store.cancelWorkspaceConnect()
+        gate.complete(Unit)
+        assertNull(start.await())
+        assertNull(state.load())
+        assertNull(store.uiState.value.oauthAuthorizeUrlToOpen)
+    }
+
+    @Test
+    fun workspaceDraftMustStillBeDisplayedAndTheReceiptMustConfirmDelivery() = runTest {
+        val probe = FakeSlackProbe().apply {
+            connectedWorkspace = true
+            decisionPhase = "unconfirmed"
+        }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "draft")))
+        store.refreshAll()
+        val displayed = store.uiState.value.openDrafts.single()
+        assertFalse(store.approveDraft(displayed.copy()))
+        assertEquals(0, probe.approvedDrafts)
+        assertFalse(store.approveDraft(displayed))
+        assertEquals(1, probe.approvedDrafts)
+        assertFalse(store.uiState.value.draftBusy)
+        assertNotNull(store.uiState.value.errorBanner)
+        assertFalse(store.approveDraft(displayed))
+        assertEquals(1, probe.approvedDrafts)
+        store.setWorkspaceSwitcherOpen(true)
+        assertNull(store.slackScreenSurface(SlackScreenFrame(store.uiState.value)))
+        assertTrue(SlackContextBuilder.fromState(store.uiState.value).sensitive)
     }
 
     @Test
