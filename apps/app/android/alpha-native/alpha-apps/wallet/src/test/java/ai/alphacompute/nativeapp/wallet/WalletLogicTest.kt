@@ -8,6 +8,8 @@ import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -227,6 +229,7 @@ class WalletLogicTest {
         assertEquals(1, store.uiState.value.operations.size)
     }
 
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
     @Test
     fun agentApprovalsEndpointAndScreenActionsProtectReviewFromBypass() = runTest {
         val probe = FakeWalletAgentBroker(connected = true, custody = "ready").apply {
@@ -256,11 +259,36 @@ class WalletLogicTest {
 
         val assistant = Any()
         val frames = WalletScreenFrames()
-        val actions = ScreenActions<Any, WalletScreenFrame>(store::walletScreenSurface)
-        val overview = requireNotNull(actions.offer(assistant, frames.capture(store.uiState.value)))
-        val receiveId = overview.targets.single { it.label == "Receive" }.id
-        assertEquals(true, actions.perform(assistant, frames.capture(store.uiState.value), receiveId, ScreenInput.Press))
+        val actions = ScreenActions<Any, WalletScreenFrame> { frames.surface(store, it) }
+        val tabs = setOf("Crypto", "Passes & Cards")
+        val visible = tabs + "Receive"
+        fun current(labels: Set<String> = visible) = frames.capture(store.uiState.value, frames.selected.value, labels)
+        fun offer(labels: Set<String> = visible) = actions.offer(assistant, current(labels))
+        fun press(id: String) = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, current(), id, ScreenInput.Press)
+        }
+        assertNull(offer(setOf("Receive")))
+        val overview = requireNotNull(offer())
+        assertEquals(setOf("Passes & Cards", "Receive"), overview.targets.map { it.label }.toSet())
+        val stale = overview.targets.single { it.label == "Receive" }.id
+        assertEquals("Passes & Cards", requireNotNull(offer(tabs)).targets.single().label)
+        assertEquals(false, press(stale).await())
+        val passes = press(requireNotNull(offer()).targets.single { it.label == "Passes & Cards" }.id)
+        assertFalse(passes.isCompleted)
+        assertEquals(WalletSectionTab.PASSES, frames.selected.value)
+        val back = requireNotNull(offer()).targets.single()
+        assertEquals("Crypto", back.label)
+        assertEquals(true, passes.await())
+        val crypto = press(back.id)
+        assertFalse(crypto.isCompleted)
+        val receiveId = requireNotNull(offer()).targets.single { it.label == "Receive" }.id
+        assertEquals(true, crypto.await())
+        val receive = press(receiveId)
         assertEquals(WalletSheet.RECEIVE, store.uiState.value.activeSheet)
+        assertFalse(receive.isCompleted)
+        frames.receiveRendered(store.uiState.value)
+        assertEquals(true, receive.await())
+        assertNull(offer())
 
         val receiveContext = WalletContextBuilder.fromState(store.uiState.value)
         assertTrue(receiveContext.sensitive)
@@ -278,9 +306,10 @@ class WalletLogicTest {
         assertEquals(WalletSheet.SEND, store.uiState.value.activeSheet)
         assertEquals("0.25", store.uiState.value.sendDraft.amount)
         assertEquals(true to null, replies.last())
+        assertNull(offer())
 
         assertTrue(store.openTransferReview(42L))
-        assertNull(actions.offer(assistant, frames.capture(store.uiState.value)))
+        assertNull(offer())
     }
 
     @Test

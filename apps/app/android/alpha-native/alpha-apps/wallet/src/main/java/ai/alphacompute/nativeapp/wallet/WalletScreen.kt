@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.wallet
 
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -51,10 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -81,11 +81,6 @@ private val WalletOkGreen = Color(0xFF22C55E)
 private val WalletWarnAmber = Color(0xFFF59E0B)
 private val WalletErrorRed = Color(0xFFE5484D)
 private val WalletDockClearance = 104.dp
-
-private enum class WalletSectionTab(val label: String) {
-    CRYPTO("Crypto"),
-    PASSES("Passes & Cards"),
-}
 
 private data class WalletOgPalette(
     val bg: Color,
@@ -132,7 +127,10 @@ private val WalletSheetTitleStyle = TextStyle(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun WalletScreen(
+internal fun WalletScreen(
+    activeTab: WalletSectionTab,
+    onSelectTab: (WalletSectionTab) -> Unit,
+    placements: ScreenPlacements<Unit>,
     uiState: WalletUiState,
     onRefresh: () -> Unit,
     onCreateWallet: () -> Unit,
@@ -153,9 +151,9 @@ fun WalletScreen(
     onCloseSheet: () -> Unit,
     onDismissNotice: () -> Unit,
     onCoverChanged: (Any, Boolean) -> Unit,
+    onReceiveRendered: (WalletUiState?) -> Unit,
 ) {
     val palette = rememberWalletPalette()
-    var activeTab by remember { mutableStateOf(WalletSectionTab.CRYPTO) }
 
     Column(
         modifier = Modifier
@@ -173,7 +171,8 @@ fun WalletScreen(
             WalletOgSegmentedTabs(
                 selected = activeTab,
                 palette = palette,
-                onSelect = { activeTab = it },
+                onSelect = onSelectTab,
+                placements = placements,
                 modifier = Modifier.weight(1f),
             )
             IconButton(
@@ -283,6 +282,7 @@ fun WalletScreen(
                     }
                     WalletCustody.READY, WalletCustody.UNAVAILABLE -> {
                         WalletReadyContent(
+                            placements = placements,
                             uiState = uiState,
                             palette = palette,
                             onOpenReceive = onOpenReceive,
@@ -315,6 +315,10 @@ fun WalletScreen(
                 contentColor = palette.fg,
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             ) {
+                DisposableEffect(uiState) {
+                    onReceiveRendered(uiState)
+                    onDispose { onReceiveRendered(null) }
+                }
                 ReceiveSheetContent(
                     accounts = uiState.accounts,
                     selectedFamily = uiState.selectedReceiveFamily,
@@ -366,6 +370,7 @@ fun WalletScreen(
 
 @Composable
 private fun WalletOgSegmentedTabs(
+    placements: ScreenPlacements<Unit>,
     selected: WalletSectionTab,
     palette: WalletOgPalette,
     onSelect: (WalletSectionTab) -> Unit,
@@ -392,7 +397,11 @@ private fun WalletOgSegmentedTabs(
                         .clip(CircleShape)
                         .background(if (active) palette.fg else Color.Transparent)
                         .clickable { onSelect(tab) }
-                        .semantics { role = Role.Tab },
+                        .screenPlacement(placements, Unit, tab.label)
+                        .semantics {
+                            role = Role.Tab
+                            this.selected = active
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -554,6 +563,7 @@ private fun WalletOgAmount(
 
 @Composable
 private fun WalletReadyContent(
+    placements: ScreenPlacements<Unit>,
     uiState: WalletUiState,
     palette: WalletOgPalette,
     onOpenReceive: () -> Unit,
@@ -666,6 +676,7 @@ private fun WalletReadyContent(
                         color = palette.secondary,
                         modifier = Modifier
                             .weight(1f)
+                            .screenPlacement(placements, Unit, WALLET_RECEIVE)
                             .height(48.dp),
                     ) {
                         Row(
@@ -680,7 +691,7 @@ private fun WalletReadyContent(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Receive",
+                                text = WALLET_RECEIVE,
                                 color = if (uiState.canReceive) palette.fg else palette.muted,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -1106,7 +1117,7 @@ private fun ReceiveSheetContent(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = "Receive",
+            text = WALLET_RECEIVE,
             style = WalletSheetTitleStyle,
             color = palette.fg,
             modifier = Modifier.align(Alignment.Start),

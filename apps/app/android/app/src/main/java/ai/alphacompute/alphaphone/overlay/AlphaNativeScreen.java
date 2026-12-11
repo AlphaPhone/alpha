@@ -162,6 +162,12 @@ final class AlphaNativeScreen {
     private static final Set<Control> FILES_CATEGORIES = withButtons(Set.of(), "Files tools", "All files", "Internal storage",
         "Downloads", "Images", "Videos", "Audio", "Documents", "Trash");
     private static final Set<Control> FILES_LIBRARY = withButtons(Set.of(), "Files options", "Parent folder", "Refresh");
+    private static final ComponentName NATIVE_WALLET = new ComponentName("ai.alphacompute.native.wallet",
+        "ai.alphacompute.nativeapp.wallet.WalletActivity");
+    private static final String WALLET_SECTIONS = "wallet-sections";
+    private static final Control WALLET_CRYPTO = new Control("button", "Crypto");
+    private static final Control WALLET_PASSES = new Control("button", "Passes & Cards");
+    private static final Control WALLET_RECEIVE = new Control("button", "Receive");
     private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
@@ -376,6 +382,8 @@ final class AlphaNativeScreen {
             "files-preview", withButtons(Set.of(), "Close preview", "File actions", "Previous page", "Next page"),
             "files-preview-actions", withButtons(Set.of(), "Details", "Rename", "Delete"),
             "files-info", withButtons(Set.of(), "Close", "Preview", "Rename", "Delete"))),
+        new App(NATIVE_WALLET, "Wallet", Map.of(
+            WALLET_SECTIONS, Set.of(WALLET_CRYPTO, WALLET_PASSES, WALLET_RECEIVE))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
                 NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.RESIDENT_AGENT),
@@ -572,6 +580,16 @@ final class AlphaNativeScreen {
                 revision = version;
                 layer = place;
             }
+            if (NATIVE_WALLET.equals(app.activity())) {
+                var crypto = byControl.remove(WALLET_CRYPTO);
+                var passes = byControl.remove(WALLET_PASSES);
+                var receive = byControl.remove(WALLET_RECEIVE);
+                if ((crypto == null) == (passes == null) || (crypto != null && receive != null)) return null;
+                var selected = new OfferedAction(null, null, null, null, false, "selected");
+                byControl.put(new Control("tab", WALLET_CRYPTO.label()), crypto == null ? selected : crypto);
+                byControl.put(new Control("tab", WALLET_PASSES.label()), passes == null ? selected : passes);
+                if (receive != null) byControl.put(WALLET_RECEIVE, receive);
+            }
             var panel = NativeSettingsScreen.Panel.at(layer);
             if (panel != null) {
                 Map<Control, OfferedAction> visible = new LinkedHashMap<>();
@@ -615,6 +633,7 @@ final class AlphaNativeScreen {
                 case "files-preview" -> "File preview";
                 case "files-preview-actions" -> "File actions";
                 case "files-info" -> "File details";
+                case WALLET_SECTIONS -> "Wallet sections";
                 case CONTACTS_LIST, CONTACTS_FAVORITES -> "Contacts";
                 case "contacts-detail" -> "Contact details";
                 case CONTACTS_NEW -> "New contact";

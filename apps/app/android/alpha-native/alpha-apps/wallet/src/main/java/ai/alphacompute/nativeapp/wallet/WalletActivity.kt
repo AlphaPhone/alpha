@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -35,6 +36,8 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: WalletUiState? = null
     private val screenFrames = WalletScreenFrames()
+    private val placements = ScreenPlacements(Unit) { currentScreen() }
+    private var displayedTab = WalletSectionTab.CRYPTO
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,7 +78,11 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
                     store.closeSheet()
                 }
 
+                val activeTab = screenFrames.selected.collectAsState().value
                 WalletScreen(
+                    activeTab = activeTab,
+                    onSelectTab = screenFrames::select,
+                    placements = placements,
                     uiState = uiState,
                     onRefresh = { lifecycleScope.launch { store.refresh() } },
                     onCreateWallet = { lifecycleScope.launch { store.createWallet() } },
@@ -98,9 +105,11 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
                     onCloseSheet = store::closeSheet,
                     onDismissNotice = store::dismissNotice,
                     onCoverChanged = ::coverChanged,
+                    onReceiveRendered = screenFrames::receiveRendered,
                 )
 
                 SideEffect {
+                    displayedTab = activeTab
                     displayedState = uiState
                     currentScreen()
                 }
@@ -110,6 +119,8 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        screenFrames.leave()
+        screenRendered(null)
         setIntent(intent)
         handleIncomingIntent(intent)
     }
@@ -128,6 +139,8 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        screenFrames.leave()
+        screenRendered(null)
         contextPublisher.clear()
         super.onPause()
     }
@@ -144,11 +157,11 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     }
 
     override fun currentScreen(): WalletScreenFrame? {
-        val state = displayedState?.takeIf { it === store.uiState.value }
-        return screenFrames.capture(state).also(::screenRendered)
+        val state = displayedState?.takeIf { isActivityResumed && it === store.uiState.value }
+        return screenFrames.capture(state, displayedTab, placements.visible(Unit)).also(::screenRendered)
     }
 
-    override fun describeScreen(state: WalletScreenFrame) = store.walletScreenSurface(state)
+    override fun describeScreen(state: WalletScreenFrame) = screenFrames.surface(store, state)
 
     private fun coverChanged(token: Any, mounted: Boolean) {
         screenFrames.coverChanged(token, mounted)

@@ -473,6 +473,26 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", "files-delete", "button", "Delete")), 7));
     }
 
+    @Test public void describesOnlyThePublicWalletSectionsAndTheVisibleReceiveOpener() throws Exception {
+        var wallet = new ComponentName("ai.alphacompute.native.wallet", "ai.alphacompute.nativeapp.wallet.WalletActivity");
+        var crypto = nativeAction("wallet", "wallet-sections", "button", "Crypto");
+        var passes = nativeAction("wallet", "wallet-sections", "button", "Passes & Cards");
+        var receive = nativeAction("wallet", "wallet-sections", "button", "Receive");
+        var offer = AlphaNativeScreen.Offer.parse(wallet, List.of(passes, receive), 1);
+        assertNotNull(offer);
+        JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, offer));
+        var controls = metadata.getJSONObject("screen").getJSONArray("controls");
+        assertEquals("tab", controls.getJSONObject(0).getString("role"));
+        assertEquals("Crypto", controls.getJSONObject(0).getString("label"));
+        assertEquals("selected", controls.getJSONObject(0).getString("value"));
+        assertFalse(controls.getJSONObject(1).has("value"));
+        assertNotNull(AlphaNativeScreen.Offer.parse(wallet, List.of(crypto), 2));
+        assertNull(AlphaNativeScreen.Offer.parse(wallet, List.of(crypto, passes), 2));
+        assertNull(AlphaNativeScreen.Offer.parse(wallet, List.of(crypto, receive), 2));
+        assertNull(AlphaNativeScreen.Offer.parse(wallet, List.of(receive), 2));
+        assertNull(AlphaNativeScreen.Offer.parse(wallet, List.of(nativeAction("wallet", "wallet-sections", "button", "Send")), 2));
+    }
+
     private static DirectAction nativeAction(String view, String layer, String role, String label) {
         Bundle extras = new Bundle();
         extras.putString("protocol", "ai.alphacompute.screen.v1");
