@@ -1272,4 +1272,21 @@ class PhoneLogicTest {
             ),
         )
     }
+
+    @Test
+    fun mapCallLogsPrefersCurrentContactNameOverStaleCachedName() {
+        val nowMs = 1_764_750_000_000L
+        val contacts = listOf(
+            ContactEntry(id = "sys-42", name = "Ada Byron", phoneNumber = "(415) 555-0101"),
+        )
+        val rawLogs = listOf(
+            RawCallLogRow("1", "Old Stale Name", "4155550101", PhoneProviderMappers.CALL_TYPE_INCOMING, nowMs - 60_000L, 45L),
+            RawCallLogRow("2", "Cached Caller", "6505550999", PhoneProviderMappers.CALL_TYPE_MISSED, nowMs - 120_000L, 0L),
+        )
+        val mapped = PhoneProviderMappers.mapCallLogs(rawLogs, contacts, nowMs)
+        assertEquals("Ada Byron", mapped[0].displayName)
+        assertEquals("sys-42", mapped[0].contactId)
+        assertEquals("Cached Caller", mapped[1].displayName)
+        assertNull(mapped[1].contactId)
+    }
 }

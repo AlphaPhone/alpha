@@ -497,6 +497,12 @@ private fun TelegramAuthScreen(
                         }
                     }
                     TelegramAuthStage.QR_PENDING -> {
+                        if (!uiState.errorBanner.isNullOrBlank()) {
+                            TelegramInlineNotice(
+                                message = uiState.errorBanner,
+                                onClick = onDismissBanner,
+                            )
+                        }
                         val qrUrl = status.qrUrl
                         if (!qrUrl.isNullOrBlank()) {
                             QrProvisioningCard(
@@ -508,7 +514,11 @@ private fun TelegramAuthScreen(
                                     "2. Go to Settings > Devices > Link Desktop Device",
                                     "3. Point your camera at this QR code",
                                 ),
-                                statusLabel = "Waiting for confirmation...",
+                                statusLabel = if (status.isQrExpired) {
+                                    "QR code expired. Tap refresh for a new code."
+                                } else {
+                                    "Waiting for confirmation..."
+                                },
                                 isRefreshing = uiState.authBusy,
                                 onCopyLink = { ChatClipboardHelper.copyText(context, "Telegram Login URI", qrUrl) },
                                 onRefresh = onStartQr,
@@ -528,11 +538,18 @@ private fun TelegramAuthScreen(
                                 }
                             }
                         }
-                        TextButton(onClick = onBackToPhone) {
+                        TextButton(onClick = onBackToPhone, enabled = !uiState.authBusy) {
                             Text("Sign in with phone number instead")
                         }
                     }
                     else -> {
+                        val floodWaitSec = status.floodWaitSeconds
+                        val authNotice = when {
+                            !status.configured -> "Telegram sign-in is not set up on this phone."
+                            !uiState.errorBanner.isNullOrBlank() -> uiState.errorBanner
+                            floodWaitSec > 0L -> "Too many attempts. Wait ${floodWaitSec}s and try again."
+                            else -> null
+                        }
                         HairlineCard(modifier = Modifier.fillMaxWidth()) {
                             Column(
                                 modifier = Modifier.padding(22.dp),
@@ -555,15 +572,19 @@ private fun TelegramAuthScreen(
                                     )
                                 }
                                 Text(
-                                    text = "Sign in to Telegram",
+                                    text = if (status.stage == TelegramAuthStage.SESSION_EXPIRED) {
+                                        "Sign in again"
+                                    } else {
+                                        "Sign in to Telegram"
+                                    },
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
-                                if (!uiState.errorBanner.isNullOrBlank()) {
+                                if (!authNotice.isNullOrBlank()) {
                                     TelegramInlineNotice(
-                                        message = uiState.errorBanner,
-                                        onClick = onDismissBanner,
+                                        message = authNotice,
+                                        onClick = if (status.configured) onDismissBanner else null,
                                     )
                                 }
                                 Text(
@@ -634,7 +655,7 @@ private fun TelegramAuthScreen(
                                 ) {
                                     FilledTonalButton(
                                         onClick = onStartQr,
-                                        enabled = !uiState.authBusy,
+                                        enabled = !uiState.authBusy && status.configured,
                                         shape = CircleShape,
                                         colors = ButtonDefaults.filledTonalButtonColors(
                                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -644,7 +665,7 @@ private fun TelegramAuthScreen(
                                     ) {
                                         Text("Sign in with QR")
                                     }
-                                    val canSend = !uiState.authBusy && TelegramPhoneNormalizer.normalize(
+                                    val canSend = !uiState.authBusy && status.configured && TelegramPhoneNormalizer.normalize(
                                         uiState.selectedCountry.dial,
                                         uiState.phoneInput,
                                     ) != null
@@ -903,14 +924,22 @@ private fun TelegramChatsListScreen(
                 uiState.chats
             } else {
                 val needle = uiState.searchQuery.trim().lowercase()
-                uiState.chats.filter { chat ->
+                val localMatches = uiState.chats.filter { chat ->
                     chat.title.lowercase().contains(needle) ||
                         chat.username?.lowercase()?.contains(needle) == true ||
                         chat.lastMessage?.text?.lowercase()?.contains(needle) == true
                 }
+                val remoteChats = searchResults?.chats.orEmpty()
+                if (remoteChats.isEmpty()) {
+                    localMatches
+                } else {
+                    val seen = localMatches.map { it.chat }.toHashSet()
+                    localMatches + remoteChats.filter { seen.add(it.chat) }
+                }
             }
 
-            if (displayedChats.isEmpty() && !uiState.loadingChats) {
+            val hasMessageHits = uiState.searchQuery.isNotBlank() && !searchResults?.messages.isNullOrEmpty()
+            if (displayedChats.isEmpty() && !hasMessageHits && !uiState.loadingChats) {
                 item(key = "tg-empty") {
                     EmptyCenterMessage(
                         title = if (uiState.searchQuery.isBlank()) "No Telegram chats" else "No matching chats",

@@ -21,6 +21,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,6 +43,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     private var renderedState: SignalUiState? = null
     private var isActivityResumed by mutableStateOf(false)
     private var pendingIntent: Intent? = null
+    private var pendingIntentVersion by mutableIntStateOf(0)
     private var pendingSaveBytes: ByteArray? = null
     private var pendingSaveName: String = "signal-attachment"
 
@@ -88,6 +90,9 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
         contextPublisher = AlphaContextPublisher.create(applicationContext, "signal")
         store = SignalStore(SignalApiClient(agentClient))
         pendingIntent = intent
+        if (intent != null) {
+            pendingIntentVersion += 1
+        }
 
         setContent {
             AlphaCommsTheme {
@@ -95,9 +100,23 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                 val connectionState by agentClient.connectionState.collectAsState()
                 val contextSnapshot = remember(uiState) { SignalContextBuilder.fromState(uiState) }
 
+                var binderReadyForQueuedIntents by remember { mutableStateOf(false) }
+
                 LaunchedEffect(connectionState.mode) {
                     if (connectionState.mode == TransportMode.BINDER_LIVE) {
                         store.refreshStatusAndData()
+                        binderReadyForQueuedIntents = true
+                        pendingIntent?.let { queued ->
+                            pendingIntent = null
+                            handleIntent(queued)
+                        }
+                    } else {
+                        binderReadyForQueuedIntents = false
+                    }
+                }
+
+                LaunchedEffect(binderReadyForQueuedIntents, pendingIntentVersion) {
+                    if (binderReadyForQueuedIntents) {
                         pendingIntent?.let { queued ->
                             pendingIntent = null
                             handleIntent(queued)
@@ -114,7 +133,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     }
                     while (isActive) {
                         delay(intervalMs)
-                        store.refreshStatusAndData()
+                        store.refreshStatusAndData(isBackgroundPoll = true)
                     }
                 }
 
@@ -133,6 +152,8 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     onRetryStatus = { lifecycleScope.launch { store.refreshStatusAndData() } },
                     onDeviceNameChange = store::updateDeviceName,
                     onStartLink = { lifecycleScope.launch { store.startDeviceLinking() } },
+                    onCancelLink = store::cancelDeviceLinking,
+                    onConfirmLink = { lifecycleScope.launch { store.confirmDeviceLinking() } },
                     onPollLinkStatus = { lifecycleScope.launch { store.pollLinkStatus() } },
                     onFilterChange = { filter -> lifecycleScope.launch { store.setFilter(filter) } },
                     onSearchChange = store::updateSearchQuery,
@@ -168,7 +189,12 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        lifecycleScope.launch { handleIntent(intent) }
+        if (agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE) {
+            lifecycleScope.launch { handleIntent(intent) }
+        } else {
+            pendingIntent = intent
+            pendingIntentVersion += 1
+        }
     }
 
     override fun onStart() {
@@ -180,7 +206,9 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        lifecycleScope.launch { store.refreshStatusAndData() }
+        if (agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE) {
+            lifecycleScope.launch { store.refreshStatusAndData() }
+        }
     }
 
     override fun onPause() {

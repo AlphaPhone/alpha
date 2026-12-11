@@ -465,4 +465,64 @@ class SlackAppTest {
         assertEquals(SlackApiClient.OAUTH_TIMEOUT_MS, byPath["/api/slack/oauth/start"])
         assertEquals(SlackApiClient.OAUTH_TIMEOUT_MS, byPath["/api/slack/oauth/complete"])
     }
+
+    @Test
+    fun persistedOAuthStateSurvivesRecreationAndExpiresCleanly() = runTest {
+        var clockMs = 1_764_750_000_000L
+        val probe = FakeSlackProbe()
+        val client = BinderResidentAgentClient(probe, "slack-persist")
+        client.connect()
+        val sharedState = InMemorySlackOAuthStateStore()
+
+        val firstStore = SlackStore(SlackApiClient(client), oauthStateStore = sharedState, nowMs = { clockMs })
+        firstStore.refreshAll()
+        assertNotNull(firstStore.startWorkspaceConnect())
+        assertNotNull(sharedState.load())
+
+        val recreatedStore = SlackStore(SlackApiClient(client), oauthStateStore = sharedState, nowMs = { clockMs })
+        assertTrue(recreatedStore.uiState.value.isOAuthInProgress)
+        assertEquals(probe.activeState, recreatedStore.uiState.value.oauthPendingState)
+
+        assertTrue(recreatedStore.handleOAuthCallback(ParsedSlackIntent.OAuthCallback("code-recreated", probe.activeState, null)))
+        assertTrue(recreatedStore.uiState.value.isConnected)
+        assertFalse(recreatedStore.uiState.value.isOAuthInProgress)
+        assertNull(sharedState.load())
+
+        assertTrue(recreatedStore.signOutActiveWorkspace())
+        assertNotNull(recreatedStore.startWorkspaceConnect())
+        recreatedStore.failWorkspaceConnect("No browser available to open Slack sign-in.")
+        assertFalse(recreatedStore.uiState.value.isOAuthInProgress)
+        assertEquals("No browser available to open Slack sign-in.", recreatedStore.uiState.value.errorBanner)
+        assertNull(sharedState.load())
+
+        assertNotNull(recreatedStore.startWorkspaceConnect())
+        clockMs += SlackStore.DEFAULT_OAUTH_TTL_MS + 1_000L
+        assertFalse(recreatedStore.handleOAuthCallback(ParsedSlackIntent.OAuthCallback("late-code", probe.activeState, null)))
+        assertEquals(SlackStore.OAUTH_EXPIRED_MESSAGE, recreatedStore.uiState.value.errorBanner)
+        assertFalse(recreatedStore.uiState.value.isOAuthInProgress)
+        assertNull(sharedState.load())
+    }
+
+    @Test
+    fun openingConversationOutsideCurrentListAndBackgroundPollErrorPreservationWork() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true }
+        val client = BinderResidentAgentClient(probe, "slack-fallback")
+        client.connect()
+        val store = SlackStore(SlackApiClient(client))
+        store.refreshAll()
+
+        store.openConversation("C_UNLISTED", prefillDraft = "Hello team")
+        val opened = store.uiState.value.activeConversation
+        assertNotNull(opened)
+        assertEquals("C_UNLISTED", opened!!.id)
+        assertEquals("Hello team", store.uiState.value.composerText)
+
+        store.openConversation("C1")
+        store.failWorkspaceConnect("Send failed transiently.")
+        store.refreshAll(isBackgroundPoll = true)
+        assertEquals("Send failed transiently.", store.uiState.value.errorBanner)
+
+        store.refreshAll(isBackgroundPoll = false)
+        assertNull(store.uiState.value.errorBanner)
+    }
 }

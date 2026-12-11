@@ -63,17 +63,19 @@ class TelegramStore(
     private val _uiState = MutableStateFlow(TelegramUiState())
     val uiState: StateFlow<TelegramUiState> = _uiState.asStateFlow()
 
-    suspend fun refreshStatusAndData() {
-        _uiState.update { it.copy(loadingStatus = true) }
+    suspend fun refreshStatusAndData(isBackgroundPoll: Boolean = false) {
+        if (!isBackgroundPoll) {
+            _uiState.update { it.copy(loadingStatus = true) }
+        }
         when (val result = api.getStatus()) {
             is TelegramApiResult.Ok -> {
-                applyStatus(result.value)
+                applyStatus(result.value, preserveLocalError = isBackgroundPoll)
                 if (result.value.isSignedIn) {
-                    refreshChats()
+                    refreshChats(isBackgroundPoll = isBackgroundPoll)
                     refreshProposal()
                     val openChat = _uiState.value.activeChatId
                     if (openChat != null) {
-                        loadHistory(openChat, markAsRead = false)
+                        loadHistory(openChat, markAsRead = false, isBackgroundPoll = isBackgroundPoll)
                     }
                 }
             }
@@ -112,7 +114,14 @@ class TelegramStore(
     }
 
     fun selectCountry(country: TelegramCountry) {
-        _uiState.update { it.copy(selectedCountry = country, errorBanner = null) }
+        _uiState.update { state ->
+            val strippedPhone = TelegramPhoneNormalizer.stripCountryPrefix(state.phoneInput, state.selectedCountry.dial)
+            state.copy(
+                selectedCountry = country,
+                phoneInput = strippedPhone,
+                errorBanner = null,
+            )
+        }
     }
 
     fun updatePhoneInput(raw: String) {
@@ -137,6 +146,10 @@ class TelegramStore(
 
     suspend fun submitPhone(): Boolean {
         val state = _uiState.value
+        if (state.status?.configured == false) {
+            _uiState.update { it.copy(errorBanner = "Telegram sign-in is not set up on this phone.") }
+            return false
+        }
         val normalized = TelegramPhoneNormalizer.normalize(state.selectedCountry.dial, state.phoneInput)
             ?: run {
                 _uiState.update { it.copy(errorBanner = "Enter a valid phone number.") }
@@ -177,7 +190,13 @@ class TelegramStore(
         return ok
     }
 
-    suspend fun startQrSignIn(): Boolean = runAuthStep { api.startQrSignIn() }
+    suspend fun startQrSignIn(): Boolean {
+        if (_uiState.value.status?.configured == false) {
+            _uiState.update { it.copy(errorBanner = "Telegram sign-in is not set up on this phone.") }
+            return false
+        }
+        return runAuthStep { api.startQrSignIn() }
+    }
 
     suspend fun backToPhoneEntry(): Boolean {
         _uiState.update { it.copy(codeInput = "", passwordInput = "") }
@@ -232,27 +251,38 @@ class TelegramStore(
         }
         when (val res = api.search(query)) {
             is TelegramApiResult.Ok -> {
+                if (_uiState.value.searchQuery.trim() != query) return
                 _uiState.update { it.copy(searchResults = res.value, errorBanner = null) }
             }
-            is TelegramApiResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            is TelegramApiResult.Unreachable -> _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+            is TelegramApiResult.Error -> {
+                if (_uiState.value.searchQuery.trim() == query) {
+                    _uiState.update { it.copy(errorBanner = res.message) }
+                }
+            }
+            is TelegramApiResult.Unreachable -> {
+                if (_uiState.value.searchQuery.trim() == query) {
+                    _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+                }
+            }
             TelegramApiResult.NotOffered -> _uiState.update { it.copy(notOffered = true) }
         }
     }
 
-    suspend fun refreshChats() {
+    suspend fun refreshChats(isBackgroundPoll: Boolean = false) {
         val state = _uiState.value
         if (!state.isSignedIn) return
-        _uiState.update { it.copy(loadingChats = true) }
+        if (!isBackgroundPoll) {
+            _uiState.update { it.copy(loadingChats = true) }
+        }
         when (val res = api.listChats(filter = state.filter, query = state.searchQuery)) {
             is TelegramApiResult.Ok -> {
                 val sorted = sortChats(res.value.chats)
-                _uiState.update {
-                    it.copy(
+                _uiState.update { current ->
+                    current.copy(
                         chats = sorted,
                         loadingChats = false,
                         unreachable = false,
-                        errorBanner = null,
+                        errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,
                     )
                 }
             }
@@ -436,7 +466,12 @@ class TelegramStore(
             return
         }
         when (val res = api.search(query, chat = chatId)) {
-            is TelegramApiResult.Ok -> _uiState.update { it.copy(inChatSearchHits = res.value.messages) }
+            is TelegramApiResult.Ok -> {
+                val now = _uiState.value
+                if (now.activeChatId == chatId && now.inChatSearchQuery.trim() == query) {
+                    _uiState.update { it.copy(inChatSearchHits = res.value.messages) }
+                }
+            }
             is TelegramApiResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
             is TelegramApiResult.Unreachable -> _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
             TelegramApiResult.NotOffered -> _uiState.update { it.copy(notOffered = true) }
@@ -565,17 +600,24 @@ class TelegramStore(
         _uiState.update { it.copy(errorBanner = null, statusMessage = null) }
     }
 
-    private suspend fun loadHistory(chatId: String, markAsRead: Boolean) {
-        _uiState.update { it.copy(loadingMessages = true) }
+    private suspend fun loadHistory(chatId: String, markAsRead: Boolean, isBackgroundPoll: Boolean = false) {
+        if (!isBackgroundPoll) {
+            _uiState.update { it.copy(loadingMessages = true) }
+        }
         when (val res = api.getHistory(chatId)) {
             is TelegramApiResult.Ok -> {
-                if (_uiState.value.activeChatId != chatId) return
+                if (_uiState.value.activeChatId != chatId) {
+                    if (_uiState.value.activeChatId == null) {
+                        _uiState.update { it.copy(loadingMessages = false) }
+                    }
+                    return
+                }
                 val messages = res.value
-                _uiState.update {
-                    it.copy(
+                _uiState.update { current ->
+                    current.copy(
                         messages = messages,
                         loadingMessages = false,
-                        errorBanner = null,
+                        errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,
                     )
                 }
                 val newestId = messages.maxOfOrNull { it.id } ?: 0L
@@ -619,14 +661,20 @@ class TelegramStore(
         }
     }
 
-    private fun applyStatus(status: TelegramAccountStatus) {
+    private fun applyStatus(status: TelegramAccountStatus, preserveLocalError: Boolean = false) {
         _uiState.update { current ->
+            val serverTrouble = status.troubleMessage()
+            val nextError = when {
+                serverTrouble != null -> serverTrouble
+                preserveLocalError && !current.unreachable -> current.errorBanner
+                else -> null
+            }
             current.copy(
                 status = status,
                 notOffered = false,
                 unreachable = false,
                 loadingStatus = false,
-                errorBanner = status.troubleMessage(),
+                errorBanner = nextError,
             )
         }
     }
