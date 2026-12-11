@@ -383,7 +383,7 @@ class SlackApiClient(
             )
         }
         return agent.requestReplyDraft(
-            participant = conversation.displayTitle,
+            participant = SlackTextFormatter.formatTitle(conversation, directory),
             messages = turns,
             truncated = messages.size > 20,
         )
@@ -426,7 +426,7 @@ class SlackApiClient(
                 name = name,
                 title = title,
                 topic = json.nonBlankStringOrNull("topic"),
-                peer = json.nonBlankStringOrNull("peer"),
+                peer = json.nonBlankStringOrNull("peer") ?: json.nonBlankStringOrNull("user"),
                 peerImage = extractAvatarUrl(json, "peerImage", "userImage", "image", "picture", "avatar", "image_72", "image_48"),
                 latestTs = json.stringOrNull("latestTs").orEmpty(),
                 lastRead = json.stringOrNull("lastRead").orEmpty(),
