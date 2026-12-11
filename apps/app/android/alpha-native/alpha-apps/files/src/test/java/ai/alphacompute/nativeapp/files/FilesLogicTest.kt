@@ -190,56 +190,82 @@ class FilesLogicTest {
         assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, refusedErr)
     }
 
+    private fun FilesStore.screenHandlers(scan: () -> Boolean = { false }) = FilesScreenHandlers(
+        selectSection = ::selectSection,
+        openAll = { navigateToDirectory(uiState.value.rootPath) },
+        navigateBack = { if (!navigateUp()) returnToHome() },
+        refresh = { replaceEntries(sampleEntries) },
+        openPreview = { setPreviewState(QuickPreviewState.Pdf(it, pageIndex = 0, pageCount = 5)) },
+        closePreview = ::closePreview,
+        stepPage = { delta ->
+            val current = uiState.value.previewState as QuickPreviewState.Pdf
+            setPreviewState(current.copy(pageIndex = current.pageIndex + delta))
+            true
+        },
+        scanDocument = scan,
+        newFolder = ::openNewFolderFromHome,
+    )
+
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
     @Test
     fun screenActionsControlSearchSectionsPreviewAndPdfPaging() = runTest {
         val store = FilesStore()
         store.replaceEntries(sampleEntries)
-        var pagedDelta = 0
-
-        val actions = ScreenActions<String, FilesUiState> { state ->
-            store.filesScreenSurface(
-                state = state,
-                onOpenSafPicker = { true },
-                onOpenExternal = { true },
-                onShare = { true },
-                onPreview = { true },
-                onPdfPageStep = { delta ->
-                    pagedDelta = delta
-                    true
-                },
-                onSelectSection = { section ->
-                    store.selectSection(section)
-                    true
-                },
-                onNavigateUp = { store.navigateUp() },
-            )
+        val handlers = store.screenHandlers()
+        val labels = setOf(
+            FILES_SEARCH_LABEL, FILES_CLOSE_FILTER_LABEL, FILES_CLEAR_FILTER_LABEL, FILES_OPTIONS_LABEL,
+            FILES_FILTER_LABEL, FILES_PREVIEW_LABEL, FILES_CLOSE_PREVIEW_LABEL, FILES_PREV_PAGE_LABEL,
+            FILES_NEXT_PAGE_LABEL, FILES_PREVIEW_MENU_LABEL, FILES_DETAILS_LABEL, FILES_CLOSE_INFO_LABEL,
+            FILES_DELETE_LABEL, FilesSection.DOCUMENTS.label, FILES_UP_FOLDER_LABEL,
+        )
+        var ready = true
+        fun frame(visible: Set<String> = labels) = FilesScreenFrame(store.uiState.value, visible, ready)
+        val actions = ScreenActions<Any, FilesScreenFrame> { before ->
+            store.filesScreenSurface(before, handlers) { matches -> true.takeIf { matches(frame()) } }
+        }
+        val caller = Any()
+        suspend fun act(label: String, input: ScreenInput = ScreenInput.Press): Boolean? {
+            val current = frame()
+            val target = requireNotNull(actions.offer(caller, current)).targets.single { it.label == label }
+            return actions.perform(caller, current, target.id, input)
         }
 
-        val listOffer = actions.offer("caller", store.uiState.value)!!
-        val searchField = listOffer.targets.first { it.label == FILES_SEARCH_LABEL }
-        assertEquals(
-            true,
-            actions.perform("caller", store.uiState.value, searchField.id, ScreenInput.Fill("readme")),
-        )
+        assertNull(actions.offer(caller, frame()))
+        store.setPermissions(hasAllFiles = true, hasMedia = true)
+        val home = frame(setOf(FILES_SEARCH_LABEL))
+        val stale = requireNotNull(actions.offer(caller, home)).targets.single()
+        assertEquals(false, actions.perform(caller, frame(emptySet()), stale.id, ScreenInput.Press))
+        assertEquals(false, act(FILES_SEARCH_LABEL, ScreenInput.Fill("hidden")))
+        assertTrue(store.uiState.value.searchQuery.isEmpty())
+        assertEquals(true, act(FilesSection.DOCUMENTS.label))
+        assertEquals(true, act(FILES_OPTIONS_LABEL))
+        assertEquals(true, act(FILES_FILTER_LABEL))
+        assertEquals(true, act(FILES_SEARCH_LABEL, ScreenInput.Fill("readme")))
         assertEquals("readme", store.uiState.value.searchQuery)
         assertEquals(1, store.uiState.value.visibleEntries.size)
+        assertEquals(true, act(FILES_CLEAR_FILTER_LABEL))
+        assertEquals(true, act(FILES_CLOSE_FILTER_LABEL))
 
-        store.setPreviewState(
-            QuickPreviewState.Pdf(
-                entry = sampleEntries[1],
-                pageIndex = 0,
-                pageCount = 5,
-            ),
-        )
-        val previewOffer = actions.offer("caller", store.uiState.value)!!
-        val nextBtn = previewOffer.targets.first { it.label == FILES_NEXT_PAGE_LABEL }
-        assertEquals(true, actions.perform("caller", store.uiState.value, nextBtn.id, ScreenInput.Press))
-        assertEquals(1, pagedDelta)
-
-        val closeOffer = actions.offer("caller", store.uiState.value)!!
-        val closeBtn = closeOffer.targets.first { it.label == FILES_CLOSE_PREVIEW_LABEL }
-        assertEquals(true, actions.perform("caller", store.uiState.value, closeBtn.id, ScreenInput.Press))
+        store.openInfo(sampleEntries[1])
+        assertEquals(true, act(FILES_PREVIEW_LABEL))
+        ready = false
+        assertNull(actions.offer(caller, frame(setOf(FILES_NEXT_PAGE_LABEL))))
+        ready = true
+        assertEquals(true, act(FILES_NEXT_PAGE_LABEL))
+        assertEquals(1, (store.uiState.value.previewState as QuickPreviewState.Pdf).pageIndex)
+        assertEquals(true, act(FILES_PREVIEW_MENU_LABEL))
+        assertEquals(true, act(FILES_DETAILS_LABEL))
+        assertEquals(sampleEntries[1], store.uiState.value.selectedInfoEntry)
+        assertEquals(true, act(FILES_CLOSE_INFO_LABEL))
+        assertEquals(true, act(FILES_CLOSE_PREVIEW_LABEL))
         assertNull(store.uiState.value.previewState)
+        store.openInfo(sampleEntries[1])
+        assertEquals(true, act(FILES_DELETE_LABEL))
+        assertNull(actions.offer(caller, frame()))
+        assertEquals(sampleEntries, store.uiState.value.entries)
+        store.closeDeleteDialog()
+        store.setOpenDocumentMode(true)
+        assertNull(actions.offer(caller, frame()))
     }
 
     @Test
@@ -278,25 +304,21 @@ class FilesLogicTest {
         assertEquals("ai.alphacompute.action.SCAN_DOCUMENT", FilesScanContract.ACTION_SCAN_DOCUMENT)
         assertEquals("ai.alphacompute.native.camera", FilesScanContract.NATIVE_CAMERA_PACKAGE)
 
-        val actions = ScreenActions<String, FilesUiState> { state ->
-            store.filesScreenSurface(
-                state = state,
-                onScanDocument = {
-                    scanLaunchedCount++
-                    true
-                },
-                onOpenSafPicker = { true },
-                onOpenExternal = { true },
-                onShare = { true },
-                onPreview = { true },
-                onPdfPageStep = { true },
-                onSelectSection = { true },
-                onNavigateUp = { false },
-            )
+        store.setPermissions(hasAllFiles = true, hasMedia = true)
+        val handlers = store.screenHandlers {
+            scanLaunchedCount++
+            true
         }
-        val offer = actions.offer("caller", store.uiState.value)!!
-        val scanBtn = offer.targets.first { it.label == FILES_SCAN_DOCUMENT_LABEL }
-        assertEquals(true, actions.perform("caller", store.uiState.value, scanBtn.id, ScreenInput.Press))
+        val actions = ScreenActions<String, FilesScreenFrame> { frame ->
+            store.filesScreenSurface(frame, handlers) { null }
+        }
+        fun frame() = FilesScreenFrame(store.uiState.value, setOf(FILES_SCAN_DOCUMENT_LABEL))
+        assertNull(actions.offer("caller", frame()))
+        store.setMenu(FilesMenu.LIBRARY)
+        val tools = frame()
+        val scanBtn = requireNotNull(actions.offer("caller", tools)).targets.single()
+        assertEquals(true, actions.perform("caller", tools, scanBtn.id, ScreenInput.Press))
+        assertEquals(false, actions.perform("caller", tools, scanBtn.id, ScreenInput.Press))
         assertEquals(2, scanLaunchedCount)
     }
 

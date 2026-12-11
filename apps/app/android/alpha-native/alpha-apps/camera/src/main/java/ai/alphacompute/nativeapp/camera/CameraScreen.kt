@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.camera
 
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import android.graphics.Bitmap
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.animateDpAsState
@@ -61,10 +63,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -99,6 +103,14 @@ private val CameraAlphaBlue = Color(0xFF0000FF)
 private val CameraRecordShutter = Color(0xFFE5484D)
 private val CameraFocusTarget = Color(0xFFF5D25B)
 private val CameraAskAlphaDockClearance = 88.dp
+
+internal val LocalCameraControlMounts = staticCompositionLocalOf<ScreenPlacements<Unit>?> { null }
+
+@Composable
+private fun Modifier.cameraControl(label: String): Modifier {
+    val mounts = LocalCameraControlMounts.current ?: return this
+    return screenPlacement(mounts, Unit, label)
+}
 
 private val CameraOgModeOrder = listOf(
     CameraMode.VIDEO,
@@ -190,29 +202,31 @@ fun CameraScreen(
             val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
             val heightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
-            AndroidView(
-                factory = { ctx ->
-                    PreviewView(ctx).apply {
-                        scaleType = PreviewView.ScaleType.FILL_CENTER
-                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                        onPreviewViewReady(this)
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(widthPx, heightPx) {
-                        detectTapGestures { offset ->
-                            onTapFocus(offset.x, offset.y, widthPx, heightPx)
-                        }
-                    }
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, _, zoom, _ ->
-                            if (zoom != 1f) {
-                                onPinchZoom(zoom)
-                            }
+            key(uiState.mode, uiState.lens, uiState.launchMode) {
+                AndroidView(
+                    factory = { ctx ->
+                        PreviewView(ctx).apply {
+                            scaleType = PreviewView.ScaleType.FILL_CENTER
+                            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                            onPreviewViewReady(this)
                         }
                     },
-            )
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(widthPx, heightPx) {
+                            detectTapGestures { offset ->
+                                onTapFocus(offset.x, offset.y, widthPx, heightPx)
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, _, zoom, _ ->
+                                if (zoom != 1f) {
+                                    onPinchZoom(zoom)
+                                }
+                            }
+                        },
+                )
+            }
 
             if (uiState.mode == CameraMode.SCAN) {
                 DocumentScanFrameOverlay(modifier = Modifier.fillMaxSize())
@@ -505,6 +519,7 @@ private fun CameraTopChromeBar(
                     onClick = onSwitchLens,
                     modifier = Modifier
                         .size(44.dp)
+                        .cameraControl(CAMERA_SWITCH_LENS_LABEL)
                         .semantics {
                             contentDescription = CAMERA_SWITCH_LENS_LABEL
                             role = Role.Button
@@ -519,12 +534,14 @@ private fun CameraTopChromeBar(
                 }
             }
             if (!uiState.isRecordingVideo && uiState.hasFlashUnit) {
+                val description = cameraFlashButtonLabel(uiState.mode, uiState.flashMode)
                 IconButton(
                     onClick = onCycleFlash,
                     modifier = Modifier
                         .size(44.dp)
+                        .cameraControl(description)
                         .semantics {
-                            contentDescription = cameraFlashButtonLabel(uiState.flashMode)
+                            contentDescription = description
                             role = Role.Button
                         },
                 ) {
@@ -534,7 +551,7 @@ private fun CameraTopChromeBar(
                             FlashMode.ON -> Icons.Rounded.FlashOn
                             FlashMode.OFF -> Icons.Rounded.FlashOff
                         },
-                        contentDescription = cameraFlashButtonLabel(uiState.flashMode),
+                        contentDescription = description,
                         tint = if (uiState.flashMode == FlashMode.ON) CameraFocusTarget else CameraForeground,
                         modifier = Modifier.size(23.dp),
                     )
@@ -571,6 +588,7 @@ private fun OgZoomCircles(
                     .clip(CircleShape)
                     .background(if (selected) CameraForeground else CameraBlack.copy(alpha = 0.65f))
                     .clickable { onSelectPreset(preset) }
+                    .cameraControl(preset.label)
                     .semantics {
                         contentDescription = preset.label
                         role = Role.Button
@@ -646,6 +664,7 @@ private fun CameraOgControlDeck(
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(enabled = enabled) { onSelectMode(mode) }
                         .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .cameraControl(mode.label)
                         .semantics {
                             contentDescription = mode.label
                             role = Role.Tab

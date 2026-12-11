@@ -33,6 +33,12 @@ enum class FlashMode(val label: String, val wireId: String) {
         OFF -> AUTO
     }
 
+    fun nextFor(cameraMode: CameraMode): FlashMode = when {
+        cameraMode != CameraMode.VIDEO -> next()
+        this == ON -> OFF
+        else -> ON
+    }
+
     companion object {
         fun fromWire(raw: String?): FlashMode? = when (raw?.trim()?.lowercase(Locale.ROOT)) {
             "auto" -> AUTO
@@ -386,7 +392,7 @@ class CameraStore(
     fun cycleFlash(): FlashMode {
         var nextMode = FlashMode.AUTO
         _uiState.update { state ->
-            nextMode = state.flashMode.next()
+            nextMode = state.flashMode.nextFor(state.mode)
             state.copy(flashMode = nextMode, statusMessage = "Flash: ${nextMode.label}")
         }
         return nextMode

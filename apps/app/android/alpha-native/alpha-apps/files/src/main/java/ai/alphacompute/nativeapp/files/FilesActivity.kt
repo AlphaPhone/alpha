@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -26,6 +27,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -35,11 +37,57 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-class FilesActivity : ScreenActionActivity<FilesUiState>() {
+class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private val store = FilesStore()
+
+    private var topResumed = false
+    private var displayedState: FilesUiState? = null
+    private var displayedBitmap: Bitmap? = null
+    private val placements = ScreenPlacements(FilesControlGroup.MAIN) { currentScreen() }
+    private val mounted = MutableStateFlow<FilesScreenFrame?>(null)
+    private var listingJob: Job? = null
+    private var previewJob: Job? = null
+    private val handlers = FilesScreenHandlers(
+        selectSection = { section ->
+            store.selectSection(section)
+            refreshActiveListing()
+        },
+        openAll = {
+            store.navigateToDirectory(store.uiState.value.rootPath)
+            refreshActiveListing()
+        },
+        navigateBack = {
+            if (store.navigateUp()) {
+                refreshActiveListing()
+            } else if (!store.uiState.value.isOpenDocumentMode) {
+                store.returnToHome()
+                refreshHomeOverview()
+            }
+        },
+        refresh = {
+            syncPermissions()
+            refreshHomeOverview()
+            refreshActiveListing()
+        },
+        openPreview = ::openBuiltInPreview,
+        closePreview = ::closePreview,
+        stepPage = ::stepPdfPage,
+        scanDocument = ::launchDocumentScanner,
+        newFolder = {
+            if (store.uiState.value.atHome) {
+                store.openNewFolderFromHome()
+                refreshActiveListing()
+            } else {
+                store.setNewFolderDialogOpen(true)
+            }
+        },
+    )
 
     private var previewBitmap by mutableStateOf<Bitmap?>(null)
     private var isActivityResumed by mutableStateOf(false)
@@ -124,8 +172,8 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
                         (!uiState.isHomeScreen && !uiState.isOpenDocumentMode),
                 ) {
                     when {
-                        uiState.previewState != null -> closePreview()
                         uiState.selectedInfoEntry != null -> store.closeInfo()
+                        uiState.previewState != null -> closePreview()
                         uiState.canNavigateUp -> {
                             if (store.navigateUp()) refreshActiveListing()
                         }
@@ -136,72 +184,55 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
                     }
                 }
 
-                FilesScreen(
-                    uiState = uiState,
-                    previewBitmap = previewBitmap,
-                    onSelectSection = { section ->
-                        store.selectSection(section)
-                        refreshActiveListing()
-                    },
-                    onOpenAllFiles = {
-                        store.navigateToDirectory(store.uiState.value.rootPath)
-                        refreshActiveListing()
-                    },
-                    onReturnHome = {
-                        store.returnToHome()
-                        refreshHomeOverview()
-                    },
-                    onNavigateBreadcrumb = { path ->
-                        store.navigateToDirectory(path)
-                        refreshActiveListing()
-                    },
-                    onNavigateUp = {
-                        if (store.navigateUp()) {
+                val bitmap = previewBitmap
+                CompositionLocalProvider(LocalFilesPlacements provides placements) {
+                    FilesScreen(
+                        uiState = uiState,
+                        previewBitmap = bitmap,
+                        onSelectSection = handlers.selectSection,
+                        onOpenAllFiles = handlers.openAll,
+                        onNavigateBreadcrumb = { path ->
+                            store.navigateToDirectory(path)
                             refreshActiveListing()
-                        } else if (!store.uiState.value.isOpenDocumentMode) {
-                            store.returnToHome()
-                            refreshHomeOverview()
-                        }
-                    },
-                    onSearchChange = store::updateSearch,
-                    onSelectSort = store::selectSort,
-                    onToggleLayout = store::toggleLayoutMode,
-                    onRefresh = {
-                        syncPermissions()
-                        refreshHomeOverview()
-                        refreshActiveListing()
-                    },
-                    onClickEntry = { entry -> handleEntryClick(entry) },
-                    onOpenInfo = store::openInfo,
-                    onCloseInfo = store::closeInfo,
-                    onPreviewEntry = { entry -> openBuiltInPreview(entry) },
-                    onClosePreview = { closePreview() },
-                    onStepPdfPage = { delta -> stepPdfPage(delta) },
-                    onCopyPreviewText = { text -> copyToClipboard(text) },
-                    onOpenExternal = { entry -> openWithSystemViewer(entry) },
-                    onShare = { entry -> shareEntry(entry) },
-                    onRequestRename = store::openRenameDialog,
-                    onConfirmRename = { entry, newName -> performRename(entry, newName) },
-                    onDismissRename = store::closeRenameDialog,
-                    onRequestDelete = store::openDeleteDialog,
-                    onConfirmDelete = { entry -> performDelete(entry) },
-                    onDismissDelete = store::closeDeleteDialog,
-                    onOpenNewFolder = { store.setNewFolderDialogOpen(true) },
-                    onOpenNewFolderFromHome = {
-                        store.openNewFolderFromHome()
-                        refreshActiveListing()
-                    },
-                    onConfirmNewFolder = { name -> performCreateFolder(name) },
-                    onDismissNewFolder = { store.setNewFolderDialogOpen(false) },
-                    onScanDocument = { launchDocumentScanner() },
-                    onOpenSafPicker = { launchSafPicker() },
-                    onRequestAllFilesAccess = { launchAllFilesAccessSettings() },
-                    onRequestMediaPermissions = { requestMediaPermissions() },
-                    onDismissStatus = { store.setStatusMessage(null) },
-                )
+                        },
+                        onNavigateUp = handlers.navigateBack,
+                        onOpenFilter = store::openFilter,
+                        onCloseFilter = store::closeFilter,
+                        onMenuChange = store::setMenu,
+                        onSearchChange = store::updateSearch,
+                        onSelectSort = store::selectSort,
+                        onToggleLayout = store::toggleLayoutMode,
+                        onRefresh = handlers.refresh,
+                        onClickEntry = { entry -> handleEntryClick(entry) },
+                        onOpenInfo = store::openInfo,
+                        onCloseInfo = store::closeInfo,
+                        onPreviewEntry = { entry -> openBuiltInPreview(entry) },
+                        onClosePreview = { closePreview() },
+                        onStepPdfPage = { delta -> stepPdfPage(delta) },
+                        onCopyPreviewText = { text -> copyToClipboard(text) },
+                        onOpenExternal = { entry -> openWithSystemViewer(entry) },
+                        onShare = { entry -> shareEntry(entry) },
+                        onRequestRename = store::openRenameDialog,
+                        onConfirmRename = { entry, newName -> performRename(entry, newName) },
+                        onDismissRename = store::closeRenameDialog,
+                        onRequestDelete = store::openDeleteDialog,
+                        onConfirmDelete = { entry -> performDelete(entry) },
+                        onDismissDelete = store::closeDeleteDialog,
+                        onOpenNewFolder = handlers.newFolder,
+                        onConfirmNewFolder = { name -> performCreateFolder(name) },
+                        onDismissNewFolder = { store.setNewFolderDialogOpen(false) },
+                        onScanDocument = { launchDocumentScanner() },
+                        onOpenSafPicker = { launchSafPicker() },
+                        onRequestAllFilesAccess = { launchAllFilesAccessSettings() },
+                        onRequestMediaPermissions = { requestMediaPermissions() },
+                        onDismissStatus = { store.setStatusMessage(null) },
+                    )
+                }
 
                 SideEffect {
-                    screenRendered(currentScreen())
+                    displayedState = uiState
+                    displayedBitmap = bitmap
+                    currentScreen()
                 }
             }
         }
@@ -243,30 +274,35 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
         super.onDestroy()
     }
 
-    override fun currentScreen(): FilesUiState = store.uiState.value
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        this.topResumed = topResumed
+        currentScreen()
+    }
 
-    override fun describeScreen(state: FilesUiState) = store.filesScreenSurface(
-        state = state,
-        onScanDocument = ::launchDocumentScanner,
-        onOpenSafPicker = ::launchSafPicker,
-        onOpenExternal = ::openWithSystemViewer,
-        onShare = ::shareEntry,
-        onPreview = { entry ->
-            openBuiltInPreview(entry)
-            true
-        },
-        onPdfPageStep = ::stepPdfPage,
-        onSelectSection = { section ->
-            store.selectSection(section)
-            refreshActiveListing()
-            true
-        },
-        onNavigateUp = {
-            val moved = store.navigateUp()
-            if (moved) refreshActiveListing()
-            moved
-        },
-    )
+    override fun currentScreen(): FilesScreenFrame? {
+        val frame = displayedState?.takeIf {
+            topResumed && it === store.uiState.value && it.hasAllFilesAccess &&
+                !it.isOpenDocumentMode && displayedBitmap === previewBitmap
+        }?.let { state ->
+            val visible = placements.visible(state.controlGroup)
+            val ready = when (state.previewState) {
+                is QuickPreviewState.Pdf, is QuickPreviewState.Image -> displayedBitmap != null
+                is QuickPreviewState.Text -> true
+                else -> false
+            }
+            mounted.value?.takeIf { it.state === state && it.visible == visible && it.previewReady == ready }
+                ?: FilesScreenFrame(state, visible, ready)
+        }
+        screenRendered(frame)
+        mounted.value = frame
+        return frame
+    }
+
+    override fun describeScreen(state: FilesScreenFrame) =
+        store.filesScreenSurface(state, handlers) { matches ->
+            val drawn = mounted.first { it != null && it.state === store.uiState.value && matches(it) }
+            true.takeIf { drawn != null && drawn === currentScreen() }
+        }
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
@@ -357,9 +393,10 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
     }
 
     private fun openBuiltInPreview(entry: FileEntry) {
+        previewJob?.cancel()
         previewBitmap = null
         store.setPreviewState(QuickPreviewState.Loading(entry))
-        lifecycleScope.launch {
+        previewJob = lifecycleScope.launch {
             when (entry.kind) {
                 FileKind.TEXT -> {
                     val loaded = AndroidFilesRepository.readTextPreview(applicationContext, entry)
@@ -420,13 +457,17 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
         val current = store.uiState.value.previewState as? QuickPreviewState.Pdf ?: return false
         val target = (current.pageIndex + delta).coerceIn(0, (current.pageCount - 1).coerceAtLeast(0))
         if (target == current.pageIndex) return false
-        lifecycleScope.launch {
+        previewJob?.cancel()
+        previewBitmap = null
+        store.setPreviewState(QuickPreviewState.Loading(current.entry))
+        previewJob = lifecycleScope.launch {
             loadPdfPage(current.entry, target)
         }
         return true
     }
 
     private fun closePreview() {
+        previewJob?.cancel()
         previewBitmap = null
         store.closePreview()
     }
@@ -622,7 +663,8 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
 
     private fun refreshActiveListing() {
         val state = store.uiState.value
-        lifecycleScope.launch {
+        listingJob?.cancel()
+        listingJob = lifecycleScope.launch {
             store.setLoading(true)
             val entries = AndroidFilesRepository.loadSection(
                 context = applicationContext,

@@ -450,6 +450,29 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNotNull(AlphaNativeScreen.Offer.parse(maps, List.of(nativeAction("maps", "maps-place-detail", "button", "Close place detail")), 4));
     }
 
+    @Test public void keepsNativePreviewCommandsBoundToTheirModeAndOwnerReview() throws Exception {
+        var camera = new ComponentName("ai.alphacompute.native.camera", "ai.alphacompute.nativeapp.camera.CameraActivity");
+        var light = nativeAction("camera", "camera-video", "button", "Light on");
+        var zoom = nativeAction("camera", "camera-video", "button", "2x");
+        var live = AlphaNativeScreen.Offer.parse(camera, List.of(light, zoom), 1);
+        assertNotNull(live);
+        JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, live));
+        var controls = metadata.getJSONObject("screen").getJSONArray("controls");
+        assertEquals("outward", controls.getJSONObject(0).getString("consequence"));
+        assertFalse(controls.getJSONObject(1).has("consequence"));
+        assertNull(AlphaNativeScreen.Offer.parse(camera, List.of(nativeAction("camera", "camera-photo", "button", "Light on")), 2));
+        assertNull(AlphaNativeScreen.Offer.parse(camera, List.of(light, nativeAction("camera", "camera-video", "button", "Start recording")), 3));
+        var files = new ComponentName("ai.alphacompute.native.files", "ai.alphacompute.nativeapp.files.FilesActivity");
+        assertNotNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", "files-filter", "field", "Search files")), 4));
+        var rename = nativeAction("files", "files-preview-actions", "button", "Rename");
+        var menu = AlphaNativeScreen.Offer.parse(files, List.of(rename), 5);
+        assertNotNull(menu);
+        metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, menu));
+        assertEquals("destructive", metadata.getJSONObject("screen").getJSONArray("controls").getJSONObject(0).getString("consequence"));
+        assertNull(AlphaNativeScreen.Offer.parse(files, List.of(rename, nativeAction("files", "files-preview-actions", "button", "Share")), 6));
+        assertNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", "files-delete", "button", "Delete")), 7));
+    }
+
     private static DirectAction nativeAction(String view, String layer, String role, String label) {
         Bundle extras = new Bundle();
         extras.putString("protocol", "ai.alphacompute.screen.v1");

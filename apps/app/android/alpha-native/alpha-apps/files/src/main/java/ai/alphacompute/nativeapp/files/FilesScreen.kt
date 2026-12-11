@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.files
 
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.ui.AlphaSearchTriggerPill
 
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
@@ -94,6 +96,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -174,30 +177,36 @@ private fun rememberFilesPalette(): FilesPalette {
     }
 }
 
+internal val LocalFilesPlacements = staticCompositionLocalOf<ScreenPlacements<FilesControlGroup>> {
+    error("Missing Files placements")
+}
+
+@Composable
+private fun Modifier.fileTarget(label: String, group: FilesControlGroup = FilesControlGroup.MAIN) =
+    screenPlacement(LocalFilesPlacements.current, group, label)
+
 private data class SortFieldSpec(
     val field: FileSortField,
-    val label: String,
     val icon: ImageVector,
 )
 
 private val OgSortFields = listOf(
-    SortFieldSpec(FileSortField.NAME, "Name", Icons.Rounded.Title),
-    SortFieldSpec(FileSortField.DATE, "Date", Icons.Rounded.CalendarToday),
-    SortFieldSpec(FileSortField.SIZE, "Size", Icons.Outlined.Storage),
+    SortFieldSpec(FileSortField.NAME, Icons.Rounded.Title),
+    SortFieldSpec(FileSortField.DATE, Icons.Rounded.CalendarToday),
+    SortFieldSpec(FileSortField.SIZE, Icons.Outlined.Storage),
 )
 
 private data class CategorySpec(
     val section: FilesSection,
-    val label: String,
     val icon: ImageVector,
 )
 
 private val OgCategories = listOf(
-    CategorySpec(FilesSection.DOWNLOADS, "Downloads", Icons.Outlined.Download),
-    CategorySpec(FilesSection.IMAGES, "Images", Icons.Outlined.Image),
-    CategorySpec(FilesSection.VIDEOS, "Videos", Icons.Outlined.VideoFile),
-    CategorySpec(FilesSection.AUDIO, "Audio", Icons.Rounded.GraphicEq),
-    CategorySpec(FilesSection.DOCUMENTS, "Documents", Icons.Outlined.Description),
+    CategorySpec(FilesSection.DOWNLOADS, Icons.Outlined.Download),
+    CategorySpec(FilesSection.IMAGES, Icons.Outlined.Image),
+    CategorySpec(FilesSection.VIDEOS, Icons.Outlined.VideoFile),
+    CategorySpec(FilesSection.AUDIO, Icons.Rounded.GraphicEq),
+    CategorySpec(FilesSection.DOCUMENTS, Icons.Outlined.Description),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -207,7 +216,9 @@ fun FilesScreen(
     previewBitmap: Bitmap?,
     onSelectSection: (FilesSection) -> Unit,
     onOpenAllFiles: () -> Unit,
-    onReturnHome: () -> Unit,
+    onOpenFilter: () -> Unit,
+    onCloseFilter: () -> Unit,
+    onMenuChange: (FilesMenu?) -> Unit,
     onNavigateBreadcrumb: (String) -> Unit,
     onNavigateUp: () -> Unit,
     onSearchChange: (String) -> Unit,
@@ -230,7 +241,6 @@ fun FilesScreen(
     onConfirmDelete: (FileEntry) -> Unit,
     onDismissDelete: () -> Unit,
     onOpenNewFolder: () -> Unit,
-    onOpenNewFolderFromHome: () -> Unit,
     onConfirmNewFolder: (String) -> Unit,
     onDismissNewFolder: () -> Unit,
     onScanDocument: () -> Unit,
@@ -240,8 +250,7 @@ fun FilesScreen(
     onDismissStatus: () -> Unit,
 ) {
     val palette = rememberFilesPalette()
-    var filterBarOpen by remember { mutableStateOf(false) }
-    var toolsMenuOpen by remember { mutableStateOf(false) }
+    val toolsMenuOpen = uiState.menu == FilesMenu.LIBRARY
 
     LaunchedEffect(uiState.statusMessage) {
         if (uiState.statusMessage != null) {
@@ -250,17 +259,13 @@ fun FilesScreen(
         }
     }
 
-    LaunchedEffect(uiState.isHomeScreen, uiState.section, uiState.currentDirectoryPath) {
-        if (uiState.searchQuery.isEmpty()) {
-            filterBarOpen = false
-        }
-    }
-
     val preview = uiState.previewState
     if (preview != null) {
         QuickPreviewScreen(
             palette = palette,
             previewState = preview,
+            actionsMenuOpen = uiState.menu == FilesMenu.PREVIEW,
+            onMenuChange = onMenuChange,
             bitmap = previewBitmap,
             onClose = onClosePreview,
             onOpenExternal = { onOpenExternal(preview.entry) },
@@ -291,17 +296,14 @@ fun FilesScreen(
     }
 
     val needsPermissionGate = !uiState.hasAllFilesAccess && !uiState.isOpenDocumentMode
-    val atHome = !needsPermissionGate &&
-        uiState.isHomeScreen &&
-        !uiState.isOpenDocumentMode &&
-        uiState.searchQuery.isBlank()
-    val showFilterInput = !needsPermissionGate && (filterBarOpen || uiState.searchQuery.isNotEmpty())
+    val atHome = uiState.atHome
+    val showFilterInput = !needsPermissionGate && uiState.showsFilter
     val inTrash = !atHome && uiState.section == FilesSection.TRASH
     val headerTitle = when {
         uiState.isOpenDocumentMode -> "Select a file"
         needsPermissionGate || atHome -> "Files"
         uiState.section == FilesSection.BROWSE -> {
-            if (uiState.breadcrumbs.size <= 1) "All files" else uiState.breadcrumbs.last().label
+            if (uiState.breadcrumbs.size <= 1) FILES_ALL_LABEL else uiState.breadcrumbs.last().label
         }
         else -> uiState.section.label
     }
@@ -322,48 +324,32 @@ fun FilesScreen(
                 showInlineSearchTrigger = atHome && !needsPermissionGate && !uiState.isOpenDocumentMode && !showFilterInput,
                 showTrailingControls = !needsPermissionGate,
                 isTrash = inTrash,
-                onOpenSearch = { filterBarOpen = true },
-                onBack = {
-                    if (uiState.canNavigateUp) {
-                        onNavigateUp()
-                    } else {
-                        onReturnHome()
-                    }
-                },
+                onOpenSearch = onOpenFilter,
+                onBack = onNavigateUp,
                 onRefresh = onRefresh,
-                toolsMenuOpen = toolsMenuOpen,
-                onToolsMenuOpenChange = { toolsMenuOpen = it },
+                onOpenTools = { onMenuChange(FilesMenu.LIBRARY) },
                 toolsMenuContent = {
                     FilesOptionsMenu(
                         palette = palette,
                         expanded = toolsMenuOpen,
-                        onDismiss = { toolsMenuOpen = false },
+                        onDismiss = { onMenuChange(null) },
                         atTop = atHome,
                         uiState = uiState,
                         onScanDocument = {
-                            toolsMenuOpen = false
+                            onMenuChange(null)
                             onScanDocument()
                         },
                         onOpenDocumentPicker = {
-                            toolsMenuOpen = false
+                            onMenuChange(null)
                             onOpenSafPicker()
                         },
                         onNewFolder = {
-                            toolsMenuOpen = false
-                            if (atHome) onOpenNewFolderFromHome() else onOpenNewFolder()
+                            onMenuChange(null)
+                            onOpenNewFolder()
                         },
-                        onToggleLayout = {
-                            toolsMenuOpen = false
-                            onToggleLayout()
-                        },
-                        onSelectSort = { field ->
-                            toolsMenuOpen = false
-                            onSelectSort(field)
-                        },
-                        onOpenFilter = {
-                            toolsMenuOpen = false
-                            filterBarOpen = true
-                        },
+                        onToggleLayout = onToggleLayout,
+                        onSelectSort = onSelectSort,
+                        onOpenFilter = onOpenFilter,
                     )
                 },
             )
@@ -387,10 +373,7 @@ fun FilesScreen(
                         palette = palette,
                         query = uiState.searchQuery,
                         onQueryChange = onSearchChange,
-                        onClose = {
-                            onSearchChange("")
-                            filterBarOpen = false
-                        },
+                        onClose = onCloseFilter,
                     )
                 }
 
@@ -466,8 +449,7 @@ private fun FilesTopHeader(
     onOpenSearch: () -> Unit,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
-    toolsMenuOpen: Boolean,
-    onToolsMenuOpenChange: (Boolean) -> Unit,
+    onOpenTools: () -> Unit,
     toolsMenuContent: @Composable () -> Unit,
 ) {
     Row(
@@ -489,7 +471,7 @@ private fun FilesTopHeader(
         if (!isTopLevel) {
             IconButton(
                 onClick = onBack,
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.fileTarget(FILES_UP_FOLDER_LABEL).size(44.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.ChevronLeft,
@@ -502,11 +484,11 @@ private fun FilesTopHeader(
 
         if (showInlineSearchTrigger) {
             AlphaSearchTriggerPill(
-                placeholder = "Search files",
+                placeholder = FILES_SEARCH_LABEL,
                 containerColor = palette.iconWell,
                 contentColor = palette.muted,
                 onClick = onOpenSearch,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fileTarget(FILES_SEARCH_LABEL).weight(1f),
             )
         } else {
             Text(
@@ -529,11 +511,11 @@ private fun FilesTopHeader(
             if (isTrash) {
                 IconButton(
                     onClick = onRefresh,
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.fileTarget(FILES_REFRESH_LABEL).size(48.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh",
+                        contentDescription = FILES_REFRESH_LABEL,
                         tint = palette.foreground,
                         modifier = Modifier.size(22.dp),
                     )
@@ -541,12 +523,12 @@ private fun FilesTopHeader(
             } else {
                 Box {
                     IconButton(
-                        onClick = { onToolsMenuOpenChange(true) },
-                        modifier = Modifier.size(48.dp),
+                        onClick = onOpenTools,
+                        modifier = Modifier.fileTarget(if (isTopLevel) FILES_TOOLS_LABEL else FILES_OPTIONS_LABEL).size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.MoreHoriz,
-                            contentDescription = if (isTopLevel) "Files tools" else "Files options",
+                            contentDescription = if (isTopLevel) FILES_TOOLS_LABEL else FILES_OPTIONS_LABEL,
                             tint = palette.foreground,
                             modifier = Modifier.size(22.dp),
                         )
@@ -607,7 +589,7 @@ private fun FilesOptionsMenu(
             }
             FilesMenuActionRow(
                 palette = palette,
-                label = "Filter files",
+                label = FILES_FILTER_LABEL,
                 icon = null,
                 onClick = onOpenFilter,
             )
@@ -623,7 +605,7 @@ private fun FilesOptionsMenu(
             val isGrid = uiState.layoutMode == FilesLayoutMode.GRID
             FilesMenuActionRow(
                 palette = palette,
-                label = if (isGrid) "List view" else "Grid view",
+                label = if (isGrid) FILES_LIST_LABEL else FILES_GRID_LABEL,
                 icon = if (isGrid) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
                 onClick = onToggleLayout,
             )
@@ -635,6 +617,7 @@ private fun FilesOptionsMenu(
                 val selected = uiState.sortField == spec.field
                 DropdownMenuItem(
                     onClick = { onSelectSort(spec.field) },
+                    modifier = Modifier.fileTarget(spec.field.label, FilesControlGroup.LIBRARY_MENU),
                     text = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -648,7 +631,7 @@ private fun FilesOptionsMenu(
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(
-                                text = spec.label,
+                                text = spec.field.label,
                                 color = palette.foreground,
                                 fontSize = 15.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
@@ -689,7 +672,7 @@ private fun FilesOptionsMenu(
             )
             FilesMenuActionRow(
                 palette = palette,
-                label = "Filter files",
+                label = FILES_FILTER_LABEL,
                 icon = Icons.Rounded.Search,
                 onClick = onOpenFilter,
             )
@@ -699,6 +682,7 @@ private fun FilesOptionsMenu(
 
 @Composable
 private fun FilesMenuActionRow(
+    group: FilesControlGroup = FilesControlGroup.LIBRARY_MENU,
     palette: FilesPalette,
     label: String,
     icon: ImageVector?,
@@ -708,6 +692,7 @@ private fun FilesMenuActionRow(
     val tint = if (destructive) palette.destructive else palette.foreground
     DropdownMenuItem(
         onClick = onClick,
+        modifier = Modifier.fileTarget(label, group),
         leadingIcon = if (icon != null) {
             {
                 Icon(
@@ -843,7 +828,7 @@ private fun FilesHomeContent(
         item(key = "place:all-files") {
             FilesPlaceRow(
                 palette = palette,
-                name = "All files",
+                name = FILES_ALL_LABEL,
                 icon = Icons.Outlined.Folder,
                 count = null,
                 onClick = onOpenAllFiles,
@@ -854,7 +839,7 @@ private fun FilesHomeContent(
             val count = uiState.categoryCounts[category.section]
             FilesPlaceRow(
                 palette = palette,
-                name = category.label,
+                name = category.section.label,
                 icon = category.icon,
                 count = count?.toString(),
                 onClick = { onSelectSection(category.section) },
@@ -869,7 +854,7 @@ private fun FilesHomeContent(
             val summary = uiState.storageSummary
             FilesPlaceRow(
                 palette = palette,
-                name = "Internal storage",
+                name = FILES_INTERNAL_LABEL,
                 icon = Icons.Outlined.Storage,
                 detail = summary?.let { FilesOrganizer.formatFreeSpace(it) },
                 progressFraction = summary?.usedFraction,
@@ -881,7 +866,7 @@ private fun FilesHomeContent(
         item(key = "place:trash") {
             FilesPlaceRow(
                 palette = palette,
-                name = "Trash",
+                name = FilesSection.TRASH.label,
                 icon = Icons.Outlined.Delete,
                 count = uiState.trashCount.takeIf { it > 0 }?.toString(),
                 onClick = { onSelectSection(FilesSection.TRASH) },
@@ -932,6 +917,7 @@ private fun FilesPlaceRow(
 ) {
     Row(
         modifier = Modifier
+            .fileTarget(name)
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(18.dp))
@@ -1109,17 +1095,17 @@ private fun FilesFilterField(
                     cursorBrush = SolidColor(palette.foreground),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = {}),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fileTarget(FILES_SEARCH_LABEL).fillMaxWidth(),
                 )
             }
             if (query.isNotEmpty()) {
                 IconButton(
                     onClick = { onQueryChange("") },
-                    modifier = Modifier.size(32.dp),
+                    modifier = Modifier.fileTarget(FILES_CLEAR_FILTER_LABEL).size(32.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Clear filter",
+                        contentDescription = FILES_CLEAR_FILTER_LABEL,
                         tint = palette.muted,
                         modifier = Modifier.size(16.dp),
                     )
@@ -1128,11 +1114,11 @@ private fun FilesFilterField(
         }
         IconButton(
             onClick = onClose,
-            modifier = Modifier.size(44.dp),
+            modifier = Modifier.fileTarget(FILES_CLOSE_FILTER_LABEL).size(44.dp),
         ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
-                contentDescription = "Close filter",
+                contentDescription = FILES_CLOSE_FILTER_LABEL,
                 tint = palette.muted,
                 modifier = Modifier.size(20.dp),
             )
@@ -1561,9 +1547,12 @@ private fun FileInfoSheetContent(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
         ) {
-            TextButton(onClick = onClose) {
+            TextButton(
+                onClick = onClose,
+                modifier = Modifier.fileTarget(FILES_CLOSE_INFO_LABEL, FilesControlGroup.INFO),
+            ) {
                 Text(
-                    text = "Close",
+                    text = FILES_CLOSE_INFO_LABEL,
                     color = palette.foreground,
                     fontSize = 15.sp,
                 )
@@ -1610,6 +1599,7 @@ private fun SheetActionRow(
     val tint = if (destructive) palette.destructive else palette.foreground
     Row(
         modifier = Modifier
+            .fileTarget(label, FilesControlGroup.INFO)
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
@@ -1637,6 +1627,8 @@ private fun SheetActionRow(
 private fun QuickPreviewScreen(
     palette: FilesPalette,
     previewState: QuickPreviewState,
+    actionsMenuOpen: Boolean,
+    onMenuChange: (FilesMenu?) -> Unit,
     bitmap: Bitmap?,
     onClose: () -> Unit,
     onOpenExternal: () -> Unit,
@@ -1648,7 +1640,6 @@ private fun QuickPreviewScreen(
     onCopyText: (String) -> Unit,
 ) {
     val entry = previewState.entry
-    var actionsMenuOpen by remember { mutableStateOf(false) }
 
     Surface(
         color = palette.background,
@@ -1670,7 +1661,7 @@ private fun QuickPreviewScreen(
             ) {
                 IconButton(
                     onClick = onClose,
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.fileTarget(FILES_CLOSE_PREVIEW_LABEL).size(48.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.ChevronLeft,
@@ -1682,19 +1673,19 @@ private fun QuickPreviewScreen(
 
                 Box {
                     IconButton(
-                        onClick = { actionsMenuOpen = true },
-                        modifier = Modifier.size(48.dp),
+                        onClick = { onMenuChange(FilesMenu.PREVIEW) },
+                        modifier = Modifier.fileTarget(FILES_PREVIEW_MENU_LABEL).size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.MoreHoriz,
-                            contentDescription = "File actions",
+                            contentDescription = FILES_PREVIEW_MENU_LABEL,
                             tint = palette.foreground,
                             modifier = Modifier.size(22.dp),
                         )
                     }
                     DropdownMenu(
                         expanded = actionsMenuOpen,
-                        onDismissRequest = { actionsMenuOpen = false },
+                        onDismissRequest = { onMenuChange(null) },
                         containerColor = palette.popover,
                         shape = RoundedCornerShape(20.dp),
                         border = BorderStroke(1.dp, palette.border),
@@ -1704,59 +1695,65 @@ private fun QuickPreviewScreen(
                     ) {
                         if (previewState is QuickPreviewState.Text) {
                             FilesMenuActionRow(
+                                group = FilesControlGroup.PREVIEW_MENU,
                                 palette = palette,
                                 label = "Copy text",
                                 icon = Icons.Rounded.ContentCopy,
                                 onClick = {
-                                    actionsMenuOpen = false
+                                    onMenuChange(null)
                                     onCopyText(previewState.text)
                                 },
                             )
                         }
                         FilesMenuActionRow(
+                            group = FilesControlGroup.PREVIEW_MENU,
                             palette = palette,
                             label = FILES_SHARE_LABEL,
                             icon = Icons.Rounded.Share,
                             onClick = {
-                                actionsMenuOpen = false
+                                onMenuChange(null)
                                 onShare()
                             },
                         )
                         FilesMenuActionRow(
+                            group = FilesControlGroup.PREVIEW_MENU,
                             palette = palette,
                             label = "Open in another app",
                             icon = Icons.AutoMirrored.Rounded.OpenInNew,
                             onClick = {
-                                actionsMenuOpen = false
+                                onMenuChange(null)
                                 onOpenExternal()
                             },
                         )
                         FilesMenuActionRow(
+                            group = FilesControlGroup.PREVIEW_MENU,
                             palette = palette,
-                            label = "Details",
+                            label = FILES_DETAILS_LABEL,
                             icon = Icons.Rounded.Info,
                             onClick = {
-                                actionsMenuOpen = false
+                                onMenuChange(null)
                                 onOpenDetails()
                             },
                         )
                         if (entry.canWrite) {
                             FilesMenuActionRow(
+                                group = FilesControlGroup.PREVIEW_MENU,
                                 palette = palette,
                                 label = FILES_RENAME_LABEL,
                                 icon = Icons.Rounded.DriveFileRenameOutline,
                                 onClick = {
-                                    actionsMenuOpen = false
+                                    onMenuChange(null)
                                     onRequestRename()
                                 },
                             )
                             FilesMenuActionRow(
+                                group = FilesControlGroup.PREVIEW_MENU,
                                 palette = palette,
                                 label = FILES_DELETE_LABEL,
                                 icon = Icons.Rounded.DeleteOutline,
                                 destructive = true,
                                 onClick = {
-                                    actionsMenuOpen = false
+                                    onMenuChange(null)
                                     onRequestDelete()
                                 },
                             )
@@ -1990,6 +1987,7 @@ private fun QuickPreviewScreen(
                             ) {
                                 IconButton(
                                     onClick = { onStepPdfPage(-1) },
+                                    modifier = Modifier.fileTarget(FILES_PREV_PAGE_LABEL),
                                     enabled = previewState.pageIndex > 0,
                                 ) {
                                     Icon(
@@ -2005,6 +2003,7 @@ private fun QuickPreviewScreen(
                                 )
                                 IconButton(
                                     onClick = { onStepPdfPage(1) },
+                                    modifier = Modifier.fileTarget(FILES_NEXT_PAGE_LABEL),
                                     enabled = previewState.pageIndex < previewState.pageCount - 1,
                                 ) {
                                     Icon(
@@ -2041,7 +2040,7 @@ private fun FilesCardDialog(
             color = palette.popover,
             border = BorderStroke(1.dp, palette.border),
             shadowElevation = 16.dp,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fileTarget(title.takeIf { it == FILES_NEW_FOLDER_LABEL } ?: confirmLabel, FilesControlGroup.OWNER).fillMaxWidth(),
         ) {
             Column(
                 modifier = Modifier
@@ -2231,14 +2230,14 @@ private fun formatFriendlyLocation(entry: FileEntry, rootPath: String): String {
     val cleanPath = FilesOrganizer.normalizePath(rawPath)
     val parent = cleanPath.substringBeforeLast('/', missingDelimiterValue = "")
     if (parent.isEmpty() || parent == cleanRoot) {
-        return "Internal storage"
+        return FILES_INTERNAL_LABEL
     }
     if (parent.startsWith("$cleanRoot/")) {
         val relative = parent.removePrefix("$cleanRoot/")
             .split('/')
             .filter { it.isNotEmpty() }
         if (relative.isNotEmpty()) {
-            return (listOf("Internal storage") + relative).joinToString(" $BREADCRUMB_CHEVRON ")
+            return (listOf(FILES_INTERNAL_LABEL) + relative).joinToString(" $BREADCRUMB_CHEVRON ")
         }
     }
     return parent

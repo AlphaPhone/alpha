@@ -154,6 +154,14 @@ final class AlphaNativeScreen {
     private static final String MAPS_RESULTS = "maps-results";
     private static final Set<Control> MAPS_SEARCH = Set.of(new Control("field", "Search"), CLEAR_SEARCH);
     private static final Pattern MAPS_RESULT_POSITION = Pattern.compile("Open result in position (?:[1-9]|[1-5][0-9]|60)");
+    private static final ComponentName NATIVE_CAMERA = new ComponentName("ai.alphacompute.native.camera",
+        "ai.alphacompute.nativeapp.camera.CameraActivity");
+    private static final Set<Control> CAMERA_LENS = withButtons(Set.of(), "Switch camera", "0.5x", "1x", "2x");
+    private static final ComponentName NATIVE_FILES = new ComponentName("ai.alphacompute.native.files",
+        "ai.alphacompute.nativeapp.files.FilesActivity");
+    private static final Set<Control> FILES_CATEGORIES = withButtons(Set.of(), "Files tools", "All files", "Internal storage",
+        "Downloads", "Images", "Videos", "Audio", "Documents", "Trash");
+    private static final Set<Control> FILES_LIBRARY = withButtons(Set.of(), "Files options", "Parent folder", "Refresh");
     private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
@@ -356,6 +364,18 @@ final class AlphaNativeScreen {
             "maps-place-detail", withButtons(MAPS_SEARCH, "Close place detail"),
             "maps-directions", withButtons(MAPS_SEARCH, "Close directions"),
             "maps-saved", withButtons(MAPS_SEARCH, "Close saved places"))),
+        new App(NATIVE_CAMERA, "Camera", Map.of(
+            "camera-photo", withButtons(CAMERA_LENS, "Video", "Flash: Auto", "Flash: On", "Flash: Off"),
+            "camera-video", withButtons(CAMERA_LENS, "Photo", "Light on", "Light off"))),
+        new App(NATIVE_FILES, "Files", Map.of(
+            "files-home", withButtons(FILES_CATEGORIES, "Search files"),
+            "files-library", FILES_LIBRARY,
+            "files-filter", filterControls(),
+            "files-tools", withButtons(Set.of(), "Filter files", "Grid view", "List view", "Date", "Name", "Size",
+                "Scan document", "New folder"),
+            "files-preview", withButtons(Set.of(), "Close preview", "File actions", "Previous page", "Next page"),
+            "files-preview-actions", withButtons(Set.of(), "Details", "Rename", "Delete"),
+            "files-info", withButtons(Set.of(), "Close", "Preview", "Rename", "Delete"))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
                 NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.RESIDENT_AGENT),
@@ -381,6 +401,13 @@ final class AlphaNativeScreen {
         var extended = new HashSet<>(controls);
         for (String label : labels) extended.add(new Control("button", label));
         return Set.copyOf(extended);
+    }
+
+    private static Set<Control> filterControls() {
+        var controls = new HashSet<>(FILES_CATEGORIES);
+        controls.addAll(FILES_LIBRARY);
+        controls.add(new Control("field", "Search files"));
+        return withButtons(controls, "Clear filter", "Close filter");
     }
 
     private record Target(ActivityId activity, App app, Roots roots) {}
@@ -421,7 +448,14 @@ final class AlphaNativeScreen {
             && NATIVE_CONVERSATION_POSITION.matcher(control.label()).matches();
     }
 
-    private static boolean reviewsNativeDraftChange(App app, String layer, Control control) {
+    private static boolean requiresNativeReview(App app, String layer, Control control) {
+        if (NATIVE_CAMERA.equals(app.activity())) {
+            return ("camera-photo".equals(layer) && "Video".equals(control.label()))
+                || ("camera-video".equals(layer) && Set.of("Light on", "Switch camera").contains(control.label()));
+        }
+        if (NATIVE_FILES.equals(app.activity())) {
+            return Set.of("Scan document", "New folder", "Rename", "Delete").contains(control.label());
+        }
         if (NATIVE_TELEGRAM.equals(app.activity())) {
             return TELEGRAM_CONVERSATION.equals(layer) && (TELEGRAM_BACK.equals(control) || TELEGRAM_MESSAGE.equals(control));
         }
@@ -573,6 +607,14 @@ final class AlphaNativeScreen {
                 case "maps-place-detail" -> "Place details";
                 case "maps-directions" -> "Directions";
                 case "maps-saved" -> "Saved places";
+                case "camera-photo" -> "Camera photo mode";
+                case "camera-video" -> "Camera video mode";
+                case "files-home", "files-library" -> "Files";
+                case "files-filter" -> "Filter files";
+                case "files-tools" -> "Files tools";
+                case "files-preview" -> "File preview";
+                case "files-preview-actions" -> "File actions";
+                case "files-info" -> "File details";
                 case CONTACTS_LIST, CONTACTS_FAVORITES -> "Contacts";
                 case "contacts-detail" -> "Contact details";
                 case CONTACTS_NEW -> "New contact";
@@ -634,7 +676,10 @@ final class AlphaNativeScreen {
 
         private static String consequence(App app, String layer, Control control) {
             String owner = app.activity().getPackageName();
-            if (reviewsNativeDraftChange(app, layer, control)) return "destructive";
+            if (requiresNativeReview(app, layer, control)) {
+                return NATIVE_CAMERA.equals(app.activity()) || (NATIVE_FILES.equals(app.activity()) && "Scan document".equals(control.label()))
+                    ? "outward" : "destructive";
+            }
             if (!NATIVE_NOTES.equals(owner)) return null;
             if ("notes-editor".equals(layer)) {
                 if ("Back".equals(control.label()) || "Add checklist".equals(control.label())) return "destructive";
@@ -663,7 +708,7 @@ final class AlphaNativeScreen {
                     if (control.reviewId() != null) reviewable.put(index);
                     else if (control.action() != null) {
                         actionable.put(index);
-                        if (reviewsNativeDraftChange(app, offer.layer(), target)
+                        if (requiresNativeReview(app, offer.layer(), target)
                             || ThinNotesObservation.ownerReviewConsequence(profile, offer.layer(), target.role(), target.label()) != null) {
                             requiresOwnerReview.put(index);
                         }
@@ -748,6 +793,15 @@ final class AlphaNativeScreen {
 
         String draftReviewDetail(String app, String layer) {
             if (value == null) {
+                if ("camera".equals(app) && ("camera-photo".equals(layer) || "camera-video".equals(layer))) {
+                    return "Camera\n\nThis can turn on the camera light. It won’t take a photo or start recording.";
+                }
+                if ("files".equals(app) && "files-tools".equals(layer) && "Scan document".equals(control.label())) {
+                    return "Files\n\nThis opens the document scanner. You choose what to capture.";
+                }
+                if ("files".equals(app) && Set.of("files-tools", "files-info", "files-preview-actions").contains(layer)) {
+                    return "Files\n\nThis opens the “" + control.label() + "” dialog. Only you can confirm the change.";
+                }
                 if ("telegram".equals(app) && TELEGRAM_CONVERSATION.equals(layer) && TELEGRAM_BACK.equals(control)) {
                     return "Telegram\n\nGoing back can discard the current unsent message.";
                 }
@@ -1152,7 +1206,7 @@ final class AlphaNativeScreen {
         if (selected == null) return null;
         var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
         Control control = selected.getKey();
-        if (reviewsNativeDraftChange(offered.target().app(), offered.offer().layer(), control)) {
+        if (requiresNativeReview(offered.target().app(), offered.offer().layer(), control)) {
             return selected.getValue().disabled() ? null : operation.draftReviewDetail(offered.offer().view(), offered.offer().layer());
         }
         if (ThinNotesObservation.ownerReviewConsequence(profile, offered.offer().layer(), control.role(), control.label()) == null) {
@@ -1185,7 +1239,7 @@ final class AlphaNativeScreen {
         var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
         boolean thinReview = ThinNotesObservation.ownerReviewConsequence(
             profile, offered.offer().layer(), control.role(), control.label()) != null;
-        boolean needsReview = thinReview || reviewsNativeDraftChange(offered.target().app(), offered.offer().layer(), control);
+        boolean needsReview = thinReview || requiresNativeReview(offered.target().app(), offered.offer().layer(), control);
         if (needsReview && !consumeReview.test(operation)) {
             reply.accept(false);
             return;

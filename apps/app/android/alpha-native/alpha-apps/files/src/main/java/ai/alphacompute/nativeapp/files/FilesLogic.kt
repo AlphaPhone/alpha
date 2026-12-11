@@ -144,12 +144,16 @@ data class FilesHomeOverview(
     val recentFiles: List<FileEntry> = emptyList(),
 )
 
+enum class FilesMenu { LIBRARY, PREVIEW }
+
 data class FilesUiState(
     val section: FilesSection = FilesSection.RECENTS,
     val rootPath: String = "/storage/emulated/0",
     val currentDirectoryPath: String = "/storage/emulated/0",
     val entries: List<FileEntry> = emptyList(),
     val searchQuery: String = "",
+    val filterOpen: Boolean = false,
+    val menu: FilesMenu? = null,
     val sortField: FileSortField = FileSortField.DATE,
     val sortDirection: SortDirection = SortDirection.DESC,
     val selectedInfoEntry: FileEntry? = null,
@@ -169,6 +173,15 @@ data class FilesUiState(
     val trashCount: Int = 0,
     val recentFiles: List<FileEntry> = emptyList(),
 ) {
+    val atHome: Boolean
+        get() = hasAllFilesAccess && isHomeScreen && !isOpenDocumentMode && searchQuery.isBlank()
+
+    val showsFilter: Boolean
+        get() = filterOpen || searchQuery.isNotEmpty()
+
+    val hasOwnerDialog: Boolean
+        get() = renameTarget != null || deleteTarget != null || isNewFolderDialogOpen
+
     val visibleEntries: List<FileEntry>
         get() = FilesOrganizer.filterAndSort(
             entries = entries,
@@ -417,6 +430,7 @@ class FilesStore(
             it.copy(
                 isOpenDocumentMode = enabled,
                 isHomeScreen = if (enabled) false else it.isHomeScreen,
+                menu = null,
             )
         }
     }
@@ -436,6 +450,8 @@ class FilesStore(
             it.copy(
                 isHomeScreen = true,
                 searchQuery = "",
+                filterOpen = false,
+                menu = null,
                 selectedInfoEntry = null,
                 statusMessage = null,
             )
@@ -449,6 +465,8 @@ class FilesStore(
                 isHomeScreen = false,
                 currentDirectoryPath = state.rootPath,
                 searchQuery = "",
+                filterOpen = false,
+                menu = null,
                 selectedInfoEntry = null,
                 isNewFolderDialogOpen = true,
             )
@@ -460,6 +478,8 @@ class FilesStore(
             state.copy(
                 section = section,
                 isHomeScreen = false,
+                filterOpen = state.searchQuery.isNotEmpty(),
+                menu = null,
                 selectedInfoEntry = null,
                 statusMessage = null,
             )
@@ -474,6 +494,8 @@ class FilesStore(
                 isHomeScreen = false,
                 currentDirectoryPath = clean,
                 searchQuery = "",
+                filterOpen = false,
+                menu = null,
                 selectedInfoEntry = null,
                 statusMessage = null,
             )
@@ -496,13 +518,25 @@ class FilesStore(
         _uiState.update { it.copy(searchQuery = query) }
     }
 
+    fun openFilter() {
+        _uiState.update { it.copy(filterOpen = true, menu = null) }
+    }
+
+    fun closeFilter() {
+        _uiState.update { it.copy(searchQuery = "", filterOpen = false) }
+    }
+
+    fun setMenu(menu: FilesMenu?) {
+        _uiState.update { it.copy(menu = menu) }
+    }
+
     fun selectSort(field: FileSortField) {
         _uiState.update { state ->
             if (state.sortField == field) {
-                state.copy(sortDirection = state.sortDirection.flipped())
+                state.copy(sortDirection = state.sortDirection.flipped(), menu = null)
             } else {
                 val defaultDir = if (field == FileSortField.NAME) SortDirection.ASC else SortDirection.DESC
-                state.copy(sortField = field, sortDirection = defaultDir)
+                state.copy(sortField = field, sortDirection = defaultDir, menu = null)
             }
         }
     }
@@ -514,6 +548,7 @@ class FilesStore(
     fun toggleLayoutMode() {
         _uiState.update { state ->
             state.copy(
+                menu = null,
                 layoutMode = if (state.layoutMode == FilesLayoutMode.LIST) {
                     FilesLayoutMode.GRID
                 } else {
@@ -524,7 +559,7 @@ class FilesStore(
     }
 
     fun openInfo(entry: FileEntry) {
-        _uiState.update { it.copy(selectedInfoEntry = entry) }
+        _uiState.update { it.copy(selectedInfoEntry = entry, menu = null) }
     }
 
     fun closeInfo() {
@@ -532,7 +567,7 @@ class FilesStore(
     }
 
     fun openRenameDialog(entry: FileEntry) {
-        _uiState.update { it.copy(selectedInfoEntry = null, renameTarget = entry) }
+        _uiState.update { it.copy(selectedInfoEntry = null, menu = null, renameTarget = entry) }
     }
 
     fun closeRenameDialog() {
@@ -540,7 +575,7 @@ class FilesStore(
     }
 
     fun openDeleteDialog(entry: FileEntry) {
-        _uiState.update { it.copy(selectedInfoEntry = null, deleteTarget = entry) }
+        _uiState.update { it.copy(selectedInfoEntry = null, menu = null, deleteTarget = entry) }
     }
 
     fun closeDeleteDialog() {
@@ -548,15 +583,15 @@ class FilesStore(
     }
 
     fun setNewFolderDialogOpen(open: Boolean) {
-        _uiState.update { it.copy(isNewFolderDialogOpen = open) }
+        _uiState.update { it.copy(isNewFolderDialogOpen = open, menu = null) }
     }
 
     fun setPreviewState(preview: QuickPreviewState?) {
-        _uiState.update { it.copy(previewState = preview, selectedInfoEntry = null) }
+        _uiState.update { it.copy(previewState = preview, selectedInfoEntry = null, menu = null) }
     }
 
     fun closePreview() {
-        _uiState.update { it.copy(previewState = null) }
+        _uiState.update { it.copy(previewState = null, menu = null) }
     }
 
     fun removeEntry(entryId: String) {

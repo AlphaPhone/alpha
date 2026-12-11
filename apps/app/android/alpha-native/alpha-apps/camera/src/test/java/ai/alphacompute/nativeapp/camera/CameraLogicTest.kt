@@ -4,6 +4,8 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -109,15 +111,10 @@ class CameraLogicTest {
         assertTrue(snapshot.sensitive)
         assertEquals("camera", snapshot.view)
 
-        val surface = store.cameraScreenSurface(
-            state = store.uiState.value,
-            onTriggerShutter = { true },
-            onOpenGallery = { true },
-            onSavePdf = { true },
-            onExecuteDetectedCode = { true },
-            onRequestPermission = { true },
-        )
-        assertNull(surface)
+        store.updateHardwareCapabilities(true, true, true, 1f, 2f, 1f)
+        val frames = CameraPreviewFrames()
+        frames.rendered(CameraPreviewVisit(), store.uiState.value, Any(), true, setOf("Video"), true)
+        assertNull(frames.current(store.uiState.value))
     }
 
     @Test
@@ -167,35 +164,56 @@ class CameraLogicTest {
         assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, badError)
     }
 
+    // spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press"
     @Test
-    fun screenActionsDriveCaptureAndControls() = runTest {
+    fun screenActionsAwaitTheLivePreviewAndLeaveCaptureWithTheOwner() = runTest {
         val store = CameraStore()
-        store.updatePermissions(hasCamera = true, hasAudio = true)
-        var shutterTriggered = false
-        val actions = ScreenActions<String, CameraUiState> { state ->
-            store.cameraScreenSurface(
-                state = state,
-                onTriggerShutter = {
-                    shutterTriggered = true
-                    true
-                },
-                onOpenGallery = { true },
-                onSavePdf = { true },
-                onExecuteDetectedCode = { true },
-                onRequestPermission = { true },
-            )
+        store.updatePermissions(hasCamera = true, hasAudio = false)
+        store.updateHardwareCapabilities(true, true, true, 1f, 2f, 1f)
+        val frames = CameraPreviewFrames()
+        val visit = CameraPreviewVisit()
+        val caller = Any()
+        val actions = ScreenActions<Any, CameraPreviewFrame> { store.cameraScreenSurface(it, frames) }
+        fun render(preview: Any?, vararg labels: String, applied: Boolean = true) {
+            frames.rendered(visit, store.uiState.value, preview, applied, labels.toSet(), applied)
+        }
+        fun offer() = actions.offer(caller, frames.current(store.uiState.value))
+        fun press(label: String) = async(start = CoroutineStart.UNDISPATCHED) {
+            val id = requireNotNull(offer()).targets.single { it.label == label }.id
+            actions.perform(caller, frames.current(store.uiState.value), id, ScreenInput.Press)
         }
 
-        val offer = actions.offer("caller", store.uiState.value)
-        assertNotNull(offer)
-        val takePhoto = offer!!.targets.first { it.label == CAMERA_SHUTTER_PHOTO_LABEL }
-        assertEquals(true, actions.perform("caller", store.uiState.value, takePhoto.id, ScreenInput.Press))
-        assertTrue(shutterTriggered)
-
-        val secondOffer = actions.offer("caller", store.uiState.value)!!
-        val videoBtn = secondOffer.targets.first { it.label == CameraMode.VIDEO.label }
-        assertEquals(true, actions.perform("caller", store.uiState.value, videoBtn.id, ScreenInput.Press))
+        val photo = Any()
+        val video = Any()
+        render(null, "Video")
+        assertNull(offer())
+        render(photo, "Video", "Take photo")
+        val stale = requireNotNull(offer()).targets.single().id
+        render(photo, "Video", "Switch camera")
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), stale, ScreenInput.Press))
+        val switch = press("Video")
         assertEquals(CameraMode.VIDEO, store.uiState.value.mode)
+        render(null, "Photo")
+        assertFalse(switch.isCompleted)
+        render(video, "Photo", "Light on", "Start recording")
+        assertEquals(true, switch.await())
+        val light = press("Light on")
+        assertEquals(FlashMode.ON, store.uiState.value.flashMode)
+        render(video, "Light off", applied = false)
+        assertNull(offer())
+        assertFalse(light.isCompleted)
+        render(video, "Light off", "2x")
+        assertEquals(true, light.await())
+        val zoom = press("2x")
+        assertEquals(2f, store.uiState.value.zoomRatio, 0f)
+        render(video, "2x", applied = false)
+        assertFalse(zoom.isCompleted)
+        render(video, "2x", "Switch camera")
+        assertEquals(true, zoom.await())
+        val flip = press("Switch camera")
+        assertEquals(CameraLens.FRONT, store.uiState.value.lens)
+        frames.rendered(CameraPreviewVisit(), store.uiState.value, Any(), true, setOf("Photo"), true)
+        assertNull(flip.await())
     }
 
     @Test
