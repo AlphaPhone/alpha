@@ -264,8 +264,9 @@ private fun AlphaSettingsNavApp(
                 viewModel.refreshAccountBilling()
             }
             SettingsDetail(SettingsHubSection.ACCOUNT, entry, navController, onRouteRendered) { back ->
+                val reviewed = accountState
                 AccountBillingScreen(
-                    state = accountState,
+                    state = reviewed,
                     onBack = back,
                     onRefresh = viewModel::refreshAccountBilling,
                     onOpenSignIn = viewModel::openAccountSignIn,
@@ -274,11 +275,11 @@ private fun AlphaSettingsNavApp(
                     onCloseEmailSignIn = viewModel::closeEmailSignInForm,
                     onSendEmailCode = viewModel::sendEmailSignInCode,
                     onVerifyEmailCode = viewModel::verifyEmailSignInCode,
-                    onSignOut = viewModel::signOutAccount,
+                    onSignOut = { viewModel.signOutAccount(reviewed.signIn) },
                     onChoosePlan = viewModel::chooseBillingPlan,
                     onOpenBillingPortal = viewModel::openBillingPortal,
                     onOpenInvoice = viewModel::openBillingInvoice,
-                    onCancelSubscription = viewModel::cancelSubscription,
+                    onCancelSubscription = { viewModel.cancelSubscription(reviewed) },
                     onKeepSubscription = viewModel::keepSubscription,
                     onRedeemCode = viewModel::redeemSubscriptionCode,
                     onCopyReferralCode = viewModel::copyReferralCode,

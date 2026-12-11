@@ -32,8 +32,9 @@ class AccountBillingControllerTest {
             CorePluginReply(ok = false, errorCode = "UNIMPLEMENTED", errorMessage = "unimplemented")
         }
         var googleConsentResult: Boolean = true
-        var lifecycleHandler: (String) -> SettingsBrokerReply = {
-            SettingsBrokerReply(status = 200, body = """{"state":"running"}""")
+        var lifecycleHandler: (String) -> SettingsBrokerReply = { command ->
+            val state = if (command == "stop") "stopped" else "running"
+            SettingsBrokerReply(status = 200, body = """{"state":"$state"}""")
         }
         var agentStatusHandler: () -> String? = { """{"state":"running"}""" }
         val recordedCloudCalls = mutableListOf<Triple<String, String, String?>>()
@@ -804,15 +805,31 @@ class AccountBillingControllerTest {
         assertTrue(bridge.recordedConsentCalls.isEmpty())
         assertTrue(controller.state.value.errorMessage.orEmpty().contains("Network unavailable"))
 
+        assertFalse(AccountBillingController.isSignOutConfirmed(SettingsJson.parseObject("{}")))
+        assertFalse(AccountBillingController.isSignOutConfirmed(SettingsJson.parseObject("""{"ok":true}""")))
         assertFalse(AccountBillingController.isSignOutConfirmed(SettingsJson.parseObject("""{"ok":false}""")))
+        assertTrue(AccountBillingController.isSignOutConfirmed(SettingsJson.parseObject("""{"account":{"signedIn":false}}""")))
+        assertNull(AccountBillingController.parseResidentOwner("""{"identity":{"id":"someone"}}"""))
+        assertNull(AccountBillingController.parseResidentOwner("""{"identity":{"id":"someone"},"access":{"role":"GUEST","mode":"local"}}"""))
         assertFalse(AccountBillingController.isSignOutConfirmed(SettingsJson.parseObject("""{"ok":true,"kind":"signedIn"}""")))
         assertTrue(AccountBillingController.isSignOutConfirmed(SettingsJson.parseObject("""{"ok":true,"kind":"signedOut","signedIn":false}""")))
 
+        val reviewed = controller.state.value.signIn
+        val oldLifecycle = bridge.lifecycleHandler
+        bridge.lifecycleHandler = { SettingsBrokerReply(status = 200, body = """{"state":"running"}""") }
+        controller.signOut()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.isSignedIn)
+        assertEquals(1, bridge.recordedSignInCalls.count { it.first == "signOut" })
+        bridge.lifecycleHandler = oldLifecycle
         activeCred = "cred-2"
         activeOwner = "owner-2"
         bridge.emitPlatformEvent("signInSettled", """{"verdict":"signed-in-as","credentialId":"cred-2"}""")
         advanceUntilIdle()
         assertEquals("cred-2", controller.state.value.signIn.credentialId)
+        controller.signOut(reviewed)
+        advanceUntilIdle()
+        assertEquals(1, bridge.recordedSignInCalls.count { it.first == "signOut" })
         assertEquals("owner-2", controller.state.value.residentOwner?.id)
         assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
         assertEquals("restart", bridge.recordedLifecycleCalls.last())

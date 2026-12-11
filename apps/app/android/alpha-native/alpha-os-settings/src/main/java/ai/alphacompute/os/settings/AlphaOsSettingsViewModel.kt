@@ -10,6 +10,7 @@ import ai.alphacompute.nativeipc.NotificationSummaryMode
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.os.settings.account.AccountBillingController
+import ai.alphacompute.os.settings.account.SignInAccountInfo
 import ai.alphacompute.os.settings.account.AccountBillingUiState
 import ai.alphacompute.os.settings.bridge.AndroidSettingsPlatformBridge
 import ai.alphacompute.os.settings.byok.AlphaByokKeyStore
@@ -339,7 +340,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun verifyEmailSignInCode(code: String) = accountController.verifyEmailCode(code)
 
-    fun signOutAccount() = accountController.signOut()
+    fun signOutAccount(reviewed: SignInAccountInfo) = accountController.signOut(reviewed)
 
     fun chooseBillingPlan(planKey: String) = accountController.startPlanCheckout(planKey)
 
@@ -347,7 +348,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun openBillingInvoice(url: String) = accountController.openInvoice(url)
 
-    fun cancelSubscription() = accountController.cancelSubscription()
+    fun cancelSubscription(reviewed: AccountBillingUiState) = accountController.cancelSubscription(reviewed)
 
     fun keepSubscription() = accountController.keepSubscription()
 

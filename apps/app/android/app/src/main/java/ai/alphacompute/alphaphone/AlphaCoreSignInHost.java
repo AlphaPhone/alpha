@@ -116,6 +116,13 @@ public final class AlphaCoreSignInHost {
             openSignInSurface(callingPackage, resolve, reject);
             return;
         }
+        if ("signOut".equals(methodName) && AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(callingPackage)) {
+            String reviewed = options == null ? "" : options.optString("expectedCredentialId", "");
+            if (reviewed.isBlank() || !reviewed.equals(AlphaCorePluginDispatch.signInStatus(appContext).optString("credentialId", ""))) {
+                reject.accept("wrong-account", "Review the current account before signing out");
+                return;
+            }
+        }
         Method method = methods.get(methodName);
         if (method == null) {
             reject.accept("rejected", "Unsupported ElizaSignIn method: " + methodName);

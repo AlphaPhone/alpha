@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class ResidentOwnerInfo(
     val id: String,
@@ -547,8 +548,8 @@ class AccountBillingController(
                         current.awaitingGoogleReturn
                     },
                     googleLeaseUpgradeNeeded = if (cloudSignedOut) false else leaseUpgradeNeeded,
-                    agentGmailChangesAllowed = savedGoogleConsent?.first ?: current.agentGmailChangesAllowed,
-                    agentCalendarEditsAllowed = savedGoogleConsent?.second ?: current.agentCalendarEditsAllowed,
+                    agentGmailChangesAllowed = resolvedSignIn.signedIn && savedGoogleConsent?.first == true,
+                    agentCalendarEditsAllowed = resolvedSignIn.signedIn && savedGoogleConsent?.second == true,
                     cloudPolicyNotice = if (cloudSignedOut || !resolvedSignIn.signedIn) null else policyNotice,
                 )
             }
@@ -819,11 +820,44 @@ class AccountBillingController(
         }
     }
 
-    fun signOut() {
+    private suspend fun matchesReviewedAccount(reviewed: SignInAccountInfo): Boolean {
+        if (_state.value.signIn != reviewed || _state.value.loading) return false
+        val current = parseSignInStatus(bridge.signInCall("status", PRODUCTION_ENV_JSON))
+        return current.signedIn && current.credentialId == reviewed.credentialId &&
+            current.userId == reviewed.userId && current.organizationId == reviewed.organizationId
+    }
+
+    private suspend fun stopped(reply: SettingsBrokerReply): Boolean {
+        fun settled(raw: String?) = SettingsJson.parseObject(raw)?.str("state") == "stopped"
+        if (!reply.isSuccess) return false
+        if (settled(reply.body)) return true
+        return withTimeoutOrNull(5_000L) {
+            do {
+                delay(250)
+            } while (!settled(bridge.agentStatusJson()))
+            true
+        } == true
+    }
+
+    fun signOut(reviewed: SignInAccountInfo = _state.value.signIn) {
+        if (!reviewed.signedIn || reviewed.credentialId.isNullOrBlank() ||
+            reviewed != _state.value.signIn || _state.value.loading) return
         launchAction("sign-out") {
-            refreshJob?.cancel()
-            val stoppedAgent = bridge.agentLifecycle("stop").isSuccess
-            val reply = invokeSignInMethod("signOut", PRODUCTION_ENV_JSON)
+            if (!matchesReviewedAccount(reviewed)) {
+                refresh(force = true)
+                return@launchAction
+            }
+            val stop = bridge.agentLifecycle("stop")
+            if (!stopped(stop) || !matchesReviewedAccount(reviewed)) {
+                if (stop.isSuccess) bridge.agentLifecycle("start")
+                _state.update { it.copy(errorMessage = "Could not verify the account and stop Alpha. Review the account and try again.") }
+                return@launchAction
+            }
+            val args = SettingsJson.obj(
+                "environment" to SettingsJson.quote("production"),
+                "expectedCredentialId" to SettingsJson.quote(reviewed.credentialId),
+            )
+            val reply = SettingsJson.parseObject(bridge.signInCall("signOut", args))
             if (isSignOutConfirmed(reply)) {
                 bridge.setAgentGoogleConsent(gmailChanges = false, calendarEdits = false)
                 lastSyncedCredentialId = null
@@ -860,9 +894,7 @@ class AccountBillingController(
                 }
                 onSignOutCompleted()
             } else {
-                if (stoppedAgent) {
-                    bridge.agentLifecycle("start")
-                }
+                bridge.agentLifecycle("start")
                 _state.update {
                     it.copy(errorMessage = reply?.str("message") ?: "Sign-out could not be completed.")
                 }
@@ -1000,8 +1032,11 @@ class AccountBillingController(
         }
     }
 
-    fun cancelSubscription() {
-        val currentPlan = _state.value.plan
+    fun cancelSubscription(reviewed: AccountBillingUiState = _state.value) {
+        val current = _state.value
+        if (current.loading || current.busyAction != null || current.signIn != reviewed.signIn ||
+            current.plan != reviewed.plan || !reviewed.signIn.signedIn || reviewed.signIn.credentialId.isNullOrBlank()) return
+        val currentPlan = reviewed.plan
         val subscriptionId = currentPlan?.subscriptionId
         if (subscriptionId.isNullOrBlank()) {
             _state.update { it.copy(errorMessage = "No active subscription found to cancel.") }
@@ -1018,8 +1053,9 @@ class AccountBillingController(
                 method = "POST",
                 path = PATH_SUBSCRIPTION_CANCEL,
                 bodyJson = body,
-                expectedCredentialId = _state.value.signIn.credentialId,
+                expectedCredentialId = reviewed.signIn.credentialId,
             )
+            if (_state.value.signIn != reviewed.signIn || _state.value.plan != currentPlan) return@launchAction
             if (!reply.isSuccess) {
                 if (isFreshSessionBillingRefusal(reply)) {
                     _state.update {
@@ -1466,12 +1502,10 @@ class AccountBillingController(
             val identity = root.obj("identity") ?: return null
             val id = identity.str("id")?.trim().orEmpty()
             if (id.isEmpty()) return null
-            val access = root.obj("access")
-            return ResidentOwnerInfo(
-                id = id,
-                role = access?.str("role") ?: "OWNER",
-                mode = access?.str("mode") ?: "local",
-            )
+            val access = root.obj("access") ?: return null
+            val role = access.str("role") ?: return null
+            if (role != "OWNER") return null
+            return ResidentOwnerInfo(id, role, access.str("mode") ?: return null)
         }
 
         fun parseCloudUser(raw: String?): CloudUserProfile? {
@@ -1596,8 +1630,9 @@ class AccountBillingController(
             val kind = reply.str("kind")?.trim()
             if (!kind.isNullOrEmpty() && kind != "signedOut") return false
             if (reply.bool("signedIn") == true) return false
-            if (reply.obj("account")?.bool("signedIn") == true) return false
-            return true
+            val accountSignedIn = reply.obj("account")?.bool("signedIn")
+            if (accountSignedIn == true) return false
+            return accountSignedIn == false || reply.bool("signedIn") == false
         }
 
         fun isMailLeaseRefusal(reply: SettingsBrokerReply): Boolean {

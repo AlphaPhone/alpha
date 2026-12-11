@@ -95,13 +95,14 @@ fun AccountBillingScreen(
     onReconnectResidentAgent: () -> Unit = {},
     onUpgradeGoogleMailLease: () -> Unit = {},
 ) {
-    var showSignOutConfirm by remember { mutableStateOf(false) }
-    var showCancelSubConfirm by remember { mutableStateOf(false) }
-    var disconnectTarget by remember { mutableStateOf<GoogleAccountLink?>(null) }
-    var redeemInput by remember { mutableStateOf("") }
-    var referralInput by remember { mutableStateOf("") }
-    var emailInput by remember { mutableStateOf(state.emailSignIn.email) }
-    var otpInput by remember { mutableStateOf("") }
+    val anyBusy = state.loading || state.busyAction != null
+    var showSignOutConfirm by remember(state.signIn, anyBusy) { mutableStateOf(false) }
+    var showCancelSubConfirm by remember(state.signIn, state.plan, anyBusy) { mutableStateOf(false) }
+    var disconnectTarget by remember(state.signIn, state.googleAccounts, anyBusy) { mutableStateOf<GoogleAccountLink?>(null) }
+    var redeemInput by remember(state.signIn) { mutableStateOf("") }
+    var referralInput by remember(state.signIn) { mutableStateOf("") }
+    var emailInput by remember(state.signIn) { mutableStateOf(state.emailSignIn.email) }
+    var otpInput by remember(state.signIn, state.emailSignIn.attemptId) { mutableStateOf("") }
 
     LaunchedEffect(state.emailSignIn.active, state.emailSignIn.awaitingCode, state.emailSignIn.awaitingSecondFactor) {
         if (!state.emailSignIn.awaitingCode || state.emailSignIn.awaitingSecondFactor) {
@@ -111,8 +112,6 @@ fun AccountBillingScreen(
             emailInput = ""
         }
     }
-
-    val anyBusy = state.loading || state.busyAction != null
 
     if (showSignOutConfirm) {
         AlertDialog(
