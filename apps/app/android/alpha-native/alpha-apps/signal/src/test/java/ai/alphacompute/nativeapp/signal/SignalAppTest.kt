@@ -731,7 +731,17 @@ class SignalAppTest {
         assertEquals(listOf("aci:maya" to 1), probe.sentMediaPayloads)
         assertTrue(store.uiState.value.pendingAttachments.isEmpty())
         assertEquals("Here is the brief", store.uiState.value.chats.first { it.id == "aci:maya" }.lastMessage)
-        assertTrue(store.uiState.value.attachmentPayloads["att_sent_1"]!!.bytes.contentEquals(pdfBytes))
+        val sent = store.uiState.value
+        val payload = sent.attachmentPayloads.getValue("att_sent_1")
+        val attachment = sent.messages.flatMap { it.attachments }.single { it.id == "att_sent_1" }
+        assertTrue(payload.bytes.contentEquals(pdfBytes))
+        assertTrue(sent.containsAttachment(attachment, payload.bytes))
+        assertFalse(sent.containsAttachment(attachment, payload.bytes.copyOf()))
+        assertFalse(sent.copy(activeChatId = null).containsAttachment(attachment, payload.bytes))
+        assertFalse(sent.copy(activeChatId = "aci:other").containsAttachment(attachment, payload.bytes))
+        assertFalse(sent.copy(messages = emptyList()).containsAttachment(attachment, payload.bytes))
+        assertFalse(sent.copy(messages = sent.messages.map { it.copy(deletedForEveryone = true) })
+            .containsAttachment(attachment, payload.bytes))
         assertEquals(
             SignalApiClient.MEDIA_TIMEOUT_MS,
             probe.recordedTimeouts.single { it.first == "/api/signal/account/attachments" }.second,

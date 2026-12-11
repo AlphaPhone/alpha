@@ -807,14 +807,11 @@ private fun rememberSignalContactPhoto(
     val cachedNow = remember(photoLoader, query, epoch) {
         if (photoLoader != null && query != null) photoLoader.peek(query)?.asImageBitmap() else null
     }
-    var loaded by remember(photoLoader, query) { mutableStateOf(cachedNow) }
+    var loaded by remember(photoLoader, query, epoch) { mutableStateOf(cachedNow) }
     LaunchedEffect(photoLoader, query, epoch) {
         if (photoLoader == null || query == null) {
             loaded = null
             return@LaunchedEffect
-        }
-        if (cachedNow != null && loaded == null) {
-            loaded = cachedNow
         }
         val resolved = photoLoader.load(query)
         if (photoLoader.cacheEpoch.value != epoch) return@LaunchedEffect
@@ -1192,7 +1189,7 @@ private fun SignalConversationScreen(
         }
     }
 
-    actionTarget?.let { target ->
+    actionTarget?.takeIf { it in uiState.messages && !it.deletedForEveryone }?.let { target ->
         val quickEmojis = listOf(
             "\uD83D\uDC4D",
             "\u2764\uFE0F",
@@ -1285,6 +1282,10 @@ private fun SignalConversationScreen(
     }
 
     previewPhoto?.let { (att, bytes) ->
+        if (!uiState.containsAttachment(att, bytes)) {
+            LaunchedEffect(att, bytes) { previewPhoto = null }
+            return@let
+        }
         SignalFullscreenPhotoDialog(
             attachment = att,
             bytes = bytes,
@@ -1301,11 +1302,7 @@ private fun SignalFullscreenPhotoDialog(
     onSave: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val fullBitmap by produceState<ImageBitmap?>(initialValue = null, attachment.id, bytes.size) {
-        value = withContext(Dispatchers.Default) {
-            decodeScaledPreviewBitmap(bytes, maxDim = 2048)
-        }
-    }
+    val fullBitmap = rememberSignalPreview(bytes, maxDim = 2048)
     var scale by remember(attachment.id) { mutableFloatStateOf(1f) }
     var offset by remember(attachment.id) { mutableStateOf(Offset.Zero) }
 
@@ -1633,9 +1630,7 @@ private fun SignalPendingAttachmentsRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(attachments, key = { it.localId }) { item ->
-            val preview = remember(item.localId, item.bytes.size) {
-                if (item.isImage) decodeScaledPreviewBitmap(item.bytes, maxDim = 256) else null
-            }
+            val preview = rememberSignalPreview(if (item.isImage) item.bytes else null, maxDim = 256)
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1716,9 +1711,7 @@ private fun SignalMessageAttachmentsFooter(
                         onLoadAttachment(att.id)
                     }
                 }
-                val bitmap = remember(att.id, payload?.bytes?.size) {
-                    payload?.bytes?.let { decodeScaledPreviewBitmap(it, maxDim = 960) }
-                }
+                val bitmap = rememberSignalPreview(payload?.bytes, maxDim = 960)
                 if (bitmap != null && payload != null) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Image(
@@ -1860,6 +1853,19 @@ private fun SignalAttachmentActionCard(
                 )
             }
         }
+    }
+}
+
+private val previewDispatcher = Dispatchers.Default.limitedParallelism(2)
+
+@Composable
+private fun rememberSignalPreview(bytes: ByteArray?, maxDim: Int): ImageBitmap? {
+    if (bytes == null) return null
+    return androidx.compose.runtime.key(bytes, maxDim) {
+        val bitmap by produceState<ImageBitmap?>(initialValue = null, bytes, maxDim) {
+            value = withContext(previewDispatcher) { decodeScaledPreviewBitmap(bytes, maxDim) }
+        }
+        bitmap
     }
 }
 

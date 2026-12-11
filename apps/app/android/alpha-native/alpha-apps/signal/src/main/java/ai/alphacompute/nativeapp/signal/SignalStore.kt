@@ -79,6 +79,11 @@ data class SignalUiState(
                 ?: openedFromChat?.takeIf { it.id == id }
         }
 
+    fun containsAttachment(attachment: SignalAttachment, bytes: ByteArray): Boolean =
+        isLinked && activeChatId != null && attachmentPayloads[attachment.id]?.bytes === bytes && messages.any {
+            it.chatId == activeChatId && !it.deletedForEveryone && attachment in it.attachments
+        }
+
     val reviewingAction: Boolean
         get() = unlinkConfirmOpen || pendingDeleteMessage != null ||
             (pendingProposal != null && (activeChatId == null || pendingProposal.chatId == activeChatId))

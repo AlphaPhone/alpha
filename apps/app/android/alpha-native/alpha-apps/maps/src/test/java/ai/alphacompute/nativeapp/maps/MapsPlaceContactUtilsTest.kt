@@ -32,6 +32,22 @@ class MapsPlaceContactUtilsTest {
     }
 
     @Test
+    fun rejectsAmbiguousAddressesAndDialsOnlyTheBaseNumber() {
+        assertEquals("https://example.com/Place", MapsPlaceContactUtils.sanitizeWebsiteUrl("HTTPS://example.com/Place"))
+        listOf("127.1", "10.0.0.1", "[::1]", "@example.com", "building.local", "test.localhost.",
+            "example.com:65536", "example.com:", "example.com:0").forEach {
+            assertNull(it, MapsPlaceContactUtils.sanitizeWebsiteUrl("https://$it/"))
+        }
+        listOf("+1 (415) 555-0199 ext. 22", "+1 415-555-0199;ext=5", "+14155550199x44").forEach {
+            assertEquals("+14155550199", MapsPlaceContactUtils.sanitizeDialablePhone(it))
+        }
+        listOf("555/789", "555#33", "555+33", "555;33", "*123", "555,123", "555\n555",
+            "555 or 333", "41555501014155550100").forEach {
+            assertNull(it, MapsPlaceContactUtils.sanitizeDialablePhone(it))
+        }
+    }
+
+    @Test
     fun sanitizeDialablePhoneAndOpeningHoursFormatCleanly() {
         assertEquals("+14155550199", MapsPlaceContactUtils.sanitizeDialablePhone("+1 (415) 555-0199"))
         assertEquals("4155550199", MapsPlaceContactUtils.sanitizeDialablePhone("415-555-0199"))

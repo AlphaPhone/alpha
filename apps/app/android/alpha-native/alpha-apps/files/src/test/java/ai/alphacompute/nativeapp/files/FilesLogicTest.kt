@@ -18,6 +18,41 @@ import org.junit.Test
 
 class FilesLogicTest {
     @Test
+    fun selectedMediaIsScopedAndReplacingTheSelectionRetiresOldContent() = runTest {
+        var cleared = false
+        val store = FilesStore(FilesUiState(hasAllFilesAccess = true)) { cleared = true }
+        store.replaceEntries(sampleEntries)
+        store.openInfo(sampleEntries.first())
+        val media = setOf(FilesSection.IMAGES, FilesSection.VIDEOS)
+        assertTrue(store.setPermissions(false, media, reselected = true))
+        val gate = store.uiState.value
+        assertTrue(gate.needsPermissionGate)
+        assertNull(gate.selectedInfoEntry)
+        assertTrue(gate.entries.isEmpty())
+        assertTrue(cleared)
+        assertTrue(FilesContextBuilder.fromState(gate).sensitive)
+        val actions = ScreenActions<String, FilesUiState> { state ->
+            store.filesScreenSurface(
+                state = state, onOpenSafPicker = { true }, onOpenExternal = { true },
+                onShare = { true }, onPreview = { true }, onPdfPageStep = { true },
+                onSelectSection = { store.selectSection(it); true }, onNavigateUp = { false },
+            )
+        }
+        val offer = requireNotNull(actions.offer("caller", gate))
+        assertEquals(listOf("Images", "Videos", FILES_OPEN_SAF_LABEL), offer.targets.map { it.label })
+        assertEquals(true, actions.perform("caller", gate, offer.targets.first().id, ScreenInput.Press))
+        assertFalse(store.uiState.value.needsPermissionGate)
+        store.replaceEntries(sampleEntries)
+        assertTrue(store.setPermissions(false, media, reselected = true))
+        assertTrue(store.uiState.value.entries.isEmpty())
+        store.selectSection(FilesSection.AUDIO)
+        assertTrue(store.uiState.value.needsPermissionGate)
+        store.selectSection(FilesSection.IMAGES)
+        assertTrue(store.setPermissions(false, emptySet(), reselected = false))
+        assertTrue(store.uiState.value.needsPermissionGate)
+    }
+
+    @Test
     fun dismissReplaceAndDeleteRetireDelayedPreviewResults() = runTest {
         val store = FilesStore()
         val file = sampleEntries[1]
@@ -191,7 +226,7 @@ class FilesLogicTest {
 
     @Test
     fun agentOpenAndContextSnapshotReflectActiveFilesState() {
-        val store = FilesStore()
+        val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
         store.replaceEntries(sampleEntries)
 
         var switchedResult = false
@@ -229,7 +264,7 @@ class FilesLogicTest {
 
     @Test
     fun screenActionsControlSearchSectionsPreviewAndPdfPaging() = runTest {
-        val store = FilesStore()
+        val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
         store.replaceEntries(sampleEntries)
         var pagedDelta = 0
 
@@ -291,7 +326,7 @@ class FilesLogicTest {
 
     @Test
     fun scanDocumentActionAndAgentOpenRouteInvokeScanner() = runTest {
-        val store = FilesStore()
+        val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
         var scanLaunchedCount = 0
 
         val verified = VerifiedAgentOpen(
@@ -343,7 +378,7 @@ class FilesLogicTest {
         assertEquals(FilesSection.TRASH, FilesSection.fromWire("files-trash"))
         assertEquals(FilesSection.TRASH, FilesSection.fromWire("FILES_TRASH"))
 
-        val store = FilesStore()
+        val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
         var replyResult: String? = null
         val trashOpen = VerifiedAgentOpen(
             uri = "alpha://files/trash",
@@ -417,7 +452,7 @@ class FilesLogicTest {
 
     @Test
     fun filesContextPublishesVisibleItemNamesAndAgentRoutesSupportOpenAndMkdir() {
-        val store = FilesStore()
+        val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
         store.setRootPath("/storage/emulated/0")
         store.selectSection(FilesSection.DOCUMENTS)
         store.replaceEntries(sampleEntries)

@@ -110,6 +110,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                     }
                 }
 
+                val activePlace = uiState.selectedPlace
                 MapsScreen(
                     uiState = uiState,
                     tileLoader = tileLoader,
@@ -135,9 +136,9 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                     onClearDirections = store::clearDirections,
                     onCloseSheet = { store.setActiveSheet(MapsSheet.NONE) },
                     onShareSelectedPlace = { shareSelectedPlace() },
-                    onCallPhone = ::dialPlacePhone,
-                    onCopyPhone = ::copyPlacePhone,
-                    onOpenWebsite = ::openPlaceWebsite,
+                    onCallPhone = { if (activePlace != null && activePlace == store.uiState.value.selectedPlace) dialPlacePhone(it) },
+                    onCopyPhone = { if (activePlace != null && activePlace == store.uiState.value.selectedPlace) copyPlacePhone(it) },
+                    onOpenWebsite = { if (activePlace != null && activePlace == store.uiState.value.selectedPlace) openPlaceWebsite(it) },
                     onDismissStatus = store::dismissStatusMessage,
                 )
 
@@ -263,6 +264,8 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
             startActivity(Intent.createChooser(shareIntent, "Share location"))
         } catch (_: ActivityNotFoundException) {
             store.showStatusMessage("No app available to share location.")
+        } catch (_: SecurityException) {
+            store.showStatusMessage("Sharing location is unavailable.")
         }
     }
 
@@ -273,6 +276,8 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
             startActivity(dialIntent)
         } catch (_: ActivityNotFoundException) {
             store.showStatusMessage("No phone app available.")
+        } catch (_: SecurityException) {
+            store.showStatusMessage("This device cannot open the phone app.")
         }
     }
 
@@ -293,6 +298,8 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
             startActivity(viewIntent)
         } catch (_: ActivityNotFoundException) {
             store.showStatusMessage("No browser available to open website.")
+        } catch (_: SecurityException) {
+            store.showStatusMessage("This device cannot open the website.")
         }
     }
 

@@ -171,7 +171,7 @@ data class FilesUiState(
     val isOpenDocumentMode: Boolean = false,
     val isLoading: Boolean = false,
     val hasAllFilesAccess: Boolean = false,
-    val hasMediaPermissions: Boolean = false,
+    val mediaSections: Set<FilesSection> = emptySet(),
     val storageSummary: StorageSummary? = null,
     val statusMessage: String? = null,
     val isHomeScreen: Boolean = true,
@@ -180,6 +180,9 @@ data class FilesUiState(
     val trashCount: Int = 0,
     val recentFiles: List<FileEntry> = emptyList(),
 ) {
+    val needsPermissionGate: Boolean
+        get() = !hasAllFilesAccess && !isOpenDocumentMode && (isHomeScreen || section !in mediaSections)
+
     val visibleEntries: List<FileEntry>
         get() = FilesOrganizer.filterAndSort(
             entries = entries,
@@ -414,13 +417,22 @@ class FilesStore(
         }
     }
 
-    fun setPermissions(hasAllFiles: Boolean, hasMedia: Boolean) {
-        _uiState.update {
-            it.copy(
-                hasAllFilesAccess = hasAllFiles,
-                hasMediaPermissions = hasMedia,
-            )
-        }
+    fun setPermissions(hasAllFiles: Boolean, media: Set<FilesSection>, reselected: Boolean): Boolean {
+        val state = uiState.value
+        if (state.hasAllFilesAccess == hasAllFiles && state.mediaSections == media && !reselected) return false
+        closePreview()
+        _uiState.value = FilesUiState(
+            rootPath = state.rootPath,
+            currentDirectoryPath = state.rootPath,
+            isOpenDocumentMode = state.isOpenDocumentMode,
+            isHomeScreen = !state.isOpenDocumentMode,
+            hasAllFilesAccess = hasAllFiles,
+            mediaSections = media,
+            sortField = state.sortField,
+            sortDirection = state.sortDirection,
+            layoutMode = state.layoutMode,
+        )
+        return true
     }
 
     fun setStorageSummary(summary: StorageSummary?) {
@@ -658,20 +670,28 @@ object FilesContextBuilder {
                 ),
             )
         }
+        if (state.needsPermissionGate) {
+            return ForegroundContextSnapshot(
+                view = "files", route = "/files/access", screen = "access",
+                focusedEntityId = null, summary = "Choose file access", sensitive = true,
+                metadata = emptyMap(),
+            )
+        }
         val route = if (state.section == FilesSection.BROWSE) {
             "/files/browse/${state.breadcrumbs.lastOrNull()?.label.orEmpty()}"
         } else {
             "/files/${state.section.wireId}"
         }
-        val visibleItems = state.visibleEntries.take(15).map { entry ->
+        val visible = state.visibleEntries
+        val visibleItems = visible.take(15).map { entry ->
             if (entry.isDirectory) "${entry.name}/" else entry.name
         }
-        val overflowCount = (state.visibleEntries.size - visibleItems.size).coerceAtLeast(0)
+        val overflowCount = (visible.size - visibleItems.size).coerceAtLeast(0)
         val summaryText = if (visibleItems.isEmpty()) {
-            "${state.visibleEntries.size} items in ${state.section.label}"
+            "${visible.size} items in ${state.section.label}"
         } else {
             val suffix = if (overflowCount > 0) " (+$overflowCount more)" else ""
-            "${state.visibleEntries.size} items in ${state.section.label}: ${visibleItems.joinToString(", ")}$suffix"
+            "${visible.size} items in ${state.section.label}: ${visibleItems.joinToString(", ")}$suffix"
         }
         return ForegroundContextSnapshot(
             view = "files",
@@ -683,7 +703,7 @@ object FilesContextBuilder {
             metadata = buildMap {
                 put("section", state.section.wireId)
                 put("sortField", state.sortField.wireId)
-                put("itemCount", state.visibleEntries.size.toString())
+                put("itemCount", visible.size.toString())
                 put("searchActive", state.searchQuery.isNotBlank().toString())
                 put("openDocumentMode", state.isOpenDocumentMode.toString())
                 if (visibleItems.isNotEmpty()) {

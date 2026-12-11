@@ -293,7 +293,7 @@ fun FilesScreen(
         return
     }
 
-    val needsPermissionGate = !uiState.hasAllFilesAccess && !uiState.isOpenDocumentMode
+    val needsPermissionGate = uiState.needsPermissionGate
     val atHome = !needsPermissionGate &&
         uiState.isHomeScreen &&
         !uiState.isOpenDocumentMode &&
@@ -375,6 +375,10 @@ fun FilesScreen(
                 PermissionGateContent(
                     palette = palette,
                     onAllow = onRequestAllFilesAccess,
+                    media = uiState.mediaSections,
+                    onSelect = onSelectSection,
+                    onMedia = onRequestMediaPermissions,
+                    onOpen = onOpenSafPicker,
                 )
             } else {
                 if (!atHome && uiState.section == FilesSection.BROWSE && uiState.breadcrumbs.isNotEmpty()) {
@@ -741,10 +745,15 @@ private fun FilesMenuActionRow(
 private fun PermissionGateContent(
     palette: FilesPalette,
     onAllow: () -> Unit,
+    media: Set<FilesSection>,
+    onSelect: (FilesSection) -> Unit,
+    onMedia: () -> Unit,
+    onOpen: () -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 32.dp)
             .padding(top = 96.dp, bottom = DockBottomClearance),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -755,13 +764,20 @@ private fun PermissionGateContent(
         )
         Spacer(modifier = Modifier.height(14.dp))
         Text(
-            text = "Allow all files access",
+            text = "Choose what Files can open",
             color = palette.muted,
             fontSize = 15.sp,
             lineHeight = 20.sp,
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(18.dp))
+        for (section in media) {
+            TextButton(onClick = { onSelect(section) }) { Text(section.label) }
+        }
+        TextButton(onClick = onOpen) { Text(FILES_OPEN_SAF_LABEL) }
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            TextButton(onClick = onMedia) { Text("Choose media access") }
+        }
         Button(
             onClick = onAllow,
             shape = CircleShape,
@@ -773,7 +789,7 @@ private fun PermissionGateContent(
             modifier = Modifier.height(48.dp),
         ) {
             Text(
-                text = "Allow",
+                text = "Allow all files access",
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
             )

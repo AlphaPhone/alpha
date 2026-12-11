@@ -77,12 +77,18 @@ internal fun FilesStore.filesScreenSurface(
         return ScreenSurface(view = "files", layer = "files-info", controls = controls)
     }
 
+    if (state.needsPermissionGate) {
+        val choices = state.mediaSections.map { section ->
+            ScreenControl.Button(section.label) { onSelectSection(section) }
+        } + ScreenControl.Button(FILES_OPEN_SAF_LABEL) { onOpenSafPicker() }
+        return ScreenSurface(view = "files", layer = "files-access", controls = choices)
+    }
     val controls = buildList {
         add(ScreenControl.Field(FILES_SEARCH_LABEL) { value ->
             updateSearch(value)
             uiState.value.searchQuery == value
         })
-        for (section in FilesSection.entries) {
+        for (section in if (state.hasAllFilesAccess) FilesSection.entries else state.mediaSections) {
             add(ScreenControl.Button(section.label) { onSelectSection(section) })
         }
         for (sort in FileSortField.entries) {

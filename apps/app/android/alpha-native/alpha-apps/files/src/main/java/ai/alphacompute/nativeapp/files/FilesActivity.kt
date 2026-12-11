@@ -48,6 +48,7 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
     private var isActivityResumed by mutableStateOf(false)
     private var pendingDeleteEntryId: String? = null
     private var listingJob: Job? = null
+    private var overviewJob: Job? = null
 
     private val mediaPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -226,8 +227,8 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
 
     override fun onResume() {
         super.onResume()
-        isActivityResumed = true
         syncPermissions()
+        isActivityResumed = true
         refreshHomeOverview()
         refreshActiveListing()
     }
@@ -280,6 +281,11 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
             val target = verified.parseTarget()
             val segment = target?.firstSegment()?.lowercase(java.util.Locale.ROOT)
+            val access = store.uiState.value
+            if (!access.hasAllFilesAccess && FilesSection.fromWire(segment) !in access.mediaSections && segment != "scan") {
+                verified.reply(false, null, ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY)
+                return
+            }
             when (segment) {
                 "mkdir" -> {
                     lifecycleScope.launch {
@@ -585,16 +591,17 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
     }
 
     private fun requestMediaPermissions() {
-        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(
-                Manifest.permission.READ_MEDIA_IMAGES,
-                Manifest.permission.READ_MEDIA_VIDEO,
-                Manifest.permission.READ_MEDIA_AUDIO,
-            )
-        } else {
-            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        val perms = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.READ_MEDIA_IMAGES)
+                add(Manifest.permission.READ_MEDIA_VIDEO)
+                add(Manifest.permission.READ_MEDIA_AUDIO)
+                if (Build.VERSION.SDK_INT >= 34) add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+            } else {
+                add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
         }
-        mediaPermissionLauncher.launch(perms)
+        mediaPermissionLauncher.launch(perms.toTypedArray())
     }
 
     private fun syncPermissions() {
@@ -606,20 +613,31 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
                 Manifest.permission.READ_EXTERNAL_STORAGE,
             ) == PackageManager.PERMISSION_GRANTED
         }
-        val hasMedia = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
-        } else {
-            hasAllFiles
+        fun granted(permission: String) =
+            ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+        val selected = !hasAllFiles && Build.VERSION.SDK_INT >= 34 &&
+            granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) &&
+            !(granted(Manifest.permission.READ_MEDIA_IMAGES) && granted(Manifest.permission.READ_MEDIA_VIDEO))
+        val media = buildSet {
+            if (!hasAllFiles && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (selected || granted(Manifest.permission.READ_MEDIA_IMAGES)) add(FilesSection.IMAGES)
+                if (selected || granted(Manifest.permission.READ_MEDIA_VIDEO)) add(FilesSection.VIDEOS)
+                if (granted(Manifest.permission.READ_MEDIA_AUDIO)) add(FilesSection.AUDIO)
+            }
         }
-        store.setPermissions(hasAllFiles = hasAllFiles, hasMedia = hasMedia)
+        if (store.setPermissions(hasAllFiles, media, reselected = selected)) {
+            listingJob?.cancel()
+            overviewJob?.cancel()
+            pendingDeleteEntryId = null
+            thumbnailLoader.clear()
+        }
         store.setStorageSummary(AndroidFilesRepository.loadStorageSummary())
     }
 
     private fun refreshHomeOverview() {
+        overviewJob?.cancel()
         if (!store.uiState.value.hasAllFilesAccess) return
-        lifecycleScope.launch {
+        overviewJob = lifecycleScope.launch {
             val overview = AndroidFilesRepository.loadHomeOverview(applicationContext)
             store.applyHomeOverview(overview)
         }
@@ -628,6 +646,7 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
     private fun refreshActiveListing() {
         val state = store.uiState.value
         listingJob?.cancel()
+        if (state.needsPermissionGate) return
         listingJob = lifecycleScope.launch {
             store.setLoading(true)
             try {

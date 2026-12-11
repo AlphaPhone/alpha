@@ -4,8 +4,8 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
+import ai.alphacompute.nativeapp.common.ipc.PublicWebLink
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
-import java.net.URI
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -724,55 +724,22 @@ class MapsStore(
 }
 
 object MapsPlaceContactUtils {
-    private const val MAX_URL_LENGTH = 2_048
-    private const val MIN_PHONE_DIGITS = 3
-    private const val MAX_PHONE_CHARS = 24
     private val whitespaceRegex = Regex("""\s+""")
+    private val extensionSuffix = Regex("""(?:ext\.?|x|;ext=)\s*[0-9]{1,10}$""", RegexOption.IGNORE_CASE)
 
-    fun sanitizeWebsiteUrl(raw: String?): String? {
-        val trimmed = raw?.trim().orEmpty()
-        if (trimmed.isEmpty() || trimmed.length > MAX_URL_LENGTH) return null
-        if (trimmed.any { it.isISOControl() || it.isWhitespace() }) return null
-        val uri = try {
-            URI(trimmed)
-        } catch (_: Throwable) {
-            return null
-        }
-        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
-        if (scheme != "https" && scheme != "http") return null
-        if (!uri.rawUserInfo.isNullOrEmpty() || !uri.userInfo.isNullOrEmpty()) return null
-        val host = uri.host?.trim().orEmpty()
-        if (host.isEmpty() || !host.contains('.')) return null
-        return uri.toASCIIString()
-    }
+    fun sanitizeWebsiteUrl(raw: String?): String? = PublicWebLink.parse(raw, allowHttp = true)?.url
 
-    fun formatWebsiteHost(safeUrl: String): String {
-        val host = try {
-            URI(safeUrl).host?.trim().orEmpty()
-        } catch (_: Throwable) {
-            ""
-        }
-        return host.removePrefix("www.").ifBlank { safeUrl }
-    }
+    fun formatWebsiteHost(safeUrl: String): String =
+        PublicWebLink.parse(safeUrl, allowHttp = true)?.host?.removePrefix("www.") ?: safeUrl
 
     fun sanitizeDialablePhone(raw: String?): String? {
-        val trimmed = raw?.trim().orEmpty()
-        if (trimmed.isEmpty()) return null
-        val cleaned = buildString {
-            var sawPlus = false
-            for (ch in trimmed) {
-                when {
-                    ch == '+' && isEmpty() && !sawPlus -> {
-                        append('+')
-                        sawPlus = true
-                    }
-                    ch in '0'..'9' -> append(ch)
-                }
-            }
-        }
-        val digitsCount = cleaned.count { it in '0'..'9' }
-        if (digitsCount < MIN_PHONE_DIGITS || cleaned.length > MAX_PHONE_CHARS) return null
-        return cleaned
+        val value = raw?.trim() ?: return null
+        if (value.length !in 3..96 || value.any { it.isISOControl() }) return null
+        val base = value.replace(extensionSuffix, "").removePrefix("+")
+        if (base.any { it !in '0'..'9' && it !in "().- " && !it.isWhitespace() }) return null
+        val digits = base.filter { it in '0'..'9' }
+        if (digits.length !in 3..15) return null
+        return if (value.startsWith('+')) "+$digits" else digits
     }
 
     fun formatOpeningHours(raw: String?): String? {
