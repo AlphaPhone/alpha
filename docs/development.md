@@ -987,7 +987,8 @@ keys of its input image. Use full-image signing to establish the production
 Production publication uses the protected Pixel build and signing receipts. A
 successful signing run queues publication automatically. To resume it, follow
 the Pixel run and attempt instructions above. A standalone archive can reach
-an existing compatible pilot through the OS publish workflow. Use the successful
+an existing compatible pilot through the OS publish workflow. Pin the corrected
+target-files and digest in `apps/app/aosp/signing/ota-tools.json` for signer review. Use the successful
 `release-os-ota-signing.yml` attempt’s `private-storage-receipt.json`. Dispatch on
 `main` with `pilot_signing=RUN/ATTEMPT`, `workflow_commit`, the exact
 `signed_ota_object`, `signed_ota_generation`, `signed_ota_sha256`, `asset_name`

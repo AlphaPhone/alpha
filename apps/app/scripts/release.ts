@@ -267,6 +267,12 @@ const admit = (file: string, version: number) => Effect.gen(function* () {
   return read;
 });
 
+interface PilotDelivery {
+  readonly attempt: string | undefined;
+  readonly object: string | undefined;
+  readonly generation: string | undefined;
+}
+
 /** The most a manifest or a compare read from the network may hold. */
 const MANIFEST_BYTES = 64 * 1024;
 const REDIRECTS = 5;
@@ -280,6 +286,7 @@ export interface Served { readonly size: number; readonly sha256: string; readon
  * the last recorded release is kept.
  */
 export interface ChannelPort {
+  readonly checkPilotDelivery?: (manifestFile: string, receipt?: PilotDelivery) => Effect.Effect<unknown, ReleaseRefused>;
   readonly assets: Effect.Effect<ReadonlyMap<string, string | null>, ReleaseRefused>;
   readonly upload: (file: string, name: string, clobber: boolean) => Effect.Effect<unknown, ReleaseRefused>;
   readonly read: (url: string, bound: number) => Effect.Effect<Served, ReleaseRefused>;
@@ -470,6 +477,12 @@ export function githubChannelFor(
 ): ChannelPort {
   const repoFlag = `--repo=${repo}`;
   return {
+    ...(repoId === osChannelRepositoryId && tag === osChannelTag ? {
+      checkPilotDelivery: (manifestFile: string, receipt?: PilotDelivery) => Effect.try({ try: () => execFileSync("python3", [
+        resolve(app, "../../scripts/ci/app_update_producer.py"), "verify-pilot-delivery", receipt?.attempt ?? "",
+        resolve(manifestFile), receipt?.object ?? "", receipt?.generation ?? "",
+      ], { stdio: ["ignore", "ignore", "pipe"] }), catch: refused }),
+    } : {}),
     assets: Effect.gen(function* () {
       const id = (yield* runGh("release", "view", tag, repoFlag, "--json", "databaseId", "--jq", ".databaseId")).trim();
       if (!/^[1-9][0-9]*$/.test(id)) return yield* new ReleaseRefused({ message: `GitHub returned an invalid release ID for ${tag}` });
@@ -907,7 +920,7 @@ export const publishOsRelease = ({ run, port, archivePort, ota, manifestFile, as
   readonly modelManifest: OsManifest;
   readonly tag?: string;
   readonly expectedPointer?: string | undefined;
-  readonly pilotDelivery?: { readonly attempt: string | undefined; readonly object: string | undefined; readonly generation: string | undefined };
+  readonly pilotDelivery?: PilotDelivery;
 }, delays: readonly number[] = manifestReadbackDelays) => Effect.gen(function* () {
   if (!osChannelTagValid(tag)) {
     return yield* new ReleaseRefused({ message: `OS channel tag must match os-*, not ${JSON.stringify(tag)}` });
@@ -921,9 +934,8 @@ export const publishOsRelease = ({ run, port, archivePort, ota, manifestFile, as
   yield* attempt(() => requireGithubOtaSize(ota));
   const expectedSha256 = yield* attempt(() => sha256File(manifestFile));
   const before = yield* readOsPointer(port, tag);
-  if (tag === osChannelTag && port === githubOsChannel && (before.kind !== "Named" || before.sha256 !== expectedSha256)) {
-    yield* attempt(() => execFileSync("python3", [resolve(app, "../../scripts/ci/app_update_producer.py"), "verify-pilot-delivery",
-      pilotDelivery?.attempt ?? "", resolve(manifestFile), pilotDelivery?.object ?? "", pilotDelivery?.generation ?? ""], { stdio: ["ignore", "ignore", "pipe"] }));
+  if (port.checkPilotDelivery && (before.kind !== "Named" || before.sha256 !== expectedSha256)) {
+    yield* port.checkPilotDelivery(manifestFile, pilotDelivery);
   }
   if (tag === Os.stableOsChannelTag && (!expectedPointer || !/^(genesis|[a-f0-9]{64})$/.test(expectedPointer))) {
     return yield* new ReleaseRefused({ message: "Production publication requires the protected stable predecessor" });

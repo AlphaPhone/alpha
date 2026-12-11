@@ -226,11 +226,15 @@ jobs:
           [[ "$OS_CHANNEL_TAG" == os-pilot ]] || { echo "Standalone publication requires the enrolled os-pilot channel" >&2; exit 1; }
           pnpm -s release os-manifest --ota "$work/ota.zip" --asset "$OS_ASSET_NAME" --tag "$OS_CHANNEL_TAG" --out "$work/alpha-os-update.json"
           live="https://github.com/AlphaPhone/alpha/releases/download/$OS_CHANNEL_TAG/alpha-os-update.json"
-          if ! curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 --max-filesize 65536 "$live" -o "$work/live.json" ||
-            ! cmp -s "$work/live.json" "$work/alpha-os-update.json"; then
-            pnpm -s release os-publish --run "$work/os-run.json" --ota "$work/ota.zip" --manifest "$work/alpha-os-update.json" --tag "$OS_CHANNEL_TAG" --enrollment aosp/pilot-system-update-enrollment.json \
-              --pilot-signing "$PILOT_SIGNING" --pilot-object "$PILOT_OBJECT" --pilot-generation "$PILOT_GENERATION" --execute
+          if curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 --max-filesize 65536 "$live" -o "$work/live.json" &&
+            jq -en --slurpfile live "$work/live.json" --slurpfile candidate "$work/alpha-os-update.json" '
+              def offer: .url |= (split("/") | last);
+              ($live | length) == 1 and ($live[0] | offer) == ($candidate[0] | offer)'; then
+            pnpm -s release os-status --manifest "$work/live.json" --tag "$OS_CHANNEL_TAG"
+            exit 0
           fi
+          pnpm -s release os-publish --run "$work/os-run.json" --ota "$work/ota.zip" --manifest "$work/alpha-os-update.json" --tag "$OS_CHANNEL_TAG" --enrollment aosp/pilot-system-update-enrollment.json \
+            --pilot-signing "$PILOT_SIGNING" --pilot-object "$PILOT_OBJECT" --pilot-generation "$PILOT_GENERATION" --execute
           pnpm -s release os-status --run "$work/os-run.json" --manifest "$work/alpha-os-update.json" --tag "$OS_CHANNEL_TAG"
       - name: Preserve the authenticated inputs for independent download verification
         if: inputs.pixel_run != ''
