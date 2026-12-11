@@ -1,5 +1,7 @@
+import { InboxDiscardDialog } from "@repo/ui";
 import { Effect } from "effect";
 import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { expect, vi } from "vitest";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
@@ -120,3 +122,13 @@ export function speak(world: Scene, text: string) {
 
 /** Every Approve button drawn. */
 export const approveButtons = () => [...document.querySelectorAll("button")].filter((one) => one.textContent === "Approve");
+
+/** Draws Inbox's "Discard this draft?" over the view in front, counting each Discard it runs. */
+export function discardQuestion() {
+  let discards = 0;
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const question = createRoot(host);
+  act(() => { question.render(<InboxDiscardDialog open onDiscard={() => { discards += 1; }} onKeep={() => undefined} />); });
+  return { discarded: () => discards, unmount: () => act(() => { question.unmount(); }) };
+}
