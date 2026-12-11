@@ -35,6 +35,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 class FilesActivity : ScreenActionActivity<FilesUiState>() {
@@ -44,6 +46,7 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
     private var previewBitmap by mutableStateOf<Bitmap?>(null)
     private var isActivityResumed by mutableStateOf(false)
     private var pendingDeleteEntryId: String? = null
+    private var listingJob: Job? = null
 
     private val mediaPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -271,20 +274,66 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            val segment = verified.parseTarget()?.firstSegment()?.lowercase(java.util.Locale.ROOT)
-            if (segment == "open" && store.uiState.value.entries.isEmpty()) {
-                val state = store.uiState.value
-                lifecycleScope.launch {
-                    val entries = AndroidFilesRepository.loadSection(
-                        context = applicationContext,
-                        section = state.section,
-                        directoryPath = state.currentDirectoryPath,
-                    )
-                    store.replaceEntries(entries)
-                    applyFilesAgentOpen(verified)
+            val target = verified.parseTarget()
+            val segment = target?.firstSegment()?.lowercase(java.util.Locale.ROOT)
+            when (segment) {
+                "mkdir" -> {
+                    lifecycleScope.launch {
+                        val ok = FilesAgentOpenHandler.applyMkdir(store, verified) { parentPath, folderName ->
+                            val result = AndroidFilesRepository.createFolder(parentPath, folderName)
+                            result.onFailure { err ->
+                                store.setStatusMessage(err.message ?: "Unable to create folder")
+                            }
+                            result.isSuccess
+                        }
+                        if (ok) {
+                            refreshHomeOverview()
+                            refreshActiveListing()
+                        }
+                    }
                 }
-            } else if (applyFilesAgentOpen(verified)) {
-                refreshActiveListing()
+                "open" -> {
+                    val state = store.uiState.value
+                    lifecycleScope.launch {
+                        try {
+                            val cleanRoot = FilesOrganizer.normalizePath(state.rootPath)
+                            val rawPath = target.queryOrPayload("path")?.trim()
+                            val normalizedPath = rawPath?.let(FilesOrganizer::normalizePath)
+                            val targetDir = normalizedPath?.takeIf {
+                                (it == cleanRoot || it.startsWith("$cleanRoot/")) && !it.contains("..")
+                            }?.let { path ->
+                                val file = java.io.File(path)
+                                if (file.isDirectory) path else file.parent
+                            }?.let(FilesOrganizer::normalizePath)?.takeIf {
+                                it == cleanRoot || it.startsWith("$cleanRoot/")
+                            }
+                            if (targetDir != null && targetDir != state.currentDirectoryPath && store.uiState.value.visibleEntries.none {
+                                    it.path?.equals(rawPath, ignoreCase = true) == true
+                                }
+                            ) {
+                                store.navigateToDirectory(targetDir)
+                            }
+                            val freshState = store.uiState.value
+                            val entries = AndroidFilesRepository.loadSection(
+                                context = applicationContext,
+                                section = freshState.section,
+                                directoryPath = freshState.currentDirectoryPath,
+                            )
+                            store.replaceEntries(entries)
+                            applyFilesAgentOpen(verified)
+                        } catch (e: CancellationException) {
+                            verified.reply(false, null, ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY)
+                            throw e
+                        } catch (_: Throwable) {
+                            applyFilesAgentOpen(verified)
+                        }
+                    }
+                }
+                else -> {
+                    if (applyFilesAgentOpen(verified)) {
+                        refreshActiveListing()
+                    }
+                }
             }
             return
         }
@@ -622,14 +671,22 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
 
     private fun refreshActiveListing() {
         val state = store.uiState.value
-        lifecycleScope.launch {
+        listingJob?.cancel()
+        listingJob = lifecycleScope.launch {
             store.setLoading(true)
-            val entries = AndroidFilesRepository.loadSection(
-                context = applicationContext,
-                section = state.section,
-                directoryPath = state.currentDirectoryPath,
-            )
-            store.replaceEntries(entries)
+            try {
+                val entries = AndroidFilesRepository.loadSection(
+                    context = applicationContext,
+                    section = state.section,
+                    directoryPath = state.currentDirectoryPath,
+                )
+                store.replaceEntries(entries)
+            } catch (e: CancellationException) {
+                store.setLoading(false)
+                throw e
+            } catch (_: Throwable) {
+                store.setLoading(false)
+            }
         }
     }
 }

@@ -652,6 +652,7 @@ class MapsLogicTest {
     }
 
     @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun rerouteDropsRouteWhenNavigationStopsMidFetchAndReportsTransientFailureAsUnavailable() = runTest {
         var pending: CompletableDeferred<RoutePlan?>? = null
         var failNext = false
@@ -849,5 +850,74 @@ class MapsLogicTest {
         assertNull(MapsNetworkLocationCodec.parseResponse("""{"location":{"lat":95.0,"lng":0.0},"accuracy":10}"""))
         assertNull(MapsNetworkLocationCodec.parseResponse("""{"location":{"lat":37.0,"lng":-122.0},"accuracy":0}"""))
         assertTrue(MAPS_ASK_ALPHA_DOCK_CLEARANCE.value >= 96f)
+    }
+
+    @Test
+    fun agentOpenSearchAwaitsInitialLocationAndFallsBackToNameParam() = runTest {
+        val observedNear = mutableListOf<GeoPoint?>()
+        val observedQueries = mutableListOf<String>()
+        val seattle = GeoPoint(47.6062, -122.3321)
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
+                observedQueries += query
+                observedNear += near
+                return MapsSearchOutcome(
+                    places = listOf(
+                        MapPlace(
+                            id = "p-coffee",
+                            name = "Victrola Coffee",
+                            address = "Seattle, WA",
+                            point = GeoPoint(47.6145, -122.3208),
+                        ),
+                    ),
+                    source = MapsDataSource.ALPHA_CLOUD,
+                    attribution = "Alpha Cloud Maps",
+                )
+            }
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan = RoutePlan(
+                mode = mode,
+                distanceMeters = 1_200.0,
+                durationSeconds = 240.0,
+                geometry = listOf(from, to),
+                steps = listOf(RouteStep("Arrive", "arrive", 0.0, to)),
+                attribution = "Alpha Cloud Maps",
+                source = MapsDataSource.ALPHA_CLOUD,
+            )
+        }
+        val store = MapsStore(remoteService = remote)
+        val searchUri = VerifiedAgentOpen(
+            uri = "alpha://maps/search?q=coffee",
+            claimId = "m-search-1",
+            ticket = 1,
+            nonce = "nm-1",
+            payload = null,
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, searchUri) { seattle })
+        assertEquals("coffee", observedQueries.last())
+        assertEquals(seattle, observedNear.last())
+        assertEquals(seattle, store.uiState.value.userLocation)
+
+        val nameOnlySearch = VerifiedAgentOpen(
+            uri = "alpha://maps/search?name=Blue%20Bottle",
+            claimId = "m-search-2",
+            ticket = 2,
+            nonce = "nm-2",
+            payload = null,
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, nameOnlySearch) { seattle })
+        assertEquals("Blue Bottle", observedQueries.last())
+
+        val nameOnlyNavigate = VerifiedAgentOpen(
+            uri = "alpha://maps/navigate?name=Victrola%20Coffee",
+            claimId = "m-nav-name",
+            ticket = 3,
+            nonce = "nm-3",
+            payload = null,
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, nameOnlyNavigate) { seattle })
+        assertTrue(store.uiState.value.isNavigating)
+        assertEquals("Victrola Coffee", store.uiState.value.selectedPlace?.name)
     }
 }

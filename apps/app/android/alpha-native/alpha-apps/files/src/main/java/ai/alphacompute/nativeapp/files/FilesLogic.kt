@@ -27,11 +27,18 @@ enum class FilesSection(val label: String, val wireId: String) {
     companion object {
         fun fromWire(raw: String?): FilesSection? {
             val normalized = raw?.trim()?.lowercase(Locale.ROOT) ?: return null
-            if (normalized == "files-trash" || normalized == "files_trash") {
-                return TRASH
-            }
-            return entries.firstOrNull {
-                it.wireId.equals(normalized, ignoreCase = true)
+            return when (normalized) {
+                "recent", "recents" -> RECENTS
+                "download", "downloads" -> DOWNLOADS
+                "image", "images" -> IMAGES
+                "video", "videos" -> VIDEOS
+                "audio" -> AUDIO
+                "document", "documents", "pdf" -> DOCUMENTS
+                "browse", "all", "all-files", "all_files" -> BROWSE
+                "trash", "files-trash", "files_trash" -> TRASH
+                else -> entries.firstOrNull {
+                    it.wireId.equals(normalized, ignoreCase = true)
+                }
             }
         }
     }
@@ -710,43 +717,26 @@ object FilesAgentOpenHandler {
             return opened
         }
         if (first == "mkdir") {
-            val folderName = target.queryOrPayload("name")?.trim()
-            if (folderName.isNullOrEmpty() || folderName.contains("/") || folderName.contains("..")) {
-                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
-                return false
-            }
-            val rawParent = target.queryOrPayload("parent")?.trim()
-            if (!rawParent.isNullOrEmpty()) {
-                if (rawParent.contains("..")) {
-                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
-                    return false
-                }
-                val root = store.uiState.value.rootPath.trimEnd('/')
-                val resolvedParent = if (rawParent.startsWith("/")) {
-                    rawParent
-                } else {
-                    "$root/${rawParent.trimStart('/')}"
-                }
-                store.navigateToDirectory(resolvedParent)
-            }
-            val created = onCreateFolder?.invoke(folderName) ?: false
+            val prepared = prepareMkdir(
+                store = store,
+                rawName = target.queryOrPayload("name"),
+                rawParent = target.queryOrPayload("parent"),
+                verified = verified,
+            ) ?: return false
+            val created = onCreateFolder?.invoke(prepared.folderName) ?: false
             verified.reply(
                 created,
-                """{"view":"files","action":"mkdir","name":"${BinderJsonCodec.escape(folderName)}"}""",
+                """{"view":"files","action":"mkdir","name":"${BinderJsonCodec.escape(prepared.folderName)}"}""",
                 if (created) null else AlphaAgentOpenContract.FAIL_NOT_READY,
             )
             return created
         }
-        FilesSection.fromWire(first)?.let { section ->
+        val routeSection = FilesSection.fromWire(first)
+            ?: FilesSection.fromWire(target.queryOrPayload("section", "category", "kind"))
+        routeSection?.let { section ->
             store.closePreview()
             store.closeInfo()
             store.selectSection(section)
-        }
-        target.queryOrPayload("section", "category")?.let { rawSection ->
-            FilesSection.fromWire(rawSection)?.let { section ->
-                store.closePreview()
-                store.selectSection(section)
-            }
         }
         target.queryOrPayload("sort")?.let { rawSort ->
             FileSortField.fromWire(rawSort)?.let { sort ->
@@ -754,6 +744,9 @@ object FilesAgentOpenHandler {
             }
         }
         target.queryOrPayload("search", "q")?.let { query ->
+            if (store.uiState.value.isHomeScreen) {
+                store.selectSection(store.uiState.value.section)
+            }
             store.updateSearch(query)
         }
         val current = store.uiState.value
@@ -761,5 +754,83 @@ object FilesAgentOpenHandler {
             """{"view":"files","section":"${BinderJsonCodec.escape(current.section.wireId)}","count":${current.visibleEntries.size}}"""
         verified.reply(true, resultJson, null)
         return true
+    }
+
+    internal data class PreparedMkdir(
+        val parentPath: String,
+        val folderName: String,
+    )
+
+    internal suspend fun applyMkdir(
+        store: FilesStore,
+        verified: VerifiedAgentOpen,
+        createFolder: suspend (parentPath: String, folderName: String) -> Boolean,
+    ): Boolean {
+        val target = verified.parseTarget()
+        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "files")) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        if (target.firstSegment()?.lowercase(Locale.ROOT) != "mkdir") {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        val prepared = prepareMkdir(
+            store = store,
+            rawName = target.queryOrPayload("name"),
+            rawParent = target.queryOrPayload("parent"),
+            verified = verified,
+        ) ?: return false
+        val created = try {
+            createFolder(prepared.parentPath, prepared.folderName)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+        verified.reply(
+            created,
+            """{"view":"files","action":"mkdir","name":"${BinderJsonCodec.escape(prepared.folderName)}"}""",
+            if (created) null else AlphaAgentOpenContract.FAIL_NOT_READY,
+        )
+        return created
+    }
+
+    private fun prepareMkdir(
+        store: FilesStore,
+        rawName: String?,
+        rawParent: String?,
+        verified: VerifiedAgentOpen,
+    ): PreparedMkdir? {
+        val folderName = rawName?.trim()
+        if (folderName.isNullOrEmpty() || folderName.contains("/") || folderName.contains("\\") || folderName.contains("..")) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return null
+        }
+        val trimmedParent = rawParent?.trim()
+        if (!trimmedParent.isNullOrEmpty()) {
+            if (trimmedParent.contains("..")) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return null
+            }
+            val root = FilesOrganizer.normalizePath(store.uiState.value.rootPath)
+            val resolvedParent = FilesOrganizer.normalizePath(
+                if (trimmedParent.startsWith("/")) {
+                    trimmedParent
+                } else {
+                    "$root/${trimmedParent.trimStart('/')}"
+                },
+            )
+            if (resolvedParent != root && !resolvedParent.startsWith("$root/")) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return null
+            }
+            store.navigateToDirectory(resolvedParent)
+        }
+        return PreparedMkdir(
+            parentPath = store.uiState.value.currentDirectoryPath,
+            folderName = folderName,
+        )
     }
 }
