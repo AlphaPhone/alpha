@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.camera
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
@@ -487,10 +488,7 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
                 pageFiles.forEach { runCatching { it.delete() } }
                 store.markPdfSaved(savedUri.toString())
                 if (state.launchMode == CameraLaunchMode.DOCUMENT_SCAN) {
-                    val result = Intent().apply {
-                        data = savedUri
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
+                    val result = AlphaIntentUriGrants.buildResultUriIntent(savedUri)
                     setResult(Activity.RESULT_OK, result)
                     finish()
                 }
@@ -503,18 +501,18 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
 
     private fun openSavedPdfInFiles(uriString: String) {
         val uri = Uri.parse(uriString)
-        val nativeFiles = Intent(Intent.ACTION_VIEW).apply {
-            setPackage(NATIVE_FILES_PACKAGE)
-            setDataAndType(uri, "application/pdf")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
+        val nativeFiles = AlphaIntentUriGrants.buildViewUriIntent(
+            uri = uri,
+            mimeType = "application/pdf",
+            targetPackage = NATIVE_FILES_PACKAGE,
+        )
         if (runCatching { startActivity(nativeFiles); true }.getOrDefault(false)) {
             return
         }
-        val fallback = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/pdf")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
+        val fallback = AlphaIntentUriGrants.buildViewUriIntent(
+            uri = uri,
+            mimeType = "application/pdf",
+        )
         runCatching { startActivity(fallback) }
     }
 
@@ -741,14 +739,11 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
     private fun openPhotosGallery(): Boolean {
         val latest = store.uiState.value.lastCapturedMedia
         if (latest != null) {
-            val nativePhotos = Intent(Intent.ACTION_VIEW).apply {
-                setPackage(NATIVE_PHOTOS_PACKAGE)
-                setDataAndType(
-                    Uri.parse(latest.uriString),
-                    if (latest.isVideo) "video/*" else "image/*",
-                )
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
+            val nativePhotos = AlphaIntentUriGrants.buildViewUriIntent(
+                uri = Uri.parse(latest.uriString),
+                mimeType = if (latest.isVideo) "video/*" else "image/*",
+                targetPackage = NATIVE_PHOTOS_PACKAGE,
+            )
             if (runCatching { startActivity(nativePhotos); true }.getOrDefault(false)) {
                 return true
             }
@@ -758,13 +753,10 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
             return true
         }
         if (latest != null) {
-            val fallback = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(
-                    Uri.parse(latest.uriString),
-                    if (latest.isVideo) "video/*" else "image/*",
-                )
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
+            val fallback = AlphaIntentUriGrants.buildViewUriIntent(
+                uri = Uri.parse(latest.uriString),
+                mimeType = if (latest.isVideo) "video/*" else "image/*",
+            )
             return runCatching { startActivity(fallback); true }.getOrDefault(false)
         }
         store.setStatusMessage("No photos captured yet")

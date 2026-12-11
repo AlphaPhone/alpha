@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.files
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
@@ -350,10 +351,7 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
     }
 
     private fun deliverOpenDocumentResult(uri: Uri) {
-        val result = Intent().apply {
-            data = uri
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
+        val result = AlphaIntentUriGrants.buildResultUriIntent(uri)
         setResult(Activity.RESULT_OK, result)
         finish()
     }
@@ -439,10 +437,11 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
             store.setStatusMessage("Unable to open ${entry.name}")
             return false
         }
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, entry.mimeType)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
+        val intent = AlphaIntentUriGrants.buildViewUriIntent(
+            uri = uri,
+            mimeType = entry.mimeType,
+            label = entry.name,
+        )
         val started = runCatching {
             startActivity(Intent.createChooser(intent, "Open ${entry.name}"))
             true
@@ -459,11 +458,11 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
             store.setStatusMessage("Unable to share ${entry.name}")
             return false
         }
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = entry.mimeType
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
+        val send = AlphaIntentUriGrants.buildShareSingleIntent(
+            uri = uri,
+            mimeType = entry.mimeType,
+            label = entry.name,
+        )
         return runCatching {
             startActivity(Intent.createChooser(send, "Share ${entry.name}"))
             true

@@ -246,7 +246,7 @@ public class AlphaBrowserPlugin extends Plugin {
   runtimePermissions=getBridge().registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(),result->{
    java.util.function.Consumer<Map<String,Boolean>> callback=runtimeResult;runtimeResult=null;if(callback!=null)callback.accept(result);
   });
-  takePicture=getBridge().registerForActivityResult(new ActivityResultContracts.TakePicture(),this::pictureTaken);
+  takePicture=getBridge().registerForActivityResult(new AlphaIntentUriGrants.ExplicitGrantTakePicture(),this::pictureTaken);
   bookmarks=AlphaBrowserStores.bookmarks(activity);
   sessionStore=AlphaBrowserStores.session(activity);
   profileRetirement=getContext().getSharedPreferences(identity.retiredProfilePreferences,0);

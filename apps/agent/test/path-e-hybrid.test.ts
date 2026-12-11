@@ -55,6 +55,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(character.system).toContain("DECIDE_PENDING_REVIEW");
     expect(character.system).toContain("Wallet transfers are NEVER voice-approvable");
     expect(character.system).toContain("cannot block a number yet");
+    expect(character.system).toContain("`back` for go back/previous screen");
   });
 
   it("freezes the ASCII-sorted Layer-0 core tool set, top-18 direct device ops, exact 25 provider names, and macOS core parity", () => {

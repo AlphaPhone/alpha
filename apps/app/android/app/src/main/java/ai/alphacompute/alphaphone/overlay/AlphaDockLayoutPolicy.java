@@ -20,7 +20,7 @@ final class AlphaDockLayoutPolicy {
     static final String KEY_EDGE = "snapped_edge";
     static final String KEY_Y_OFFSET_DP = "y_offset_dp";
 
-    static final int BOTTOM_NAV_CLEARANCE_DP = 82;
+    static final int BOTTOM_NAV_CLEARANCE_DP = 64;
     static final int EDGE_MARGIN_DP = 12;
     static final int CAMERA_TOP_MARGIN_DP = 76;
     static final int DEFAULT_BOTTOM_MARGIN_DP = 8;

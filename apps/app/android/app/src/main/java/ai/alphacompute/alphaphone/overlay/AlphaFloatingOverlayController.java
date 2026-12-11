@@ -589,6 +589,14 @@ public final class AlphaFloatingOverlayController implements
     private ImageView pillCancelIcon;
     private ObjectAnimator breathingRingAnimator;
     private ValueAnimator pillWidthAnimator;
+    private ValueAnimator dockYAnimator;
+    private float pendingMorphStartTranslationY;
+    private int pendingMorphStartHeightPx;
+    private int pendingMorphStartVisualHeightPx;
+    private int pendingMorphTargetHeightPx;
+    private int pendingMorphTargetBorderColor;
+    private int pendingMorphTargetBorderStrokePx;
+    private Drawable pendingMorphFinalBackground;
     private int lastPillTargetWidthPx;
     private int lastPillCenterKind = -1;
 
@@ -969,30 +977,36 @@ public final class AlphaFloatingOverlayController implements
         if (!canStowDock() || isDockStowed()) return;
         cancelPendingPlacementSettle();
         cancelDockAnchorTransition();
+        float startTranslationY = 0f;
         if (pillRingFrame != null) {
             pillRingFrame.animate().cancel();
             pillRingFrame.animate().setListener(null);
-            pillRingFrame.setTranslationY(0f);
+            startTranslationY = pillRingFrame.getTranslationY();
         }
+        pendingMorphStartTranslationY = startTranslationY;
         dockStowed = true;
         updatePillAppearance();
-        updateWindowParamsForCurrentMode(false);
+        long yDur = AlphaOverlayMotion.resolveDuration(appContext, PILL_MORPH_DURATION_MS);
+        animateDockWindowYIfNeeded(computeTargetWindowY(activePlacement), yDur);
     }
 
     private void unstowDock() {
         if (!isDockStowed()) return;
         cancelPendingPlacementSettle();
         cancelDockAnchorTransition();
+        float startTranslationY = 0f;
         if (pillRingFrame != null) {
             pillRingFrame.animate().cancel();
             pillRingFrame.animate().setListener(null);
-            pillRingFrame.setTranslationY(0f);
+            startTranslationY = pillRingFrame.getTranslationY();
         }
+        pendingMorphStartTranslationY = startTranslationY;
         dockStowed = false;
         appBarStowDeclined = true;
         lastForegroundAppBarPackage = AlphaContextRegistryService.currentForegroundAppBarOwnerPackage();
         updatePillAppearance();
-        updateWindowParamsForCurrentMode(false);
+        long yDur = AlphaOverlayMotion.resolveDuration(appContext, PILL_MORPH_DURATION_MS);
+        animateDockWindowYIfNeeded(computeTargetWindowY(activePlacement), yDur);
     }
 
     private void requestAssistEntry(AssistSource source, PillAction action, long expires) {
@@ -1718,6 +1732,23 @@ public final class AlphaFloatingOverlayController implements
             || from.yMarginDp() != to.yMarginDp();
     }
 
+    static boolean isVerticalOnlyShift(
+        AlphaDockLayoutPolicy.ResolvedPlacement from,
+        AlphaDockLayoutPolicy.ResolvedPlacement to
+    ) {
+        if (from == null || to == null) return false;
+        return from.gravity() == to.gravity()
+            && from.xMarginDp() == to.xMarginDp()
+            && from.yMarginDp() != to.yMarginDp();
+    }
+
+    private void cancelDockYAnimator() {
+        if (dockYAnimator != null) {
+            dockYAnimator.cancel();
+            dockYAnimator = null;
+        }
+    }
+
     private void cancelPendingPlacementSettle() {
         if (pendingPlacementSettleTask != null) {
             mainHandler.removeCallbacks(pendingPlacementSettleTask);
@@ -1727,6 +1758,7 @@ public final class AlphaFloatingOverlayController implements
 
     private void cancelDockAnchorTransition() {
         dockAnchorTransitionGen++;
+        cancelDockYAnimator();
         if (dockAnchorTransitionActive) {
             dockAnchorTransitionActive = false;
             if (pillRingFrame != null) {
@@ -1764,6 +1796,14 @@ public final class AlphaFloatingOverlayController implements
             cancelDockAnchorTransition();
             updatePillAppearance(false);
             updateWindowParamsForCurrentMode(false);
+            return;
+        }
+        boolean verticalOnly = isVerticalOnlyShift(previous, target);
+        if (verticalOnly) {
+            cancelDockAnchorTransition();
+            updatePillAppearance(true);
+            long yDur = AlphaOverlayMotion.resolveDuration(appContext, PILL_MORPH_DURATION_MS);
+            animateDockWindowYIfNeeded(computeTargetWindowY(activePlacement), yDur);
             return;
         }
         boolean anchorChanged = placementAnchorChanged(previous, target);
@@ -3146,6 +3186,7 @@ public final class AlphaFloatingOverlayController implements
                 syncSettledSheetGeometry(computeSheetBounds());
             }
             if (insetsChanged && mode != Mode.SHEET) {
+                cancelDockYAnimator();
                 updateWindowParamsForCurrentMode();
             }
             if ((insetsChanged || imeChanged) && !envHideAnimating) {
@@ -3345,6 +3386,7 @@ public final class AlphaFloatingOverlayController implements
                 syncSettledSheetGeometry(computeSheetBounds());
             }
             if (insetsChanged && mode != Mode.SHEET) {
+                cancelDockYAnimator();
                 updateWindowParamsForCurrentMode();
             }
             if ((insetsChanged || imeChanged) && !envHideAnimating) {
@@ -3742,6 +3784,7 @@ public final class AlphaFloatingOverlayController implements
             if (isDockStowed()) {
                 unstowDock();
             } else {
+                resetDockGestureTranslation(false);
                 openPill(PillAction.OPEN);
             }
         }
@@ -3794,8 +3837,8 @@ public final class AlphaFloatingOverlayController implements
                 } else if (dy > dp(6)) {
                     if (canStowDownNow()) {
                         pillRingFrame.setTranslationY(Math.min(dp(10), dy * 0.26f));
-                    } else if (gestureStartedStowed) {
-                        pillRingFrame.setTranslationY(Math.min(dp(4), dy * 0.12f));
+                    } else if (gestureStartedStowed && pillRingFrame.getTranslationY() != 0f) {
+                        pillRingFrame.setTranslationY(0f);
                     }
                 }
             }
@@ -3806,7 +3849,6 @@ public final class AlphaFloatingOverlayController implements
                 verticalGestureLocked = true;
                 setPressed(false);
                 resetDockVelocityTracker();
-                resetDockGestureTranslation(false);
                 handleSwipeUpAction();
                 return true;
             }
@@ -3817,7 +3859,6 @@ public final class AlphaFloatingOverlayController implements
                 verticalGestureLocked = true;
                 setPressed(false);
                 resetDockVelocityTracker();
-                resetDockGestureTranslation(false);
                 stowDock();
                 return true;
             }
@@ -3917,13 +3958,11 @@ public final class AlphaFloatingOverlayController implements
                 float downFlickPx = AlphaDockLayoutPolicy.SWIPE_DOWN_FLICK_DP_PER_SEC * density;
                 if (vyPxPerSec <= -upFlickPx && dy <= -dp(14) && Math.abs(dy) > Math.abs(dx) * 1.15f) {
                     setPressed(false);
-                    resetDockGestureTranslation(false);
                     handleSwipeUpAction();
                     return true;
                 }
                 if (canStowDownNow() && vyPxPerSec >= downFlickPx && dy >= dp(12) && Math.abs(dy) > Math.abs(dx) * 1.15f) {
                     setPressed(false);
-                    resetDockGestureTranslation(false);
                     stowDock();
                     return true;
                 }
@@ -6697,7 +6736,12 @@ public final class AlphaFloatingOverlayController implements
     private void showLocalAssistantReply(String text, boolean speakReply) {
         appendMessageBubble(false, text);
         scrollToLatestMessage();
-        if (speakReply) chatClient.speakText(text);
+        if (speakReply) {
+            AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, true);
+            if (!chatClient.speakText(text)) {
+                AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, voiceSpeaking);
+            }
+        }
     }
 
     private boolean handleLocalComposerFill(String request) {
@@ -7355,15 +7399,19 @@ public final class AlphaFloatingOverlayController implements
         if (entry == null || entry.text == null || entry.text.isBlank()) return;
         if (entry.id.equals(readingAloudMessageId)) {
             readingAloudMessageId = "";
+            voiceSpeaking = false;
             chatClient.stopSpeakingOnly();
+            AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, false);
             updateMessageReadAloudUi();
         } else {
             String spoken = AlphaOverlayRichText.toSpokenText(entry.text);
             if (!spoken.isEmpty()) {
                 readingAloudMessageId = entry.id;
+                AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, true);
                 boolean started = chatClient.readMessageAloud(spoken);
                 if (!started && entry.id.equals(readingAloudMessageId)) {
                     readingAloudMessageId = "";
+                    AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, voiceSpeaking);
                 }
                 updateMessageReadAloudUi();
                 updateSheetComposerMode();
@@ -7565,12 +7613,16 @@ public final class AlphaFloatingOverlayController implements
         AlphaDockLayoutPolicy.ResolvedPlacement previousPlacement = activePlacement;
         activePlacement = resolveCurrentPlacement();
         boolean anchorChanged = placementAnchorChanged(previousPlacement, activePlacement);
-        boolean animateInPlace = allowMotion && !anchorChanged;
+        boolean verticalOnly = isVerticalOnlyShift(previousPlacement, activePlacement);
+        boolean animateInPlace = allowMotion && (!anchorChanged || verticalOnly);
 
         if (activePlacement.placement() == AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL) {
-            applyStowedPillAppearance(animateInPlace);
+            applyStowedPillAppearance(animateInPlace, previousPlacement);
             return;
         }
+        int targetHeightPx = activePlacement.cameraBubble()
+            ? dp(48)
+            : (activePlacement.wideBar() ? dp(58) : dp(54));
         pillContainer.setElevation(dp(10));
         pillContainer.setContentDescription(null);
         pillContainer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -7603,7 +7655,14 @@ public final class AlphaFloatingOverlayController implements
             ? activePalette.voiceSpeaking()
             : activePalette.border();
         int borderStrokePx = dp(voiceBarMode && voiceSpeaking ? 2 : 1);
-        pillContainer.setBackground(roundedRect(activePalette.surface(), borderColor, borderStrokePx, dockRadiusPx));
+        Drawable restBackground = roundedRect(activePalette.surface(), borderColor, borderStrokePx, dockRadiusPx);
+        pendingMorphStartHeightPx = dp(STOWED_PILL_TOUCH_HEIGHT_DP);
+        pendingMorphStartVisualHeightPx = dp(STOWED_PILL_HEIGHT_DP);
+        pendingMorphTargetHeightPx = targetHeightPx;
+        pendingMorphTargetBorderColor = borderColor;
+        pendingMorphTargetBorderStrokePx = borderStrokePx;
+        pendingMorphFinalBackground = restBackground;
+        pillContainer.setBackground(restBackground);
         pillContainer.setAlpha(1f);
         pillContainer.setScaleX(1f);
 
@@ -7812,13 +7871,40 @@ public final class AlphaFloatingOverlayController implements
         animateDockWidthAndCenterCrossfade(targetWidthPx, centerKind, activePlacement.wideBar(), voiceBarMode, animateInPlace);
     }
 
-    /** Draws Ask Alpha stowed: one small white capsule centered at fixed size inside its touch target. */
-    private void applyStowedPillAppearance(boolean animateInPlace) {
-        stopBreathingRingAnimator();
+    private Drawable buildStowedPillBackground() {
         GradientDrawable capsule = roundedRect(Color.WHITE, STOWED_PILL_BORDER, dp(1), dp(STOWED_PILL_HEIGHT_DP));
         LayerDrawable stowedBg = new LayerDrawable(new Drawable[] { capsule });
         stowedBg.setLayerSize(0, dp(STOWED_PILL_WIDTH_DP), dp(STOWED_PILL_HEIGHT_DP));
         stowedBg.setLayerGravity(0, Gravity.CENTER);
+        return stowedBg;
+    }
+
+    private static int blendArgb(int from, int to, float fraction) {
+        float t = Math.max(0f, Math.min(1f, fraction));
+        int a = Math.round(Color.alpha(from) + (Color.alpha(to) - Color.alpha(from)) * t);
+        int r = Math.round(Color.red(from) + (Color.red(to) - Color.red(from)) * t);
+        int g = Math.round(Color.green(from) + (Color.green(to) - Color.green(from)) * t);
+        int b = Math.round(Color.blue(from) + (Color.blue(to) - Color.blue(from)) * t);
+        return Color.argb(a, r, g, b);
+    }
+
+    /** Draws Ask Alpha stowed: one small white capsule centered at fixed size inside its touch target. */
+    private void applyStowedPillAppearance(
+        boolean animateInPlace,
+        AlphaDockLayoutPolicy.ResolvedPlacement previousPlacement
+    ) {
+        stopBreathingRingAnimator();
+        int prevHeightPx = previousPlacement != null && !previousPlacement.wideBar()
+            && previousPlacement.placement() != AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL
+            ? dp(54)
+            : dp(58);
+        Drawable stowedBg = buildStowedPillBackground();
+        pendingMorphStartHeightPx = prevHeightPx;
+        pendingMorphStartVisualHeightPx = prevHeightPx;
+        pendingMorphTargetHeightPx = dp(STOWED_PILL_TOUCH_HEIGHT_DP);
+        pendingMorphTargetBorderColor = STOWED_PILL_BORDER;
+        pendingMorphTargetBorderStrokePx = dp(1);
+        pendingMorphFinalBackground = stowedBg;
         pillContainer.setBackground(stowedBg);
         pillContainer.setElevation(dp(3));
         pillContainer.setMinimumWidth(0);
@@ -7928,19 +8014,52 @@ public final class AlphaFloatingOverlayController implements
         boolean widthChanged = allowMotion && initialized && currentWidthPx > 0 && Math.abs(currentWidthPx - targetWidthPx) > 2;
         boolean centerChanged = allowMotion && initialized && prevCenterKind != nextCenterKind;
 
+        boolean stowingToPill = prevCenterKind != STOWED_CENTER_KIND && nextCenterKind == STOWED_CENTER_KIND;
         boolean expandingFromStowed = prevCenterKind == STOWED_CENTER_KIND && nextCenterKind != STOWED_CENTER_KIND;
+        float startTransY = pendingMorphStartTranslationY;
+        pendingMorphStartTranslationY = 0f;
         long morphDur = allowMotion ? AlphaOverlayMotion.resolveDuration(appContext, PILL_MORPH_DURATION_MS) : 0L;
         if (!widthChanged || morphDur <= 0L || !pillContainer.isLaidOut() || mode == Mode.SHEET) {
             cancelPillWidthAnimator();
             applyPillWidthPx(targetWidthPx);
+            if (pillRingFrame != null && Math.abs(pillRingFrame.getTranslationY()) > 0.1f) {
+                pillRingFrame.setTranslationY(0f);
+            }
             restoreDockChromeAlpha();
         } else {
             cancelPillWidthAnimator();
-            int stableHostMinW = Math.max(currentWidthPx, targetWidthPx) + dp(PILL_SHADOW_INSET_H_DP * 2 + 4);
-            if (rootView != null) {
-                rootView.setMinimumWidth(stableHostMinW);
-            }
             applyPillWidthPx(currentWidthPx);
+            final boolean capsuleMorph = stowingToPill || expandingFromStowed;
+            final int startContainerH = pendingMorphStartHeightPx > 0 ? pendingMorphStartHeightPx : dp(58);
+            final int endContainerH = pendingMorphTargetHeightPx > 0 ? pendingMorphTargetHeightPx : dp(58);
+            final int startVisW = stowingToPill ? currentWidthPx : dp(STOWED_PILL_WIDTH_DP);
+            final int endVisW = stowingToPill ? dp(STOWED_PILL_WIDTH_DP) : targetWidthPx;
+            final int startVisH = stowingToPill
+                ? (pendingMorphStartVisualHeightPx > 0 ? pendingMorphStartVisualHeightPx : dp(58))
+                : dp(STOWED_PILL_HEIGHT_DP);
+            final int endVisH = stowingToPill ? dp(STOWED_PILL_HEIGHT_DP) : endContainerH;
+            final int startFill = stowingToPill ? activePalette.surface() : Color.WHITE;
+            final int endFill = stowingToPill ? Color.WHITE : activePalette.surface();
+            final int startStroke = stowingToPill ? activePalette.border() : STOWED_PILL_BORDER;
+            final int endStroke = stowingToPill ? STOWED_PILL_BORDER : pendingMorphTargetBorderColor;
+            final int strokeWidthPx = pendingMorphTargetBorderStrokePx > 0 ? pendingMorphTargetBorderStrokePx : dp(1);
+            final float startElev = stowingToPill ? dp(10) : dp(3);
+            final float endElev = stowingToPill ? dp(3) : dp(10);
+            final Drawable finalBg = pendingMorphFinalBackground;
+            final GradientDrawable morphCapsule;
+            final LayerDrawable morphLayer;
+            if (capsuleMorph) {
+                morphCapsule = roundedRect(startFill, startStroke, strokeWidthPx, Math.max(1, startVisH / 2));
+                morphLayer = new LayerDrawable(new Drawable[] { morphCapsule });
+                morphLayer.setLayerSize(0, startVisW, startVisH);
+                morphLayer.setLayerGravity(0, Gravity.CENTER);
+                pillContainer.setBackground(morphLayer);
+                pillContainer.setMinimumHeight(startContainerH);
+                pillContainer.setElevation(startElev);
+            } else {
+                morphCapsule = null;
+                morphLayer = null;
+            }
             if (expandingFromStowed) {
                 applyDockChromeAlpha(0f);
             } else {
@@ -7951,10 +8070,29 @@ public final class AlphaFloatingOverlayController implements
             animator.setInterpolator(AlphaOverlayMotion.dynamicIslandInterpolator());
             animator.addUpdateListener(anim -> {
                 if (pillContainer != null) {
-                    applyPillWidthPx((Integer) anim.getAnimatedValue());
+                    int animW = (Integer) anim.getAnimatedValue();
+                    float f = anim.getAnimatedFraction();
+                    applyPillWidthPx(animW);
                     pillContainer.setAlpha(1f);
+                    if (capsuleMorph && morphCapsule != null && morphLayer != null) {
+                        int visW = Math.max(dp(STOWED_PILL_WIDTH_DP), Math.min(animW, Math.round(startVisW + (endVisW - startVisW) * f)));
+                        int visH = Math.max(dp(STOWED_PILL_HEIGHT_DP), Math.round(startVisH + (endVisH - startVisH) * f));
+                        int touchH = Math.max(dp(STOWED_PILL_TOUCH_HEIGHT_DP), Math.round(startContainerH + (endContainerH - startContainerH) * f));
+                        morphCapsule.setColor(blendArgb(startFill, endFill, f));
+                        morphCapsule.setStroke(strokeWidthPx, blendArgb(startStroke, endStroke, f));
+                        morphCapsule.setCornerRadius(visH * 0.5f);
+                        morphLayer.setLayerSize(0, visW, visH);
+                        morphLayer.invalidateSelf();
+                        if (pillContainer.getMinimumHeight() != touchH) {
+                            pillContainer.setMinimumHeight(touchH);
+                        }
+                        pillContainer.setElevation(startElev + (endElev - startElev) * f);
+                    }
+                    if (pillRingFrame != null && Math.abs(startTransY) > 0.1f) {
+                        pillRingFrame.setTranslationY(startTransY * (1f - f));
+                    }
                     if (expandingFromStowed) {
-                        float reveal = Math.max(0f, Math.min(1f, (anim.getAnimatedFraction() - 0.30f) / 0.55f));
+                        float reveal = Math.max(0f, Math.min(1f, (f - 0.30f) / 0.55f));
                         applyDockChromeAlpha(reveal);
                     }
                 }
@@ -7962,12 +8100,23 @@ public final class AlphaFloatingOverlayController implements
             animator.addListener(new AnimatorListenerAdapter() {
                 private boolean cancelled;
 
+                private void finishMorph() {
+                    if (pillContainer != null && capsuleMorph) {
+                        if (finalBg != null) {
+                            pillContainer.setBackground(finalBg);
+                        }
+                        pillContainer.setMinimumHeight(endContainerH);
+                        pillContainer.setElevation(endElev);
+                    }
+                    if (pillRingFrame != null && Math.abs(startTransY) > 0.1f) {
+                        pillRingFrame.setTranslationY(0f);
+                    }
+                    restoreDockChromeAlpha();
+                }
+
                 @Override public void onAnimationCancel(Animator animation) {
                     cancelled = true;
-                    restoreDockChromeAlpha();
-                    if (rootView != null && rootView.getMinimumWidth() != 0) {
-                        rootView.setMinimumWidth(0);
-                    }
+                    finishMorph();
                     if (pillWidthAnimator == animator) {
                         pillWidthAnimator = null;
                     }
@@ -7981,10 +8130,7 @@ public final class AlphaFloatingOverlayController implements
                         applyPillWidthPx(targetWidthPx);
                         pillContainer.setAlpha(1f);
                     }
-                    restoreDockChromeAlpha();
-                    if (rootView != null && rootView.getMinimumWidth() != 0) {
-                        rootView.setMinimumWidth(0);
-                    }
+                    finishMorph();
                 }
             });
             pillWidthAnimator = animator;
@@ -8711,11 +8857,81 @@ public final class AlphaFloatingOverlayController implements
         sheetWindowAttached = false;
     }
 
+    private int computeTargetWindowY(AlphaDockLayoutPolicy.ResolvedPlacement placement) {
+        AlphaDockLayoutPolicy.ResolvedPlacement effective = placement != null ? placement : resolveCurrentPlacement();
+        int gravity = effective.gravity();
+        return (gravity & Gravity.TOP) == Gravity.TOP
+            ? statusTopInsetPx + dp(effective.yMarginDp())
+            : navBottomInsetPx + dp(effective.yMarginDp());
+    }
+
+    private void animateDockWindowYIfNeeded(int targetY, long durationMs) {
+        if (activeWindowManager == null || rootView == null || layoutParams == null || mode == Mode.SHEET) {
+            return;
+        }
+        cancelDockYAnimator();
+        int startY = layoutParams.y;
+        boolean hiddenPassThrough = isWindowHiddenPassThrough() || externalScreenReveal != null;
+        if (startY == targetY || durationMs <= 0L || !rootView.isLaidOut()
+            || rootView.getVisibility() != View.VISIBLE || hiddenPassThrough) {
+            updateWindowParamsForCurrentMode(false);
+            return;
+        }
+        updateWindowParamsForCurrentModeInternal(false, true);
+        ValueAnimator animator = ValueAnimator.ofInt(startY, targetY);
+        animator.setDuration(durationMs);
+        animator.setInterpolator(AlphaOverlayMotion.dynamicIslandInterpolator());
+        animator.addUpdateListener(anim -> {
+            if (activeWindowManager == null || rootView == null || layoutParams == null || mode == Mode.SHEET) {
+                return;
+            }
+            int nextY = (Integer) anim.getAnimatedValue();
+            if (layoutParams.y != nextY) {
+                layoutParams.y = nextY;
+                try {
+                    activeWindowManager.updateViewLayout(rootView, layoutParams);
+                } catch (RuntimeException ignored) {
+                }
+            }
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+                if (dockYAnimator == animator) {
+                    dockYAnimator = null;
+                }
+            }
+
+            @Override public void onAnimationEnd(Animator animation) {
+                if (dockYAnimator == animator) {
+                    dockYAnimator = null;
+                }
+                if (!cancelled && activeWindowManager != null && rootView != null && layoutParams != null && mode != Mode.SHEET) {
+                    if (layoutParams.y != targetY) {
+                        layoutParams.y = targetY;
+                        try {
+                            activeWindowManager.updateViewLayout(rootView, layoutParams);
+                        } catch (RuntimeException ignored) {
+                        }
+                    }
+                }
+            }
+        });
+        dockYAnimator = animator;
+        animator.start();
+    }
+
     private void updateWindowParamsForCurrentMode() {
         updateWindowParamsForCurrentMode(sheetWantsKeyboard);
     }
 
     private void updateWindowParamsForCurrentMode(boolean showKeyboard) {
+        updateWindowParamsForCurrentModeInternal(showKeyboard, false);
+    }
+
+    private void updateWindowParamsForCurrentModeInternal(boolean showKeyboard, boolean preserveCurrentDockY) {
         if (activeWindowManager == null || rootView == null || layoutParams == null) return;
         boolean revealingExternal = externalScreenReveal != null;
         boolean hiddenPassThrough = isWindowHiddenPassThrough() || revealingExternal;
@@ -8803,9 +9019,9 @@ public final class AlphaFloatingOverlayController implements
             }
             int gravity = activePlacement.gravity();
             int x = dp(activePlacement.xMarginDp());
-            int y = (gravity & Gravity.TOP) == Gravity.TOP
-                ? statusTopInsetPx + dp(activePlacement.yMarginDp())
-                : navBottomInsetPx + dp(activePlacement.yMarginDp());
+            int y = preserveCurrentDockY
+                ? layoutParams.y
+                : computeTargetWindowY(activePlacement);
             int dockFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;

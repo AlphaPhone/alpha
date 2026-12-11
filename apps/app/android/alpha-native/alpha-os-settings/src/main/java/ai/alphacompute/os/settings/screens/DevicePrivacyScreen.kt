@@ -10,6 +10,7 @@ import ai.alphacompute.nativeui.components.SettingsSwitchRow
 import ai.alphacompute.nativeui.components.StatusPill
 import ai.alphacompute.nativeui.components.StatusTone
 import ai.alphacompute.os.settings.device.AutoRebootInterval
+import ai.alphacompute.os.settings.device.CellularSimStatus
 import ai.alphacompute.os.settings.device.DevicePrivacyUiState
 import ai.alphacompute.os.settings.device.HardwareControlCapability
 import androidx.compose.foundation.layout.Spacer
@@ -21,9 +22,12 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UsbOff
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -37,11 +41,15 @@ internal fun DevicePrivacyScreen(
     onAdaptiveBrightnessToggle: (Boolean) -> Unit,
     onLockedUsbToggle: (Boolean) -> Unit,
     onBatteryLimitToggle: (Boolean) -> Unit,
+    onDisable2gToggle: (Boolean) -> Unit,
     onSelectAutoReboot: (AutoRebootInterval) -> Unit,
     onOpenWriteSettingsPermission: () -> Unit,
     onOpenDisplaySettings: () -> Unit,
     onOpenUsbSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onOpenMobileNetworkSettings: () -> Unit,
+    onOpenCellularSecuritySettings: () -> Unit,
+    onOpenSimLockSettings: () -> Unit,
     onOpenSecurityLockSettings: () -> Unit,
 ) {
     val maxHzInt = state.maxRefreshRateHz.roundToInt()
@@ -197,6 +205,115 @@ internal fun DevicePrivacyScreen(
                             },
                         )
                     }
+                }
+            }
+        }
+
+        item(key = "cellular_header") {
+            SettingsSectionHeader(title = "Cellular & network protection")
+        }
+
+        item(key = "cellular_group") {
+            SettingsCardGroup {
+                if (state.disable2gCapability == HardwareControlCapability.ENFORCED) {
+                    item {
+                        SettingsSwitchRow(
+                            title = "Block 2G connectivity",
+                            summary = if (state.disable2gEnabled) {
+                                "Legacy 2G cellular networks are disabled to prevent downgrade attacks"
+                            } else {
+                                "Allows fallback to legacy 2G cellular networks"
+                            },
+                            checked = state.disable2gEnabled,
+                            onCheckedChange = onDisable2gToggle,
+                            leadingIcon = Icons.Rounded.SignalCellularAlt,
+                        )
+                    }
+                } else {
+                    item {
+                        val twoGSummary = if (state.hasTelephonyHardware) {
+                            "Disable legacy 2G radio in Android Mobile Network settings"
+                        } else {
+                            "No cellular radio detected on this device"
+                        }
+                        SettingsActionRow(
+                            title = "Block 2G connectivity",
+                            summary = twoGSummary,
+                            leadingIcon = Icons.Rounded.SignalCellularAlt,
+                            showChevron = state.hasTelephonyHardware,
+                            onClick = onOpenMobileNetworkSettings,
+                            trailingContent = {
+                                StatusPill(
+                                    label = if (state.hasTelephonyHardware) "System" else "No radio",
+                                    tone = StatusTone.Neutral,
+                                )
+                            },
+                        )
+                    }
+                }
+
+                item {
+                    val securitySummary = if (state.cellularSecuritySupported) {
+                        "Manage null-cipher encryption alerts and unencrypted cell-tower warnings in Android settings"
+                    } else if (state.hasTelephonyHardware) {
+                        "Open Android Mobile Network settings to review carrier encryption and radio controls"
+                    } else {
+                        "Cellular modem security controls require a cellular radio"
+                    }
+                    SettingsActionRow(
+                        title = "Cellular network security",
+                        summary = securitySummary,
+                        leadingIcon = Icons.Rounded.Shield,
+                        showChevron = true,
+                        onClick = onOpenCellularSecuritySettings,
+                        trailingContent = {
+                            StatusPill(
+                                label = if (state.cellularSecuritySupported) "System" else "Android",
+                                tone = StatusTone.Neutral,
+                            )
+                        },
+                    )
+                }
+
+                item {
+                    val (simPillLabel, simPillTone, simSummary) = when {
+                        !state.isDeviceSecure -> Triple(
+                            "Lock needed",
+                            StatusTone.Warn,
+                            "Set a screen lock to enable SIM lock and theft protection in Android Security settings",
+                        )
+                        state.simStatus == CellularSimStatus.PIN_LOCKED ||
+                            state.simStatus == CellularSimStatus.PUK_LOCKED -> Triple(
+                            "SIM locked",
+                            StatusTone.Ok,
+                            "SIM PIN lock is active. Manage SIM lock and theft protection in Android Security settings",
+                        )
+                        state.simStatus == CellularSimStatus.READY -> Triple(
+                            "Device lock",
+                            StatusTone.Ok,
+                            "SIM ready with screen lock enabled. Manage SIM PIN and theft protection in Android Security settings",
+                        )
+                        state.simStatus == CellularSimStatus.ABSENT -> Triple(
+                            "No SIM",
+                            StatusTone.Neutral,
+                            "No physical SIM inserted. Manage eSIM and theft protection in Android Security settings",
+                        )
+                        else -> Triple(
+                            "System",
+                            StatusTone.Neutral,
+                            "Manage SIM PIN lock and theft protection in Android Security settings",
+                        )
+                    }
+                    SettingsActionRow(
+                        title = "SIM lock & theft protection",
+                        summary = simSummary,
+                        leadingIcon = Icons.Rounded.VerifiedUser,
+                        showChevron = true,
+                        onClick = onOpenSimLockSettings,
+                        trailingContent = {
+                            StatusPill(label = simPillLabel, tone = simPillTone)
+                        },
+                    )
                 }
             }
         }

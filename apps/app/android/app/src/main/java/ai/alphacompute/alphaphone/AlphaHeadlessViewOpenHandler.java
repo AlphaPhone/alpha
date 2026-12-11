@@ -689,7 +689,7 @@ public final class AlphaHeadlessViewOpenHandler {
 
     /** Computes the schema-valid list of view IDs openable on this Headless Core device. */
     public static List<String> computeAvailableUiViews(Context context, AlphaSuitePolicy policy) {
-        if (context == null || policy == null) return List.of("home");
+        if (context == null || policy == null) return List.of("home", "back");
         Context appContext = context.getApplicationContext();
         return computeAvailableUiViews(policy, pkg -> isInstalledSignedPackage(appContext, pkg));
     }
@@ -698,6 +698,7 @@ public final class AlphaHeadlessViewOpenHandler {
     public static List<String> computeAvailableUiViews(AlphaSuitePolicy policy, Predicate<String> isSignedInstalled) {
         LinkedHashSet<String> views = new LinkedHashSet<>();
         views.add("home");
+        views.add("back");
         if (policy == null || isSignedInstalled == null) {
             return List.copyOf(views);
         }

@@ -141,8 +141,32 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
                     }
                 }
 
-                LaunchedEffect(uiState.ringingAlert) {
-                    ringer.syncRinging(uiState.ringingAlert)
+                LaunchedEffect(uiState.ringingAlert, isActivityResumed) {
+                    val alert = uiState.ringingAlert
+                    if (alert == null) {
+                        ringer.stop()
+                    } else if (ClockAlarmForegroundService.isRingingAlert(alert.id)) {
+                        ringer.stop()
+                    } else if (isActivityResumed) {
+                        val startedService = ClockAlarmForegroundService.startRinging(
+                            applicationContext,
+                            ClockAlarmAudioRequest(
+                                id = alert.id,
+                                kind = alert.kind,
+                                title = alert.title,
+                                subtitle = alert.subtitle,
+                                ringtoneUri = alert.ringtoneUri,
+                                vibrate = alert.vibrate,
+                            ),
+                        )
+                        if (startedService) {
+                            ringer.stop()
+                        } else {
+                            ringer.syncRinging(alert)
+                        }
+                    } else {
+                        ringer.stop()
+                    }
                 }
 
                 LaunchedEffect(

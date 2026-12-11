@@ -500,11 +500,15 @@ private fun AlphaSettingsNavApp(
                     onAdaptiveBrightnessToggle = { devicePrivacyController.setAdaptiveBrightness(it) },
                     onLockedUsbToggle = { devicePrivacyController.setLockedUsbProtection(it) },
                     onBatteryLimitToggle = { devicePrivacyController.setBatteryLimit80(it) },
+                    onDisable2gToggle = { devicePrivacyController.setDisable2g(it) },
                     onSelectAutoReboot = devicePrivacyController::selectAutoRebootInterval,
                     onOpenWriteSettingsPermission = devicePrivacyController::openWriteSettingsPermission,
                     onOpenDisplaySettings = devicePrivacyController::openDisplaySettings,
                     onOpenUsbSettings = devicePrivacyController::openUsbSettings,
                     onOpenBatterySettings = devicePrivacyController::openBatterySettings,
+                    onOpenMobileNetworkSettings = devicePrivacyController::openMobileNetworkSettings,
+                    onOpenCellularSecuritySettings = devicePrivacyController::openCellularNetworkSecuritySettings,
+                    onOpenSimLockSettings = devicePrivacyController::openSimLockSettings,
                     onOpenSecurityLockSettings = devicePrivacyController::openSecurityLockSettings,
                 )
             }
