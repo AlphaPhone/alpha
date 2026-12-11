@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.net.URI
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -66,6 +67,7 @@ data class CalendarEvent(
     val grantId: String? = null,
     val cancellationMode: String = DEFAULT_CANCELLATION_MODE,
     val backedByLifeOps: Boolean = source == CalendarSource.AGENT,
+    val conferenceUrl: String? = null,
 ) {
     val numericEventId: Long?
         get() = eventId.removePrefix("dev-").toLongOrNull()
@@ -150,6 +152,91 @@ interface DayWidgetBroadcaster {
 
 object NoOpDayWidgetBroadcaster : DayWidgetBroadcaster {
     override fun notifyDayChanged() = Unit
+}
+
+data class CalendarMeetingLink(
+    val url: String,
+    val providerLabel: String,
+)
+
+object CalendarMeetingLinkExtractor {
+    private const val MAX_URL_LENGTH = 2_048
+    private val httpsUrlRegex = Regex("""https://[^\s<>"'`]+""", RegexOption.IGNORE_CASE)
+    private val ipv4Regex = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
+    private val trailingPunctuation = charArrayOf('.', ',', ';', ':', ')', ']', '}', '>', '!', '?', '\'', '"')
+
+    private val providerRules: List<Pair<String, String>> = listOf(
+        "meet.google.com" to "Google Meet",
+        "zoom.us" to "Zoom",
+        "zoom.com" to "Zoom",
+        "zoomgov.com" to "Zoom",
+        "teams.microsoft.com" to "Microsoft Teams",
+        "teams.live.com" to "Microsoft Teams",
+        "webex.com" to "Webex",
+        "meet.jit.si" to "Jitsi Meet",
+        "meet.ffmuc.net" to "Jitsi Meet",
+        "whereby.com" to "Whereby",
+        "facetime.apple.com" to "FaceTime",
+        "chime.aws" to "Amazon Chime",
+        "gotomeeting.com" to "GoTo Meeting",
+        "gotomeet.me" to "GoTo Meeting",
+        "bluejeans.com" to "BlueJeans",
+        "around.co" to "Around",
+        "gather.town" to "Gather",
+    )
+
+    fun extract(event: CalendarEvent): CalendarMeetingLink? {
+        extractFromText(event.conferenceUrl, requireKnownHost = false)?.let { return it }
+        extractFromText(event.location, requireKnownHost = true)?.let { return it }
+        extractFromText(event.description, requireKnownHost = true)?.let { return it }
+        return null
+    }
+
+    fun sanitizeMeetingUrl(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty().trimEnd(*trailingPunctuation)
+        if (trimmed.isEmpty() || trimmed.length > MAX_URL_LENGTH) return null
+        if (trimmed.any { it.isISOControl() || it.isWhitespace() }) return null
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Throwable) {
+            return null
+        }
+        if (!"https".equals(uri.scheme, ignoreCase = true)) return null
+        if (!uri.rawUserInfo.isNullOrEmpty() || !uri.userInfo.isNullOrEmpty()) return null
+        val host = uri.host?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT).orEmpty()
+        if (host.isEmpty() || !host.contains('.') || host == "localhost" || host.endsWith(".local")) return null
+        if (ipv4Regex.matches(host) || host.contains(':')) return null
+        return uri.toASCIIString()
+    }
+
+    private fun extractFromText(raw: String?, requireKnownHost: Boolean): CalendarMeetingLink? {
+        if (raw.isNullOrBlank()) return null
+        for (match in httpsUrlRegex.findAll(raw)) {
+            val safeUrl = sanitizeMeetingUrl(match.value) ?: continue
+            val host = try {
+                URI(safeUrl).host?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT).orEmpty()
+            } catch (_: Throwable) {
+                continue
+            }
+            val knownProvider = matchProviderLabel(host)
+            if (knownProvider != null) {
+                return CalendarMeetingLink(url = safeUrl, providerLabel = knownProvider)
+            }
+            if (!requireKnownHost) {
+                return CalendarMeetingLink(url = safeUrl, providerLabel = "Video meeting")
+            }
+        }
+        return null
+    }
+
+    private fun matchProviderLabel(host: String): String? {
+        for ((domain, label) in providerRules) {
+            if (host == domain || host.endsWith(".$domain")) {
+                return label
+            }
+        }
+        return null
+    }
 }
 
 object CalendarDateMath {

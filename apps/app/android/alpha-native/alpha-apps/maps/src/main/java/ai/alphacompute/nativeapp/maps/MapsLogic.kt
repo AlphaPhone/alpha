@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.net.URI
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -651,6 +652,13 @@ class MapsStore(
         _uiState.update { it.copy(statusMessage = null) }
     }
 
+    fun showStatusMessage(message: String) {
+        val cleaned = message.trim()
+        if (cleaned.isNotEmpty()) {
+            _uiState.update { it.copy(statusMessage = cleaned) }
+        }
+    }
+
     private fun computeNearestUpcomingStep(
         here: GeoPoint,
         route: RoutePlan,
@@ -675,6 +683,67 @@ class MapsStore(
         const val WAITING_FOR_GPS_MESSAGE = "Waiting for GPS signal"
         const val DEVICE_LOCATION_OFF_MESSAGE = "Location is off in Settings."
         const val LOCATION_PERMISSION_NEEDED_MESSAGE = "Location permission needed"
+    }
+}
+
+object MapsPlaceContactUtils {
+    private const val MAX_URL_LENGTH = 2_048
+    private const val MIN_PHONE_DIGITS = 3
+    private const val MAX_PHONE_CHARS = 24
+    private val whitespaceRegex = Regex("""\s+""")
+
+    fun sanitizeWebsiteUrl(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.length > MAX_URL_LENGTH) return null
+        if (trimmed.any { it.isISOControl() || it.isWhitespace() }) return null
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Throwable) {
+            return null
+        }
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+        if (scheme != "https" && scheme != "http") return null
+        if (!uri.rawUserInfo.isNullOrEmpty() || !uri.userInfo.isNullOrEmpty()) return null
+        val host = uri.host?.trim().orEmpty()
+        if (host.isEmpty() || !host.contains('.')) return null
+        return uri.toASCIIString()
+    }
+
+    fun formatWebsiteHost(safeUrl: String): String {
+        val host = try {
+            URI(safeUrl).host?.trim().orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+        return host.removePrefix("www.").ifBlank { safeUrl }
+    }
+
+    fun sanitizeDialablePhone(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val cleaned = buildString {
+            var sawPlus = false
+            for (ch in trimmed) {
+                when {
+                    ch == '+' && isEmpty() && !sawPlus -> {
+                        append('+')
+                        sawPlus = true
+                    }
+                    ch in '0'..'9' -> append(ch)
+                }
+            }
+        }
+        val digitsCount = cleaned.count { it in '0'..'9' }
+        if (digitsCount < MIN_PHONE_DIGITS || cleaned.length > MAX_PHONE_CHARS) return null
+        return cleaned
+    }
+
+    fun formatOpeningHours(raw: String?): String? {
+        val cleaned = raw.orEmpty()
+            .filterNot { it.isISOControl() && it != '\n' && it != '\t' }
+            .replace(whitespaceRegex, " ")
+            .trim()
+        return cleaned.takeIf { it.isNotEmpty() }
     }
 }
 
