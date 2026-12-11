@@ -926,10 +926,10 @@ async function signHistorical(guest: GuestIdentity, run: Run, signer: Historical
   if (guest.sdkCommit !== signer.productSdk) throw new Error("The protected historical signer must use the admitted SDK");
   const { historic } = await previousPixelReleases(guest.app, work, signer.privateBridgeSelection);
   if (!historic || historic.from.version !== 1508 || historic.to.version !== 1532) throw new Error("The protected historical signer requires the original published pair");
-  const tools = await preparedOtaTools(work);
+  const tools = path.join(work, "tools");
   const output = path.join(work, "signed");
   runPixelArchiveTool(process.execPath, [path.join(guest.app, "scripts/release.ts"), "pixel-sign-historical", "--work", work,
-    "--factory", guest.factory, "--signal-ready"], guest.app, 0);
+    "--signal-ready"], guest.app, 0);
   const bridge = await retainBridge(retainedPackage(historic.from, historic.to), run, work, tools, output);
   return receipt(path.join(workRoot, "sign-receipt.json"), run.bucket, `${run.prefix}/sign/receipt.json`, {
     schema: "alpha-pixel-historical-signing/v1", commit: run.commit, controllerCommit: run.commit, sdkCommit: guest.sdkCommit,

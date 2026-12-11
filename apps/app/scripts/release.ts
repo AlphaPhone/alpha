@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the 23 OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"; spec/release/os.md, "Story: Recover an image"
+import pixelChannel from "../aosp/pixel10a-ota-channel.json" with { type: "json" };
 import reviewedBridgeSources from "../aosp/pixel10a-bridge-sources.json" with { type: "json" };
 import { admitPixelArchiveLayout, admittedPixelToolArguments } from "./pixel-archive.ts";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -67,7 +68,7 @@ const USAGE = [
   "pnpm release readback --serial SERIAL --record NEW_FILE [--unattended] [--before FILE]",
   "pnpm release custody --out NEW_FILE [--scratch TMPFS_DIR]",
   "pnpm release pixel-sign --request FILE [--scratch TMPFS_DIR] < PROTECTED_KEY_STREAM",
-  "pnpm release pixel-sign-historical --work DIR --factory FILE < PROTECTED_OTA_KEY_STREAM",
+  "pnpm release pixel-sign-historical --work DIR < PROTECTED_OTA_KEY_STREAM",
   "pnpm release pixel-resolve --challenge FILE --action finish-superseded|recover-withdrawn --applied-sha256 HEX --challenge-sha256 HEX --out NEW_FILE",
   "pnpm release os-plan --plan FILE --plan-sha256 HEX",
   "pnpm release os-sign --plan FILE --plan-sha256 HEX --target-files FILE --ota-tools FILE --work NEW_DIR [--scratch TMPFS_DIR]",
@@ -1338,8 +1339,9 @@ const commands = {
     return yield* attempt(() => signPixelRelease(request, scratch));
   }),
   "pixel-sign-historical": (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
-    const found = yield* attempt(() => flags(argv, ["work", "factory"], ["signal-ready"]));
-    const [work = "", factory = ""] = yield* attempt(() => found.need("work", "factory"));
+    const found = yield* attempt(() => flags(argv, ["work"], ["signal-ready"]));
+    const [work = ""] = yield* attempt(() => found.need("work"));
+    const factory = join("/srv/factory", pixelChannel.recovery.stockFactoryImage.filename);
     const scratch = "/dev/shm";
     for (const name of CUSTODY_SECRETS) delete process.env[name];
     yield* attempt(() => requirePixelSigningHost(scratch));
@@ -1354,12 +1356,18 @@ const commands = {
     const source = archived(pair.source);
     const target = archived(pair.target);
     for (const release of [source, target]) yield* admitPixelTargetFiles(release.targets.file);
+    const tools = yield* attempt(() => {
+      const archive = "/srv/releasetools/otatools.zip";
+      const expected = readFileSync("/srv/releasetools/otatools.sha256", "utf8").trim();
+      if (!HEX.test(expected) || digestFile(archive) !== expected) return refuse("the OTA tools differ from the protected signer image pin");
+      return unpackTools(archive, join(work, "tools"));
+    });
     if (found.on.has("signal-ready")) yield* attempt(() => writeFileSync("/srv/alpha-release/keys-ready", "ready\n", { flag: "wx", mode: 0o600 }));
     const signed = yield* Effect.tryPromise({ try: () => withOsUpdateKey(
       pixelSigningSecrets(0, undefined, CUSTODY_SECRETS.slice(0, 3)), scratch, async ({ directory, certificateSha256 }) => ({
         packaged: await Effect.runPromise(packageRetainedIncremental({
           source, target, unsignedTarget: { file: join(work, `previous-${pair.unsignedTarget.sha256}-unsigned.zip`), sha256: pair.unsignedTarget.sha256 },
-          channel: join(app, "aosp/pixel10a-ota-channel.json"), factory, keysDir: directory, releasetools: join(work, "tools/bin"), out: join(work, "signed"),
+          channel: join(app, "aosp/pixel10a-ota-channel.json"), factory, keysDir: directory, releasetools: join(tools, "bin"), out: join(work, "signed"),
         }).pipe(Effect.provide(NodeServices.layer))), certificateSha256,
       })), catch: refused });
     if (wholeFileSigner(signed.packaged.ota, work) !== signed.certificateSha256) return yield* new ReleaseRefused({ message: "the historical OTA lacks the enrolled whole-file signature" });
