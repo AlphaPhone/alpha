@@ -306,6 +306,17 @@ public final class AlphaFloatingOverlayControllerTest {
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test public void readsNativeBrowserControlsOnlyOnTheirMountedLayer() throws Exception {
         var browser = new ComponentName("ai.alphacompute.native.browser", "ai.alphacompute.nativeapp.browser.BrowserActivity");
+        String searchLabel = "Search Google or type a URL";
+        var search = nativeAction("browser", "browser-home", "field", searchLabel);
+        search.getExtras().putString("value", "unsubmitted query");
+        var home = AlphaNativeScreen.Offer.parse(browser, List.of(search,
+            nativeAction("browser", "browser-home", "button", "Clear search")), 1);
+        assertNotNull(home);
+        JSONObject homeReport = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, home));
+        assertFalse(homeReport.toString().contains("unsubmitted query"));
+        assertTrue(home.summary().contains(searchLabel));
+        assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(
+            nativeAction("browser", "browser-page", "field", searchLabel)), 1));
         var menu = nativeAction("browser", "browser-page", "button", "Menu");
         var page = AlphaNativeScreen.Offer.parse(browser, List.of(menu,
             nativeAction("browser", "browser-page", "button", "Edit address")), 1);

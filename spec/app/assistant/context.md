@@ -913,7 +913,11 @@ stay bound to that page. When the signed Browser offers both Previous match
 and Next match with action handles, Core can use those two buttons on that
 same Find in page view. The screen offer withholds the query and matches.
 The signed native Browser offers its mounted address editor, menu, tabs,
-library and Find controls through the elected Assistant. A normal page
+library and Find controls through the elected Assistant. On a blank
+normal tab the mounted **Search Google or type a URL** field takes a local
+draft. **Clear search** empties it. The draft stays in memory on that tab alone.
+Changing tabs retires its controls. Only the owner submits a search,
+and the query stays off the offer. A normal page
 must report a current completed secure document and pass the page's
 sensitivity check before its controls are offered. The native offer
 confirms a change against the composed Browser view in that same tab, or

@@ -1,10 +1,14 @@
 package ai.alphacompute.nativeapp.browser
 
+import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 
+internal const val BROWSER_HOME_SEARCH = "Search Google or type a URL"
 internal const val BROWSER_EDIT_ADDRESS = "Edit address"
 internal const val BROWSER_ADDRESS_FIELD = "Address"
 internal const val BROWSER_CLEAR_ADDRESS = "Clear address"
@@ -37,12 +41,28 @@ class BrowserScreenFrame internal constructor(
     internal val state: BrowserUiState,
     internal val visit: BrowserVisit,
     internal val layer: BrowserScreenLayer,
+    internal val search: DrawnSearchPill<BrowserUiState>?,
 )
 
 internal class BrowserScreenFrames {
     private val mounted = MutableStateFlow<BrowserScreenFrame?>(null)
     private var renderedState: BrowserUiState? = null
     private val covers = mutableSetOf<Any>()
+
+    private val home = SearchPillFrames<BrowserUiState> { it.activeTab?.homeQuery.orEmpty() }
+    private var homeTabId: String? = null
+    private var foreground = false
+
+    fun foregroundChanged(visible: Boolean) {
+        foreground = visible
+        updateFrame()
+    }
+
+    fun homePlaced(tabId: String, pill: MountedSearchPill, visible: Boolean) {
+        if (visible) homeTabId = tabId
+        home.placed(pill, visible)
+        updateFrame()
+    }
 
     fun rendered(state: BrowserUiState) {
         renderedState = state
@@ -54,7 +74,11 @@ internal class BrowserScreenFrames {
         updateFrame()
     }
 
-    fun current(state: BrowserUiState): BrowserScreenFrame? = mounted.value?.takeIf { it.state === state }
+    fun current(state: BrowserUiState): BrowserScreenFrame? {
+        if (state !== renderedState) return null
+        if (mounted.value?.layer == BrowserScreenLayer.HOME) updateFrame()
+        return mounted.value
+    }
 
     suspend fun confirm(
         origin: BrowserVisit,
@@ -70,11 +94,10 @@ internal class BrowserScreenFrames {
 
     private fun updateFrame() {
         val rendered = renderedState
-        if (rendered != null && covers.isEmpty()) {
-            if (mounted.value?.state !== rendered) mounted.value = screenFrame(rendered)
-        } else {
-            mounted.value = null
-        }
+        home.foregroundChanged(foreground && covers.isEmpty())
+        val next = if (rendered != null && covers.isEmpty()) screenFrame(rendered) else null
+        if (next == null) home.capture(null)
+        mounted.value = next
     }
 
     private fun screenFrame(state: BrowserUiState): BrowserScreenFrame? {
@@ -96,7 +119,9 @@ internal class BrowserScreenFrames {
                 else -> BrowserScreenLayer.PAGE
             }
         }
-        return BrowserScreenFrame(state, BrowserVisit(tab.id, tab.committedVisit), layer)
+        val search = home.capture(state.takeIf { layer == BrowserScreenLayer.HOME && tab.id == homeTabId })
+        return mounted.value?.takeIf { it.state === state && it.search === search }
+            ?: BrowserScreenFrame(state, BrowserVisit(tab.id, tab.committedVisit), layer, search)
     }
 }
 
@@ -129,11 +154,15 @@ internal fun BrowserStore.browserScreenSurface(
         else -> page
     }
     val controls = when (frame.layer) {
-        BrowserScreenLayer.HOME, BrowserScreenLayer.PAGE -> listOf(
-            layerButton(BROWSER_EDIT_ADDRESS, BrowserScreenLayer.ADDRESS) { setEditingOmnibox(true) },
-            sheetButton(BROWSER_TABS, BrowserScreenLayer.TABS, BrowserSheet.TABS),
-            sheetButton(BROWSER_MENU, BrowserScreenLayer.MENU, BrowserSheet.MENU),
-        )
+        BrowserScreenLayer.HOME, BrowserScreenLayer.PAGE -> buildList {
+            add(layerButton(BROWSER_EDIT_ADDRESS, BrowserScreenLayer.ADDRESS) { setEditingOmnibox(true) })
+            add(sheetButton(BROWSER_TABS, BrowserScreenLayer.TABS, BrowserSheet.TABS))
+            add(sheetButton(BROWSER_MENU, BrowserScreenLayer.MENU, BrowserSheet.MENU))
+            frame.search?.let { search ->
+                add(search.fillField(BROWSER_HOME_SEARCH, uiState, ::replaceHomeQueryOnScreen))
+                search.clearButton(uiState, ::replaceHomeQueryOnScreen)?.let(::add)
+            }
+        }
         BrowserScreenLayer.ADDRESS -> buildList {
             add(ScreenControl.Field(BROWSER_ADDRESS_FIELD) { value ->
                 updateOmniboxText(value)

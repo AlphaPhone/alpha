@@ -1,5 +1,8 @@
 package ai.alphacompute.nativeapp.browser
 
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.graphics.Bitmap
 import android.widget.FrameLayout
@@ -56,8 +59,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +76,9 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
@@ -164,6 +172,8 @@ fun BrowserScreen(
     thumbnails: Map<String, Bitmap> = emptyMap(),
     faviconsByHost: Map<String, Bitmap> = emptyMap(),
     onEnsureFavicon: (String) -> Unit = {},
+    onHomeQueryChange: (String, String) -> Unit,
+    onHomePlaced: (String, MountedSearchPill, Boolean) -> Unit,
     onOmniboxChange: (String) -> Unit,
     onOmniboxFocusChange: (Boolean) -> Unit,
     onSubmitOmnibox: () -> Unit,
@@ -261,20 +271,26 @@ fun BrowserScreen(
                     .background(palette.background),
             ) {
                 if (activeTab == null || activeTab.isBlank) {
-                    BrowserNewTabContent(
-                        palette = palette,
-                        isPrivate = activeTab?.isPrivate == true,
-                        bookmarks = uiState.bookmarks,
-                        history = uiState.history,
-                        faviconsByHost = faviconsByHost,
-                        onEnsureFavicon = onEnsureFavicon,
-                        dockClearance = dockClearance,
-                        onSubmitQuery = { query ->
-                            onOmniboxChange(query)
-                            onSubmitOmnibox()
-                        },
-                        onOpenUrl = onOpenUrl,
-                    )
+                    val tabId = activeTab?.id.orEmpty()
+                    key(tabId) {
+                        BrowserNewTabContent(
+                            palette = palette,
+                            isPrivate = activeTab?.isPrivate == true,
+                            query = activeTab?.homeQuery.orEmpty(),
+                            onQueryChange = { onHomeQueryChange(tabId, it) },
+                            onPlaced = { pill, visible -> onHomePlaced(tabId, pill, visible) },
+                            bookmarks = uiState.bookmarks,
+                            history = uiState.history,
+                            faviconsByHost = faviconsByHost,
+                            onEnsureFavicon = onEnsureFavicon,
+                            dockClearance = dockClearance,
+                            onSubmitQuery = { query ->
+                                onOmniboxChange(query)
+                                onSubmitOmnibox()
+                            },
+                            onOpenUrl = onOpenUrl,
+                        )
+                    }
                 } else {
                     AndroidView(
                         factory = { ctx -> FrameLayout(ctx) },
@@ -965,10 +981,35 @@ private fun SiteFavicon(
     }
 }
 
+private class HomeSearchPlacement {
+    var field: LayoutCoordinates? = null
+    var hint: LayoutCoordinates? = null
+    var clear: LayoutCoordinates? = null
+    var text: String? = null
+
+    fun drawing(query: String): SearchPillDrawing? {
+        if (text != query || field?.visible() != true) return null
+        return SearchPillDrawing(
+            text = query,
+            emptyHintVisible = query.isEmpty() && clear?.isAttached != true && hint?.visible() == true,
+            clearVisible = query.isNotEmpty() && clear?.visible() == true,
+        )
+    }
+
+    private fun LayoutCoordinates.visible(): Boolean {
+        if (!isAttached) return false
+        val bounds = boundsInWindow()
+        return !bounds.isEmpty && bounds.width + 1 >= size.width && bounds.height + 1 >= size.height
+    }
+}
+
 @Composable
 private fun BrowserNewTabContent(
     palette: BrowserOgPalette,
     isPrivate: Boolean,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onPlaced: (MountedSearchPill, Boolean) -> Unit,
     bookmarks: List<BookmarkEntry>,
     history: List<HistoryEntry>,
     faviconsByHost: Map<String, Bitmap>,
@@ -977,7 +1018,11 @@ private fun BrowserNewTabContent(
     onSubmitQuery: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
+    val placement = remember { HomeSearchPlacement() }
+    val currentQuery by rememberUpdatedState(query)
+    val report by rememberUpdatedState(onPlaced)
+    val mount = remember { MountedSearchPill { placement.drawing(currentQuery) } }
+    DisposableEffect(mount) { onDispose { report(mount, false) } }
     val focusManager = LocalFocusManager.current
     val recentSites = remember(isPrivate, bookmarks, history) {
         if (isPrivate) {
@@ -1043,7 +1088,11 @@ private fun BrowserNewTabContent(
                 ) {
                     if (query.isEmpty()) {
                         Text(
-                            text = "Search Google or type a URL",
+                            text = BROWSER_HOME_SEARCH,
+                            modifier = Modifier.onGloballyPositioned {
+                                placement.hint = it
+                                report(mount, true)
+                            },
                             color = palette.mutedForeground,
                             fontSize = 15.5.sp,
                             maxLines = 1,
@@ -1052,7 +1101,11 @@ private fun BrowserNewTabContent(
                     }
                     BasicTextField(
                         value = query,
-                        onValueChange = { query = it },
+                        onValueChange = onQueryChange,
+                        onTextLayout = {
+                            placement.text = it.layoutInput.text.text
+                            report(mount, true)
+                        },
                         singleLine = true,
                         textStyle = TextStyle(
                             color = palette.foreground,
@@ -1072,17 +1125,24 @@ private fun BrowserNewTabContent(
                                 }
                             },
                         ),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = BROWSER_HOME_SEARCH }
+                            .onGloballyPositioned {
+                                placement.field = it
+                                report(mount, true)
+                            },
                     )
                 }
                 if (query.isNotEmpty()) {
                     IconButton(
-                        onClick = { query = "" },
-                        modifier = Modifier.size(38.dp),
+                        onClick = { onQueryChange("") },
+                        modifier = Modifier.size(38.dp).onGloballyPositioned {
+                            placement.clear = it
+                            report(mount, true)
+                        },
                     ) {
                         Icon(
                             imageVector = BrowserOgIcons.Close,
-                            contentDescription = "Clear search",
+                            contentDescription = CLEAR_SEARCH_LABEL,
                             tint = palette.mutedForeground,
                             modifier = Modifier.size(16.dp),
                         )

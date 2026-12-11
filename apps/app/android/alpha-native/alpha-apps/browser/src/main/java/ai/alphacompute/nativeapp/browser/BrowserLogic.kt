@@ -52,6 +52,7 @@ data class BrowserTab(
     val pageTextCapturedAtMs: Long = 0L,
     val pageTextRevision: Long = 0L,
     val pageTextSensitive: Boolean = false,
+    val homeQuery: String = "",
 ) {
     val isBlank: Boolean
         get() = url.isBlank()
@@ -153,6 +154,27 @@ class BrowserStore(
         persistNormalTabs()
     }
 
+    internal fun updateHomeQuery(tabId: String, query: String) {
+        replaceHomeQuery(tabId, query)
+    }
+
+    internal fun replaceHomeQueryOnScreen(before: BrowserUiState, query: String): BrowserUiState? =
+        replaceHomeQuery(before.activeTabId, query, before)
+
+    private fun replaceHomeQuery(tabId: String, query: String, expected: BrowserUiState? = null): BrowserUiState? {
+        while (true) {
+            val before = _uiState.value
+            val tab = before.activeTab ?: return null
+            if (tab.id != tabId || !tab.isBlank) return null
+            if (expected != null && (before !== expected || tab.isPrivate || before.activeSheet != BrowserSheet.NONE ||
+                    before.isEditingOmnibox || before.findState.active)
+            ) return null
+            if (tab.homeQuery == query) return before
+            val after = before.copy(tabs = before.tabs.map { if (it === tab) it.copy(homeQuery = query) else it })
+            if (_uiState.compareAndSet(before, after)) return after
+        }
+    }
+
     fun updateOmniboxText(text: String) {
         _uiState.update { it.copy(omniboxText = text, statusBanner = null) }
     }
@@ -196,6 +218,7 @@ class BrowserStore(
                     if (tab.id == activeId) {
                         tab.copy(
                             url = safeUrl,
+                            homeQuery = "",
                             title = tab.title.takeIf { it != "New Tab" } ?: BrowserUrlEngine.displayHost(safeUrl),
                             isLoading = true,
                             progress = 10,
@@ -360,6 +383,7 @@ class BrowserStore(
                 if (tab.id == tabId) {
                     tab.copy(
                         url = safeUrl,
+                        homeQuery = "",
                         isLoading = true,
                         progress = tab.progress.coerceAtLeast(15),
                         isSecure = BrowserUrlEngine.isSecureUrl(safeUrl),

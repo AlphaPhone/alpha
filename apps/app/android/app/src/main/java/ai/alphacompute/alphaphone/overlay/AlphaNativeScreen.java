@@ -321,7 +321,7 @@ final class AlphaNativeScreen {
             SIGNAL_CONVERSATION, Set.of(SIGNAL_BACK, SIGNAL_MESSAGE, SIGNAL_CAPTION,
                 new Control("button", "Search in chat"), new Control("field", "Search messages in chat")))),
         new App(NATIVE_BROWSER, "Browser", Map.of(
-            "browser-home", BROWSER_CHROME,
+            "browser-home", withButtons(withField(BROWSER_CHROME, "Search Google or type a URL"), "Clear search"),
             "browser-page", BROWSER_CHROME,
             "browser-address", Set.of(new Control("field", "Address"), new Control("button", "Clear address"),
                 new Control("button", "Cancel editing")),

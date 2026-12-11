@@ -117,6 +117,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     thumbnails = thumbnails,
                     faviconsByHost = faviconsByHost,
                     onEnsureFavicon = webViewPool::ensureFaviconForUrl,
+                    onHomeQueryChange = store::updateHomeQuery,
+                    onHomePlaced = { tabId, pill, visible ->
+                        screenFrames.homePlaced(tabId, pill, visible)
+                        currentScreen()
+                    },
                     onOmniboxChange = store::updateOmniboxText,
                     onOmniboxFocusChange = store::setEditingOmnibox,
                     onSubmitOmnibox = { store.submitOmnibox() },
@@ -205,6 +210,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         contextPublisher.close()
         database.close()
         super.onDestroy()
+    }
+
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        screenFrames.foregroundChanged(topResumed)
+        currentScreen()
     }
 
     override fun currentScreen(): BrowserScreenFrame? =
