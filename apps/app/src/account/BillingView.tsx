@@ -241,6 +241,47 @@ function OffersAndInvoices({
   );
 }
 
+/** Opens a funding visit for an account that pays by usage. */
+function AddCredits({ billing, signIn, elsewhere }: {
+  readonly billing: ReturnType<typeof useBilling>;
+  readonly signIn: number;
+  readonly elsewhere: boolean;
+}) {
+  const [fundsAmount, setFundsAmount] = useState("20");
+  const addFunds = { type: "addFunds", amount: Math.round(Number(fundsAmount)), signIn, origin: "ByOwner", elsewhere, now: untimed } as const;
+  const canAddFunds = Number.isFinite(addFunds.amount) && billing.can(addFunds);
+  return (
+    <Card className="space-y-3 p-4">
+      <CardTitle>Add credits</CardTitle>
+      <form
+        noValidate
+        className="flex items-end gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (canAddFunds) void billing.send(addFunds);
+        }}
+      >
+        <div className="flex-1 space-y-1">
+          <Label htmlFor="account-funds-amount">Amount ($5 - $1000)</Label>
+          <Input
+            id="account-funds-amount"
+            inputMode="numeric"
+            value={fundsAmount}
+            onChange={(event) => setFundsAmount(event.target.value)}
+          />
+        </div>
+        <Button
+          type="submit"
+          size="sm"
+          disabled={!canAddFunds}
+        >
+          Add funds
+        </Button>
+      </form>
+    </Card>
+  );
+}
+
 /** Plan standing, checkout, invoices, plan changes, gift/promo code redemption, and referrals view. */
 export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const session = useTimed(runtime, useSession);
@@ -249,7 +290,6 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const change = useTimed(runtime, useChange);
   const codes = useTimed(runtime, useCodes);
   const shelf = useAccountShelf(runtime);
-  const [fundsAmount, setFundsAmount] = useState("20");
 
   const sesState = session.state;
   const planState = plan.state;
@@ -270,8 +310,6 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const billingBusy = billState.visit.open || billState.unsettled || billState.confirm.outcome === "Sent";
   const changeBusy = chgState.step !== "Idle" || chgState.unsettled || chgState.leave.showing;
   const codesBusy = codeState.redeem.outcome === "Sent" || codeState.apply.outcome === "Sent" || codeState.unsettled;
-  const addFunds = { type: "addFunds", amount: Math.round(Number(fundsAmount)), signIn, origin: "ByOwner", elsewhere: changeBusy || codesBusy, now: untimed } as const;
-  const canAddFunds = Number.isFinite(addFunds.amount) && billing.can(addFunds);
   const review = billState.review.tag === "PurchaseReview" ? billState.review : undefined;
   const reviewedOffer = review
     ? shelf.offers.find((offer) => (offer.key === "pro_monthly" ? "Pro" : "Plus") === review.tier)
@@ -448,36 +486,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         billing={billing}
       />
 
-      {!includedUsage ? (
-        <Card className="space-y-3 p-4">
-          <CardTitle>Add credits</CardTitle>
-          <form
-            noValidate
-            className="flex items-end gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (canAddFunds) void billing.send(addFunds);
-            }}
-          >
-            <div className="flex-1 space-y-1">
-              <Label htmlFor="account-funds-amount">Amount ($5 - $1000)</Label>
-              <Input
-                id="account-funds-amount"
-                inputMode="numeric"
-                value={fundsAmount}
-                onChange={(event) => setFundsAmount(event.target.value)}
-              />
-            </div>
-            <Button
-              type="submit"
-              size="sm"
-              disabled={!canAddFunds}
-            >
-              Add funds
-            </Button>
-          </form>
-        </Card>
-      ) : null}
+      {!includedUsage && <AddCredits billing={billing} signIn={signIn} elsewhere={changeBusy || codesBusy} />}
 
       <CodesCard runtime={runtime} signIn={signIn} elsewhere={billingBusy || changeBusy} />
 

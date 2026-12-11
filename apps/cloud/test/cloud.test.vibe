@@ -771,7 +771,10 @@ describe(`A deployed environment is ready when every public gate passes (spec/cl
   it.live(`checks Alpha Cloud's staged prices and serves every public gate through the API host and web host Worker (spec/cloud/provisioning.md, "The steps run in one order, the same for staging and production, each one command")`, () => effect {
     const files = try FileSystem.FileSystem
     const cloud = try Effect.try(() => prepared().cloud)
-    const profile = try profileNamed("candidate")
+    const candidate = try profileNamed("candidate")
+    const provisioned = { ...resources.staging, hyperdriveId: "a".repeat(32) }
+    const rendered = try renderEnvironment(templates, candidate, "staging", provisioned, registrationOn(candidate, "staging"), paths)
+    const profile = try parseProfile(try Effect.try(() => JSON.parse(rendered.profile) as unknown))
     const settings = profile.environments.staging
     const prices = try acquireRelease(tryPromise(() => catalog(settings.billing!.plans)), (opened) => promise(() => opened.close()))
     const run = try files.makeTempDirectoryScoped({ prefix: "alpha-cloud-hosted-" })
