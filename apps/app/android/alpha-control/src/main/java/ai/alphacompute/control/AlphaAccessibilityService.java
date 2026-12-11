@@ -311,7 +311,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private final AtomicLong foregroundEventEpoch = new AtomicLong(0L);
     private final AtomicLong pendingSystemUiEpoch = new AtomicLong(0L);
     private final AtomicBoolean serviceDestroyed = new AtomicBoolean(false);
-    private final CopyOnWriteArrayList<CountDownLatch> windowChangeWaiters = new CopyOnWriteArrayList<>();
+    private final WindowChangeWaiters windowChangeWaiters = new WindowChangeWaiters();
     private final Runnable overlayEnvTrailingCheck = () -> {
         overlayEnvTrailingPending.set(false);
         refreshOverlayEnvironmentIfNeeded(true);
@@ -363,31 +363,63 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return activePackage;
     }
 
+    static final class WindowChangeWaiters {
+        private final CopyOnWriteArrayList<CountDownLatch> latches = new CopyOnWriteArrayList<>();
+
+        void register(CountDownLatch latch) {
+            if (latch != null) {
+                latches.add(latch);
+            }
+        }
+
+        void unregister(CountDownLatch latch) {
+            if (latch != null) {
+                latches.remove(latch);
+            }
+        }
+
+        boolean onWindowEvent(
+            int eventType,
+            String previousPackage,
+            String nextPackage,
+            String previousActivity,
+            String nextActivity
+        ) {
+            boolean packageChanged = !safeToken(nextPackage).equals(safeToken(previousPackage));
+            boolean activityChanged = !safeToken(nextActivity).equals(safeToken(previousActivity));
+            if (packageChanged || activityChanged) {
+                notifyAllWaiters();
+                return true;
+            }
+            return false;
+        }
+
+        private void notifyAllWaiters() {
+            if (latches.isEmpty()) return;
+            for (CountDownLatch latch : latches) {
+                latches.remove(latch);
+                latch.countDown();
+            }
+        }
+
+        private static String safeToken(String value) {
+            return value == null ? "" : value;
+        }
+    }
+
     /** Returns the last observed non-overlay foreground activity class name. */
     public String currentForegroundActivity() {
         return activeActivity;
     }
 
-    /** Registers a one-shot latch released when a non-overlay window transition is observed. */
+    /** Registers a one-shot latch released when a non-overlay package or activity transition occurs. */
     public void registerWindowChangeLatch(CountDownLatch latch) {
-        if (latch != null) {
-            windowChangeWaiters.add(latch);
-        }
+        windowChangeWaiters.register(latch);
     }
 
     /** Unregisters a previously registered window-change latch. */
     public void unregisterWindowChangeLatch(CountDownLatch latch) {
-        if (latch != null) {
-            windowChangeWaiters.remove(latch);
-        }
-    }
-
-    private void notifyWindowChangeWaiters() {
-        if (windowChangeWaiters.isEmpty()) return;
-        for (CountDownLatch latch : windowChangeWaiters) {
-            windowChangeWaiters.remove(latch);
-            latch.countDown();
-        }
+        windowChangeWaiters.unregister(latch);
     }
 
     ForegroundTarget liveForegroundTarget() {
@@ -508,15 +540,12 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 cls == null ? null : cls.toString()
             );
             boolean packageChanged = !activePackage.equals(previousPackage);
-            boolean activityChanged = !activeActivity.equals(previousActivity);
             if (packageChanged) {
                 activeWindowFlagSecure = false;
                 lastObservedNodes.set(0);
                 lastRetryObserveElapsedMs.set(0L);
             }
-            if (packageChanged || activityChanged || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                notifyWindowChangeWaiters();
-            }
+            windowChangeWaiters.onWindowEvent(type, previousPackage, activePackage, previousActivity, activeActivity);
             notifyOverlayForeground(activePackage, activeActivity);
             ControlListener listener = LISTENER.get();
             if (listener != null) {
