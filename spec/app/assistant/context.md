@@ -596,8 +596,10 @@ editor to be drawn. Appending the result stays with the owner. The screen
 offer shares no analysis contents, stored note text or field values.
 Leaving the screen, changing the shown view or acting once retires the
 offer. The native Phone app uses the same
-signed foreground offer for its Recents, Contacts, and Keypad navigation
-buttons, and its labeled search field where drawn.
+signed foreground offer for its Recents, Contacts, Keypad and Voicemail
+navigation buttons. The active tab is named, with its labeled search field
+where drawn. Voicemail exposes navigation and search only. Recordings,
+transcripts, playback and deletion stay with the owner.
 Contacts can open New contact. While that draft is in front, it offers
 Name, Phone, Label (optional) and Cancel. Filling any of these single-line
 fields keeps the draft open. Cancel drops the draft without saving. The

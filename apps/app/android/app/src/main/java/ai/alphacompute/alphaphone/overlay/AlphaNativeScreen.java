@@ -77,6 +77,7 @@ final class AlphaNativeScreen {
     private static final int NATIVE_NOTES_CONTROL_LIMIT = 60;
     private static final String NATIVE_PHONE = "ai.alphacompute.native.phone";
     private static final String NATIVE_PHONE_KEYPAD = "phone-keypad";
+    private static final String NATIVE_PHONE_VOICEMAIL = "phone-voicemail";
     private static final String NATIVE_PHONE_RECENTS = "phone-recents";
     private static final String NATIVE_PHONE_CONTACTS = "phone-contacts";
     private static final Pattern NATIVE_RECENT_POSITION = Pattern.compile("(Expand|Collapse) recent call in position ([1-9]|[1-5][0-9]|60)");
@@ -263,11 +264,9 @@ final class AlphaNativeScreen {
         @Override public Control control() { return control; }
     }
 
-    private static final Control PHONE_RECENTS = new Control("button", "Recents");
     private static final Control NEW_MESSAGE_DRAFT = new Control("field", "Message (optional)");
-    private static final Control PHONE_CONTACTS = new Control("button", "Contacts");
-    private static final Control PHONE_KEYPAD = new Control("button", "Keypad");
-    private static final Control PHONE_SEARCH = new Control("field", "Search contacts & places");
+    private static final Set<Control> PHONE_TABS = withButtons(Set.of(), "Recents", "Contacts", "Keypad", "Voicemail");
+    private static final Set<Control> PHONE_LIST = withField(withButtons(PHONE_TABS, CLEAR_SEARCH.label()), "Search contacts & places");
     private static final Control HUD_COLLAPSE = new Control("button", "Collapse HUD sheet");
     private static final List<App> APPS = List.of(
         new App(AOSP_LAUNCHER, "Launcher", Map.of(
@@ -296,15 +295,11 @@ final class AlphaNativeScreen {
                     new Control("button", "Mist tint"), new Control("button", "Terracotta tint")))),
         new App(new ComponentName(NATIVE_PHONE, "ai.alphacompute.nativeapp.phone.PhoneActivity"),
             "Phone", Map.of(
-                NATIVE_PHONE_RECENTS, Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, CLEAR_SEARCH, new Control("button", "Contact"),
-                    new Control("button", "Save")),
-                NATIVE_PHONE_CONTACTS, Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, CLEAR_SEARCH, new Control("button", "New contact")),
-                NATIVE_PHONE_KEYPAD, Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, new Control("button", "Backspace"),
-                    new Control("button", "Add to contacts"),
-                    new Control("button", "0"), new Control("button", "1"), new Control("button", "2"),
-                    new Control("button", "3"), new Control("button", "4"), new Control("button", "5"),
-                    new Control("button", "6"), new Control("button", "7"), new Control("button", "8"),
-                    new Control("button", "9"), new Control("button", "*"), new Control("button", "#")),
+                NATIVE_PHONE_RECENTS, withButtons(PHONE_LIST, "Contact", "Save"),
+                NATIVE_PHONE_CONTACTS, withButtons(PHONE_LIST, "New contact"),
+                NATIVE_PHONE_VOICEMAIL, PHONE_LIST,
+                NATIVE_PHONE_KEYPAD, withButtons(PHONE_TABS, "Backspace", "Add to contacts",
+                    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "#"),
                 "phone-new-contact", Set.of(new Control("field", "Name"), new Control("field", "Phone"),
                     new Control("field", "Label (optional)"), new Control("button", "Cancel")),
                 "phone-contact-details", Set.of(new Control("button", "Close contact details")))),
@@ -761,6 +756,10 @@ final class AlphaNativeScreen {
                 case "reminders-editor-priority" -> "Priority";
                 case "reminders-editor-repeat" -> "Repeat";
                 case "reminders-editor-alert" -> "Alert";
+                case NATIVE_PHONE_RECENTS -> "Recent calls";
+                case NATIVE_PHONE_CONTACTS -> "Phone contacts";
+                case NATIVE_PHONE_KEYPAD -> "Keypad";
+                case NATIVE_PHONE_VOICEMAIL -> "Voicemail";
                 case "phone-new-contact" -> "New contact";
                 case "phone-contact-details" -> "Contact details";
                 case HUD_COLLAPSED -> "Phone Use HUD";

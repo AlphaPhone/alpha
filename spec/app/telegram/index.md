@@ -124,7 +124,9 @@ debounced search. Clearing keeps the same field open, empties it and drops its
 results without another request. Clearing or closing retires the pending
 answer. The same chat and timeline remain open. The screen descriptions
 use the fixed menu, field, clear and close labels. Chat identities, query
-text and results stay with the owner.
+text and results stay with the owner. Opening a photo, profile, profile
+editor or forwarding sheet withdraws the underlying chat controls and
+context. The same applies while saving a profile, forwarding or pinning.
 
 ```quint
 import read as R from "../../kit/read"

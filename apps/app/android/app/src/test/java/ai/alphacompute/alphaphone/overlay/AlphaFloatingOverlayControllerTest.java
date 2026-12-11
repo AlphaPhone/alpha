@@ -83,7 +83,7 @@ public final class AlphaFloatingOverlayControllerTest {
             new SearchLists("notes", new ComponentName("ai.alphacompute.native.notes", "ai.alphacompute.nativeapp.notes.NotesActivity"),
                 List.of("notes-list"), "notes-editor"),
             new SearchLists("phone", new ComponentName("ai.alphacompute.native.phone", "ai.alphacompute.nativeapp.phone.PhoneActivity"),
-                List.of("phone-recents", "phone-contacts"), "phone-keypad"),
+                List.of("phone-recents", "phone-contacts", "phone-voicemail"), "phone-keypad"),
             new SearchLists("messages", new ComponentName("ai.alphacompute.native.messages", "ai.alphacompute.nativeapp.messages.MessagesActivity"),
                 List.of("messages-list"), "messages-thread"));
         for (var surface : lists) {
@@ -158,16 +158,28 @@ public final class AlphaFloatingOverlayControllerTest {
         var draft = "phone-new-contact";
         var add = nativeAction("phone", keypad, "button", "Add to contacts");
         var save = nativeAction("phone", recents, "button", "Save");
+        var tabs = List.of("Recents", "Contacts", "Keypad", "Voicemail");
+        for (String layer : List.of(recents, "phone-contacts", keypad, "phone-voicemail")) {
+            var navigation = tabs.stream().map(label -> nativeAction("phone", layer, "button", label)).toList();
+            var offer = AlphaNativeScreen.Offer.parse(phone, navigation, 1);
+            assertNotNull(offer);
+            assertEquals(tabs.size(), offer.actions().size());
+        }
+        for (String label : List.of("Play", "Delete", "Call", "Backspace", "New contact")) {
+            assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", "phone-voicemail", "button", label)), 1));
+        }
         var keys = new ArrayList<DirectAction>();
-        for (String label : List.of("Recents", "Contacts", "Keypad", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "#", "Backspace")) {
+        for (String tab : tabs) keys.add(nativeAction("phone", keypad, "button", tab));
+        for (String label : List.of("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "#", "Backspace")) {
             keys.add(nativeAction("phone", keypad, "button", label));
         }
         keys.add(add);
         var keypadOffer = AlphaNativeScreen.Offer.parse(phone, keys, 1);
-        assertEquals(17, keypadOffer.actions().size());
+        assertEquals(18, keypadOffer.actions().size());
+        assertEquals("Keypad", keypadOffer.text());
         assertTrue(keypadOffer.summary().contains("Add to contacts"));
         var recentsOffer = AlphaNativeScreen.Offer.parse(phone, List.of(save), 1);
-        assertEquals("Visible controls include Save.", recentsOffer.summary());
+        assertEquals("Recent calls\n\nVisible controls include Save.", recentsOffer.summary());
         var expand = nativeAction("phone", recents, "button", "Expand recent call in position 1");
         var collapse = nativeAction("phone", recents, "button", "Collapse recent call in position 60");
         var positions = AlphaNativeScreen.Offer.parse(phone, List.of(save, expand, collapse), 1);

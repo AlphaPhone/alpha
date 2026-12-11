@@ -198,8 +198,8 @@ when the search is open. After the owner reviews the exact request, it can
 fill **Signal message** or **Add a caption (optional)**, or press **Back to
 chats**, which can discard an unsent draft. Descriptions keep queries,
 conversation details, draft text and attachments on the phone. During setup,
-an unavailable view, a pending send review, or while the conversation's
-history loads or shows a verification thread, no controls are offered.
+an unavailable view, a photo preview, a pending send review, or while the
+conversation's history loads or shows a verification thread, no controls are offered.
 Sending, approving a proposal, unlinking, choosing attachments and AI reply
 generation use Signal's own owner controls.
 
