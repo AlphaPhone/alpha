@@ -12,8 +12,11 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 enum class SenderAvatarSourceKind {
@@ -85,7 +88,14 @@ internal class InboxSenderAvatarResolver<T : Any>(
     suspend fun resolve(rawFrom: String, allowRemoteLogos: Boolean): LoadedSenderAvatar<T>? {
         val email = MailTextUtils.extractEmailAddress(rawFrom)?.lowercase(Locale.ROOT)
         if (email != null) {
-            val contactImage = resolveContactPhoto(email)
+            val contactImage = resolveCached(
+                key = email,
+                cache = contactCache,
+                inFlight = inFlightContacts,
+                generation = contactGeneration,
+            ) {
+                contactFetcher.loadByEmail(email)
+            }
             if (contactImage != null) {
                 return LoadedSenderAvatar(contactImage, SenderAvatarSourceKind.CONTACT_PHOTO)
             }
@@ -94,7 +104,29 @@ internal class InboxSenderAvatarResolver<T : Any>(
         val corporateDomain = InboxSenderAvatarPalette.corporateBrandDomain(rawFrom) ?: return null
         val candidates = InboxSenderAvatarPalette.brandIconCandidateUrls(rawFrom)
         if (candidates.isEmpty()) return null
-        val brandImage = resolveBrandLogo(corporateDomain, candidates) ?: return null
+        val brandImage = resolveCached(
+            key = corporateDomain,
+            cache = brandCache,
+            inFlight = inFlightBrands,
+            generation = brandGeneration,
+        ) { startedGeneration ->
+            var found: T? = null
+            for (url in candidates) {
+                if (brandGeneration.get() != startedGeneration) break
+                val loaded = try {
+                    brandFetcher.loadUrl(url)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+                if (loaded != null) {
+                    found = loaded
+                    break
+                }
+            }
+            found
+        } ?: return null
         return LoadedSenderAvatar(brandImage, SenderAvatarSourceKind.BRAND_LOGO)
     }
 
@@ -114,85 +146,73 @@ internal class InboxSenderAvatarResolver<T : Any>(
         }
     }
 
-    private suspend fun resolveContactPhoto(email: String): T? {
-        val startedGeneration: Int
-        val deferred: CompletableDeferred<T?>
-        var owner = false
-        synchronized(lock) {
-            when (val cached = contactCache[email]) {
-                is CacheEntry.Hit -> return cached.value
-                is CacheEntry.Miss -> return null
-                null -> Unit
+    private suspend fun resolveCached(
+        key: String,
+        cache: MutableMap<String, CacheEntry<T>>,
+        inFlight: MutableMap<String, CompletableDeferred<T?>>,
+        generation: AtomicInteger,
+        loader: suspend (startedGeneration: Int) -> T?,
+    ): T? {
+        while (true) {
+            val startedGeneration: Int
+            val deferred: CompletableDeferred<T?>
+            var owner = false
+            synchronized(lock) {
+                when (val cached = cache[key]) {
+                    is CacheEntry.Hit -> return cached.value
+                    is CacheEntry.Miss -> return null
+                    null -> Unit
+                }
+                val existing = inFlight[key]
+                if (existing != null) {
+                    deferred = existing
+                    startedGeneration = generation.get()
+                } else {
+                    deferred = CompletableDeferred()
+                    inFlight[key] = deferred
+                    startedGeneration = generation.get()
+                    owner = true
+                }
             }
-            val existing = inFlightContacts[email]
-            if (existing != null) {
-                deferred = existing
-                startedGeneration = contactGeneration.get()
-            } else {
-                deferred = CompletableDeferred()
-                inFlightContacts[email] = deferred
-                startedGeneration = contactGeneration.get()
-                owner = true
+            if (!owner) {
+                try {
+                    return deferred.await()
+                } catch (_: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    continue
+                }
             }
-        }
-        if (!owner) {
-            return deferred.await()
-        }
-        val result = runCatching { contactFetcher.loadByEmail(email) }.getOrNull()
-        synchronized(lock) {
-            inFlightContacts.remove(email)
-            if (contactGeneration.get() == startedGeneration) {
-                contactCache[email] = if (result != null) CacheEntry.Hit(result) else CacheEntry.Miss
-            }
-        }
-        deferred.complete(result)
-        return result
-    }
 
-    private suspend fun resolveBrandLogo(domain: String, candidateUrls: List<String>): T? {
-        val startedGeneration: Int
-        val deferred: CompletableDeferred<T?>
-        var owner = false
-        synchronized(lock) {
-            when (val cached = brandCache[domain]) {
-                is CacheEntry.Hit -> return cached.value
-                is CacheEntry.Miss -> return null
-                null -> Unit
+            var completedNormally = false
+            var result: T? = null
+            try {
+                result = loader(startedGeneration)
+                completedNormally = true
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                result = null
+                completedNormally = true
+            } finally {
+                if (completedNormally) {
+                    val emitted = synchronized(lock) {
+                        inFlight.remove(key, deferred)
+                        val stillValid = generation.get() == startedGeneration
+                        if (stillValid) {
+                            cache[key] = if (result != null) CacheEntry.Hit(result) else CacheEntry.Miss
+                        }
+                        if (stillValid) result else null
+                    }
+                    deferred.complete(emitted)
+                } else {
+                    synchronized(lock) {
+                        inFlight.remove(key, deferred)
+                    }
+                    deferred.cancel()
+                }
             }
-            val existing = inFlightBrands[domain]
-            if (existing != null) {
-                deferred = existing
-                startedGeneration = brandGeneration.get()
-            } else {
-                deferred = CompletableDeferred()
-                inFlightBrands[domain] = deferred
-                startedGeneration = brandGeneration.get()
-                owner = true
-            }
+            return if (generation.get() == startedGeneration) result else null
         }
-        if (!owner) {
-            return deferred.await()
-        }
-        var found: T? = null
-        for (url in candidateUrls) {
-            if (brandGeneration.get() != startedGeneration) break
-            val loaded = runCatching { brandFetcher.loadUrl(url) }.getOrNull()
-            if (loaded != null) {
-                found = loaded
-                break
-            }
-        }
-        val validForCurrentGeneration = synchronized(lock) {
-            inFlightBrands.remove(domain)
-            val stillValid = brandGeneration.get() == startedGeneration
-            if (stillValid) {
-                brandCache[domain] = if (found != null) CacheEntry.Hit(found) else CacheEntry.Miss
-            }
-            stillValid
-        }
-        val emitted = if (validForCurrentGeneration) found else null
-        deferred.complete(emitted)
-        return emitted
     }
 
     companion object {
@@ -230,7 +250,7 @@ internal class InboxSenderAvatarLoader(
         if (!hasReadContactsPermission()) return null
         return withContext(Dispatchers.IO) {
             if (!hasReadContactsPermission()) return@withContext null
-            runCatching {
+            try {
                 val filterUri = Uri.withAppendedPath(
                     ContactsContract.CommonDataKinds.Email.CONTENT_FILTER_URI,
                     Uri.encode(normalizedEmail),
@@ -263,7 +283,13 @@ internal class InboxSenderAvatarLoader(
                     }
                     null
                 }
-            }.getOrNull()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: SecurityException) {
+                null
+            } catch (_: Throwable) {
+                null
+            }
         }
     }
 

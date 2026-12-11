@@ -172,7 +172,7 @@ object InboxSenderAvatarPalette {
         if (tld.isEmpty() || tld.all { it.isDigit() }) return null
         if (MailRemoteImageParser.isBlockedHost(domain)) return null
         val root = extractRootDomain(domain)
-        if (root.isEmpty() || isPersonalDomain(root)) return null
+        if (root.isEmpty() || root in multiPartPublicSuffixes || isPersonalDomain(root)) return null
         if (MailRemoteImageParser.isBlockedHost(root)) return null
         return root
     }

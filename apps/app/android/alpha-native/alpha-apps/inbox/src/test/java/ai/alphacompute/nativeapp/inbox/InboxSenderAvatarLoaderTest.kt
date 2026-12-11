@@ -4,6 +4,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,6 +37,8 @@ class InboxSenderAvatarLoaderTest {
             "ops@192.168.1.2",
             "ops@printer.local",
             "ops@metadata.google.internal",
+            "ops@co.uk",
+            "ops@com.au",
         )) {
             assertNull(InboxSenderAvatarPalette.corporateBrandDomain(blocked))
             assertTrue(InboxSenderAvatarPalette.brandIconCandidateUrls(blocked).isEmpty())
@@ -211,5 +214,77 @@ class InboxSenderAvatarLoaderTest {
 
         val fetched = requireNotNull(fetcher.fetch(safeUrl))
         assertTrue(fetched.contentEquals(png))
+    }
+
+    @Test
+    fun cancellationMidFetchDoesNotPoisonCacheOrHangRetryOrSiblingWaiter() = runTest {
+        val firstBrandStarted = CompletableDeferred<Unit>()
+        val firstBrandGate = CompletableDeferred<Unit>()
+        val brandAttempts = AtomicInteger()
+        val firstContactStarted = CompletableDeferred<Unit>()
+        val firstContactGate = CompletableDeferred<Unit>()
+        val contactAttempts = AtomicInteger()
+
+        val resolver = InboxSenderAvatarResolver(
+            contactFetcher = { email ->
+                if (email == "pat@gmail.com") {
+                    val attempt = contactAttempts.incrementAndGet()
+                    if (attempt == 1) {
+                        firstContactStarted.complete(Unit)
+                        firstContactGate.await()
+                    }
+                    "pat-photo"
+                } else {
+                    null
+                }
+            },
+            brandFetcher = { url ->
+                if (url == "https://figma.com/apple-touch-icon.png") {
+                    val attempt = brandAttempts.incrementAndGet()
+                    if (attempt == 1) {
+                        firstBrandStarted.complete(Unit)
+                        firstBrandGate.await()
+                    }
+                    "figma-logo"
+                } else {
+                    null
+                }
+            },
+        )
+
+        val cancelledContactJob = launch {
+            resolver.resolve("Pat <pat@gmail.com>", allowRemoteLogos = false)
+        }
+        firstContactStarted.await()
+        cancelledContactJob.cancel()
+        cancelledContactJob.join()
+
+        val retriedContact = requireNotNull(
+            resolver.resolve("Pat <pat@gmail.com>", allowRemoteLogos = false),
+        )
+        assertEquals(SenderAvatarSourceKind.CONTACT_PHOTO, retriedContact.kind)
+        assertEquals("pat-photo", retriedContact.image)
+        assertEquals(2, contactAttempts.get())
+
+        val cancelledBrandOwner = launch {
+            resolver.resolve("Figma <team@figma.com>", allowRemoteLogos = true)
+        }
+        firstBrandStarted.await()
+        val siblingWaiter = async {
+            resolver.resolve("Figma <alerts@mail.figma.com>", allowRemoteLogos = true)
+        }
+        testScheduler.runCurrent()
+        cancelledBrandOwner.cancel()
+        cancelledBrandOwner.join()
+
+        val siblingResult = requireNotNull(siblingWaiter.await())
+        assertEquals(SenderAvatarSourceKind.BRAND_LOGO, siblingResult.kind)
+        assertEquals("figma-logo", siblingResult.image)
+        assertEquals(2, brandAttempts.get())
+
+        val cachedBrand = requireNotNull(
+            resolver.peek("Figma <team@figma.com>", allowRemoteLogos = true),
+        )
+        assertEquals("figma-logo", cachedBrand.image)
     }
 }
