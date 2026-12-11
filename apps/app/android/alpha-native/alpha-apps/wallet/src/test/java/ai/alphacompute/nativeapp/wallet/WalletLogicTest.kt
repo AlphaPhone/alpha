@@ -36,6 +36,7 @@ class WalletLogicTest {
         var approvalsRootKey: String = "approvals"
         var approvalsJson: String = "[]"
         var operationsJson: String = "[]"
+        var intercept: suspend (BrokerRequestFrame) -> BrokerResponseFrame? = { null }
 
         override val isConnected: Boolean
             get() = connected
@@ -51,6 +52,7 @@ class WalletLogicTest {
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
             recordedCalls += frame.method to frame.path
             recordedBodies += frame.bodyJson
+            intercept(frame)?.let { return it }
             return when {
                 frame.method == "GET" && frame.path == WalletApiPaths.WALLET -> {
                     BrokerResponseFrame(frame.callId, 200, statusJson())
@@ -84,7 +86,7 @@ class WalletLogicTest {
                     BrokerResponseFrame(
                         frame.callId,
                         200,
-                        """{"requestId":42,"family":"evm","network":"Ethereum","account":"0x1111111111111111111111111111111111111111","recipient":"0x52908400098527886E0F7030069857D2E4169EE7","symbol":"ETH","decimals":18,"atomicUnits":"500000000000000000","maximumFee":"21000000000000","feeSymbol":"ETH","feeDecimals":18,"intentId":"intent-42","commitment":"commit-42","expiresAt":$expiresAtMs}""",
+                        """{"requestId":42,"family":"evm","chainId":"1","asset":"native","network":"Ethereum","account":"0x1111111111111111111111111111111111111111","recipient":"0x52908400098527886E0F7030069857D2E4169EE7","symbol":"ETH","decimals":18,"atomicUnits":"500000000000000000","maximumFee":"21000000000000","feeSymbol":"ETH","feeDecimals":18,"intentId":"intent-42","commitment":"commit-42","expiresAt":$expiresAtMs}""",
                     )
                 }
                 frame.method == "POST" && frame.path == WalletApiPaths.decideRequest(42L) -> {
@@ -119,7 +121,7 @@ class WalletLogicTest {
             val accounts = if (custody == "none") {
                 "[]"
             } else {
-                """[{"family":"evm","address":"0x1111111111111111111111111111111111111111","network":"Ethereum","nativeSymbol":"ETH","nativeDecimals":18,"connected":true,"canSend":${custody == "ready"}},{"family":"solana","address":"7EcDhSYGxXyscszYEp35KHN8vvw3svAuLKTzXwCFLtV","network":"Solana","nativeSymbol":"SOL","nativeDecimals":9,"connected":true,"canSend":${custody == "ready"}}]"""
+                """[{"family":"evm","chainId":"1","address":"0x1111111111111111111111111111111111111111","network":"Ethereum","nativeSymbol":"ETH","nativeDecimals":18,"connected":true,"canSend":${custody == "ready"}},{"family":"solana","chainId":"mainnet","address":"7EcDhSYGxXyscszYEp35KHN8vvw3svAuLKTzXwCFLtV","network":"Solana","nativeSymbol":"SOL","nativeDecimals":9,"connected":true,"canSend":${custody == "ready"}}]"""
             }
             return """{"custody":"$custody","canHold":$canHold,"accounts":$accounts}"""
         }
@@ -200,6 +202,7 @@ class WalletLogicTest {
         val api = BinderWalletApiClient(probe.forSession(original))
         val biometric = FakeBiometric()
         val store = WalletStore(api, biometric, nowMs = { 1_764_700_000_000L })
+        store.refresh()
         assertTrue(store.openTransferReview(42L))
         biometric.duringPrompt = { probe.ownerSession.value = session("b".repeat(64)) }
         assertFalse(store.approveActiveReview())
@@ -359,6 +362,80 @@ class WalletLogicTest {
         store.switchWallet(on = true)
         assertEquals(WalletCustody.READY, store.uiState.value.custody)
         assertTrue(store.uiState.value.canSend)
+    }
+
+    @Test
+    fun removedAssetOrChangedChainNeverSilentlySubstitutesAHolding() = runTest {
+        val store = WalletStore(BinderWalletApiClient(FakeWalletAgentBroker()), FakeBiometric())
+        store.refresh()
+        store.openSendSheet()
+        val state = store.uiState.value
+        val holding = requireNotNull(WalletStore.resolveSelectedSendHolding(state))
+        val other = state.holdings.filterNot { it == holding }
+        assertTrue(state.copy(holdings = other).canSend)
+        assertNull(WalletStore.resolveSelectedSendHolding(state.copy(holdings = other)))
+        assertFalse(state.copy(accounts = state.accounts.filter { it.family == holding.family }, holdings = other).canSend)
+        assertFalse(state.copy(holdings = listOf(holding.copy(chainId = "another"))).canSend)
+        assertFalse(state.copy(holdings = listOf(holding.copy(atomicUnits = "0"))).canSend)
+        assertFalse(state.copy(unreadFamilies = WalletFamily.entries).canSend)
+    }
+
+    @Test
+    fun delayedReviewCannotReopenACancelledSheetOrReplaceANewDraft() = runTest {
+        val probe = FakeWalletAgentBroker()
+        val store = WalletStore(BinderWalletApiClient(probe), FakeBiometric())
+        store.refresh()
+        val waiting = CompletableDeferred<Unit>()
+        probe.intercept = { frame ->
+            if (frame.path == WalletApiPaths.reviewRequest(42)) waiting.await()
+            null
+        }
+        val opening = launch { assertFalse(store.openTransferReview(42)) }
+        advanceUntilIdle()
+        assertTrue(store.uiState.value.isReviewLoading)
+        store.closeSheet()
+        store.openSendSheet()
+        store.updateSendAmount("0.25")
+        waiting.complete(Unit)
+        opening.join()
+        assertEquals(WalletSheet.SEND, store.uiState.value.activeSheet)
+        assertEquals("0.25", store.uiState.value.sendDraft.amount)
+        assertNull(store.uiState.value.activeReview)
+    }
+
+    @Test
+    fun wrongRecipientOrMismatchedDecisionCannotBeReportedAsASuccess() = runTest {
+        val probe = FakeWalletAgentBroker()
+        val store = WalletStore(BinderWalletApiClient(probe), FakeBiometric())
+        store.refresh()
+        store.openSendSheet()
+        store.updateSendRecipient("0x2222222222222222222222222222222222222222")
+        store.updateSendAmount("0.5")
+        assertFalse(store.submitSendForReview())
+        assertFalse(probe.recordedCalls.any { it.second == WalletApiPaths.reviewRequest(42) })
+        assertFalse(store.uiState.value.sendDraft.isSubmitting)
+        store.closeSheet()
+        assertTrue(store.openTransferReview(42))
+        probe.intercept = { frame ->
+            if (frame.path == WalletApiPaths.decideRequest(42)) {
+                BrokerResponseFrame(frame.callId, 200, """{"status":"declined"}""")
+            } else null
+        }
+        assertFalse(store.approveActiveReview())
+        assertFalse(store.uiState.value.isDeciding)
+        assertNull(store.uiState.value.noticeMessage)
+    }
+
+    @Test
+    fun reviewBindsExactAmountAndFeeWithoutInventingZeroFees() {
+        val fixture = """{"requestId":42,"family":"evm","chainId":"1","asset":"native","network":"Ethereum","account":"0x1111111111111111111111111111111111111111","recipient":"0x52908400098527886E0F7030069857D2E4169EE7","symbol":"ETH","decimals":18,"atomicUnits":"1000000000000000001","maximumFee":"3","feeSymbol":"ETH","feeDecimals":18,"intentId":"intent-42","commitment":"commit-42","expiresAt":2000000000000}"""
+        val terms = requireNotNull(WalletJsonCodec.parseReviewTerms(fixture))
+        assertEquals("1.000000000000000001", terms.formattedAmount)
+        assertEquals("0.000000000000000003", terms.formattedMaxFee)
+        for (field in listOf("feeDecimals", "maximumFee", "chainId", "asset", "network", "symbol", "commitment")) {
+            val incomplete = org.json.JSONObject(fixture).apply { remove(field) }
+            assertNull(WalletJsonCodec.parseReviewTerms(incomplete.toString()))
+        }
     }
 
     @Test

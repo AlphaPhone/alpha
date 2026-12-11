@@ -4,6 +4,8 @@ import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -1392,6 +1394,7 @@ private fun ReviewTransferSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
             .padding(horizontal = 20.dp)
             .padding(bottom = 28.dp),
@@ -1419,11 +1422,11 @@ private fun ReviewTransferSheetContent(
             SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(terms.expiresAtMs))
         }
 
-        WalletOgAmount(
-            amount = terms.formattedAmount,
-            symbol = terms.symbol,
-            palette = palette,
-            large = true,
+        Text(
+            text = "${terms.formattedAmount} ${terms.symbol}",
+            color = palette.fg,
+            fontSize = 28.sp,
+            fontWeight = FontWeight.Bold,
         )
 
         Surface(
@@ -1435,9 +1438,15 @@ private fun ReviewTransferSheetContent(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                ReviewTermLine("To", terms.recipient, palette = palette, monospace = true)
+                ReviewTermLine("From", terms.account, palette = palette, monospace = true)
                 HorizontalDivider(color = palette.border)
-                ReviewTermLine("Network", terms.network, palette = palette)
+                ReviewTermLine("To", terms.recipient, palette = palette, monospace = true)
+                if (terms.asset != "native") {
+                    HorizontalDivider(color = palette.border)
+                    ReviewTermLine("Token", terms.asset, palette = palette, monospace = true)
+                }
+                HorizontalDivider(color = palette.border)
+                ReviewTermLine("Network", "${terms.network} (${terms.chainId})", palette = palette)
                 HorizontalDivider(color = palette.border)
                 ReviewTermLine("Max fee", "${terms.formattedMaxFee} ${terms.feeSymbol}", palette = palette)
                 HorizontalDivider(color = palette.border)
