@@ -2204,14 +2204,18 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   write(directory, "aosp/pixel10a-release.json", { sourceLock: { sha256: sourceLockSha256 }, signer: { platformCertificateSha256: updater.certificateSha256 } });
   const fieldPublication = evidenceFile("field-publication", { schema: "alpha-release-bundle/v1", version: 1400, pixel: { fingerprint: target, buildNumber: "alpha.42.1" },
     ota: { sha256: digest("field target") }, signedRecord: { sha256: digest("signed record") }, systemUpdater: updater });
-  const fieldSource = { fingerprint: fingerprint(1), versionCode: 37, sha256: digest("original updater") };
-  const physical = { schema: 1, source: fieldSource, installedUpdaterSha256: updater.sha256, confirmation: "OwnerConfirmed", osInstall: "NativeUnattended",
+  const fieldSource = { fingerprint: "Alpha/alpha_stallion_phone/stallion:17/cp2a/alpha.41.1:user/release-keys", versionCode: 37, sha256: digest("original updater") };
+  const physical = { schema: 1, source: fieldSource, previousInput: { selectedKeyboardTheme: "Alpha light", navigation: "0" }, installedUpdaterSha256: updater.sha256, confirmation: "OwnerConfirmed", osInstall: "NativeUnattended",
     targetFingerprint: target, appliedOtaSha256: digest("field target"), markerBefore: digest("marker"), markerAfter: digest("marker"),
     input: { activeIme: "com.android.inputmethod.latin/.LatinIME", keyboard: { theme: 4 }, navigation: "2", promptSubmitted: true, buttonAboveKeyboard: true } };
   const stageField = (result: typeof physical) => write(directory, "aosp/pixel10a-field-update.json",
     { schema: 1, tag: "alpha-v1400", publication: fieldPublication, evidence: [evidenceFile("physical-input", result)] });
   stageField(physical);
   expect(reviewedFieldUpdater(directory)?.offer).toEqual({ schema: 1, ...updater, sources: [fieldSource] });
+  for (const previousInput of [{ ...physical.previousInput, selectedKeyboardTheme: "Alpha dark" }, { ...physical.previousInput, navigation: "2" }]) {
+    stageField({ ...physical, previousInput });
+    expect(() => reviewedFieldUpdater(directory)).toThrow();
+  }
   stageField({ ...physical, installedUpdaterSha256: digest("another installer") });
   expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
   stageField({ ...physical, markerAfter: digest("new data") });

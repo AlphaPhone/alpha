@@ -1234,7 +1234,10 @@ Each report records `schema: 1`, the source OS fingerprint and original updater
 `versionCode` and `sha256` under `source`, the `installedUpdaterSha256`,
 `confirmation: "OwnerConfirmed"`, `osInstall: "NativeUnattended"`, the running
 `targetFingerprint`, the `appliedOtaSha256`, and `markerBefore` and `markerAfter`
-as SHA-256 digests. Include the physical Ask Alpha result under `input`.
+as SHA-256 digests. Under `previousInput`, record `selectedKeyboardTheme` from
+the checked theme in the source phone’s keyboard settings (`Alpha light`) and
+`navigation` from its active three-button mode (`"0"`). Include the physical
+Ask Alpha result from the upgraded phone under `input`.
 
 The reviewed `apps/app/aosp/pixel10a-field-update.json` names `schema: 1`, the
 immutable public OS release `tag`, its `publication` bundle and one `evidence`

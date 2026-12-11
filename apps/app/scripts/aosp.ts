@@ -1365,7 +1365,8 @@ export const reviewedPixelQualification = (root: string) => reviewedPixelRelease
 const fieldApproval = Schema.Struct({
   schema: Schema.Literal(1), tag: Schema.String, publication: reviewFile, evidence: Schema.NonEmptyArray(reviewFile),
 });
-const fieldSource = Schema.Struct({ fingerprint: Schema.String, versionCode: Schema.Literal(37), sha256: reviewDigest });
+const fieldFingerprint = Schema.String.check(Schema.isPattern(/^Alpha\/alpha_stallion_phone\/stallion:17\/[A-Za-z0-9._-]+\/alpha\.[1-9][0-9]*\.[1-9][0-9]*:user\/release-keys$/));
+const fieldSource = Schema.Struct({ fingerprint: fieldFingerprint, versionCode: Schema.Literal(37), sha256: reviewDigest });
 const productionFieldBundle = Schema.Struct({
   schema: Schema.Literal("alpha-release-bundle/v1"), version: Schema.Int, pixel: Schema.Struct({ fingerprint: Schema.String, buildNumber: Schema.String }),
   ota: Schema.Struct({ sha256: reviewDigest }), signedRecord: Schema.Struct({ sha256: reviewDigest }),
@@ -1373,7 +1374,9 @@ const productionFieldBundle = Schema.Struct({
     certificateSha256: reviewDigest, sha256: reviewDigest, bytes: Schema.Int }),
 });
 const fieldObservation = Schema.Struct({
-  schema: Schema.Literal(1), source: fieldSource, installedUpdaterSha256: reviewDigest,
+  schema: Schema.Literal(1), source: fieldSource, previousInput: Schema.Struct({
+    selectedKeyboardTheme: Schema.Literal("Alpha light"), navigation: Schema.Literal("0"),
+  }), installedUpdaterSha256: reviewDigest,
   confirmation: Schema.Literal("OwnerConfirmed"), osInstall: Schema.Literal("NativeUnattended"),
   targetFingerprint: Schema.String, appliedOtaSha256: reviewDigest, markerBefore: reviewDigest, markerAfter: reviewDigest,
   input: Schema.Struct({ activeIme: Schema.String, keyboard: Schema.Struct({ theme: Schema.Literal(4) }),
@@ -1398,7 +1401,7 @@ export function reviewedFieldUpdater(root: string) {
   }
   const sources = approval.evidence.map(ref => {
     const result = Schema.decodeUnknownSync(fieldObservation)(load(ref));
-    if (!publicProductionFingerprint(result.source.fingerprint) || result.source.fingerprint === result.targetFingerprint ||
+    if (result.source.fingerprint === result.targetFingerprint ||
         result.installedUpdaterSha256 !== updater.sha256 || result.targetFingerprint !== published.pixel.fingerprint ||
         result.appliedOtaSha256 !== published.ota.sha256 || result.markerBefore !== result.markerAfter ||
         !/^com\.android\.inputmethod\.latin\/(?:com\.android\.inputmethod\.latin)?\.LatinIME$/.test(result.input.activeIme)) {
