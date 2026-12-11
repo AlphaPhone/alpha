@@ -1,3 +1,4 @@
+import bridgePolicy from "../aosp/pixel10a-bridge-sources.json" with { type: "json" };
 import { execFileSync, spawn } from "node:child_process";
 import { X509Certificate, createPrivateKey, createHash, createPublicKey } from "node:crypto";
 import { closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
@@ -2297,8 +2298,7 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     const request = { targetFiles: enrolled, targetFilesSha256: digestOf(readFileSync(enrolled)), out: join(directory, "signed") };
     const admittedRequest = pixelSigningRequest(write(directory, "request.json", request));
     expect(admittedRequest).toEqual({ ...request, apksigner: "/usr/local/bin/apksigner" });
-    const policy = JSON.parse(readFileSync(place("aosp/pixel10a-bridge-sources.json"), "utf8"));
-    const [old, current] = policy.sources.map((source: { targetFiles: { sha256: string } }) => source.targetFiles.sha256);
+    const { source: old, target: current } = bridgePolicy.retainedPair;
     const pinned = pixelSigningRequest(write(directory, "known-bridge-request.json",
       { ...request, bridgeSourceDigests: [old, current], packReviewedHistoricalPair: true }));
     expect(pinned.additionalIncrementalSources).toEqual([old, current].map((sha256) => ({ file: join(directory, `previous-${sha256}.zip`), sha256 })));
