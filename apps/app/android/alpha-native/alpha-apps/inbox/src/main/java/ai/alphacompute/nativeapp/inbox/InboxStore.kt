@@ -574,12 +574,15 @@ class InboxStore(
         val account = state.activeAccount?.takeIf { it.connectionId == pending.accountId } ?: return false
         _uiState.update { it.copy(pendingUndo = null, isOperating = true) }
         val res = try {
-            cloudClient.relabelMessage(
-                grantId = account.connectionId,
-                kind = pending.undoKind,
-                messageId = pending.message.id,
-                expectedHistoryId = pending.message.historyId.orEmpty(),
-            )
+            when (val current = cloudClient.readThreadOrMessage(account.connectionId, pending.message.id, pending.message.threadId)) {
+                is CloudCallResult.Ok -> cloudClient.relabelMessage(
+                    grantId = account.connectionId,
+                    kind = pending.undoKind,
+                    messageId = pending.message.id,
+                    expectedHistoryId = current.value.firstOrNull { it.summary.id == pending.message.id }?.summary?.historyId.orEmpty(),
+                )
+                else -> current
+            }
         } catch (ce: CancellationException) {
             _uiState.update { it.copy(isOperating = false) }
             throw ce
@@ -788,9 +791,9 @@ class InboxStore(
             ?: original?.bodyText
             ?: message.snippet
         val historyId = message.historyId ?: original?.summary?.historyId
-        val partIds = original?.attachments.orEmpty().map { it.partId }.filter { it.isNotBlank() }
-        val carried = if (historyId != null && partIds.isNotEmpty()) {
-            ForwardAttachments(messageId = message.id, historyId = historyId, partIds = partIds)
+        val attachments = original?.attachments.orEmpty()
+        val carried = if (historyId != null && attachments.isNotEmpty()) {
+            ForwardAttachments(messageId = message.id, historyId = historyId, attachments = attachments)
         } else {
             null
         }

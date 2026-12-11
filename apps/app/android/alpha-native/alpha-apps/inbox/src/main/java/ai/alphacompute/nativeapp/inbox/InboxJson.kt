@@ -297,6 +297,11 @@ object InboxJsonCodec {
         )
     }
 
+    fun parseForwardedAttachmentsReview(json: String?): List<MailAttachment> {
+        val root = MailJsonParser.parse(json) as? MailJson.Obj ?: return emptyList()
+        return root.obj("review")?.arr("forwardedAttachments").orEmpty().mapNotNull { parseAttachment(it as? MailJson.Obj) }
+    }
+
     val DEFAULT_GOOGLE_CAPABILITIES: List<String> = listOf(
         "google.basic_identity",
         "google.calendar.read",
@@ -360,7 +365,7 @@ object InboxJsonCodec {
         if (forwardAttachments != null) {
             append(""","forwardAttachments":{"messageId":"${BinderJsonCodec.escape(forwardAttachments.messageId)}"""")
             append(""","historyId":"${BinderJsonCodec.escape(forwardAttachments.historyId)}"""")
-            append(""","partIds":[${encodeStringArray(forwardAttachments.partIds)}]}""")
+            append(""","partIds":[${encodeStringArray(forwardAttachments.attachments.map { it.partId })}]}""")
         }
         append('}')
     }
@@ -470,7 +475,6 @@ object InboxJsonCodec {
     private fun parseFullMessageObj(obj: MailJson.Obj?): MailFullMessage? {
         if (obj == null) return null
         val card = parseCard(obj.obj("message") ?: obj) ?: return null
-        val topHistoryId = obj.str("historyId")?.takeIf { it.isNotBlank() }
         val attachments = obj.arr("attachments").mapNotNull { parseAttachment(it as? MailJson.Obj) }
         val rawBody = obj.str("bodyText") ?: obj.str("body") ?: ""
         val rawHtml = obj.str("bodyHtml")?.takeIf { it.isNotBlank() }
@@ -478,7 +482,6 @@ object InboxJsonCodec {
         return MailFullMessage(
             summary = card.copy(
                 hasAttachments = card.hasAttachments || attachments.isNotEmpty(),
-                historyId = card.historyId ?: topHistoryId,
             ),
             bodyText = MailTextUtils.formatReadableBody(rawBody, rawHtml),
             bodyHtml = rawHtml,

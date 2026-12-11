@@ -126,7 +126,7 @@ data class ComposeDraft(
 data class ForwardAttachments(
     val messageId: String,
     val historyId: String,
-    val partIds: List<String>,
+    val attachments: List<MailAttachment>,
 )
 
 data class PendingUndoAction(

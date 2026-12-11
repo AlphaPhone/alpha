@@ -574,6 +574,10 @@ class InboxCloudClient(
             ?: return CloudCallResult.Failed("Invalid send prepare receipt")
         if (prepared.state == "succeeded") return CloudCallResult.Ok(true)
         if (prepared.state != "prepared") return CloudCallResult.Failed("Send ${prepared.state}")
+        val carried = forwardAttachments?.attachments.orEmpty()
+        if (carried.isNotEmpty() && InboxJsonCodec.parseForwardedAttachmentsReview(prepResp.bodyJson) != carried) {
+            return CloudCallResult.Failed("Forwarded attachments changed; open the message and forward it again")
+        }
 
         val dispResp = probe.cloudRequest(
             CloudRequestFrame(

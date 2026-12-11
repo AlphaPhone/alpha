@@ -121,6 +121,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -167,11 +168,16 @@ internal fun InboxScreen(
         if (!notice.isNullOrBlank()) {
             val activeUndo = uiState.pendingUndo?.takeIf { it.notice == notice }
             snackbarHostState.currentSnackbarData?.dismiss()
-            val result = snackbarHostState.showSnackbar(
-                message = notice,
-                actionLabel = if (activeUndo != null) "Undo" else null,
-                duration = SnackbarDuration.Short,
-            )
+            val result = try {
+                snackbarHostState.showSnackbar(
+                    message = notice,
+                    actionLabel = if (activeUndo != null) "Undo" else null,
+                    duration = SnackbarDuration.Short,
+                )
+            } catch (ce: CancellationException) {
+                activeUndo?.let { onClearPendingUndo(it.id) }
+                throw ce
+            }
             onClearNotice()
             if (activeUndo != null) {
                 if (result == SnackbarResult.ActionPerformed) {
@@ -2040,6 +2046,48 @@ private fun InboxComposeView(
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp),
                 )
+            }
+            draft.forwardAttachments?.attachments?.forEach { att ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AttachFile,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = att.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = MailTextUtils.formatSize(att.sizeBytes),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(
+                        enabled = !isSending,
+                        onClick = {
+                            onUpdateDraft { current ->
+                                val carried = current.forwardAttachments
+                                val kept = carried?.attachments.orEmpty().filterNot { it.partId == att.partId }
+                                current.copy(forwardAttachments = carried?.takeIf { kept.isNotEmpty() }?.copy(attachments = kept))
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Remove ${att.name}")
+                    }
+                }
             }
         }
     }

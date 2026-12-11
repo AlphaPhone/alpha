@@ -63,7 +63,7 @@ class InboxWave2ParityTest {
         ]
     """.trimIndent()
 
-    private fun prepareOrDispatchResponse(frame: CloudRequestFrame): CloudResponseFrame? {
+    private fun prepareOrDispatchResponse(frame: CloudRequestFrame, review: String = ""): CloudResponseFrame? {
         val body = frame.bodyJson.orEmpty()
         if (frame.method == "POST" && frame.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS) {
             val reqId = Regex(""""requestId":"([^"]+)"""").find(body)!!.groupValues[1]
@@ -71,7 +71,7 @@ class InboxWave2ParityTest {
             return CloudResponseFrame(
                 frame.callId,
                 200,
-                """{"version":1,"receipt":{"requestId":"$reqId","kind":"$kind","reviewDigest":"dig-1","state":"prepared"}}""",
+                """{"version":1,"receipt":{"requestId":"$reqId","kind":"$kind","reviewDigest":"dig-1","state":"prepared"}$review}""",
             )
         }
         if (frame.method == "POST" && frame.path.startsWith(AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS) && frame.path.endsWith("/dispatch")) {
@@ -430,8 +430,9 @@ class InboxWave2ParityTest {
 
     @Test
     fun forwardModePrefillsSubjectAndQuotedBodyAndSendsForwardProposal() = runTest {
+        var reviewedAttachments = """[{"partId":"2","name":"timeline.pdf","mimeType":"application/pdf","size":2048}]"""
         val probe = ScriptedCloudProbe { frame ->
-            prepareOrDispatchResponse(frame)?.let { return@ScriptedCloudProbe it }
+            prepareOrDispatchResponse(frame, ""","review":{"forwardedAttachments":$reviewedAttachments}""")?.let { return@ScriptedCloudProbe it }
             when {
                 frame.method == "GET" && frame.path == AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
                     CloudResponseFrame(frame.callId, 200, accountsJson())
@@ -497,6 +498,7 @@ class InboxWave2ParityTest {
         val draft = store.uiState.value.composeDraft
         assertNotNull(draft)
         assertEquals(ComposeMode.FORWARD, draft!!.mode)
+        assertEquals(listOf("timeline.pdf"), draft.forwardAttachments?.attachments?.map { it.name })
         assertEquals("", draft.toText)
         assertEquals("Fwd: Launch timeline", draft.subject)
         assertNull(draft.replyMessageId)
@@ -508,6 +510,12 @@ class InboxWave2ParityTest {
         assertEquals("Fwd: Launch timeline", store.uiState.value.composeDraft!!.subject)
 
         store.updateComposeDraft { it.copy(toText = "partner@alpha.example") }
+        reviewedAttachments = """[{"partId":"2","name":"timeline-v2.pdf","mimeType":"application/pdf","size":2048}]"""
+        assertFalse(store.sendCurrentDraft())
+        assertTrue(probe.requests.none { it.path.endsWith("/dispatch") })
+        assertNotNull(store.uiState.value.composeDraft)
+
+        reviewedAttachments = """[{"partId":"2","name":"timeline.pdf","mimeType":"application/pdf","size":2048}]"""
         assertTrue(store.sendCurrentDraft())
         val sendReq = probe.requests.first {
             it.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS && it.bodyJson.orEmpty().contains(""""kind":"send"""")
@@ -568,6 +576,14 @@ class InboxWave2ParityTest {
                             }
                         """.trimIndent(),
                     )
+                frame.method == "GET" && frame.path == AlphaCloudBrokerContract.PATH_GMAIL_THREAD -> {
+                    val id = if (frame.queryParams["threadId"] == "t1") "m1" else "m2"
+                    CloudResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"historyId":"999","messages":[{"message":{"id":"$id","threadId":"${frame.queryParams["threadId"]}","subject":"S","from":"a@alpha.example","labels":[],"metadata":{"historyId":"2${id.last()}"}},"bodyText":""}]}""",
+                    )
+                }
                 else -> CloudResponseFrame(frame.callId, 404, "{}")
             }
         }
@@ -589,7 +605,8 @@ class InboxWave2ParityTest {
         assertNull(store.uiState.value.pendingUndo)
         assertEquals("Restored to Inbox", store.uiState.value.statusNotice)
         assertTrue(probe.requests.any {
-            it.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS && it.bodyJson.orEmpty().contains(""""kind":"unarchive"""")
+            it.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS &&
+                it.bodyJson.orEmpty().contains(""""kind":"unarchive","messageId":"m1","expectedHistoryId":"21"""")
         })
 
         assertTrue(store.trashMessage("m2"))
@@ -598,7 +615,8 @@ class InboxWave2ParityTest {
         assertTrue(store.undoLastAction())
         assertEquals(listOf("m1", "m2"), store.uiState.value.messages.map { it.id })
         assertTrue(probe.requests.any {
-            it.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS && it.bodyJson.orEmpty().contains(""""kind":"untrash"""")
+            it.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS &&
+                it.bodyJson.orEmpty().contains(""""kind":"untrash","messageId":"m2","expectedHistoryId":"22"""")
         })
 
         failNextOperation = true
