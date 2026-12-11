@@ -2309,6 +2309,15 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const journal = { schema: 1, kind: "aosp-ota-update-journal", binding: { serial: hardware, channel: "f4b031fdf20f441ee6e953534bb4ea122da3911f69504088cf85fa422f9b1dc1", installedRecord: source.recordSha256,
     candidateRecord: incremental.recordSha256, ota: incremental.otaSha256 }, state: { phase: "Verified", start: { originalSlot: "SlotA", installedBuild: source.fingerprint, candidateBuild: target.fingerprint } },
     events: eventsOnSpare };
+  const privateJournal = join(directory,"sdk-device-journal.json"), saltFile = join(directory,"private-salt"), projected = join(directory,"review-journal.json");
+  writeFileSync(saltFile, Buffer.alloc(32,0x19), {mode:0o600});
+  writeFileSync(privateJournal,JSON.stringify({...journal,binding:{...journal.binding,serial:"fixture-handset-serial"},
+    events:[...eventsOnSpare,event(6100,"Verified",post.boot,"private operator diagnostics")]}));
+  expect(await run("review-ota-journal","--journal",privateJournal,"--device-salt",saltFile,"--output",projected)).toMatchObject({ok:true});
+  const projection = readFileSync(projected,"utf8");
+  expect(projection).not.toContain("fixture-handset-serial");
+  expect(projection).not.toContain("private operator diagnostics");
+  expect(JSON.parse(projection)).toMatchObject({rawSha256:digestOf(readFileSync(privateJournal)),journal:{binding:{serial:expect.stringMatching(/^[0-9a-f]{64}$/)}}});
   const journalFile = (name: string, j: typeof journal) => evidenceFile(name, { schema: "alpha-private-ota-journal-review/v1", deviceSha256: hardware, rawSha256: digest(name + "-raw"), journal: j });
   const installed = journalFile("real-signed-journal", journal);
   const back = observe(9000,source.fingerprint,"SlotA");
