@@ -61,6 +61,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Memory
@@ -135,6 +136,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -326,6 +328,7 @@ internal fun AssistantScreen(
                                 onNewThread()
                                 scope.launch { navigate(AssistantNavigationControl.CLOSE_THREADS) }
                             },
+                            enabled = uiState.canChangeThread,
                             modifier = Modifier.assistantControl(navigation, AssistantNewThreadControl),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         ) {
@@ -384,10 +387,13 @@ internal fun AssistantScreen(
                                 },
                                 selected = thread.id == uiState.activeThreadId,
                                 onClick = {
-                                    onSelectThread(thread.id)
-                                    scope.launch { drawerState.close() }
+                                    if (uiState.canChangeThread) {
+                                        onSelectThread(thread.id)
+                                        scope.launch { drawerState.close() }
+                                    }
                                 },
-                                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                                    .semantics { if (!uiState.canChangeThread) disabled() },
                             )
                         }
                     }
@@ -460,7 +466,12 @@ internal fun AssistantScreen(
                         }
                     },
                     actions = {
-                        IconButton(onClick = onNewThread) {
+                        uiState.originalThreadId?.let { original ->
+                            TextButton(enabled = uiState.canChangeThread, onClick = { onSelectThread(original) }) {
+                                Text("Back to original")
+                            }
+                        }
+                        IconButton(enabled = uiState.canChangeThread, onClick = onNewThread) {
                             Icon(
                                 imageVector = Icons.Outlined.Edit,
                                 contentDescription = "New thread",
@@ -577,7 +588,7 @@ internal fun AssistantScreen(
                                 onToggleSelection = { onToggleTurnSelection(turn.id) },
                                 onReply = { onReplyToTurn(turn.id) },
                                 onEdit = { onEditTurn(turn.id) },
-                                onFork = { onForkFromTurn(turn.id) },
+                                onFork = if (uiState.canChangeThread) ({ onForkFromTurn(turn.id) }) else null,
                                 onActionComplete = onClearTurnSelection,
                             )
                             TurnAuthor.ASSISTANT -> AssistantTurnBlock(
@@ -587,7 +598,7 @@ internal fun AssistantScreen(
                                 onToggleSelection = { onToggleTurnSelection(turn.id) },
                                 onReply = { onReplyToTurn(turn.id) },
                                 onToggleReadAloud = { onToggleReadAloud(turn.id) },
-                                onFork = { onForkFromTurn(turn.id) },
+                                onFork = if (uiState.canChangeThread) ({ onForkFromTurn(turn.id) }) else null,
                                 onSelectChoice = onSelectChoice,
                                 onActionComplete = onClearTurnSelection,
                             )
@@ -740,7 +751,7 @@ private fun UserTurnBubble(
     onToggleSelection: () -> Unit,
     onReply: () -> Unit,
     onEdit: () -> Unit,
-    onFork: () -> Unit,
+    onFork: (() -> Unit)?,
     onActionComplete: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -800,7 +811,7 @@ private fun UserTurnBubble(
 
         if (isSelected) {
             MessageActionsPillRow(
-                turnId = turn.id,
+                onFork = onFork,
                 isOwner = true,
                 isReadingAloud = false,
                 onReply = onReply,
@@ -824,7 +835,7 @@ private fun AssistantTurnBlock(
     onToggleSelection: () -> Unit,
     onReply: () -> Unit,
     onToggleReadAloud: () -> Unit,
-    onFork: () -> Unit,
+    onFork: (() -> Unit)?,
     onSelectChoice: (String) -> Unit,
     onActionComplete: () -> Unit,
 ) {
@@ -945,7 +956,7 @@ private fun AssistantTurnBlock(
 
         if (isSelected && turn.text.isNotBlank()) {
             MessageActionsPillRow(
-                turnId = turn.id,
+                onFork = onFork,
                 isOwner = false,
                 isReadingAloud = isReadingAloud,
                 onReply = onReply,
@@ -1020,7 +1031,7 @@ private fun QuotedTurnPreview(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MessageActionsPillRow(
-    turnId: String,
+    onFork: (() -> Unit)?,
     isOwner: Boolean,
     isReadingAloud: Boolean,
     onReply: () -> Unit,
@@ -1060,11 +1071,13 @@ private fun MessageActionsPillRow(
                     onClick = onEdit,
                 )
             }
+            if (onFork != null) {
+                ActionPillItem(icon = Icons.Outlined.AccountTree, label = "Fork", onClick = onFork)
+            }
             if (onToggleReadAloud != null) {
                 ActionPillItem(
                     icon = if (isReadingAloud) Icons.Rounded.Stop else Icons.Rounded.GraphicEq,
-                    label = "Read aloud",
-                    contentDescription = if (isReadingAloud) "Stop reading" else "Read aloud",
+                    label = if (isReadingAloud) "Stop reading" else "Read aloud",
                     tint = MaterialTheme.colorScheme.primary,
                     onClick = onToggleReadAloud,
                 )
@@ -1083,7 +1096,7 @@ private fun ActionPillItem(
 ) {
     Row(
         modifier = Modifier
-            .heightIn(min = 38.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),

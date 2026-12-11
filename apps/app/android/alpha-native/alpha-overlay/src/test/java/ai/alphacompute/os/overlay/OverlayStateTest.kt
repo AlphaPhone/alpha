@@ -717,6 +717,12 @@ class OverlayStateTest {
         assertEquals("Ready.", parsed!!.text)
         assertEquals(1, parsed.receipts.size)
         assertEquals(9, parsed.receipts.single().readbackSnapId)
+        assertFalse(parsed.receipts.single().verified)
+        val mixed = requireNotNull(AlphaOverlayBrokerProtocol.parseChatResponse(
+            """{"reply":"Receipts","receipts":[{"title":"Unknown","verified":"true","readbackSnapId":1},
+                {"title":"Missing readback","verified":true},{"title":"Confirmed","verified":true,"readbackSnapId":2}]}""",
+        ))
+        assertEquals(listOf(false, false, true), mixed.receipts.map { it.verified })
         assertNull(AlphaOverlayBrokerProtocol.parseChatResponse("""{"reply":""}"""))
 
         val singleShare = AlphaOverlayBrokerProtocol.extractSharedPrompt(
@@ -1323,7 +1329,18 @@ class OverlayStateTest {
             ),
         )
 
+        store.saveTurns(turns, "selected-thread")
+        assertEquals("selected-thread", store.loadConversation()?.id)
+        val original = requireNotNull(store.loadConversation())
+        store.saveTurns(turns.take(1), "fork", original)
+        val fork = requireNotNull(store.loadConversation())
+        assertEquals("fork", fork.id)
+        assertEquals(original, fork.original)
+        assertFalse(AssistSheetState(composerText = "private draft").canSwitchChat)
+        assertFalse(AssistSheetState(isSending = true).canSwitchChat)
         store.saveTurns(turns)
+        assertNull(store.loadConversation()?.original)
+        assertNull(store.loadConversation()?.id)
         val reloaded = store.loadTurns()
         assertNotNull(reloaded)
         assertEquals(2, reloaded!!.size)

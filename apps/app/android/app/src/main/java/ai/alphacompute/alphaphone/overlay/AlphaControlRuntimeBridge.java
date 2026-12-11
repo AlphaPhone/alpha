@@ -8,6 +8,7 @@ import ai.eliza.os.agent.AgentService;
 import android.content.Context;
 import android.net.Uri;
 import android.util.Log;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 
@@ -17,6 +18,7 @@ public final class AlphaControlRuntimeBridge {
     private static final Object LOCK = new Object();
 
     private static AlphaUiControlExecutor executor;
+    private static volatile AlphaAgentService.Session session;
     private static AutoCloseable statusObserver;
     private static AutoCloseable readyObserver;
 
@@ -27,41 +29,44 @@ public final class AlphaControlRuntimeBridge {
         if (context == null) return;
         Context appContext = context.getApplicationContext();
         synchronized (LOCK) {
-            if (executor != null) return;
-            AlphaUiControlExecutor created = new AlphaUiControlExecutor(appContext, AlphaControlRuntimeBridge::dispatchNativeRequest);
-            executor = created;
-            readyObserver = AlphaAgentService.onReady(() -> startIfAttached(created));
-            statusObserver = AlphaAgentService.observe(() -> {
-                String state = AlphaAgentService.status(appContext).optString("state", "");
-                if ("running".equals(state)) {
-                    startIfAttached(created);
-                } else if ("stopped".equals(state) || "failed".equals(state) || "unavailable".equals(state)) {
-                    created.stop();
-                }
-            });
-            if ("running".equals(AlphaAgentService.status(appContext).optString("state", ""))) {
-                startIfAttached(created);
+            if (statusObserver == null) {
+                statusObserver = AlphaAgentService.observe(() -> reconcile(appContext));
+                readyObserver = AlphaAgentService.onReady(() -> reconcile(appContext));
             }
         }
+        reconcile(appContext);
+    }
+
+    public static void reconcile(Context context) {
+        Context app = context.getApplicationContext();
+        synchronized (LOCK) {
+            if (statusObserver == null) return;
+            var current = AlphaAgentService.servingSession(app);
+            if (Objects.equals(current, session)) return;
+            stopLocked();
+            if (current == null || AgentService.channel().policy().servingEpoch() != current.epoch()) return;
+            session = current;
+            executor = new AlphaUiControlExecutor(app,
+                (method, path, body) -> dispatchNativeRequest(app, current, method, path, body));
+            Log.i(TAG, "Starting control executor for resident epoch " + current.epoch());
+            executor.start();
+        }
+    }
+
+    private static void stopLocked() {
+        session = null;
+        if (executor != null) executor.stop();
+        executor = null;
     }
 
     /** Stops the native external-app control executor and detaches lifecycle observers. */
     public static void detach() {
-        AlphaUiControlExecutor stopped;
-        AutoCloseable status;
-        AutoCloseable ready;
         synchronized (LOCK) {
-            stopped = executor;
-            status = statusObserver;
-            ready = readyObserver;
-            executor = null;
+            closeQuietly(readyObserver);
+            closeQuietly(statusObserver);
             statusObserver = null;
             readyObserver = null;
-        }
-        closeQuietly(ready);
-        closeQuietly(status);
-        if (stopped != null) {
-            stopped.stop();
+            stopLocked();
         }
     }
 
@@ -80,26 +85,30 @@ public final class AlphaControlRuntimeBridge {
             : active.pushPreparedObservation(prepared, current);
     }
 
-    private static void startIfAttached(AlphaUiControlExecutor target) {
-        synchronized (LOCK) {
-            if (executor != target) return;
-        }
-        Log.i(TAG, "Starting AlphaUiControlExecutor on resident agent channel");
-        target.start();
-    }
-
     private static CompletableFuture<AlphaUiControlExecutor.TransportResponse> dispatchNativeRequest(
+        Context context,
+        AlphaAgentService.Session owner,
         String method,
         String path,
         byte[] body
     ) {
-        return AgentService.request(method, path, body)
-            .handle((AgentChannel.Response response, Throwable error) -> {
-                if (error != null || response == null) {
-                    return new AlphaUiControlExecutor.TransportResponse(503, new byte[0]);
-                }
-                return new AlphaUiControlExecutor.TransportResponse(response.status(), response.body());
-            });
+        var unavailable = new AlphaUiControlExecutor.TransportResponse(503, new byte[0]);
+        if (owner != session || !owner.equals(AlphaAgentService.servingSession(context))) {
+            return CompletableFuture.completedFuture(unavailable);
+        }
+        CompletableFuture<AgentChannel.Response> request;
+        var policy = AgentService.channel().policy();
+        synchronized (policy) {
+            if (owner != session || owner.epoch() != policy.servingEpoch()) {
+                return CompletableFuture.completedFuture(unavailable);
+            }
+            request = AgentService.request(method, path, body);
+        }
+        return request.handle((response, error) -> {
+            if (error != null || response == null || owner != session
+                || !owner.equals(AlphaAgentService.servingSession(context))) return unavailable;
+            return new AlphaUiControlExecutor.TransportResponse(response.status(), response.body());
+        });
     }
 
     private static void closeQuietly(AutoCloseable closeable) {

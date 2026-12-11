@@ -410,7 +410,7 @@ object AlphaOverlayBrokerProtocol {
                     toolLabel = label.ifEmpty { tier.displayName },
                     detail = detail,
                     readbackSnapId = snapId,
-                    verified = item.optBoolean("verified", true),
+                    verified = item.opt("verified") == true && item.optInt("readbackSnapId", 0) > 0,
                 )
             }
         }
@@ -428,7 +428,7 @@ object AlphaOverlayBrokerProtocol {
                     toolLabel = toolTitle.ifEmpty { tier.displayName },
                     detail = toolSummary,
                     readbackSnapId = snapId,
-                    verified = root.optBoolean("verified", true),
+                    verified = root.opt("verified") == true && root.optInt("readbackSnapId", 0) > 0,
                 )
             }
         }

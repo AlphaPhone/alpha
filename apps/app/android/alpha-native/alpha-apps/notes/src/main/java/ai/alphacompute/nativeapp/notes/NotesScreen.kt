@@ -260,6 +260,9 @@ private fun notePreviewSnippet(note: NoteEntry): String {
 @Composable
 internal fun NotesScreen(
     uiState: NotesUiState,
+    onSwitchStorage: () -> Unit,
+    accountSelected: Boolean,
+    accountAvailable: Boolean,
     onSearchChange: (String) -> Unit,
     onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onToggleLayoutMode: () -> Unit,
@@ -313,6 +316,9 @@ internal fun NotesScreen(
     if (editingNote == null || editor == null) {
         NotesHomeScreen(
             uiState = uiState,
+            onSwitchStorage = onSwitchStorage,
+            accountSelected = accountSelected,
+            accountAvailable = accountAvailable,
             palette = palette,
             folderCounts = folderCounts,
             onSearchChange = onSearchChange,
@@ -401,6 +407,9 @@ private fun shareNoteText(context: Context, note: NoteEntry) {
 @Composable
 private fun NotesHomeScreen(
     uiState: NotesUiState,
+    onSwitchStorage: () -> Unit,
+    accountSelected: Boolean,
+    accountAvailable: Boolean,
     palette: NotesPalette,
     folderCounts: Map<String, Int>,
     onSearchChange: (String) -> Unit,
@@ -751,6 +760,28 @@ private fun NotesHomeScreen(
                     }
                 }
 
+                if (!isSelecting && !showSearchBar) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (accountSelected) "Account notes" else "On this phone only",
+                            color = palette.foreground,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onSwitchStorage) {
+                            Text(
+                                text = when {
+                                    accountSelected -> "See phone notes"
+                                    accountAvailable -> "See account notes"
+                                    else -> "Connect to Alpha"
+                                },
+                            )
+                        }
+                    }
+                }
                 if (!isSelecting && uiState.folders.isNotEmpty()) {
                     val activeFolder = uiState.selectedFolder
                     if (activeFolder != null) {

@@ -217,6 +217,9 @@ class AlphaAgentTransportTest {
         assertEquals("Summarize this screen", BinderJsonCodec.extractStringField(convBody, "text"))
         assertTrue(convBody.contains("\"images\":[{\"data\":\"AQIDBA==\",\"mimeType\":\"image/jpeg\",\"name\":\"shot.jpg\"}]"))
         assertEquals("conv-12", BinderJsonCodec.extractConversationId("""{"conversation":{"id":"conv-12"}}"""))
+        assertEquals("chat", BinderJsonCodec.extractConversationId("""{"owner":{"id":"actor"},"conversations":[{"id":"chat"}]}"""))
+        assertEquals(null, BinderJsonCodec.extractConversationId("""{"conversations":[],"id":"unrelated"}"""))
+        assertEquals(null, BinderJsonCodec.extractConversationId("""{"conversation":{"id":42}}"""))
 
         val largeBase64 = "B".repeat(80_000)
         val largeDataUrl = "data:image/jpeg;base64,$largeBase64"

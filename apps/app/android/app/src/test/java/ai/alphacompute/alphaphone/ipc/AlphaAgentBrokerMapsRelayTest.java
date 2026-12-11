@@ -69,8 +69,8 @@ public final class AlphaAgentBrokerMapsRelayTest {
                         JSONObject payload = frame.getJSONObject("payload");
                         String routePath = payload.getString("path");
                         if (routePath.endsWith("/stream")) {
-                            streamStarted.countDown();
                             if (holdStream.get()) {
+                                streamStarted.countDown();
                                 linkClosed.await(5, TimeUnit.SECONDS);
                                 blockStream.countDown();
                                 return new ByteArrayInputStream(new byte[0]);

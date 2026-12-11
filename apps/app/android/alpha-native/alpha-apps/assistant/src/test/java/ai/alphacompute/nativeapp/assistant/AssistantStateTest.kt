@@ -10,6 +10,7 @@ import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
+import ai.alphacompute.nativeapp.common.ipc.ConversationRoute
 import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
@@ -66,6 +67,8 @@ class AssistantStateTest {
 
     private class CalendarBroker : BinderBrokerProbe {
         val capturedPaths = mutableListOf<String>()
+        var creates = 0
+        val frames = mutableListOf<BrokerRequestFrame>()
         override val isConnected: Boolean = true
         override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
             onConnected("""{"model":"Gemma 4 E2B"}""")
@@ -74,6 +77,11 @@ class AssistantStateTest {
         override fun unbind() = Unit
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
             capturedPaths += "${frame.method} ${frame.path}"
+            frames.add(frame)
+            if (frame.path == AlphaBinderContract.PATH_CONVERSATIONS && frame.method == "POST") {
+                creates++
+                return BrokerResponseFrame(frame.callId, 200, """{"conversation":{"id":"conversation-$creates"}}""")
+            }
             return BrokerResponseFrame(
                 callId = frame.callId,
                 status = 200,
@@ -362,7 +370,7 @@ class AssistantStateTest {
                 id = "r2",
                 category = ToolReceiptCategory.MESSAGES,
                 title = "Messages · Draft",
-                summary = "Sent to Maya",
+                summary = "Sent {draft} to Maya",
                 executionTier = "Direct OS",
                 verified = false,
             ),
@@ -370,6 +378,82 @@ class AssistantStateTest {
         val json = AssistantDbSchema.serializeReceipts(receipts)
         val parsed = AssistantDbSchema.deserializeReceipts(json)
         assertEquals(receipts, parsed)
+        val partial = """[{"id":"r","category":"MESSAGES","title":"Draft","verified" : false},
+            {"id":"s","category":"MESSAGES","title":"Draft","verified":"true"},
+            {"id":"t","category":"MESSAGES","title":"Draft"}]"""
+        assertEquals(listOf(false, false, false), AssistantDbSchema.deserializeReceipts(partial).map { it.verified })
+    }
+
+    @Test
+    fun newForkEditAndRestoredSelectionUseSeparateResidentConversations() = runTest {
+        val database = InMemoryAssistantPersistence()
+        val broker = CalendarBroker()
+        val first = createStore(persistence = database, probe = broker)
+        assertEquals(ConversationRoute.Latest, first.uiState.value.conversationRoute)
+        first.startNewThread()
+        assertEquals(ConversationRoute.New(), first.uiState.value.conversationRoute)
+        first.submitPrompt(explicitPrompt = "first only")
+        val firstId = first.uiState.value.activeThreadId
+        first.submitPrompt(explicitPrompt = "later content")
+        assertEquals(1, broker.creates)
+        first.startNewThread()
+        assertEquals(ConversationRoute.New(), first.uiState.value.conversationRoute)
+        first.submitPrompt(explicitPrompt = "second only")
+        assertEquals(2, broker.creates)
+        assertEquals("/api/conversations/conversation-2/messages", broker.frames.last().path)
+        assertFalse(broker.frames.last().bodyJson.orEmpty().contains("first only"))
+        val restored = createStore(persistence = database, probe = broker)
+        restored.selectThread(firstId)
+        assertEquals(ConversationRoute.Existing("conversation-1"), restored.uiState.value.conversationRoute)
+        restored.submitPrompt(explicitPrompt = "first continued")
+        assertEquals("/api/conversations/conversation-1/messages", broker.frames.last().path)
+
+        val turns = restored.uiState.value.activeThread!!.turns
+        val fork = restored.forkConversationFromTurn(turns[1].id)
+        assertEquals(ConversationRoute.New(), restored.uiState.value.conversationRoute)
+        restored.submitPrompt(explicitPrompt = "from fork")
+        assertEquals("/api/conversations/conversation-3/messages", broker.frames.last().path)
+        assertTrue(broker.frames.last().bodyJson.orEmpty().contains("first only"))
+        assertFalse(broker.frames.last().bodyJson.orEmpty().contains("later content"))
+        restored.selectThread(firstId)
+        restored.startEditingTurn(turns[2].id)
+        restored.updateComposer("replacement")
+        restored.submitPrompt()
+        assertEquals("/api/conversations/conversation-4/messages", broker.frames.last().path)
+        assertTrue(broker.frames.last().bodyJson.orEmpty().contains("replacement"))
+        assertFalse(broker.frames.last().bodyJson.orEmpty().contains("later content"))
+        assertFalse(broker.frames.last().bodyJson.orEmpty().contains("first continued"))
+        restored.selectThread(requireNotNull(fork))
+        assertEquals(ConversationRoute.Existing("conversation-3"), restored.uiState.value.conversationRoute)
+        val returned = createStore(persistence = database, probe = broker)
+        assertEquals(fork, returned.uiState.value.activeThreadId)
+        assertEquals(firstId, returned.uiState.value.originalThreadId)
+        returned.selectThread(requireNotNull(returned.uiState.value.originalThreadId))
+        assertEquals(ConversationRoute.Existing("conversation-4"), returned.uiState.value.conversationRoute)
+        assertNull(returned.uiState.value.originalThreadId)
+    }
+
+    @Test
+    fun missingExplicitThreadNeverSendsToLatestOrLegacyChat() = runTest {
+        val frames = mutableListOf<BrokerRequestFrame>()
+        val failing = object : BinderBrokerProbe by CalendarBroker() {
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                frames += frame
+                return BrokerResponseFrame(frame.callId, 404, """{"error":"missing"}""")
+            }
+        }
+        val persistence = InMemoryAssistantPersistence()
+        persistence.saveThreadHeader(AssistantThread("first", "private", "Now", emptyList(), "missing"), 1L)
+        val store = createStore(persistence = persistence, probe = failing)
+        store.submitPrompt(explicitPrompt = "private")
+        assertEquals(listOf("/api/conversations/missing/messages"), frames.map { it.path })
+        assertEquals("private", store.uiState.value.retryablePrompt)
+        store.startNewThread()
+        store.submitPrompt(explicitPrompt = "new")
+        assertEquals(2, frames.size)
+        assertEquals(AlphaBinderContract.PATH_CONVERSATIONS, frames.last().path)
+        assertEquals("POST", frames.last().method)
+        assertEquals("new", store.uiState.value.retryablePrompt)
     }
 
     @Test
@@ -389,6 +473,7 @@ class AssistantStateTest {
         assertEquals(2, restored!!.turns.size)
         assertEquals(TurnAuthor.USER, restored.turns[0].author)
         assertEquals(ToolReceiptCategory.CALENDAR, restored.turns[1].receipts.first().category)
+        assertFalse(restored.turns[1].receipts.first().verified)
     }
 
     @Test
@@ -408,7 +493,7 @@ class AssistantStateTest {
         assertEquals("Check my evening calendar", autoSubmitted)
 
         store.submitPrompt(explicitPrompt = autoSubmitted)
-        assertTrue(liveProbe.capturedPaths.contains("POST ${AlphaBinderContract.PATH_CHAT}"))
+        assertTrue(liveProbe.capturedPaths.contains("POST /api/conversations/conversation-1/messages"))
         val last = store.uiState.value.activeThread!!.turns.last()
         assertEquals("Calendar clear after 5 PM.", last.text)
         assertFalse(AntiSlopGuard.containsCannedAck(last.text))
@@ -521,6 +606,7 @@ class AssistantStateTest {
                 threadId: String?,
                 images: List<ai.alphacompute.nativeapp.common.ipc.ChatImageAttachment>,
                 attachments: List<String>,
+                route: ConversationRoute,
             ): AssistantAgentReply {
                 gate.await()
                 return AssistantAgentReply("private reply")
@@ -617,7 +703,7 @@ class AssistantStateTest {
 
     @Test
     fun handingOffVoiceMidTurnSpeaksTheReplyHereBeforeAskAlphaListensInTheSameConversation() = runTest {
-        val reply = CompletableDeferred<Unit>()
+        var reply = CompletableDeferred<Unit>()
         val liveProbe = object : BinderBrokerProbe {
             override val isConnected: Boolean = true
             override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
@@ -676,6 +762,20 @@ class AssistantStateTest {
         manual.updateVoiceTranscript(manual.uiState.value.voiceVisit, "Private typed draft")
         assertNull(manual.handOffVoice { handedOver += 1 })
         assertEquals(1, handedOver)
+
+        reply = CompletableDeferred()
+        store.openVoiceSheet { _, _ -> }
+        val background = async(start = CoroutineStart.UNDISPATCHED) {
+            store.submitPrompt(explicitPrompt = "Read my reply", fromVoice = true)
+        }
+        assertEquals(AssistantVoiceHandoff("", true), store.handOffVoice { handedOver += 1 })
+        store.retireVoice()
+        store.keepHandedOffReply()
+        reply.complete(Unit)
+        background.await()
+        assertEquals(1, handedOver)
+        assertEquals(listOf("Signal is open."), spoken)
+        assertFalse(store.uiState.value.isVoiceSheetOpen)
     }
 
     @Test

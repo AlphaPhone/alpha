@@ -22,7 +22,7 @@ data class AssistToolReceipt(
     val toolLabel: String,
     val detail: String,
     val readbackSnapId: Int,
-    val verified: Boolean = true,
+    val verified: Boolean = false,
 )
 
 /** One user-and-Alpha exchange with structured receipts and honest error/pending status. */
@@ -93,7 +93,12 @@ data class AssistSheetState(
     val editingTurnId: Int? = null,
     val readingAloudTurnId: Int? = null,
     val selectedActionMessageKey: String? = null,
+    val hasOriginal: Boolean = false,
 ) {
+    val canSwitchChat: Boolean
+        get() = !isSending && !isVoiceSessionActive && composerText.isEmpty() && pendingApproval == null &&
+            attachedScreenshots.isEmpty() && sharedAttachments.isEmpty() && editingTurnId == null && replyQuoteText == null
+
     val activeContext: ActiveAppContext?
         get() = contexts.getOrNull(activeContextIndex)
 

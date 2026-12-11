@@ -55,17 +55,42 @@ class OverlayReceiptStore(
     private val backing: OverlayKeyValueStore,
     private val maxRetainedTurns: Int = DEFAULT_MAX_TURNS,
 ) {
-    /** Loads persisted turns (returns null when no persisted turns exist yet or JSON is corrupt). */
-    fun loadTurns(): List<AssistTurn>? {
+    data class SavedConversation(
+        val id: String?,
+        val turns: List<AssistTurn>,
+        val original: SavedConversation? = null,
+    )
+
+    fun loadConversation(): SavedConversation? {
         val raw = backing.getString(KEY_RECENT_TURNS_JSON) ?: return null
-        return decodeTurnsJson(raw)
+        if (raw.trimStart().startsWith("[")) {
+            return decodeTurnsJson(raw)?.let { SavedConversation(null, it) }
+        }
+        val wrapper = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val original = wrapper.optJSONObject("original")?.let { decodeConversation(it) }
+        return decodeConversation(wrapper)?.copy(original = original)
     }
 
-    /** Persists the latest [turns] (bounded to [maxRetainedTurns]) as clean JSON. */
-    fun saveTurns(turns: List<AssistTurn>) {
+    private fun decodeConversation(wrapper: JSONObject): SavedConversation? {
+        val turns = decodeTurns(wrapper.optJSONArray("turns") ?: return null) ?: return null
+        val id = (wrapper.opt("conversation") as? String)?.takeIf { it.isNotBlank() }
+        return SavedConversation(id, turns)
+    }
+
+    fun loadTurns(): List<AssistTurn>? = loadConversation()?.turns
+
+    fun saveTurns(turns: List<AssistTurn>, conversationId: String? = null, original: SavedConversation? = null) {
+        val snapshot = encodeConversation(turns, conversationId) ?: return
+        if (original != null) snapshot.put("original", encodeConversation(original.turns, original.id))
+        backing.putString(KEY_RECENT_TURNS_JSON, snapshot.toString())
+    }
+
+    private fun encodeConversation(turns: List<AssistTurn>, conversationId: String?): JSONObject? {
         val trimmed = turns.filter { !it.isPending && !it.isError && !it.isLocal }.takeLast(maxRetainedTurns)
-        if (trimmed.isEmpty()) return
-        backing.putString(KEY_RECENT_TURNS_JSON, encodeTurnsJson(trimmed))
+        if (trimmed.isEmpty()) return null
+        return JSONObject()
+            .put("turns", encodeTurns(trimmed))
+            .put("conversation", conversationId)
     }
 
     /** Clears persisted turns cleanly. */
@@ -84,7 +109,9 @@ class OverlayReceiptStore(
         }
 
         /** Encodes [turns] into compact deterministic JSON with canned-ack sanitization. */
-        fun encodeTurnsJson(turns: List<AssistTurn>): String {
+        fun encodeTurnsJson(turns: List<AssistTurn>): String = encodeTurns(turns).toString()
+
+        private fun encodeTurns(turns: List<AssistTurn>): JSONArray {
             val array = JSONArray()
             for (turn in turns) {
                 val receiptsArray = JSONArray()
@@ -110,12 +137,14 @@ class OverlayReceiptStore(
                 }
                 array.put(obj)
             }
-            return array.toString()
+            return array
         }
 
         /** Decodes persisted JSON back into [AssistTurn]s; returns null on malformed payload. */
-        fun decodeTurnsJson(rawJson: String): List<AssistTurn>? = runCatching {
-            val array = JSONArray(rawJson)
+        fun decodeTurnsJson(rawJson: String): List<AssistTurn>? =
+            runCatching { JSONArray(rawJson) }.getOrNull()?.let(::decodeTurns)
+
+        private fun decodeTurns(array: JSONArray): List<AssistTurn>? = runCatching {
             val result = ArrayList<AssistTurn>(array.length())
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
@@ -133,7 +162,7 @@ class OverlayReceiptStore(
                             toolLabel = r.optString("toolLabel", tier.displayName),
                             detail = r.optString("detail", ""),
                             readbackSnapId = r.optInt("readbackSnapId", 1),
-                            verified = r.optBoolean("verified", false),
+                            verified = r.opt("verified") == true && r.optInt("readbackSnapId", 0) > 0,
                         ),
                     )
                 }

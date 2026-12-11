@@ -12,6 +12,7 @@ import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.eliza.os.agent.AgentCredentials;
 import ai.eliza.os.agent.LaunchFrame;
 import android.app.Application;
 import android.content.Intent;
@@ -337,11 +338,14 @@ public final class AlphaDirectConfigAndByokLaunchTest {
             Optional.empty(),
             variables,
             null,
-            directLlm
+            directLlm,
+            new AgentCredentials.Account("alice", "org")
         );
         assertFalse(launchJson.contains("sk-byok-launch-secret-7788"));
         assertFalse(launchJson.contains("sk_car_voice_launch_secret_3344"));
         JSONObject parsedDoc = new JSONObject(launchJson);
+        assertEquals("alice", parsedDoc.getJSONObject("account").getString("userId"));
+        assertEquals("org", parsedDoc.getJSONObject("account").getString("organizationId"));
         JSONObject model = parsedDoc.getJSONObject("model");
         assertEquals("own-key", model.getString("backend"));
         assertEquals("https://api.openai.com/v1", model.getString("ownKeyBaseUrl"));
@@ -355,8 +359,10 @@ public final class AlphaDirectConfigAndByokLaunchTest {
             Optional.empty(),
             Map.of(),
             null,
+            null,
             null
         );
+        assertFalse(new JSONObject(localLaunchJson).has("account"));
         assertEquals("none", new JSONObject(localLaunchJson).getJSONObject("model").getString("backend"));
 
         AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);

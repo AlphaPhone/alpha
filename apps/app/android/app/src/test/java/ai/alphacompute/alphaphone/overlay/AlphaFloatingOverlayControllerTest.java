@@ -47,6 +47,35 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 35)
 public final class AlphaFloatingOverlayControllerTest {
+    @Test public void voiceContinuationRequiresAFreshRequestForTheServingOwnerAndEpoch() {
+        var serving = new ai.alphacompute.alphaphone.AlphaAgentService.Session(8L, "current");
+        var request = new android.content.Intent(AlphaFloatingOverlayService.ACTION_HANDOFF_VOICE)
+            .putExtra("handoff_source", "native-assistant")
+            .putExtra("handoff_heard", "")
+            .putExtra("handoff_conversation", "first")
+            .putExtra("handoff_owner_scope", "current")
+            .putExtra("handoff_epoch", 8L)
+            .putExtra("requested_elapsed_ms", 1_000L);
+        assertTrue(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 6_000L));
+        assertFalse(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 6_001L));
+        assertFalse(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 999L));
+        assertFalse(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, null, 2_000L));
+        request.putExtra("handoff_new_conversation", true);
+        assertFalse(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 2_000L));
+        request.putExtra("handoff_conversation", "");
+        assertTrue(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 2_000L));
+        request.putExtra("handoff_new_conversation", "true");
+        assertFalse(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 2_000L));
+        request.removeExtra("handoff_new_conversation");
+        request.removeExtra("handoff_conversation");
+        assertFalse(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 2_000L));
+        request.putExtra("handoff_conversation", "first");
+        request.putExtra("handoff_owner_scope", "another");
+        assertFalse(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 2_000L));
+        request.putExtra("handoff_owner_scope", "current").putExtra("handoff_epoch", 7L);
+        assertFalse(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 2_000L));
+    }
+
     @Test public void readsOnlyTheCurrentSheetControlsFromTheExactHudActivity() {
         var hud = new ComponentName("ai.alphacompute.os.overlay", "ai.alphacompute.os.overlay.AlphaPhoneUseHudActivity");
         var sibling = new ComponentName(hud.getPackageName(), "ai.alphacompute.os.overlay.AlphaAssistSheetActivity");
@@ -631,6 +660,16 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertEquals(7, recognized.size());
                 recognized.get(6).accept(new JSONObject(Map.of("text", "Hide Ask Alpha")));
                 assertEquals("Owner's unsent draft Hide Ask Alpha", composer.getText().toString());
+                assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+                var staleReview = new java.util.concurrent.atomic.AtomicReference<Boolean>();
+                overlay.onScreenReview("old queued review", "private action", staleReview::set);
+                overlay.onVoiceTranscript("old queued voice");
+                overlay.expandFromAssist("old queued draft", AlphaFloatingOverlayController.PillAction.OPEN, null);
+                overlay.onResidentChanged();
+                shadowOf(Looper.getMainLooper()).idle();
+                assertEquals(Boolean.FALSE, staleReview.get());
+                assertEquals("", composer.getText().toString());
+                assertEquals(0, messages.getChildCount());
                 assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
             }
         }

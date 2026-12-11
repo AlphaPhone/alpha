@@ -213,6 +213,31 @@ class AlphaOverlayAgentClientTest {
     }
 
     @Test
+    fun pinnedChatDoesNotFallbackToAnUnrelatedChatOnMissingOrMalformedConversation() = runBlocking {
+        val broker = FakeBinder(alive = true)
+        val paths = mutableListOf<String>()
+        val transport = FakeTransport(
+            onBind = { conn, _ ->
+                conn.onServiceConnected(null, broker)
+                true
+            },
+            onRequest = { _, frame, onResponse ->
+                paths.add(frame.method + " " + frame.path)
+                onResponse(AlphaOverlayAgentClient.BinderHttpResponse(status = 404, bodyUtf8 = "{}"))
+                true
+            },
+        )
+        val client = AlphaOverlayAgentClient(appContext = null, binderTransport = transport)
+        assertTrue(client.bind())
+        client.restoreConversation(null, "selected", false)
+        assertTrue(client.sendChat("private") is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable)
+        assertEquals(listOf("POST /api/conversations/selected/messages"), paths)
+        client.resetConversation()
+        assertTrue(client.sendChat("new prompt") is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable)
+        assertEquals(listOf("POST /api/conversations/selected/messages", "POST /api/conversations"), paths)
+    }
+
+    @Test
     fun overlayClientPropagatesAskBeforeActingMetadataFlagPerTurn() = runBlocking {
         val broker = FakeBinder(alive = true)
         val capturedTurnBodies = mutableListOf<String>()

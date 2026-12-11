@@ -524,7 +524,9 @@ public final class AlphaFloatingOverlayController implements
             String action = intent.getAction();
             if (Intent.ACTION_SCREEN_OFF.equals(action)) {
                 keyguardHidden = true;
+                interactionGeneration.incrementAndGet();
                 mainHandler.post(() -> {
+                    cancelAssistEntry();
                     pickerHidden = false;
                     AlphaOverlayAttachments.clearPickerSession();
                     clearPendingExpand();
@@ -771,6 +773,7 @@ public final class AlphaFloatingOverlayController implements
     private boolean pendingTransientSurface;
     private boolean dodging;
     private boolean turnInFlight;
+    private final AtomicLong interactionGeneration = new AtomicLong();
     private final AtomicLong uiTurnEpoch = new AtomicLong();
     private int navBottomInsetPx;
     private int statusTopInsetPx;
@@ -1039,7 +1042,12 @@ public final class AlphaFloatingOverlayController implements
 
     void expandFromAssist(String initialQuery, PillAction action, AlphaVoiceInteractionSession.CoreAssistVisit visit,
         AlphaOverlayChatClient.ScreenSnapshot openingScreen) {
+        long generation = interactionGeneration.get();
         mainHandler.post(() -> {
+            if (generation != interactionGeneration.get()) {
+                if (visit != null) visit.dismiss();
+                return;
+            }
             if (visit != null && !visit.open()) return;
             clearPendingExpand();
             endAssist();
@@ -1514,14 +1522,60 @@ public final class AlphaFloatingOverlayController implements
         return mode;
     }
 
+    public void onResidentChanged() {
+        interactionGeneration.incrementAndGet();
+        chatClient.invalidateResident();
+        if (Looper.myLooper() == Looper.getMainLooper()) clearResidentState();
+        else mainHandler.postAtFrontOfQueue(this::clearResidentState);
+    }
+
+    private void clearResidentState() {
+        stopVoiceForProtectedOrLockedState();
+        cancelAssistEntry();
+        clearPendingExpand();
+        clearLeasePrompt();
+        pickerHidden = false;
+        AlphaOverlayAttachments.clearPickerSession();
+        controlUsedOps = 0;
+        controlMaxOps = 0;
+        controlActive = false;
+        stoppingControl = false;
+        controlAppLabel = "";
+        controlStopOutcome = null;
+        pendingAttachments.clear();
+        renderPendingAttachmentsStrip();
+        if (inputField != null) inputField.setText("");
+        capturedScreen = null;
+        if (sheetHistoryList != null) sheetHistoryList.removeAllViews();
+        startNewChatFromOverlay();
+        previouslyPresentedReviewIds.clear();
+        suppressedReviewOwnerConversations.clear();
+        if (mode == Mode.SHEET) collapseSheet();
+        else {
+            endAssist();
+            if (mode == Mode.CONTROL_ACTIVE) setMode(restingMode());
+        }
+    }
+
     /**
      * Continues a voice conversation handed off from a native Activity without tearing down the dock: the next
      * turn joins {@code conversation}, and the words that app had heard so far open what the owner says next.
      */
     public void continueVoiceFromHandoff(String source, String conversation, String heardBefore) {
+        continueVoiceFromHandoff(source, conversation, heardBefore, false);
+    }
+
+    void continueVoiceFromHandoff(String source, String conversation, String heardBefore, boolean fresh) {
         if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
-        mainHandler.post(() -> {
-            if (isDeviceLocked() || sensitiveHidden) return;
+        long generation = interactionGeneration.get();
+        Runnable resume = () -> {
+            if (generation != interactionGeneration.get() || isDeviceLocked() || sensitiveHidden) return;
+            boolean named = conversation != null && !conversation.isBlank();
+            if (fresh && named) return;
+            if (fresh || (named && !conversation.equals(chatClient.activeConversationId()))) {
+                if (turnInFlight || pendingLease != null || pendingScreenReview != null || isVoiceSessionActive()) return;
+                startNewChatFromOverlay();
+            }
             if (rootView == null) {
                 ensureWindowAttached(true);
             }
@@ -1529,7 +1583,9 @@ public final class AlphaFloatingOverlayController implements
                 setMode(Mode.VOICE_ACTIVE);
             }
             chatClient.continueHandedOffVoice(conversation, heardBefore, this::deliverAmbientVoice);
-        });
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) resume.run();
+        else mainHandler.post(resume);
     }
 
     void collapseSheet() {
@@ -2179,7 +2235,7 @@ public final class AlphaFloatingOverlayController implements
 
     @Override public void onControlStep(String packageName, String opType, boolean active) {
         String label = chatClient.resolveAppLabel(packageName);
-        mainHandler.post(() -> {
+        postForInteraction(() -> {
             controlActive = active;
             if (active) {
                 controlAppLabel = label.isEmpty() ? packageName : label;
@@ -2527,7 +2583,7 @@ public final class AlphaFloatingOverlayController implements
 
     @Override public void dismissTrackedProposalReview(String reviewId) {
         if (reviewId == null || reviewId.isBlank()) return;
-        mainHandler.post(() -> {
+        postForInteraction(() -> {
             previouslyPresentedReviewIds.remove(reviewId);
             suppressedReviewOwnerConversations.remove(reviewId);
             if (reviewId.equals(pendingReviewId)) {
@@ -2551,7 +2607,12 @@ public final class AlphaFloatingOverlayController implements
         boolean requireCoreVisit,
         Consumer<Boolean> choose
     ) {
+        long generation = interactionGeneration.get();
         mainHandler.post(() -> {
+            if (generation != interactionGeneration.get()) {
+                if (choose != null) choose.accept(requireCoreVisit ? Boolean.FALSE : null);
+                return;
+            }
             boolean isTracked = reviewId != null && !reviewId.isBlank();
             if (isTracked && suppressedReviewOwnerConversations.containsKey(reviewId)) {
                 String ownerConversationId = suppressedReviewOwnerConversations.get(reviewId);
@@ -2871,9 +2932,16 @@ public final class AlphaFloatingOverlayController implements
         presentNextQueuedReview();
     }
 
+    private void postForInteraction(Runnable task) {
+        long generation = interactionGeneration.get();
+        mainHandler.post(() -> {
+            if (generation == interactionGeneration.get()) task.run();
+        });
+    }
+
     private void runOnMain(Runnable task) {
         if (Looper.myLooper() == Looper.getMainLooper()) task.run();
-        else mainHandler.post(task);
+        else postForInteraction(task);
     }
 
     @Override public void onVoiceState(boolean listening, String statusText) {
@@ -2960,7 +3028,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     @Override public void onVoicePartialTranscript(String partial) {
-        mainHandler.post(() -> {
+        postForInteraction(() -> {
             voicePartialText = partial == null ? "" : partial.trim();
             if (mode == Mode.SHEET && voiceListening) {
                 updateVoiceInterimBubble(voicePartialText);
@@ -2971,7 +3039,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     @Override public void onVoiceLevelChanged(float normalizedLevel) {
-        mainHandler.post(() -> {
+        postForInteraction(() -> {
             if (pillWaveform != null) {
                 pillWaveform.setVoiceLevel(normalizedLevel);
             }
@@ -3002,8 +3070,12 @@ public final class AlphaFloatingOverlayController implements
         });
     }
 
+    @Override public void onVoiceDraft(String transcript) {
+        postForInteraction(() -> deliverAmbientVoice(transcript, true));
+    }
+
     @Override public void onVoiceTranscript(String transcript) {
-        mainHandler.post(() -> {
+        postForInteraction(() -> {
             voiceTranscribing = false;
             voicePartialText = "";
             clearVoiceInterimBubble();
@@ -3017,6 +3089,10 @@ public final class AlphaFloatingOverlayController implements
      * give up that reply and become the next turn; words that cannot be sent now are kept in the message box, and the owner is told.
      */
     private void deliverAmbientVoice(String transcript) {
+        deliverAmbientVoice(transcript, false);
+    }
+
+    private void deliverAmbientVoice(String transcript, boolean draftOnly) {
         voiceTranscribing = false;
         voicePartialText = "";
         if (sensitiveHidden || isDeviceLocked() || transcript == null || transcript.isBlank()) return;
@@ -3029,9 +3105,10 @@ public final class AlphaFloatingOverlayController implements
         boolean typed = inputField.length() != 0;
         if (opening) expandSheet(null, PillAction.OPEN, null);
         boolean held = pendingScreenReviewRequiresCoreVisit || pendingLease != null || screenFocusYield != null
+            || !pendingAttachments.isEmpty() || !quotedMessageText.isEmpty() || !editingMessageId.isEmpty()
             || (turnInFlight && !chatClient.isSpokenTurnPending());
         var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
-        if (typed || held || !(opening || currentComposer(visit))) {
+        if (draftOnly || typed || held || !(opening || currentComposer(visit))) {
             keepSpokenWords(transcript);
             return;
         }
@@ -3064,7 +3141,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     @Override public void onLeaseRequested(AlphaOverlayChatClient.LeaseConsent consent, String appLabel) {
-        mainHandler.post(() -> {
+        postForInteraction(() -> {
             if (pendingLease == consent || leaseBar == null || leasePromptText == null
                 || (!isRootVisible() && externalScreenReveal == null)
                 || !consent.sourceCurrent().getAsBoolean()) return;
@@ -3079,7 +3156,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     @Override public void onLeaseApproval(AlphaOverlayChatClient.LeaseConsent consent, AlphaOverlayChatClient.LeaseOutcome outcome) {
-        mainHandler.post(() -> {
+        postForInteraction(() -> {
             if (pendingLease != consent) return;
             clearLeasePrompt();
             if (outcome == AlphaOverlayChatClient.LeaseOutcome.GRANTED) {
@@ -3104,7 +3181,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {
-        mainHandler.post(() -> {
+        postForInteraction(() -> {
             String target = label == null || label.isBlank() ? (packageName == null ? "" : packageName) : label;
             if (!active || !controlActive || !target.equals(controlAppLabel)) controlStopOutcome = null;
             controlActive = active;
@@ -3126,7 +3203,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     @Override public void onControlStop(AlphaOverlayChatClient.ControlStopOutcome outcome) {
-        mainHandler.post(() -> {
+        postForInteraction(() -> {
             stoppingControl = false;
             controlStopOutcome = outcome;
             if (outcome == AlphaOverlayChatClient.ControlStopOutcome.STOPPED) {
@@ -6018,6 +6095,12 @@ public final class AlphaFloatingOverlayController implements
 
     private void expandSheet(String initialQuery, PillAction action, AlphaOverlayChatClient.ScreenSnapshot openingScreen) {
         if (rootView == null) return;
+        if (action == PillAction.SEND && ((inputField != null && inputField.length() > 0)
+            || !pendingAttachments.isEmpty() || !quotedMessageText.isEmpty() || !editingMessageId.isEmpty()
+            || pendingLease != null || pendingScreenReview != null || turnInFlight || isVoiceSessionActive())) {
+            action = PillAction.OPEN;
+            if (inputField != null && inputField.length() > 0) initialQuery = null;
+        }
         sheetDismissing = false;
         sheetDragging = false;
         sheetRising = false;
@@ -6470,9 +6553,12 @@ public final class AlphaFloatingOverlayController implements
         int remaining = AlphaOverlayAttachments.MAX_ATTACHMENTS - pendingAttachments.size();
         if (remaining <= 0) return;
         hideSoftKeyboard();
+        long generation = interactionGeneration.get();
         String token = AlphaOverlayAttachments.registerPickerSession(
             remaining,
-            items -> mainHandler.post(() -> handlePickedAttachments(items))
+            items -> mainHandler.post(() -> {
+                if (generation == interactionGeneration.get()) handlePickedAttachments(items);
+            })
         );
         pickerHidden = true;
         applyVisibilityState();
@@ -6555,13 +6641,16 @@ public final class AlphaFloatingOverlayController implements
         hideSoftKeyboard();
         pickerHidden = true;
         applyVisibilityState();
+        long generation = interactionGeneration.get();
         mainHandler.postDelayed(() -> {
+            if (generation != interactionGeneration.get()) return;
             if (!canCaptureScreenshotNow()) {
                 pickerHidden = false;
                 applyVisibilityState();
                 return;
             }
-            chatClient.captureScreenshotAttachment(capturedScreen, item -> mainHandler.post(() -> {
+            chatClient.captureScreenshotAttachment(capturedScreen, () -> generation == interactionGeneration.get(), item -> mainHandler.post(() -> {
+                if (generation != interactionGeneration.get()) return;
                 pickerHidden = false;
                 if (item != null && seeScreenEnabled) {
                     addPendingAttachment(item);

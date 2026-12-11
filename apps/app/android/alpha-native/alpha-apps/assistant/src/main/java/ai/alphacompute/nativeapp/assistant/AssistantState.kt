@@ -4,11 +4,13 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.ConversationRoute
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +44,8 @@ data class AssistantThread(
     val title: String,
     val updatedLabel: String,
     val turns: List<AssistantTurn>,
+    val conversationId: String? = null,
+    val originalThreadId: String? = null,
 )
 
 data class AssistantVoiceInput(val mode: VoiceCaptureMode, val transcript: String = "")
@@ -72,6 +76,13 @@ data class AssistantUiState(
     val retryablePrompt: String? = null,
     val retryableAttachments: List<AssistantScreenshotAttachment> = emptyList(),
 ) {
+    val conversationRoute: ConversationRoute
+        get() {
+            val thread = activeThread ?: return ConversationRoute.Latest
+            val id = thread.conversationId ?: return ConversationRoute.New()
+            return ConversationRoute.Existing(id)
+        }
+
     val isVoiceSheetOpen: Boolean
         get() = voiceInput != null
 
@@ -87,9 +98,17 @@ data class AssistantUiState(
     internal val canCloseEmptyVoiceInput: Boolean
         get() = canFillVoicePrompt && voiceInput?.transcript == ""
 
+    internal val canChangeThread: Boolean
+        get() = !isSending && voiceInput == null && composerText.isEmpty() && attachedScreenshots.isEmpty() &&
+            editingTurn == null && replyingToTurn == null
+
+    val originalThreadId: String?
+        get() = activeThread?.originalThreadId?.takeIf { origin ->
+            origin != activeThreadId && threads.any { it.id == origin }
+        }
+
     internal val canStartEmptyThread: Boolean
-        get() = composerText.isEmpty() && attachedScreenshots.isEmpty() && !isSending &&
-            voiceInput == null && !isRuntimeSheetOpen && lastError == null &&
+        get() = canChangeThread && !isRuntimeSheetOpen && lastError == null &&
             retryablePrompt == null && retryableAttachments.isEmpty()
 
     val activeThread: AssistantThread?
@@ -245,18 +264,21 @@ class AssistantStore(
     val uiState: StateFlow<AssistantUiState>
 
     private var activeSession = transport.ownerSession.value
-    private var turnCounter = 100
-    private var threadCounter = 10
     private var epochClock = System.currentTimeMillis() / 1_000L
     private var voiceAutoSubmitCallback: ((Long, String) -> Unit)? = null
     private var handedOffReply: (() -> Unit)? = null
+
+    private fun selectedThreadId(loaded: List<AssistantThread>): String {
+        val selected = persistence.selectedThreadId
+        return loaded.firstOrNull { it.id == selected }?.id ?: loaded.firstOrNull()?.id.orEmpty()
+    }
 
     init {
         val loaded = persistence.loadThreads().ifEmpty { initialThreads }
         _uiState = MutableStateFlow(
             AssistantUiState(
                 threads = loaded,
-                activeThreadId = loaded.firstOrNull()?.id.orEmpty(),
+                activeThreadId = selectedThreadId(loaded),
             ),
         )
         uiState = _uiState.asStateFlow()
@@ -280,7 +302,7 @@ class AssistantStore(
         speechOutput.stop()
         persistence = next
         val loaded = next.loadThreads()
-        _uiState.update { it.copy(threads = loaded, activeThreadId = loaded.firstOrNull()?.id.orEmpty()) }
+        _uiState.update { it.copy(threads = loaded, activeThreadId = selectedThreadId(loaded)) }
     }
 
     fun updateComposer(text: String) {
@@ -411,14 +433,15 @@ class AssistantStore(
 
     fun forkConversationFromTurn(turnId: String): String? {
         val currentState = _uiState.value
+        if (!currentState.canChangeThread) return null
         val active = currentState.activeThread ?: return null
         val index = active.turns.indexOfFirst { it.id == turnId }
         if (index < 0) return null
         stopReadAloud()
         epochClock += 1L
-        val newThreadId = "thread-${epochClock}-${++threadCounter}"
+        val newThreadId = "thread-${UUID.randomUUID()}"
         val forkedTurns = active.turns.take(index + 1).map { source ->
-            source.copy(id = "f-${epochClock}-${++turnCounter}")
+            source.copy(id = "f-${UUID.randomUUID()}")
         }
         val titleSource = forkedTurns.firstOrNull { it.author == TurnAuthor.USER }?.text
             ?: active.title
@@ -427,9 +450,11 @@ class AssistantStore(
             title = titleSource.trim().ifEmpty { "Forked conversation" }.take(32),
             updatedLabel = "Now",
             turns = forkedTurns,
+            originalThreadId = active.id,
         )
         persistence.saveThreadHeader(forkedThread, epochClock)
         persistence.replaceThreadTurns(newThreadId, forkedTurns)
+        persistence.selectedThreadId = newThreadId
         _uiState.update { state ->
             state.copy(
                 threads = listOf(forkedThread) + state.threads,
@@ -482,7 +507,8 @@ class AssistantStore(
     }
 
     fun selectThread(threadId: String) {
-        if (_uiState.value.threads.any { it.id == threadId }) {
+        if (_uiState.value.canChangeThread && _uiState.value.threads.any { it.id == threadId }) {
+            persistence.selectedThreadId = threadId
             stopReadAloud()
             _uiState.update {
                 it.copy(
@@ -499,7 +525,7 @@ class AssistantStore(
     }
 
     fun startNewThread() {
-        createThread()
+        if (_uiState.value.canChangeThread) createThread() else stopReadAloud()
     }
 
     internal fun startNewThread(expected: AssistantUiState): AssistantThread? =
@@ -507,12 +533,8 @@ class AssistantStore(
 
     private fun createThread(): AssistantThread {
         stopReadAloud()
-        val existing = _uiState.value.threads
-        var newId: String
-        do {
-            epochClock += 1L
-            newId = "thread-${epochClock}-${++threadCounter}"
-        } while (existing.any { it.id == newId })
+        epochClock += 1L
+        val newId = "thread-${UUID.randomUUID()}"
         val fresh = AssistantThread(
             id = newId,
             title = "New conversation",
@@ -520,6 +542,7 @@ class AssistantStore(
             turns = emptyList(),
         )
         persistence.saveThreadHeader(fresh, epochClock)
+        persistence.selectedThreadId = newId
         _uiState.update { state ->
             state.copy(
                 threads = listOf(fresh) + state.threads,
@@ -703,6 +726,13 @@ class AssistantStore(
         }
     }
 
+    internal fun retireVoice() {
+        handedOffReply = null
+        closeVoiceSheet()
+        _uiState.update { it.copy(voiceVisit = it.voiceVisit + 1, readingAloudTurnId = null) }
+        speechOutput.stop()
+    }
+
     private fun settleVoiceReply() {
         val handedOff = handedOffReply
         handedOffReply = null
@@ -787,7 +817,7 @@ class AssistantStore(
             null
         }
         val editingTurn = if (explicitPrompt == null) currentState.editingTurn else null
-        val wirePrompt = if (!activeQuote.isNullOrBlank()) {
+        val quotedPrompt = if (!activeQuote.isNullOrBlank()) {
             "Quoting: \"${activeQuote.take(280)}\"\n\n$prompt"
         } else {
             prompt
@@ -800,7 +830,7 @@ class AssistantStore(
             existingThread
         } else {
             epochClock += 1L
-            val createdId = "thread-${epochClock}-${++threadCounter}"
+            val createdId = "thread-${UUID.randomUUID()}"
             val created = AssistantThread(
                 id = createdId,
                 title = prompt.take(32),
@@ -808,6 +838,7 @@ class AssistantStore(
                 turns = emptyList(),
             )
             persistence.saveThreadHeader(created, epochClock)
+            persistence.selectedThreadId = createdId
             _uiState.update { state ->
                 state.copy(
                     threads = listOf(created) + state.threads,
@@ -821,6 +852,18 @@ class AssistantStore(
         val isRetryOfLastUserTurn = editingTurn == null &&
             currentState.retryablePrompt == prompt &&
             currentThread.turns.lastOrNull()?.let { it.author == TurnAuthor.USER && it.text == prompt } == true
+        val editIndex = editingTurn?.let { edit -> currentThread.turns.indexOfFirst { it.id == edit.id } } ?: -1
+        val baseTurns = when {
+            editIndex >= 0 -> currentThread.turns.take(editIndex)
+            isRetryOfLastUserTurn -> currentThread.turns.dropLast(1)
+            else -> currentThread.turns
+        }
+        val route = if (editIndex >= 0 || currentState.conversationRoute is ConversationRoute.New) {
+            ConversationRoute.New(earlierTurns(baseTurns))
+        } else {
+            currentState.conversationRoute
+        }
+        val residentId = (route as? ConversationRoute.Existing)?.id
         val keepVoiceOpen = fromVoice && currentState.isVoiceSheetOpen
         val updatedTitle: String
         val assistantSeq: Int
@@ -842,13 +885,11 @@ class AssistantStore(
             }
         } else {
             epochClock += 1L
-            val editIndex = editingTurn?.let { edit -> currentThread.turns.indexOfFirst { it.id == edit.id } } ?: -1
-            val baseTurns = if (editIndex >= 0) currentThread.turns.take(editIndex) else currentThread.turns
             val userSeq = baseTurns.size
             assistantSeq = userSeq + 1
             updatedTitle = if (baseTurns.isEmpty()) prompt.take(32) else currentThread.title
             val userTurn = AssistantTurn(
-                id = "u-${epochClock}-${++turnCounter}",
+                id = "u-${UUID.randomUUID()}",
                 author = TurnAuthor.USER,
                 text = prompt,
                 timestampLabel = "Now",
@@ -857,7 +898,7 @@ class AssistantStore(
             )
             val nextTurns = baseTurns + userTurn
             persistence.saveThreadHeader(
-                currentThread.copy(title = updatedTitle, updatedLabel = "Now"),
+                currentThread.copy(title = updatedTitle, updatedLabel = "Now", conversationId = residentId),
                 epochClock,
             )
             if (editIndex >= 0) {
@@ -873,6 +914,7 @@ class AssistantStore(
                             title = updatedTitle,
                             updatedLabel = "Now",
                             turns = nextTurns,
+                            conversationId = residentId,
                         )
                     } else {
                         thread
@@ -904,7 +946,8 @@ class AssistantStore(
         val reply = try {
             transport.sendAssistantPromptFor(
                 session = sendingSession,
-                prompt = wirePrompt,
+                route = route,
+                prompt = quotedPrompt,
                 threadId = threadId,
                 images = pendingScreenshots.map { it.toWireImage() },
             )
@@ -915,6 +958,13 @@ class AssistantStore(
             throw e
         } catch (t: Throwable) {
             if (!isCurrent()) return
+            val attempted = if (route == ConversationRoute.Latest) transport.conversationId else null
+            if (attempted != null) {
+                persistence.saveThreadHeader(
+                    currentThread.copy(title = updatedTitle, updatedLabel = "Now", conversationId = attempted),
+                    epochClock,
+                )
+            }
             val message = t.message?.trim()?.takeIf { it.isNotEmpty() } ?: "Could not reach Alpha right now."
             _uiState.update { state ->
                 state.copy(
@@ -923,6 +973,9 @@ class AssistantStore(
                         if (state.isVoiceMicMuted) VoiceUiPhase.MUTED else VoiceUiPhase.LISTENING
                     } else {
                         VoiceUiPhase.IDLE
+                    },
+                    threads = if (attempted == null) state.threads else state.threads.map {
+                        if (it.id == threadId) it.copy(conversationId = attempted) else it
                     },
                     lastError = message,
                     retryablePrompt = prompt,
@@ -936,14 +989,14 @@ class AssistantStore(
         epochClock += 1L
         if (!isCurrent()) return
         val assistantTurn = AssistantTurn(
-            id = "a-${epochClock}-${++turnCounter}",
+            id = "a-${UUID.randomUUID()}",
             author = TurnAuthor.ASSISTANT,
             text = reply.text,
             timestampLabel = "Now",
             receipts = reply.receipts,
         )
         persistence.saveThreadHeader(
-            currentThread.copy(title = updatedTitle, updatedLabel = "Now"),
+            currentThread.copy(title = updatedTitle, updatedLabel = "Now", conversationId = reply.conversationId ?: residentId),
             epochClock,
         )
         persistence.appendTurn(threadId, assistantTurn, assistantSeq)
@@ -956,6 +1009,7 @@ class AssistantStore(
                     thread.copy(
                         updatedLabel = "Now",
                         turns = thread.turns + assistantTurn,
+                        conversationId = reply.conversationId ?: residentId,
                     )
                 } else {
                     thread
@@ -981,12 +1035,27 @@ class AssistantStore(
             speechOutput.speak(
                 utteranceId = assistantTurn.id,
                 text = spokenReply,
-                onDone = { settleVoiceReply() },
-                onError = { settleVoiceReply() },
+                onDone = { if (isCurrent() && _uiState.value.voiceVisit == currentState.voiceVisit) settleVoiceReply() },
+                onError = { if (isCurrent() && _uiState.value.voiceVisit == currentState.voiceVisit) settleVoiceReply() },
             )
         } else if (keepVoiceOpen && voiceStillHere) {
             settleVoiceReply()
         }
+    }
+
+    private fun earlierTurns(turns: List<AssistantTurn>): String {
+        val lines = ArrayDeque<String>()
+        var remaining = 12_000
+        for (turn in turns.asReversed()) {
+            val author = if (turn.author == TurnAuthor.USER) "User" else "Alpha"
+            val text = if (turn.author == TurnAuthor.USER) turn.text else AssistantRichTextParser.toPlainText(turn.text)
+            if (text.isBlank()) continue
+            val line = author + ": " + text.trim().take(2_000)
+            if (line.length > remaining) break
+            lines.addFirst(line)
+            remaining -= line.length + 1
+        }
+        return lines.joinToString("\n")
     }
 
     private fun startVoiceListeningInternal(visit: Long, onAutoSubmitFinal: ((Long, String) -> Unit)?): VoiceCaptureMode {

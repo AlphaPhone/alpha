@@ -11,6 +11,7 @@ import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaLocalAgentRunner;
+import ai.alphacompute.alphaphone.AlphaAgentServiceLocalHandoffTest.TestSlots;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.UnavailableVoiceBundle;
 import ai.alphacompute.alphaphone.overlay.AlphaOverlayChatClient;
@@ -60,7 +61,8 @@ public final class AlphaPlatformBrokerConsentTest {
     }
 
     @Test
-    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    @Config(shadows = {UnavailableVoiceBundle.class, TestSlots.class},
+        instrumentedPackages = {"ai.eliza.voice", "ai.eliza.plugins.securestore.nativeonly"})
     public void brokerKeepGoogleConsentPersistsThroughAlphaAgentServiceInLocalMode() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         AlphaAgentService.startAgent(app);
@@ -222,6 +224,7 @@ public final class AlphaPlatformBrokerConsentTest {
     }
 
     @Test
+    @Config(shadows = TestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
     public void diagnosticsFactsJsonIncludesPersistedAgentGoogleConsentAndEnrichTurnInjectsAskBeforeActing() throws Exception {
         AlphaPlatformBrokerService broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
         JSONObject initialFacts = new JSONObject(broker.buildDiagnosticsFactsJson());

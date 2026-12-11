@@ -301,6 +301,12 @@ class AlphaOverlayAgentClient internal constructor(
         releaseDeadBinding()
     }
 
+    fun restoreConversation(session: ResidentSession?, savedId: String?, startFresh: Boolean) {
+        if (session !== ownerSession.value) return
+        cachedConversation = savedId?.takeIf { it.isNotBlank() && !startFresh }?.let { session to it }
+        startFreshConversation = startFresh
+    }
+
     /** Drops the cached conversation so the next turn is sent to a newly created conversation. */
     fun resetConversation() {
         cachedConversation = null
@@ -455,7 +461,9 @@ class AlphaOverlayAgentClient internal constructor(
             return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable("Alpha is still connecting to your account.")
         }
         val askBeforeActing = askBeforeActingProvider()
+        val pinned = startFreshConversation || conversationId != null
         val conversationOutcome = trySendViaConversations(
+            pinned = pinned,
             session = session,
             prompt = prompt,
             activeContext = activeContext,
@@ -467,6 +475,9 @@ class AlphaOverlayAgentClient internal constructor(
         )
         if (conversationOutcome != null) {
             return conversationOutcome
+        }
+        if (pinned) {
+            return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable("Could not open this chat. Try again or start a new one.")
         }
         val frame = AlphaOverlayBrokerProtocol.buildChatRequest(
             callId = nextCallId("chat"),
@@ -499,6 +510,7 @@ class AlphaOverlayAgentClient internal constructor(
     }
 
     private suspend fun trySendViaConversations(
+        pinned: Boolean,
         session: ResidentSession?,
         prompt: String,
         activeContext: ActiveAppContext?,
@@ -523,6 +535,7 @@ class AlphaOverlayAgentClient internal constructor(
                 "Alpha Core did not respond before timing out.",
             )
         if (isLegacyRouteUnsupported(response)) {
+            if (pinned) return null
             cachedConversation = null
             if (response.status == 404) {
                 val refreshed = resolveConversationId(session, minOf(timeoutMs, DEFAULT_TIMEOUT_MS), forceRefresh = true)

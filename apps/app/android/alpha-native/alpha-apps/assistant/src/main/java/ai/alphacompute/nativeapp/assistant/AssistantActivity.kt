@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
+import ai.alphacompute.nativeapp.common.ipc.ConversationRoute
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
@@ -47,6 +48,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private var database: AlphaAssistantDatabase? = null
     private var owner by mutableStateOf<ResidentSession?>(null)
     private var requestingMic = false
+    private var screenOff: AutoCloseable? = null
     private lateinit var voiceBridge: AndroidSpeechVoiceBridge
     private lateinit var speechOutput: AndroidTextToSpeechOutput
     private lateinit var store: AssistantStore
@@ -172,6 +174,12 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             speechOutput = speechOutput,
         )
         lifecycleScope.launch { transport.ownerSession.collect(::switchOwner) }
+        screenOff = AlphaCrossAppIntents.onScreenOff(this) {
+            voiceEntry.retire()
+            requestingMic = false
+            store.retireVoice()
+            contextPublisher.clear()
+        }
         if (savedInstanceState == null) {
             AssistantOnboardingGate.launchWelcomeIfUnconfigured(
                 context = this,
@@ -313,29 +321,31 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             isFinishing = isFinishing,
             isChangingConfigurations = isChangingConfigurations,
         )
-        val handedConversation = transport.conversationId
         val handoff = if (shouldHandoffVoice) {
-            store.handOffVoice { handOffVoice(transport.conversationId ?: handedConversation, "") }
+            store.handOffVoice { handOffVoice("") }
         } else {
             null
         }
         if (handoff == null) {
             store.closeVoiceSheet()
         } else if (!handoff.replyPending) {
-            handOffVoice(handedConversation, handoff.heard)
+            handOffVoice(handoff.heard)
         }
         contextPublisher.disconnect()
         super.onStop()
     }
 
-    private fun handOffVoice(conversation: String?, heard: String) {
+    private fun handOffVoice(heard: String) {
         val session = owner ?: return
         if (!isCurrentOwner() || !voiceBridge.hasMicPermission() ||
             !AlphaCrossAppIntents.isUnlocked(this) || !AlphaCrossAppIntents.hasTrustedCore(this)
         ) return
-        val handoff = buildVoiceHandoffIntent("native-assistant", conversation, heard)
+        val route = store.uiState.value.conversationRoute
+        val handoff = buildVoiceHandoffIntent("native-assistant", (route as? ConversationRoute.Existing)?.id, heard)
+            .putExtra("handoff_new_conversation", route is ConversationRoute.New)
             .putExtra("handoff_owner_scope", session.ownerScope)
             .putExtra("handoff_epoch", session.epoch)
+            .putExtra("requested_elapsed_ms", SystemClock.elapsedRealtime())
         runCatching { startForegroundService(handoff) }
             .recoverCatching { refused ->
                 Log.w(TAG, "Voice hand-off refused as a foreground start; asking the running overlay", refused)
@@ -351,6 +361,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     override fun onDestroy() {
+        screenOff?.close()
         if (isFinishing) camera.finish(false)
         activeSendJob?.cancel()
         activeSendJob = null

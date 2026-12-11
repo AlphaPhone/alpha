@@ -203,6 +203,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         default void onVoicePausedChanged(boolean paused) {}
         default void onVoicePartialTranscript(String partial) {}
         default void onVoiceTranscript(String transcript) {}
+        default void onVoiceDraft(String transcript) {}
         default void onVoiceLevelChanged(float normalizedLevel) {}
         default void onLeaseRequested(String packageName, String appLabel) {}
         default void onLeaseRequested(LeaseConsent consent, String appLabel) {
@@ -365,7 +366,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final AtomicReference<AlphaCoreScreenTurn> activeCoreTurn = new AtomicReference<>();
     private final AtomicReference<CountDownLatch> activeReadyLatch = new AtomicReference<>();
     private final AtomicReference<Object> activeLeaseTurn = new AtomicReference<>();
-    private final AtomicBoolean controlStopping = new AtomicBoolean(false);
+    private final AtomicReference<Object> controlStopping = new AtomicReference<>();
     private final AtomicReference<Object> controlStateRead = new AtomicReference<>();
     private final AtomicReference<String> latestSpeechRequest = new AtomicReference<>();
     private final AtomicReference<String> sounding = new AtomicReference<>();
@@ -1249,16 +1250,22 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     /** Captures a bounded JPEG screenshot attachment of the underlying non-sensitive screen off the UI thread. */
     void captureScreenshotAttachment(ScreenSnapshot screen, Consumer<AlphaOverlayAttachments.AttachmentItem> callback) {
+        captureScreenshotAttachment(screen, () -> true, callback);
+    }
+
+    void captureScreenshotAttachment(ScreenSnapshot screen, BooleanSupplier current, Consumer<AlphaOverlayAttachments.AttachmentItem> callback) {
         if (callback == null) return;
-        if (closed.get()) {
+        if (closed.get() || !current.getAsBoolean()) {
             callback.accept(null);
             return;
         }
         worker.execute(() -> {
+            if (closed.get() || !current.getAsBoolean()) return;
             AlphaOverlayAttachments.AttachmentItem item = null;
             try {
                 byte[] jpeg = captureScreenJpegForPrompt(screen);
                 if ((jpeg == null || jpeg.length == 0)
+                    && current.getAsBoolean()
                     && screenObservation.get() == null
                     && !isScreenProtectedOrBlocked(screen)
                     && canCaptureDisplayViaBridge()) {
@@ -1359,8 +1366,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
      */
     void continueHandedOffVoice(String conversation, String heardBefore, Consumer<String> deliver) {
         if (closed.get()) return;
+        if (voiceCapture != null || voicePaused.get()) return;
         adoptConversation(conversation);
-        if (voiceCapture != null) return;
         startVoiceCapture(new VoiceCapture(VoiceScope.AMBIENT, deliver, heardBefore));
     }
 
@@ -1581,13 +1588,21 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return false;
     }
 
+    void invalidateResident() {
+        activeTurnGeneration.incrementAndGet();
+        activeLeaseTurn.set(null);
+        controlStateRead.set(null);
+        controlStopping.set(null);
+    }
+
     /** Immediately halts any active device-control lease and pending operation. */
     public void cancelControl() {
         cancelControl(AgentService.channel());
     }
 
     void cancelControl(AgentChannel channel) {
-        if (closed.get() || !controlStopping.compareAndSet(false, true)) return;
+        Object request = new Object();
+        if (closed.get() || !controlStopping.compareAndSet(null, request)) return;
         activeLeaseTurn.set(null);
         controlStateRead.set(null);
         long epoch = channel.policy().servingEpoch();
@@ -1597,8 +1612,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         cancelActiveTurn();
         stop.thenCombine(interrupt, (resident, nativeReply) -> resident == nativeReply ? resident : ControlStopOutcome.UNKNOWN)
             .whenComplete((outcome, failure) -> {
-                controlStopping.set(false);
-                if (closed.get()) return;
+                if (!controlStopping.compareAndSet(request, null) || closed.get()) return;
                 ControlStopOutcome actual = failure == null && epoch > 0 && channel.policy().servingEpoch() == epoch
                     ? outcome : ControlStopOutcome.UNKNOWN;
                 listener.onControlStop(actual);
@@ -1652,11 +1666,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     private void refreshControlState(AgentChannel channel) {
         long epoch = channel.policy().servingEpoch();
-        if (closed.get() || epoch <= 0 || controlStopping.get()) return;
+        if (closed.get() || epoch <= 0 || controlStopping.get() != null) return;
         Object read = new Object();
         controlStateRead.set(read);
         channel.request(CallerKind.RENDERER, "GET", CONTROL_STATE_PATH, null).thenAccept(response -> {
-            if (closed.get() || controlStopping.get() || controlStateRead.get() != read
+            if (closed.get() || controlStopping.get() != null || controlStateRead.get() != read
                 || channel.policy().servingEpoch() != epoch || response == null
                 || response.status() != 200 || response.body() == null) return;
             try {
@@ -2210,7 +2224,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         BooleanSupplier turnCurrent, BooleanSupplier sheetCurrent, Supplier<AlphaAccessibilityService.CapturedObservation> observation,
         Function<NamedPublication, CompletableFuture<Integer>> publish, Supplier<Runnable> reveal) {
         long epoch = channel.policy().servingEpoch();
-        BooleanSupplier turn = () -> !closed.get() && !controlStopping.get() && epoch == channel.policy().servingEpoch()
+        BooleanSupplier turn = () -> !closed.get() && controlStopping.get() == null && epoch == channel.policy().servingEpoch()
             && turnCurrent.getAsBoolean();
         if (!turn.getAsBoolean()) return;
         if (!seeScreen) {
@@ -2562,6 +2576,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             JSONObject conversation;
             try {
                 conversation = freshConversation ? null : listedConversation(channel, handedConversation);
+                if (!isTurnCurrent(turnGen)) return "";
                 if (conversation == null) conversation = conversationRequest(channel, "POST", "{}".getBytes(StandardCharsets.UTF_8));
             } catch (ExecutionException failed) {
                 if (!isNotReadyFailure(failed)) {
@@ -2574,7 +2589,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 if (!awaitAgentChannelReady(turnGen, channel, deadlineNanos)) return "";
                 continue;
             }
-            if (conversation == null) return "";
+            if (conversation == null || !isTurnCurrent(turnGen)) return "";
             JSONObject record = conversation.optJSONObject("conversation");
             if (record == null) record = conversation;
             String id = record.optString("id", "");
@@ -3439,6 +3454,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         voiceCapture = null;
         listener.onVoiceState(false, status);
         String heard = result == null ? "" : SpokenDomainNormalizer.normalize(result.optString("text", "").trim());
+        if (heard.isEmpty()) {
+            if (!capture.heardBefore.isEmpty()) listener.onVoiceDraft(capture.heardBefore);
+            return;
+        }
         String text = (capture.heardBefore + " " + heard).trim();
         if (!text.isEmpty()) capture.deliver.accept(text);
     }
@@ -4100,14 +4119,16 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return;
         }
         cancelActiveTurn();
+        long requested = activeTurnGeneration.get();
         worker.execute(() -> {
-            if (closed.get()) return;
+            if (closed.get() || requested != activeTurnGeneration.get()) return;
             try {
                 AgentChannel channel = channelSupplier.get();
                 if (channel == null) {
                     if (onError != null) onError.accept("Alpha is still starting up.");
                     return;
                 }
+                long epoch = channel.policy().servingEpoch();
                 String encodedId = java.net.URLEncoder.encode(cleanId, StandardCharsets.UTF_8.name())
                     .replace("+", "%20");
                 AgentChannel.Response response = channel
@@ -4120,10 +4141,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 String raw = new String(response.body(), StandardCharsets.UTF_8);
                 JSONObject payload = raw.isBlank() ? new JSONObject() : new JSONObject(raw);
                 List<StoredMessage> messages = parseConversationMessages(payload);
+                if (closed.get() || requested != activeTurnGeneration.get() || epoch != channel.policy().servingEpoch()) return;
                 clearCachedConversation();
                 conversationId = cleanId;
                 conversationRoom = targetRoomId == null ? "" : targetRoomId.trim();
-                conversationEpoch = channel.policy().servingEpoch();
+                conversationEpoch = epoch;
                 handedConversation = "";
                 pendingForkContext = "";
                 freshConversation = false;

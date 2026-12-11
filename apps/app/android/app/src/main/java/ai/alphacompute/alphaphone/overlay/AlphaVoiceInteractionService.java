@@ -143,7 +143,7 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
                 AlphaAgentService.shouldUseLocalRunner(context),
                 AlphaAgentService.hasCloudCredentials(context)
             )) {
-                AlphaAgentService.startAgent(context);
+                AlphaAgentService.ensureAgentStarted(context);
             }
         } catch (RuntimeException ignored) {
         }
@@ -151,10 +151,7 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
 
     static boolean shouldRestartOnEnsure(String state, boolean useLocalRunner, boolean hasCloudCredentials) {
         String normalized = state == null ? "" : state.trim().toLowerCase(java.util.Locale.ROOT);
-        if ("stopped".equals(normalized)) {
-            return true;
-        }
-        return ("failed".equals(normalized) || normalized.isEmpty())
+        return ("stopped".equals(normalized) || "failed".equals(normalized) || normalized.isEmpty())
             && (useLocalRunner || hasCloudCredentials);
     }
 }

@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.notes
 
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import android.content.ContentValues
 import android.content.Context
@@ -270,9 +271,12 @@ class InMemoryNotesPersistence : NotesPersistence {
  * Real Android `SQLiteOpenHelper` storing notes, folders, pin state, checklists, tints, and timestamps
  * durably in `alpha_notes.db` across `am force-stop` and process kills.
  */
-class AlphaNotesDatabase(context: Context) : SQLiteOpenHelper(
+internal fun notesStorageName(name: String, session: ResidentSession?): String =
+    if (session == null) name else "${session.ownerScope}_$name"
+
+class AlphaNotesDatabase(context: Context, session: ResidentSession?) : SQLiteOpenHelper(
     context.applicationContext,
-    NotesDbSchema.DB_NAME,
+    notesStorageName(NotesDbSchema.DB_NAME, session),
     null,
     NotesDbSchema.DB_VERSION,
 ) {

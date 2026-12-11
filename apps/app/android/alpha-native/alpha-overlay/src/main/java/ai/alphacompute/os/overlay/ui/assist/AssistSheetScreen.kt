@@ -146,6 +146,7 @@ fun AssistSheetScreen(
     onCancelEditing: () -> Unit = {},
     onReadAloudTurn: (Int) -> Unit = {},
     onForkFromTurn: (turnId: Int, includeAssistantReply: Boolean) -> Unit = { _, _ -> },
+    onReturnToOriginal: () -> Unit = {},
     onOpenCard: (OverlayCardSpec) -> Unit = {},
     onSelectChoice: (String) -> Unit = {},
     onRetryTurn: (Int) -> Unit = {},
@@ -432,6 +433,7 @@ fun AssistSheetScreen(
                     OgChatHeader(
                         isExpanded = isExpandedFull,
                         isSensitiveScreen = state.activeContext?.isSensitive == true,
+                        onReturnToOriginal = onReturnToOriginal.takeIf { state.hasOriginal && state.canSwitchChat },
                         onToggleExpand = {
                             if (isExpandedFull) {
                                 animateSheetTo(ChatSheetDragPhysics.restingHeight(keptShare, bounds))
@@ -523,7 +525,7 @@ fun AssistSheetScreen(
                                         onCopy = onCopyMessage,
                                         onEdit = onEditMessage,
                                         onReadAloud = onReadAloudTurn,
-                                        onFork = onForkFromTurn,
+                                        onFork = onForkFromTurn.takeIf { state.canSwitchChat && !turn.isError && !turn.isLocal && !turn.isPending },
                                         onOpenCard = onOpenCard,
                                         onSelectChoice = onSelectChoice,
                                         onRetryTurn = { turnId ->
@@ -683,6 +685,7 @@ fun AssistSheetScreen(
 private fun OgChatHeader(
     isExpanded: Boolean,
     isSensitiveScreen: Boolean,
+    onReturnToOriginal: (() -> Unit)?,
     onToggleExpand: () -> Unit,
     onMinimize: () -> Unit,
     modifier: Modifier = Modifier,
@@ -699,6 +702,11 @@ private fun OgChatHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (onReturnToOriginal != null) {
+                IconButton(onClick = onReturnToOriginal) {
+                    Icon(AlphaLucideIcons.ArrowLeft, contentDescription = "Back to original", tint = tokens.ink)
+                }
+            }
             AlphaStarburstBadge(size = 34.dp)
             if (isSensitiveScreen) {
                 Surface(
@@ -1008,7 +1016,7 @@ private fun AssistTurnSection(
     onCopy: (String) -> Unit,
     onEdit: (Int) -> Unit,
     onReadAloud: (Int) -> Unit,
-    onFork: (turnId: Int, includeAssistantReply: Boolean) -> Unit,
+    onFork: ((turnId: Int, includeAssistantReply: Boolean) -> Unit)?,
     onOpenCard: (OverlayCardSpec) -> Unit,
     onSelectChoice: (String) -> Unit,
     onRetryTurn: (Int) -> Unit,
@@ -1101,6 +1109,7 @@ private fun AssistTurnSection(
                     onReply = { onQuote(turn.userPrompt) },
                     onCopy = { onCopy(turn.userPrompt) },
                     onEdit = { onEdit(turn.id) },
+                    onFork = onFork?.let { fork -> { fork(turn.id, false) } },
                     onReadAloud = null,
                 )
             }
@@ -1305,6 +1314,7 @@ private fun AssistTurnSection(
                         onReply = { onQuote(cleanAssistantText) },
                         onCopy = { onCopy(cleanAssistantText) },
                         onEdit = null,
+                        onFork = onFork?.let { fork -> { fork(turn.id, true) } },
                         onReadAloud = if (!turn.isError) ({ onReadAloud(turn.id) }) else null,
                     )
                 }
@@ -1442,6 +1452,7 @@ private fun MessageActionsRow(
     onReply: () -> Unit,
     onCopy: () -> Unit,
     onEdit: (() -> Unit)?,
+    onFork: (() -> Unit)?,
     onReadAloud: (() -> Unit)?,
 ) {
     val tokens = LocalAlphaOverlayDockTokens.current
@@ -1476,6 +1487,9 @@ private fun MessageActionsRow(
                     onClick = onEdit,
                 )
             }
+            if (onFork != null) {
+                ActionPillItem(AlphaLucideIcons.GitBranch, "Fork", tokens.ink, onFork)
+            }
             if (onReadAloud != null) {
                 ActionPillItem(
                     icon = if (readAloudActive) AlphaLucideIcons.SquareFilled else AlphaLucideIcons.AudioLines,
@@ -1499,7 +1513,7 @@ private fun ActionPillItem(
 ) {
     Row(
         modifier = Modifier
-            .heightIn(min = 38.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),

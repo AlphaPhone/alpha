@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import kotlinx.coroutines.CompletableDeferred
@@ -48,6 +49,33 @@ class NotesAgentSyncTest {
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame? {
             requests += frame
             return handler(frame)
+        }
+    }
+
+    @Test
+    fun phoneNotesStayReadableWithoutAutomaticUploadEvenWhileConnected() = runTest {
+        val probe = FakeNotesBrokerProbe()
+        val transport = ResilientAlphaAgentTransport(probe).apply { connect() }
+        val persistence = InMemoryNotesPersistence()
+        val id = NotesStore(transport, persistence).createNote(initialBody = "Private draft")
+        val reopened = NotesStore(transport, persistence)
+        assertEquals("Private draft", reopened.uiState.value.notes.single().body)
+        assertFalse(reopened.syncWithAgent())
+        assertFalse(reopened.pushUpsert(id))
+        assertTrue(probe.requests.isEmpty())
+    }
+
+    @Test
+    fun noteAndRecordingStorageSeparateAccountsButSurviveRestart() {
+        fun session(owner: String, epoch: Long) = requireNotNull(
+            ResidentSession.read("""{"state":"running","ownerScope":"${owner.repeat(64)}","epoch":$epoch}"""),
+        )
+        for (name in listOf(NotesDbSchema.DB_NAME, "voice_notes")) {
+            val first = notesStorageName(name, session("a", 1))
+            assertEquals(name, notesStorageName(name, null))
+            assertFalse(first == name)
+            assertEquals(first, notesStorageName(name, session("a", 3)))
+            assertFalse(first == notesStorageName(name, session("b", 2)))
         }
     }
 

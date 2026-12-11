@@ -107,6 +107,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         final List<Boolean> playbackStates = new ArrayList<>();
         final List<String> statusTexts = new ArrayList<>();
         final List<String> transcripts = new ArrayList<>();
+        final List<String> drafts = new ArrayList<>();
+        @Override public void onVoiceDraft(String transcript) { drafts.add(transcript); }
 
         final List<String> assistantUpdates = new ArrayList<>();
         final List<String> progressLabels = new ArrayList<>();
@@ -1156,6 +1158,24 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertFalse(cloudMethods.contains("startRecording"));
         assertFalse(cloudMethods.contains("stopRecording"));
         assertFalse(cloudMethods.contains("transcribeRecording"));
+    }
+
+    @Test
+    public void failedHandoffRecognitionKeepsOnlyADraftAndDoesNotSendPartialSpeech() {
+        RecordingListener listener = new RecordingListener();
+        AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            if ("stopRecording".equals(method)) resolve.accept(new JSONObject());
+            return true;
+        });
+        try {
+            client.continueHandedOffVoice("", "unfinished sentence", listener.transcripts::add);
+            assertTrue(client.finishAmbientRecording());
+            assertEquals(List.of(), listener.transcripts);
+            assertEquals(List.of("unfinished sentence"), listener.drafts);
+            assertFalse(client.isVoiceActivityActive());
+        } finally {
+            client.close();
+        }
     }
 
     @Test

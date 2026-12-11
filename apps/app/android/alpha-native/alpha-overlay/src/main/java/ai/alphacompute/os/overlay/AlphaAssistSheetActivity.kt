@@ -75,6 +75,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private var owner: ResidentSession? = null
     private var resumed = false
     private var requestingMic = false
+    private var screenOff: AutoCloseable? = null
     private var receiptStore: OverlayReceiptStore? = null
     private lateinit var agentClient: AlphaOverlayAgentClient
     private lateinit var voiceController: OverlayVoiceController
@@ -83,6 +84,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private var activeChatJob: Job? = null
     private val attachmentDecodeJobs = mutableSetOf<Job>()
     private var historyForFreshConversation: List<AssistTurn>? = null
+    private var originalChat: OverlayReceiptStore.SavedConversation? = null
     private var pendingInitialPrompt: String? = null
     private var ttsEngine: TextToSpeech? = null
     private var ttsReady: Boolean = false
@@ -205,6 +207,14 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         )
 
         lifecycleScope.launch { agentClient.ownerSession.collect(::switchOwner) }
+        screenOff = AlphaCrossAppIntents.onScreenOff(this) {
+            voiceEntry.retire()
+            requestingMic = false
+            keepLaunchDraft()
+            ownerComposer.retire()
+            voiceController.stop()
+            stopReadAloud()
+        }
         if (savedInstanceState == null) applyIncomingIntent(intent)
 
         setContent {
@@ -302,6 +312,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     onReadAloudTurn = { turnId ->
                         handleReadAloudToggle(turnId)
                     },
+                    onReturnToOriginal = ::returnToOriginal,
                     onForkFromTurn = { turnId, includeAssistantReply ->
                         handleForkConversation(turnId, includeAssistantReply)
                     },
@@ -357,8 +368,13 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         }
         owner = next
         receiptStore = next?.let { OverlayReceiptStore.create(this, it) }
-        receiptStore?.loadTurns()?.let { persisted ->
-            sheetState = AssistSheetReducer.withLoadedTurns(sheetState, persisted)
+        val saved = receiptStore?.loadConversation()
+        originalChat = saved?.original
+        val fresh = saved != null && saved.id == null
+        agentClient.restoreConversation(next, saved?.id, fresh)
+        if (saved != null) {
+            if (fresh) historyForFreshConversation = saved.turns
+            sheetState = AssistSheetReducer.withLoadedTurns(sheetState, saved.turns).copy(hasOriginal = originalChat != null)
         }
         sheetState = AssistSheetReducer.setBrokerConnected(sheetState, next != null)
         if (!picker.ownerChanged(next)) camera.finish(false)
@@ -396,12 +412,12 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
-        takeLaunchPrompt()
-        takeVoiceEntry()
         sheetState = AssistSheetReducer.setSeeScreenEnabled(
             sheetState,
             SeeScreenPreferenceSync.readSeeScreenEnabled(this),
         )
+        takeLaunchPrompt()
+        takeVoiceEntry()
     }
 
     override fun onStop() {
@@ -459,6 +475,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         val handoff = buildVoiceHandoffIntent("alpha-overlay", agentClient.conversationId, heard)
             .putExtra("handoff_owner_scope", session.ownerScope)
             .putExtra("handoff_epoch", session.epoch)
+            .putExtra("handoff_new_conversation", historyForFreshConversation != null && agentClient.conversationId == null)
+            .putExtra("requested_elapsed_ms", SystemClock.elapsedRealtime())
         runCatching { startForegroundService(handoff) }
             .recoverCatching { startService(handoff) }
             .onFailure { android.util.Log.w("AlphaAssist", "Core could not continue voice") }
@@ -471,6 +489,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        screenOff?.close()
         if (isFinishing) camera.finish(false)
         activeChatJob?.cancel()
         agentClient.unbind()
@@ -618,20 +637,42 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         }
     }
 
-    private fun handleForkConversation(turnId: Int, includeAssistantReply: Boolean) {
-        cancelInFlightTurn("Switched to a new chat.")
+    private fun canChangeChat() = isCurrentOwner() && sheetState.canSwitchChat &&
+        pendingInitialPrompt == null && attachmentDecodeJobs.none { it.isActive }
+
+    private fun returnToOriginal() {
+        val original = originalChat ?: return
+        if (!canChangeChat()) return
         stopReadAloud()
+        ownerComposer.retire()
+        originalChat = null
+        historyForFreshConversation = original.turns.takeIf { original.id == null }
+        agentClient.restoreConversation(owner, original.id, original.id == null)
+        sheetState = AssistSheetReducer.withLoadedTurns(
+            sheetState.copy(hasOriginal = false, statusMessage = null, selectedActionMessageKey = null),
+            original.turns,
+        )
+        receiptStore?.saveTurns(original.turns, original.id)
+    }
+
+    private fun handleForkConversation(turnId: Int, includeAssistantReply: Boolean) {
+        if (!canChangeChat()) return
+        val previous = sheetState.turns.filter { !it.isPending && !it.isError && !it.isLocal }
+        if (previous.none { it.id == turnId }) return
+        stopReadAloud()
+        ownerComposer.retire()
+        originalChat = OverlayReceiptStore.SavedConversation(agentClient.conversationId, previous)
         agentClient.resetConversation()
         val forked = AssistSheetReducer.forkConversationFromTurn(
             state = sheetState,
             turnId = turnId,
             includeAssistantReply = includeAssistantReply,
         )
-        sheetState = forked
+        sheetState = forked.copy(hasOriginal = true)
         val persistable = forked.turns.filter { !it.isPending && !it.isError && !it.isLocal }
         historyForFreshConversation = persistable
         if (persistable.isNotEmpty()) {
-            receiptStore?.saveTurns(persistable)
+            receiptStore?.saveTurns(persistable, original = originalChat)
         } else {
             receiptStore?.clear()
         }
@@ -861,7 +902,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             if (rewoundPersistable.isEmpty()) {
                 receiptStore?.clear()
             } else {
-                receiptStore?.saveTurns(rewoundPersistable)
+                receiptStore?.saveTurns(rewoundPersistable, original = originalChat)
             }
         }
         val seededHistory = historyForFreshConversation
@@ -894,7 +935,11 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             sheetState = settled
             val persistable = settled.turns.filter { !it.isPending && !it.isError && !it.isLocal }
             if (persistable.isNotEmpty()) {
-                receiptStore?.saveTurns(persistable)
+                receiptStore?.saveTurns(
+                    persistable,
+                    agentClient.conversationId.takeIf { historyForFreshConversation == null },
+                    originalChat,
+                )
             } else if (wasEditing) {
                 receiptStore?.clear()
             }
