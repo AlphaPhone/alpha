@@ -9,7 +9,7 @@ import { Attempts } from "../runtime/index.vibe"
 import { answer, contained, due, type Job, reacting, run, untimed } from "../runtime/index.vibe"
 import { type BillingVerification, billingSession, BillingSession, reviewedBuyer } from "./change-authority.vibe"
 import { bindCommand, type CommandBinding, CommandBindingSchema, matchesCommand, planTier, type PlanAction, type PlanDirection, readInvoice, readQuote, type ReviewedQuote, sendPlanAction } from "./change-cloud.vibe"
-import { accountIsInFront, AccountWrites, type Buyer, buyerOf, sameBuyer, signInOf } from "./profile.vibe"
+import { accountIsInFront, AccountWrites, billingSubscription, type Buyer, buyerOf, sameBuyer, signInOf } from "./profile.vibe"
 
 type Choice = "Upgrade" | "Downgrade" | "Cancel" | "Keep"
 type Selection = { readonly choice: Choice; readonly buyer: Buyer; readonly subscription: SnapshotSubscription }
@@ -67,8 +67,7 @@ effect function liveSelection(selection: Selection): boolean!!(View | Cloud) {
   const client = cloud.clientFor(buyer.credentialId)
   if (client === undefined || !sameBuyer(buyer, try reviewedBuyer(cloud))) return false
   const snapshot = tryPromise((signal) => client.snapshot({ signal })) catch () => undefined
-  return snapshot?.account.status === "active" && snapshot.plan.source === "subscription" &&
-    samePlan(selection.subscription, snapshot.subscription) && (try accountIsInFront) &&
+  return samePlan(selection.subscription, billingSubscription(snapshot)) && (try accountIsInFront) &&
     sameBuyer(buyer, try reviewedBuyer(cloud))
 }
 

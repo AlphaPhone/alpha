@@ -144,7 +144,7 @@ fun AccountBillingScreen(
             onDismissRequest = { showCancelSubConfirm = false },
             title = { Text("Cancel subscription at period end?") },
             text = {
-                Text("Your plan remains active through the end of the current billing cycle and will not renew.")
+                Text("Your paid subscription remains active through the end of the current billing cycle.")
             },
             confirmButton = {
                 TextButton(
@@ -153,12 +153,12 @@ fun AccountBillingScreen(
                         onCancelSubscription()
                     },
                 ) {
-                    Text("Cancel plan", color = MaterialTheme.colorScheme.error)
+                    Text("Cancel subscription", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showCancelSubConfirm = false }) {
-                    Text("Keep plan")
+                    Text("Keep subscription")
                 }
             },
         )
@@ -536,10 +536,12 @@ fun AccountBillingScreen(
                                     )
                                     val subSummary = when {
                                         plan == null -> "Tap refresh to read live billing limits from Alpha Cloud."
-                                        plan.cancelAtPeriodEnd && plan.effectiveUntilMs != null ->
+                                        plan.lifetimePro -> "Complimentary lifetime membership"
+                                        plan.planSource == "subscription" && plan.cancelAtPeriodEnd && plan.effectiveUntilMs != null ->
                                             "Cancels on ${formatShortDate(plan.effectiveUntilMs)}"
                                         plan.effectiveUntilMs != null ->
                                             "Active through ${formatShortDate(plan.effectiveUntilMs)}"
+                                        plan.includedPlanUsage -> "Active membership"
                                         else -> "Credit balance ${plan.formattedBalance}"
                                     }
                                     Text(
@@ -551,14 +553,23 @@ fun AccountBillingScreen(
                                 StatusPill(
                                     label = when {
                                         plan == null -> "Unavailable"
+                                        plan.includedPlanUsage -> plan.usageLabel
                                         plan.cancelAtPeriodEnd -> "Ending"
                                         else -> plan.formattedBalance
                                     },
                                     tone = when {
                                         plan == null -> StatusTone.Neutral
-                                        plan.cancelAtPeriodEnd -> StatusTone.Warn
+                                        plan.planSource == "subscription" && plan.cancelAtPeriodEnd -> StatusTone.Warn
                                         else -> StatusTone.Ok
                                     },
+                                )
+                            }
+
+                            if (plan?.planSource == "grant" && plan.subscriptionId != null && plan.subscriptionPlanName != null) {
+                                Text(
+                                    text = "Paid subscription: ${plan.subscriptionPlanName}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
 
@@ -603,7 +614,7 @@ fun AccountBillingScreen(
                                             enabled = !anyBusy,
                                             modifier = Modifier.weight(1f),
                                         ) {
-                                            Text("Keep plan")
+                                            Text("Keep subscription")
                                         }
                                     } else {
                                         OutlinedButton(
@@ -611,7 +622,7 @@ fun AccountBillingScreen(
                                             enabled = !anyBusy,
                                             modifier = Modifier.weight(1f),
                                         ) {
-                                            Text("Cancel plan")
+                                            Text("Cancel subscription")
                                         }
                                     }
                                 }
@@ -619,17 +630,12 @@ fun AccountBillingScreen(
                         }
                     }
 
-                    state.offers.forEach { offer ->
-                        val isCurrent = state.plan?.planKey == offer.key && state.plan.planSource == "subscription"
+                    if (plan?.lifetimePro != true) state.offers.forEach { offer ->
+                        val isCurrent = plan?.subscriptionPlanKey == offer.key
                         item {
                             SettingsActionRow(
                                 title = offer.name,
-                                summary = buildString {
-                                    append(offer.formattedPrice)
-                                    if (offer.allowanceUsd.isNotBlank()) {
-                                        append(" - $${offer.allowanceUsd} monthly compute allowance")
-                                    }
-                                },
+                                summary = offer.priceAndUsage,
                                 leadingIcon = Icons.Rounded.CreditCard,
                                 enabled = !anyBusy && !isCurrent,
                                 onClick = if (isCurrent) null else {
@@ -645,7 +651,7 @@ fun AccountBillingScreen(
                         }
                     }
 
-                    item {
+                    if (plan?.lifetimePro != true) item {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()

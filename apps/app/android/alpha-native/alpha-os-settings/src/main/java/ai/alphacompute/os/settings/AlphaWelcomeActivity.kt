@@ -986,7 +986,7 @@ private fun SignInStepContent(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Sign in to sync your Alpha Cloud plan, credits, Gmail, and Calendar, or skip to use your own API keys.",
+                        text = "Sign in to sync your Alpha Cloud plan, Gmail, and Calendar, or skip to use your own API keys.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MutedText,
                     )
@@ -1320,9 +1320,9 @@ private fun PowerYourAiStepContent(
                     title = "Alpha Cloud",
                     subtitle = when {
                         accountState.plan != null ->
-                            "${accountState.plan.planDisplayName} - ${accountState.plan.formattedBalance} balance"
+                            "${accountState.plan.planDisplayName} - ${accountState.plan.usageLabel}"
                         accountState.isSignedIn ->
-                            "Signed in - choose a plan, add credits, or redeem a code"
+                            "Signed in to Alpha Cloud"
                         else ->
                             "Fastest frontier models & voice with zero API key setup"
                     },
@@ -1347,14 +1347,15 @@ private fun PowerYourAiStepContent(
                                 ) {
                                     Text("Plan: ${plan.planDisplayName}", color = ComposeColor.White)
                                     Text(
-                                        "Balance: ${plan.formattedBalance}",
+                                        plan.usageLabel,
                                         color = AlphaAccent,
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                 }
                             }
 
-                            if (accountState.offers.isNotEmpty()) {
+                            val plan = accountState.plan
+                            if (plan != null && !plan.lifetimePro && accountState.offers.isNotEmpty()) {
                                 accountState.offers.take(3).forEach { offer ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1368,26 +1369,26 @@ private fun PowerYourAiStepContent(
                                                 color = ComposeColor.White,
                                             )
                                             Text(
-                                                text = "${offer.formattedPrice} - ${offer.allowanceUsd}",
+                                                text = offer.priceAndUsage,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MutedText,
                                             )
                                         }
                                         Button(
                                             onClick = { onChoosePlan(offer.key) },
-                                            enabled = accountState.busyAction == null,
+                                            enabled = accountState.busyAction == null && plan.subscriptionPlanKey != offer.key,
                                         ) {
-                                            Text("Buy Plan")
+                                            Text(if (plan.subscriptionPlanKey == offer.key) "Current plan" else "Buy plan")
                                         }
                                     }
                                 }
-                            } else {
+                            } else if (plan != null && !plan.lifetimePro) {
                                 Button(
                                     onClick = { onChoosePlan("pro") },
                                     enabled = accountState.busyAction == null,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text("Buy Plan / Add Credits")
+                                    Text("Buy plan")
                                 }
                             }
 
@@ -1396,7 +1397,7 @@ private fun PowerYourAiStepContent(
                                 enabled = accountState.busyAction == null,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Add Balance / Manage Billing")
+                                Text("Manage billing")
                             }
 
                             val billingNotice = accountState.billingManagementNotice
@@ -1406,43 +1407,45 @@ private fun PowerYourAiStepContent(
 
                             HorizontalDivider(color = HairlineBorder)
 
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Redeem,
-                                    contentDescription = null,
-                                    tint = AlphaAccent,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Text(
-                                    text = "Redeem code or referral",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = ComposeColor.White,
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                OutlinedTextField(
-                                    value = promoCodeInput,
-                                    onValueChange = { promoCodeInput = it },
-                                    label = { Text("Gift / promo code") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedButton(
-                                    onClick = {
-                                        onRedeemCode(promoCodeInput)
-                                        promoCodeInput = ""
-                                    },
-                                    enabled = promoCodeInput.isNotBlank() && accountState.busyAction == null,
+                            if (plan?.lifetimePro != true) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Text("Redeem")
+                                    Icon(
+                                        imageVector = Icons.Rounded.Redeem,
+                                        contentDescription = null,
+                                        tint = AlphaAccent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "Redeem code or referral",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = ComposeColor.White,
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    OutlinedTextField(
+                                        value = promoCodeInput,
+                                        onValueChange = { promoCodeInput = it },
+                                        label = { Text("Gift / promo code") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            onRedeemCode(promoCodeInput)
+                                            promoCodeInput = ""
+                                        },
+                                        enabled = promoCodeInput.isNotBlank() && accountState.busyAction == null,
+                                    ) {
+                                        Text("Redeem")
+                                    }
                                 }
                             }
 

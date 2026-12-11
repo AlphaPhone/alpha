@@ -1963,6 +1963,38 @@ describe("Account", () => {
     expect([scene.sentEmails, (await runtime.runPromise(Session.Machine.use((m) => m.get()))).account]).toEqual([[], 0]);
   });
 
+  it.each([
+    { source: "subscription", underlyingPlus: false },
+    { source: "grant", underlyingPlus: false },
+    { source: "grant", underlyingPlus: true },
+  ] as const)('shows unlimited Pro from $source with underlying Plus $underlyingPlus (spec/app/account/plan.md, "Story: Know my plan")', async ({ source, underlyingPlus }) => {
+    const now = 1_700_000_000_000;
+    const paid = makeSnapshot({ nowMs: now, planKey: "pro_monthly", source, balanceUsdMicros: 0, available: 0 });
+    const { alpha, runtime } = await bootAccount({
+      now, signedIn: true,
+      snapshot: {
+        ...paid, includedPlanUsage: true, sponsoredInference: true,
+        plan: { ...paid.plan, effectiveUntil: source === "grant" ? null : paid.plan.effectiveUntil },
+        grant: paid.grant && { ...paid.grant, effectiveUntil: null },
+        subscription: underlyingPlus ? makeSnapshot({ nowMs: now, planKey: "plus_monthly" }).subscription : paid.subscription,
+      },
+    });
+    await waitFor(runtime, Plan.Machine, (plan) => plan.standing === "Member" && plan.tier === "Pro");
+    await openAccountTab(alpha, "Billing");
+    await vi.waitFor(() => {
+      const text = document.body.textContent;
+      expect(text).toContain(source === "grant" ? "Unlimited cloud usage · Free for life" : "Unlimited cloud usage included in your plan");
+      expect(text).not.toContain("Add credits");
+      expect(text).not.toContain("Allowance");
+      expect(text).not.toContain("Credits");
+      expect(Boolean(button("Cancel plan"))).toBe(source === "subscription" || underlyingPlus);
+      if (underlyingPlus) {
+        expect(text).toContain("Paid subscription: Alpha Plus");
+        expect(button("Switch to Pro")).toBeUndefined();
+      }
+    });
+  });
+
   it('closes billing visits and surfaces a dismissible notice when Stripe portal, checkout, or external browser fails (spec/app/account/billing.md, "Story: Pay in the browser")', async () => {
     const { alpha, scene, runtime } = await bootFreeAccount();
     await openAccountTab(alpha, "Billing");

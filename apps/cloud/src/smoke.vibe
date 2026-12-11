@@ -82,7 +82,11 @@ effect function judged(gate: PublicGate, answer: Answer, at: { readonly name: st
     }
     case "EntitlementKeys": return Array.isArray(body.keys) && body.keys.length > 0 && body.keys.every(publicP256) ? undefined : "expected a nonempty set of public P-256 entitlement keys"
     case "SignInConfiguration": return body.clientId === alphaPackage && body.redirectUri === at.signInReturn && body.codeChallengeMethod === "S256" ? undefined : "expected Alpha's client, its return and S256"
-    case "Plans": return Array.isArray(body.plans) && ["plus_monthly", "pro_monthly"].every((key) => (body.plans as ReadonlyArray<unknown>).some((plan) => parsed(JSON.stringify(plan)).key === key)) ? undefined : "expected the Plus and Pro plans"
+    case "Plans": {
+      const offers = Array.isArray(body.plans) ? body.plans : []
+      return ["plus_monthly", "pro_monthly"].every((key) => offers.some((offer) => offer?.key === key && offer.includedPlanUsage === true))
+        ? undefined : "expected Plus and Pro to include unlimited usage"
+    }
     case "ReturnPage": {
       const signIn = new URL(at.signInReturn)
       const intent = `intent://${signIn.host}${signIn.pathname}#Intent;scheme=https;package=${alphaPackage};end`

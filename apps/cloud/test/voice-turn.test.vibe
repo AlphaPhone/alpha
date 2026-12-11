@@ -888,6 +888,8 @@ module node {
   export async function testRealBillingPrincipalAnd503Retry(): Promise<void> {
     const rawUser = { success: true, data: { id: "usr-real", organization_id: "org-real" } }
 
+    assert.throws(() => parseUserPrincipal(rawUser, { data: {} }), /billing_unavailable/)
+
     const subscriber = parseUserPrincipal(rawUser, {
       data: {
         account: { status: "active" },
@@ -899,6 +901,19 @@ module node {
     assert.strictEqual(subscriber?.funded, true)
     assert.strictEqual(subscriber?.remainingMicros, 5_000_000)
     assert.strictEqual(subscriber?.sponsoredSpeech, false)
+
+    const planLimits = {
+      account: { status: "active" }, balance: { usdMicros: 0 }, allowance: null,
+      plan: { effectiveUntil: 123456 }, includedPlanUsage: true,
+    }
+    const included = parseUserPrincipal(rawUser, { data: planLimits })
+    assert.strictEqual(included?.funded, true)
+    assert.strictEqual(included?.sponsoredSpeech, true)
+    assert.strictEqual(included?.remainingMicros, Number.POSITIVE_INFINITY)
+    assert.strictEqual(included?.planUsageUntil, 123456)
+    const suspended = parseUserPrincipal(rawUser, { data: { ...planLimits, account: { status: "suspended" } } })
+    assert.strictEqual(suspended?.funded, false)
+    assert.strictEqual(suspended?.sponsoredSpeech, false)
 
     const expiredAllowance = parseUserPrincipal(rawUser, {
       data: {

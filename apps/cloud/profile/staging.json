@@ -91,6 +91,8 @@
         ]
       },
       "billing": {
+        "lifetimeProEmailDomain": "alphacompute.ai",
+        "planIncludesUsage": true,
         "apiUrl": "https://payments.provider.invalid",
         "secretKeyEnv": "STRIPE_SECRET_KEY",
         "webhookSecretEnv": "STRIPE_WEBHOOK_SECRET",
@@ -196,6 +198,8 @@
         ]
       },
       "billing": {
+        "lifetimeProEmailDomain": "alphacompute.ai",
+        "planIncludesUsage": true,
         "apiUrl": "http://127.0.0.1:9/stripe",
         "secretKeyEnv": "STRIPE_SECRET_KEY",
         "webhookSecretEnv": "STRIPE_WEBHOOK_SECRET",

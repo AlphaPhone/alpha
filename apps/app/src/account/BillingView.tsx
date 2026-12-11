@@ -16,7 +16,8 @@ import { untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import type { PlanOffer } from "@elizaos/cloud";
 import type { InvoiceEntry } from "./bridge.vibe";
-import { formatDate, formatUsdAmount, formatUsdCents, formatUsdMicros } from "./phone.ts";
+import { formatDate, planUsageDescription, formatUsdCents, formatUsdMicros } from "./phone.ts";
+import { billingSubscription } from "./profile.vibe";
 import { openInvoiceLink } from "./machines.vibe";
 import { type AccountRuntime, useAccountShelf } from "./useAccount.ts";
 
@@ -186,12 +187,11 @@ function OffersAndInvoices({
           {offers.map((offer) => {
             const tier = offer.key === "pro_monthly" ? "Pro" : "Plus";
             const reviewEvent = { type: "reviewPlan", tier, ticket: offersTicket } as const;
-            const allowance = formatUsdAmount(offer.allowance.amountUsd);
             return (
               <ListRow
                 key={offer.key}
                 title={`${offer.name} - ${formatUsdCents(offer.amountCents)}/${offer.interval}`}
-                detail={allowance !== undefined ? `Monthly allowance: ${allowance}` : undefined}
+                detail={planUsageDescription(offer)}
                 trailing={
                   <Button
                     size="sm"
@@ -261,8 +261,12 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const signIn = currentSignIn(sesState);
   const isMember = planState.standing === "Member";
   const personalCompute = shelf.subscription?.complimentaryCompute && (isMember || planState.standing === "Funded");
+  const includedUsage = isMember && shelf.snapshot?.includedPlanUsage === true;
+  const lifetimePlan = includedUsage && shelf.snapshot?.plan.source === "grant" && shelf.snapshot.plan.effectiveUntil === null;
+  const managingSubscription = isMember ? billingSubscription(shelf.snapshot) : undefined;
+  const billingTier = managingSubscription?.planKey === "pro_monthly" ? "Pro" : "Plus";
   const localAiActive = shelf.aiMode === "local" && !aiOn(planState);
-  const otherTier = planState.tier === "Pro" ? "Plus" : "Pro";
+  const otherTier = billingTier === "Pro" ? "Plus" : "Pro";
   const billingBusy = billState.visit.open || billState.unsettled || billState.confirm.outcome === "Sent";
   const changeBusy = chgState.step !== "Idle" || chgState.unsettled || chgState.leave.showing;
   const codesBusy = codeState.redeem.outcome === "Sent" || codeState.apply.outcome === "Sent" || codeState.unsettled;
@@ -299,11 +303,13 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         {!localAiActive && (!personalCompute || isMember) ? (
           <p className="text-sm text-muted-foreground">{standingLabels[planState.standing]}</p>
         ) : null}
-        {personalCompute ? <p className="text-sm text-muted-foreground">Unlimited cloud chat and speech · Free for life</p> : null}
+        {includedUsage ? <p className="text-sm text-muted-foreground">{lifetimePlan ? "Unlimited cloud usage · Free for life" : "Unlimited cloud usage included in your plan"}</p>
+          : personalCompute ? <p className="text-sm text-muted-foreground">Unlimited cloud chat and speech · Free for life</p> : null}
+        {lifetimePlan && managingSubscription ? <p className="text-sm text-muted-foreground">Paid subscription: Alpha {billingTier}</p> : null}
         {planState.standing === "Grace" && planState.kept.until > 0 ? (
           <p className="text-caption text-muted-foreground">Grace until {formatDate(planState.kept.until)}</p>
         ) : null}
-        {planState.usage >= 0 ? (
+        {!includedUsage && planState.usage >= 0 ? (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-caption text-muted-foreground">
               <span>Allowance</span>
@@ -312,7 +318,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
             <Progress aria-label="Allowance used" value={planState.usage} />
           </div>
         ) : null}
-        {shelf.snapshot ? (
+        {!includedUsage && shelf.snapshot ? (
           <div className="flex items-baseline justify-between text-sm">
             <span className="text-muted-foreground">Credits</span>
             <span className="font-semibold tabular-nums">{formatUsdMicros(shelf.snapshot.balance.usdMicros)}</span>
@@ -338,16 +344,18 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
               Retry plans
             </Button>
           ) : null}
-          {isMember && !planState.ending ? (
+          {managingSubscription && !planState.ending ? (
             <>
-              <Button
-                size="sm"
-                consequence="outward"
-                disabled={!change.can({ type: "reviewChange", tier: otherTier, member: isMember, tierNow: planState.tier, revision: planState.revision, authorized: shelf.billingAuthorized, elsewhere: billingBusy || codesBusy })}
-                onClick={() => { void change.send({ type: "reviewChange", tier: otherTier, member: isMember, tierNow: planState.tier, revision: planState.revision, authorized: shelf.billingAuthorized, elsewhere: billingBusy || codesBusy }); }}
-              >
-                Switch to {otherTier}
-              </Button>
+              {!lifetimePlan && (
+                <Button
+                  size="sm"
+                  consequence="outward"
+                  disabled={!change.can({ type: "reviewChange", tier: otherTier, member: isMember, tierNow: billingTier, revision: planState.revision, authorized: shelf.billingAuthorized, elsewhere: billingBusy || codesBusy })}
+                  onClick={() => { void change.send({ type: "reviewChange", tier: otherTier, member: isMember, tierNow: billingTier, revision: planState.revision, authorized: shelf.billingAuthorized, elsewhere: billingBusy || codesBusy }); }}
+                >
+                  Switch to {otherTier}
+                </Button>
+              )}
               <Button
                 size="sm"
                 variant="ghost"
@@ -359,7 +367,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
               </Button>
             </>
           ) : null}
-          {isMember && planState.ending ? (
+          {managingSubscription && planState.ending ? (
             <Button
               size="sm"
               disabled={!change.can({ type: "keepPlan", member: isMember, ending: planState.ending, revision: planState.revision, authorized: shelf.billingAuthorized, elsewhere: billingBusy || codesBusy })}
@@ -434,40 +442,42 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
 
       <OffersAndInvoices
         runtime={runtime}
-        offers={shelf.offers}
+        offers={includedUsage ? [] : shelf.offers}
         invoices={shelf.invoices}
         offersTicket={billState.offers.ticket}
         billing={billing}
       />
 
-      <Card className="space-y-3 p-4">
-        <CardTitle>Add credits</CardTitle>
-        <form
-          noValidate
-          className="flex items-end gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (canAddFunds) void billing.send(addFunds);
-          }}
-        >
-          <div className="flex-1 space-y-1">
-            <Label htmlFor="account-funds-amount">Amount ($5 - $1000)</Label>
-            <Input
-              id="account-funds-amount"
-              inputMode="numeric"
-              value={fundsAmount}
-              onChange={(event) => setFundsAmount(event.target.value)}
-            />
-          </div>
-          <Button
-            type="submit"
-            size="sm"
-            disabled={!canAddFunds}
+      {!includedUsage ? (
+        <Card className="space-y-3 p-4">
+          <CardTitle>Add credits</CardTitle>
+          <form
+            noValidate
+            className="flex items-end gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (canAddFunds) void billing.send(addFunds);
+            }}
           >
-            Add funds
-          </Button>
-        </form>
-      </Card>
+            <div className="flex-1 space-y-1">
+              <Label htmlFor="account-funds-amount">Amount ($5 - $1000)</Label>
+              <Input
+                id="account-funds-amount"
+                inputMode="numeric"
+                value={fundsAmount}
+                onChange={(event) => setFundsAmount(event.target.value)}
+              />
+            </div>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={!canAddFunds}
+            >
+              Add funds
+            </Button>
+          </form>
+        </Card>
+      ) : null}
 
       <CodesCard runtime={runtime} signIn={signIn} elsewhere={billingBusy || changeBusy} />
 

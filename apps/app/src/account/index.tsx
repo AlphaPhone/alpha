@@ -20,8 +20,8 @@ import { accountMachines, sheetMachines, usesSheetCommerce } from "./account.vib
 import { type checkout, choosePurchase, recheckPlan, tierOf } from "./billing.vibe";
 import { checkCodePlan, type codes, readReferral, referralCode, submitCode } from "./codes.vibe";
 import type { managePlan } from "./change.vibe";
+import { planUsageDescription } from "./phone.ts";
 import { ManagePlan } from "./ManagePlan.tsx";
-import { formatUsdAmount } from "./phone.ts";
 import { type AccountWrites, accountLayer, closeCatalog, openCatalog, type Catalog, type Profile, type ProfileShelf, profileLive, profileShelf, settingsIsInFront } from "./profile.vibe";
 import type { AccountRuntime } from "./useAccount.ts";
 
@@ -39,21 +39,24 @@ function AccountPlan({ plan }: { plan: NonNullable<Extract<Profile, { tag: "Read
   if (plan.tag === "PlanUnavailable") return <p role="status" className="text-sm text-muted-foreground">Cloud plan unavailable</p>;
   return (
     <dl aria-label="Cloud plan" className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
-      <div>
+      {!plan.includedUsage ? <div>
         <dt className="text-muted-foreground">Balance</dt>
         <dd className="text-base font-semibold">{credits(plan.balanceMicros)}</dd>
-      </div>
+      </div> : null}
       <div>
         <dt className="text-muted-foreground">Plan</dt>
         <dd className="text-base font-semibold">{plan.complimentaryCompute && plan.name === "No plan" ? "No subscription" : plan.name}
           {plan.paymentDue ? <span className="block text-sm font-normal text-muted-foreground">Payment due</span> : null}
         </dd>
       </div>
-      {plan.complimentaryCompute ? <div className="col-span-2">
+      {plan.includedUsage ? <div className="col-span-2">
+        <dt className="text-muted-foreground">Cloud usage</dt>
+        <dd>{plan.includedUsage === "lifetime" ? "Unlimited · Free for life" : "Unlimited · Included in your plan"}</dd>
+      </div> : plan.complimentaryCompute ? <div className="col-span-2">
         <dt className="text-muted-foreground">Cloud chat and speech</dt>
         <dd>Unlimited · Free for life</dd>
       </div> : null}
-      {plan.allowance ? <div className="col-span-2">
+      {!plan.includedUsage && plan.allowance ? <div className="col-span-2">
         <dt className="text-muted-foreground">Usage</dt>
         <dd>{credits(plan.allowance.availableMicros)} remaining · Resets {planDate.format(plan.allowance.resetsAt)}</dd>
       </div> : null}
@@ -79,10 +82,11 @@ function AccountDetails({ profile }: { profile: Profile }) {
 type CheckoutRuntime = Layer.Success<ReturnType<typeof checkout>>;
 type PlanRuntime = Layer.Success<ReturnType<typeof managePlan>>;
 
-function Plans({ runtime, shelf, canSubscribe, subscription }: {
+function Plans({ runtime, shelf, canSubscribe, subscription, lifetimePlan }: {
   runtime: Shown<Resident | CheckoutRuntime | CodeRuntime | PlanRuntime>["runtime"];
   shelf: ProfileStore;
   canSubscribe: boolean;
+  lifetimePlan: boolean;
   subscription: SnapshotSubscription | undefined;
 }) {
   const { state, can, send } = useBilling(runtime);
@@ -105,14 +109,14 @@ function Plans({ runtime, shelf, canSubscribe, subscription }: {
         <ul aria-label="Plans" className="grid gap-3 pb-1">
           {offers.map((offer) => {
             const review = { type: "reviewPlan", tier: tierOf(offer), ticket: catalog?.ticket ?? 0 } as const;
-            const allowance = formatUsdAmount(offer.allowance.amountUsd);
+            const usage = planUsageDescription(offer);
             return (
               <li key={offer.key} className="grid gap-1 rounded-tile border border-border p-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3">
                   <strong className="text-lg font-semibold">{offer.name}</strong>
                   <span className="text-sm">{price(offer.amountCents)}<span className="text-muted-foreground">/month</span></span>
                 </div>
-                {allowance !== undefined ? <p className="text-sm text-muted-foreground">{allowance}/mo allowance</p> : null}
+                {usage ? <p className="text-sm text-muted-foreground">{usage}</p> : null}
                 {canSubscribe && catalog?.buyer && !shown && can(review)
                   ? <Button className="mt-2" aria-label={`Review ${offer.name} subscription`} onClick={() => void send(review)}>Subscribe</Button> : null}
               </li>
@@ -121,7 +125,7 @@ function Plans({ runtime, shelf, canSubscribe, subscription }: {
         </ul>
       ) : failed || offers ? <p role="status" className="text-sm text-muted-foreground">{failed ? "Plans unavailable" : "No plans available"}</p>
         : <Spinner label="Reading plans" className="text-muted-foreground" />}
-      {subscription && catalog?.buyer && offers ? <ManagePlan key={subscription.id} runtime={runtime} subscription={subscription} offers={offers} refresh={shelf.refresh} /> : null}
+      {subscription && catalog?.buyer && offers ? <ManagePlan key={subscription.id} runtime={runtime} subscription={subscription} offers={lifetimePlan ? [] : offers} refresh={shelf.refresh} /> : null}
       {canSubscribe && shown && catalog && selected?.tag === "PurchaseReview" ? (
         <section aria-label="Review subscription" className="mt-3 grid gap-2 rounded-tile border border-border p-4">
           <p className="text-sm font-medium">{shown.name} · {price(shown.amountCents)}/month</p>
@@ -433,6 +437,7 @@ function AccountSheetBody({ runtime, alpha, commerce, panel, open, onClose }: Sh
       {settingsAccount && commerce && shown.tag === "Read" ? <>
         {shown.purchase === "Matches" ? <PurchaseStatus runtime={commerce} /> : null}
         <Plans runtime={commerce} shelf={profile}
+          lifetimePlan={shown.plan?.tag === "PlanRead" && shown.plan.includedUsage === "lifetime"}
           canSubscribe={shown.plan?.tag === "PlanRead" && shown.plan.name === "No plan"}
           subscription={shown.plan?.tag === "PlanRead" ? shown.plan.subscription : undefined}
         />
