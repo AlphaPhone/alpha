@@ -261,6 +261,50 @@ public class AlphaOverlayEightPolishFixesTest {
     }
 
     @Test
+    public void attachTrayStaysSingleRowWhileNewChatAndHistoryLiveInSheetHeader() {
+        runWithExpandedSheet(controller -> {
+            View root = controller.debugRootView();
+            View attachBtn = root.findViewById(R.id.alpha_overlay_attach);
+            ViewGroup attachSheet = root.findViewById(R.id.alpha_overlay_attach_sheet);
+            assertNotNull(attachBtn);
+            assertNotNull(attachSheet);
+
+            attachBtn.performClick();
+            settleMainLooper();
+            assertEquals(View.VISIBLE, attachSheet.getVisibility());
+            assertEquals(1, attachSheet.getChildCount());
+            assertNotNull(findDescendant(attachSheet, "Photo library", null));
+            assertNotNull(findDescendant(attachSheet, "Take photo", null));
+            assertNotNull(findDescendant(attachSheet, "Files", null));
+            assertNotNull(findDescendant(attachSheet, "Capture screenshot", null));
+            assertNotNull(findDescendant(attachSheet, "Search chat", null));
+            org.junit.Assert.assertNull(findDescendant(attachSheet, "New chat", null));
+            org.junit.Assert.assertNull(findDescendant(attachSheet, "Chat history", null));
+
+            View newChatBtn = root.findViewById(R.id.alpha_overlay_new_chat);
+            View historyBtn = root.findViewById(R.id.alpha_overlay_history);
+            View expandBtn = root.findViewById(R.id.alpha_overlay_expand);
+            View minimizeBtn = root.findViewById(R.id.alpha_overlay_minimize);
+            assertNotNull(newChatBtn);
+            assertNotNull(historyBtn);
+            assertNotNull(expandBtn);
+            assertNotNull(minimizeBtn);
+            assertEquals(expandBtn.getParent(), newChatBtn.getParent());
+            assertEquals(expandBtn.getParent(), historyBtn.getParent());
+            assertEquals("New chat", String.valueOf(newChatBtn.getContentDescription()));
+            assertEquals("Chat history", String.valueOf(historyBtn.getContentDescription()));
+
+            historyBtn.performClick();
+            settleMainLooper();
+            View historyPanel = findDescendant(root, "Chat history", null);
+            assertNotNull(historyPanel);
+            historyBtn.performClick();
+            settleMainLooper();
+            assertEquals(View.GONE, attachSheet.getVisibility());
+        });
+    }
+
+    @Test
     public void messagesScrollLockedAndApprovalCardAboveKeyboardRaisesSheetHeight() {
         runWithExpandedSheet(controller -> {
             View root = controller.debugRootView();
