@@ -253,6 +253,7 @@ internal fun PhoneUseHudScreen(
                                     entries = state.digestEntries,
                                     brokerConnected = state.brokerConnected,
                                     digestLoaded = state.digestLoaded,
+                                    partial = state.digestPartial,
                                     errorMessage = state.digestError,
                                 )
                             }

@@ -116,6 +116,7 @@ data class PhoneUseHudState(
     val digestEntries: List<NotificationDigestEntry>,
     val brokerConnected: Boolean = false,
     val digestLoaded: Boolean = false,
+    val digestPartial: Boolean = false,
     val digestError: String? = null,
     val actionError: String? = null,
     val takeoverId: String? = null,
@@ -405,6 +406,7 @@ object PhoneUseHudReducer {
                 takeoverId = null,
                 digestEntries = emptyList(),
                 digestLoaded = false,
+                digestPartial = false,
                 digestError = null,
             )
         }
@@ -416,16 +418,19 @@ object PhoneUseHudReducer {
         is AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Loaded -> state.copy(
             digestEntries = outcome.entries,
             digestLoaded = true,
+            digestPartial = outcome.partial,
             digestError = null,
         )
         is AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Unavailable -> state.copy(
             digestEntries = emptyList(),
             digestLoaded = false,
+            digestPartial = false,
             digestError = outcome.reason,
         )
         is AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed -> state.copy(
             digestEntries = emptyList(),
             digestLoaded = false,
+            digestPartial = false,
             digestError = outcome.message,
         )
     }
@@ -537,7 +542,7 @@ object PhoneUseHudReducer {
     }
 
     fun clearDigest(state: PhoneUseHudState): PhoneUseHudState =
-        state.copy(digestEntries = emptyList(), digestLoaded = false, digestError = null)
+        state.copy(digestEntries = emptyList(), digestLoaded = false, digestPartial = false, digestError = null)
 
     fun toggleSheetExpanded(state: PhoneUseHudState): PhoneUseHudState =
         if (state.sheetExpanded) clearDigest(state).copy(sheetExpanded = false) else state.copy(sheetExpanded = true)

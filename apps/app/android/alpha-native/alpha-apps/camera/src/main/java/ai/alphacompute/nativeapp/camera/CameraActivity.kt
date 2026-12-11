@@ -12,6 +12,7 @@ import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import android.Manifest
 import android.app.Activity
+import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -28,6 +29,7 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.camera.view.PreviewView
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -38,7 +40,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewModelScope
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -47,12 +51,61 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal class DocumentScanTask(application: Application) : AndroidViewModel(application) {
+    val directory = File(application.cacheDir, "doc_scans/${UUID.randomUUID()}")
+    private var retained: CameraStore? = null
+    private var processingPage: Job? = null
+
+    fun retain(store: CameraStore) {
+        retained = store.retainScans(processingPage?.isActive == true)
+    }
+
+    fun take(): CameraStore? = retained.also { retained = null }
+
+    fun process(store: CameraStore, file: File, filter: DocumentFilterMode, pageId: String) {
+        processingPage = viewModelScope.launch {
+            try {
+                val page = DocumentPdfExporter.processCapturedPage(file, directory, filter, pageId)
+                if (page != null) {
+                    store.addScannedPage(ScannedDocPage(pageId, page.absolutePath, filter, System.currentTimeMillis()))
+                } else {
+                    store.markPhotoCaptureFailed("Unable to process scanned page")
+                }
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
+    fun save(store: CameraStore): Boolean {
+        if (!store.markPdfSavingStarted()) return false
+        val pages = store.uiState.value.scannedPages.map { File(it.filePath) }
+        viewModelScope.launch {
+            val uri = DocumentPdfExporter.exportPagesToMediaStorePdf(getApplication<Application>(), pages)
+            if (uri != null) {
+                pages.forEach { it.delete() }
+                store.markPdfSaved(uri.toString())
+            } else {
+                store.markPdfSaveFailed("Unable to export scanned PDF")
+            }
+        }
+        return true
+    }
+
+    override fun onCleared() {
+        val page = processingPage
+        if (page == null) directory.deleteRecursively()
+        else page.invokeOnCompletion { directory.deleteRecursively() }
+    }
+}
+
 class SecureCameraActivity : CameraActivity()
 
 open class CameraActivity : ScreenActionActivity<CameraUiState>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var cameraController: CameraXController
-    private val store = CameraStore()
+    private val scans by viewModels<DocumentScanTask>()
+    private lateinit var store: CameraStore
 
     private var previewViewRef: PreviewView? by mutableStateOf(null)
     private var lastThumbnailBitmap: Bitmap? by mutableStateOf(null)
@@ -65,7 +118,6 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
     private var permissionRequestLaunchedInCreate = false
 
     private var latestMediaJob: Job? = null
-    private val scanCacheDir by lazy { File(cacheDir, "doc_scans/${UUID.randomUUID()}") }
 
     private val qrAnalyzer by lazy {
         CameraQrAnalyzer(
@@ -81,7 +133,7 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
             },
             onCodeDetected = { detected ->
                 runOnUiThread {
-                    store.onCodeDetected(detected)
+                    if (isActivityResumed) store.onCodeDetected(detected)
                 }
             },
         )
@@ -105,8 +157,10 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
 
         contextPublisher = AlphaContextPublisher.create(applicationContext, "camera")
         cameraController = CameraXController(applicationContext)
+        val restored = scans.take()
+        store = restored ?: CameraStore()
         syncPermissions(afterRequest = false)
-        handleIncomingIntent(intent)
+        if (restored == null) handleIncomingIntent(intent)
         if (isFinishing) return
 
         if (!store.uiState.value.hasCameraPermission && !permissionRequestLaunchedInCreate) {
@@ -117,6 +171,14 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
             AlphaAppTheme(themeMode = AlphaThemeMode.InkDark) {
                 val uiState by store.uiState.collectAsState()
                 val contextSnapshot = remember(uiState) { CameraContextBuilder.fromState(uiState) }
+
+                LaunchedEffect(isActivityResumed, uiState.lastSavedPdfUri) {
+                    val saved = uiState.lastSavedPdfUri ?: return@LaunchedEffect
+                    if (isActivityResumed && uiState.launchMode == CameraLaunchMode.DOCUMENT_SCAN && !isFinishing) {
+                        setResult(Activity.RESULT_OK, AlphaIntentUriGrants.buildResultUriIntent(Uri.parse(saved)))
+                        finish()
+                    }
+                }
 
                 LaunchedEffect(isActivityResumed, contextSnapshot) {
                     if (isActivityResumed && !uiState.launchMode.isSecure) {
@@ -307,7 +369,7 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
         cancelCountdown()
         failPendingAgentCapture(AlphaAgentOpenContract.FAIL_NOT_READY)
         cameraController.release()
-        runCatching { scanCacheDir.deleteRecursively() }
+        if (isChangingConfigurations) scans.retain(store)
         contextPublisher.close()
         super.onDestroy()
     }
@@ -476,32 +538,12 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
     private fun captureDocumentPage() {
         val pageId = UUID.randomUUID().toString().take(8)
         val filter = store.uiState.value.documentFilter
-        val rawTempFile = File(scanCacheDir, "raw_$pageId.jpg")
+        val rawTempFile = File(scans.directory, "raw_$pageId.jpg")
         store.markPhotoCaptureStarted()
         cameraController.captureToTempFile(
             destinationFile = rawTempFile,
             onCaptured = { file ->
-                lifecycleScope.launch {
-                    val processed = DocumentPdfExporter.processCapturedPage(
-                        rawImageFile = file,
-                        outputDir = scanCacheDir,
-                        filter = filter,
-                        pageId = pageId,
-                    )
-                    runCatching { file.delete() }
-                    if (processed != null) {
-                        store.addScannedPage(
-                            ScannedDocPage(
-                                id = pageId,
-                                filePath = processed.absolutePath,
-                                filter = filter,
-                                capturedAtMs = System.currentTimeMillis(),
-                            ),
-                        )
-                    } else {
-                        store.markPhotoCaptureFailed("Unable to process scanned page")
-                    }
-                }
+                if (isDestroyed || isFinishing) file.delete() else scans.process(store, file, filter, pageId)
             },
             onError = { message ->
                 runCatching { rawTempFile.delete() }
@@ -524,29 +566,7 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
         }
     }
 
-    private fun saveScannedPdf(): Boolean {
-        val state = store.uiState.value
-        if (!store.markPdfSavingStarted()) return false
-        val pageFiles = state.scannedPages.map { File(it.filePath) }
-        lifecycleScope.launch {
-            val savedUri = DocumentPdfExporter.exportPagesToMediaStorePdf(
-                context = applicationContext,
-                pageFiles = pageFiles,
-            )
-            if (savedUri != null) {
-                pageFiles.forEach { runCatching { it.delete() } }
-                store.markPdfSaved(savedUri.toString())
-                if (state.launchMode == CameraLaunchMode.DOCUMENT_SCAN) {
-                    val result = AlphaIntentUriGrants.buildResultUriIntent(savedUri)
-                    setResult(Activity.RESULT_OK, result)
-                    finish()
-                }
-            } else {
-                store.markPdfSaveFailed("Unable to export scanned PDF")
-            }
-        }
-        return true
-    }
+    private fun saveScannedPdf(): Boolean = isActivityResumed && scans.save(store)
 
     private fun openSavedPdfInFiles(uriString: String) {
         if (store.uiState.value.launchMode.isSecure) return

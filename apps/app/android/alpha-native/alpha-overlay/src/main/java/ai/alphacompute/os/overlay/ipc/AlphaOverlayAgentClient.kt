@@ -699,41 +699,37 @@ class AlphaOverlayAgentClient internal constructor(
                 "Alpha Core is not connected.",
             )
         }
-        val frame = AlphaOverlayBrokerProtocol.buildNotificationsFeedRequest(nextCallId("notif"), limit)
-        val response = executeRequest(frame, timeoutMs, session = session)
-            ?: return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Unavailable(
-                "Alpha Core did not respond before timing out.",
-            )
-        if (response.errorCode != null) {
-            val detail = AlphaOverlayBrokerProtocol.formatBrokerErrorMessage(
-                errorCode = response.errorCode,
-                errorMessage = response.errorMessage,
-                fallback = "Could not load notifications from Alpha Core.",
-            )
-            return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(response.status, detail)
+        return withTimeoutOrNull(timeoutMs) {
+            withContext(Dispatchers.Default) { readDigest(session, limit, timeoutMs) }
+        } ?: AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Unavailable("Notification feed timed out.")
+    }
+
+    private suspend fun readDigest(
+        session: ResidentSession?,
+        limit: Int,
+        timeoutMs: Long,
+    ): AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome {
+        val window = NotificationWindow()
+        while (window.needsPage) {
+            val response = executeRequest(window.request(nextCallId("notif"), limit), timeoutMs, session = session)
+                ?: return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Unavailable("Notification feed unavailable.")
+            if (response.errorCode != null || response.status !in 200..299) {
+                val message = when (response.status) {
+                    503 -> "Notification inbox is starting up."
+                    409 -> "Notification inbox changed. Refreshing."
+                    else -> "Could not load notifications from Alpha Core."
+                }
+                return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(response.status, message)
+            }
+            if (!window.append(response.bodyUtf8)) {
+                return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(
+                    response.status, "Notification feed returned an unexpected page.",
+                )
+            }
         }
-        if (response.status == 503) {
-            return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(
-                503,
-                "Notification inbox is starting up.",
-            )
-        }
-        if (response.status !in 200..299) {
-            return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(
-                response.status,
-                "Notification feed returned HTTP ${response.status}.",
-            )
-        }
-        val entries = AlphaOverlayBrokerProtocol.parseNotificationsFeedResponse(
-            rawJson = response.bodyUtf8,
-            nowMs = System.currentTimeMillis(),
-            deviceLocked = isDeviceLocked(),
-            userUnlocked = isUserUnlocked(),
-        ) ?: return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(
-            response.status,
-            "Notification feed returned an unexpected payload.",
-        )
-        return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Loaded(entries)
+        val entries = window.digest(isDeviceLocked(), isUserUnlocked())
+            ?: return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(200, "Could not read notifications.")
+        return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Loaded(entries, window.partial)
     }
 
     /** Resolves a human-readable app label from Android's real `PackageManager`. */

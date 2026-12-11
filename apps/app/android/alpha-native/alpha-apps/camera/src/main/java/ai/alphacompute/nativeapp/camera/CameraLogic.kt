@@ -289,6 +289,26 @@ class CameraStore(
     private val _uiState = MutableStateFlow(initialState)
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
 
+    internal fun retainScans(processingPage: Boolean): CameraStore? {
+        val state = _uiState.value
+        if (state.launchMode.isSecure ||
+            (state.launchMode.isExternalCapture && state.launchMode != CameraLaunchMode.DOCUMENT_SCAN) ||
+            (state.mode != CameraMode.SCAN && state.scannedPages.isEmpty())
+        ) return null
+        val restored = CameraUiState(
+            launchMode = state.launchMode,
+            mode = state.mode,
+            documentFilter = state.documentFilter,
+            scannedPages = state.scannedPages,
+            isSavingPdf = state.isSavingPdf,
+            isCapturingPhoto = processingPage,
+            lastSavedPdfUri = state.lastSavedPdfUri,
+        )
+        if (!processingPage && !state.isSavingPdf) return CameraStore(restored)
+        _uiState.value = restored
+        return this
+    }
+
     fun applyLaunchIntent(parsed: ParsedCameraIntent) {
         _uiState.update { state ->
             val resetMedia = state.launchMode.isSecure || parsed.launchMode.isSecure || parsed.launchMode.isExternalCapture

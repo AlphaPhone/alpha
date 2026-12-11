@@ -46,7 +46,10 @@ data class PhotoItem(
     val bucketId: String = "default",
     val bucketName: String = "Library",
     val relativePath: String = "",
-)
+    val modifiedVersion: Long = 0,
+) {
+    internal fun bitmapKey(px: Int): String = "$px:$modifiedVersion:$sizeBytes:$uriString"
+}
 
 data class PhotoAlbum(
     val bucketId: String,
@@ -128,8 +131,7 @@ data class PhotosUiState(
         get() {
             val uri = activeViewerUri ?: return null
             if (externalViewItem?.uriString == uri) return externalViewItem
-            return visibleItems.firstOrNull { it.uriString == uri }
-                ?: items.firstOrNull { it.uriString == uri }
+            return items.firstOrNull { it.uriString == uri }
         }
 }
 
@@ -336,7 +338,7 @@ class PhotosStore(
             val currentViewer = state.activeViewerUri
             val stillValid = currentViewer == null ||
                 state.externalViewItem?.uriString == currentViewer ||
-                items.any { it.uriString == currentViewer }
+                state.activeViewerItem?.let { it in items } == true
             state.copy(
                 items = items.sortedByDescending { it.dateTakenMs },
                 isLoadingLibrary = false,

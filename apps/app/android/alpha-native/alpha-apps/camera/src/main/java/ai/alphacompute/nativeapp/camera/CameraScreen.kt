@@ -379,7 +379,8 @@ private fun CameraTopChromeBar(
             if (uiState.launchMode.isExternalCapture) {
                 IconButton(
                     onClick = onCancelExternalCapture,
-                    modifier = Modifier.size(44.dp),
+                    enabled = !uiState.isSavingPdf,
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -451,7 +452,7 @@ private fun CameraTopChromeBar(
                 IconButton(
                     onClick = onCycleTimer,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .semantics {
                             contentDescription = cameraTimerButtonLabel(uiState.timerOption)
                             role = Role.Button
@@ -505,7 +506,7 @@ private fun CameraTopChromeBar(
                 IconButton(
                     onClick = onSwitchLens,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .semantics {
                             contentDescription = CAMERA_SWITCH_LENS_LABEL
                             role = Role.Button
@@ -523,7 +524,7 @@ private fun CameraTopChromeBar(
                 IconButton(
                     onClick = onCycleFlash,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .semantics {
                             contentDescription = cameraFlashButtonLabel(uiState.flashMode)
                             role = Role.Button

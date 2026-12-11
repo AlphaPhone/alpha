@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
+import android.os.Build
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.LruCache
@@ -21,18 +22,19 @@ class PhotoThumbnailCache(
     maxBytes: Int = defaultCacheBytes(),
 ) {
     private var generation = 0L
+    private val decodeDispatcher = Dispatchers.IO.limitedParallelism(3)
     private val cache = object : LruCache<String, Bitmap>(maxBytes) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
     }
 
-    fun getCached(uriString: String, targetPx: Int): Bitmap? = cache.get(cacheKey(uriString, targetPx))
+    fun getCached(item: PhotoItem, targetPx: Int): Bitmap? = cache.get(item.bitmapKey(targetPx))
 
-    suspend fun loadThumbnail(context: Context, uriString: String, targetPx: Int = 360): Bitmap? {
-        val key = cacheKey(uriString, targetPx)
+    suspend fun loadThumbnail(context: Context, item: PhotoItem, targetPx: Int = 360): Bitmap? {
+        val key = item.bitmapKey(targetPx)
         cache.get(key)?.let { return it }
         val read = generation
-        val decoded = withContext(Dispatchers.IO) {
-            decodeThumbnail(context, Uri.parse(uriString), targetPx)
+        val decoded = withContext(decodeDispatcher) {
+            decodeThumbnail(context, Uri.parse(item.uriString), targetPx)
         }
         if (read != generation) return null
         if (decoded != null) {
@@ -41,12 +43,12 @@ class PhotoThumbnailCache(
         return decoded
     }
 
-    suspend fun loadFullImage(context: Context, uriString: String, maxEdgePx: Int = 2048): Bitmap? {
-        val key = cacheKey(uriString, maxEdgePx)
+    suspend fun loadFullImage(context: Context, item: PhotoItem, maxEdgePx: Int = 2048): Bitmap? {
+        val key = item.bitmapKey(maxEdgePx)
         cache.get(key)?.let { return it }
         val read = generation
-        val decoded = withContext(Dispatchers.IO) {
-            decodeBoundedBitmap(context, Uri.parse(uriString), maxEdgePx)
+        val decoded = withContext(decodeDispatcher) {
+            decodeBoundedBitmap(context, Uri.parse(item.uriString), maxEdgePx)
         }
         if (read != generation) return null
         if (decoded != null) {
@@ -59,8 +61,6 @@ class PhotoThumbnailCache(
         generation++
         cache.evictAll()
     }
-
-    private fun cacheKey(uriString: String, px: Int): String = "$px:$uriString"
 
     private fun decodeThumbnail(context: Context, uri: Uri, targetPx: Int): Bitmap? {
         val nativeThumb = runCatching {
@@ -255,8 +255,12 @@ object MediaStorePhotosRepository {
         collection: Uri,
         kind: MediaKind,
     ): List<PhotoItem> {
+        val modifiedColumn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            MediaStore.MediaColumns.GENERATION_MODIFIED
+        } else MediaStore.MediaColumns.DATE_MODIFIED
         val projection = buildList {
             add(MediaStore.MediaColumns._ID)
+            add(modifiedColumn)
             add(MediaStore.MediaColumns.DISPLAY_NAME)
             add(MediaStore.MediaColumns.MIME_TYPE)
             add(MediaStore.MediaColumns.DATE_TAKEN)
@@ -277,6 +281,7 @@ object MediaStorePhotosRepository {
         runCatching {
             context.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
                 val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val modifiedIdx = cursor.getColumnIndex(modifiedColumn)
                 val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                 val mimeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
                 val dateTakenIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
@@ -335,6 +340,7 @@ object MediaStorePhotosRepository {
                         bucketId = bucketId,
                         bucketName = bucketName,
                         relativePath = relPath,
+                        modifiedVersion = if (modifiedIdx >= 0) cursor.getLong(modifiedIdx) else 0L,
                     )
                 }
             }

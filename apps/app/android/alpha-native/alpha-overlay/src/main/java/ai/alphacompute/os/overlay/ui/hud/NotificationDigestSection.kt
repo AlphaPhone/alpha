@@ -39,6 +39,7 @@ fun NotificationDigestSection(
     entries: List<NotificationDigestEntry>,
     brokerConnected: Boolean,
     digestLoaded: Boolean,
+    partial: Boolean,
     errorMessage: String?,
     modifier: Modifier = Modifier,
 ) {
@@ -84,7 +85,13 @@ fun NotificationDigestSection(
             }
         }
 
-        if (entries.isEmpty()) {
+        if (partial) {
+            DigestStatusCard(
+                title = "Partial digest",
+                detail = "Some notifications fall outside this check. Unread items may be missing.",
+            )
+        }
+        if (entries.isEmpty() && !partial) {
             val (emptyTitle, emptyDetail) = when {
                 !brokerConnected ->
                     "Alpha Core is not connected" to

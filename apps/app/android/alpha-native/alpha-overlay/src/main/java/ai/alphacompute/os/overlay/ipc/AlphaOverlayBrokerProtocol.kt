@@ -135,7 +135,7 @@ object AlphaOverlayBrokerProtocol {
 
     /** Honest outcome for live `/api/notifications` digest fetches over Binder. */
     sealed interface BrokerNotificationsFeedOutcome {
-        data class Loaded(val entries: List<NotificationDigestEntry>) : BrokerNotificationsFeedOutcome
+        data class Loaded(val entries: List<NotificationDigestEntry>, val partial: Boolean = false) : BrokerNotificationsFeedOutcome
         data class Unavailable(val reason: String) : BrokerNotificationsFeedOutcome
         data class Failed(val status: Int, val message: String) : BrokerNotificationsFeedOutcome
     }
@@ -954,6 +954,16 @@ object AlphaOverlayBrokerProtocol {
             return null
         }
         val array = root.optJSONArray("notifications") ?: return null
+        parseNotificationRows(array, nowMs, deviceLocked, userUnlocked, optedOutPackages)
+    }.getOrNull()
+
+    internal fun parseNotificationRows(
+        array: JSONArray,
+        nowMs: Long,
+        deviceLocked: Boolean,
+        userUnlocked: Boolean,
+        optedOutPackages: Set<String>,
+    ): List<NotificationDigestEntry>? = runCatching {
         val clearGroups = LinkedHashMap<DigestGroupKey, MutableClearGroup>()
         val redactedEntries = mutableListOf<Pair<Long, NotificationDigestEntry>>()
 

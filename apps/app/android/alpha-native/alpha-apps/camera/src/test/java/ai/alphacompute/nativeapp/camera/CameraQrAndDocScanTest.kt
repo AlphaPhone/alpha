@@ -187,6 +187,43 @@ class CameraQrAndDocScanTest {
     }
 
     @Test
+    fun rotationRetainsScannedPagesWithoutRevivingCameraAccessOrSecureContent() {
+        val page = ScannedDocPage("p1", "/tmp/p1.jpg", DocumentFilterMode.ENHANCED)
+        val state = CameraUiState(
+            mode = CameraMode.SCAN,
+            hasCameraPermission = true,
+            hasAudioPermission = true,
+            isCapturingPhoto = true,
+            detectedCode = QrPayloadParser.parse("private text"),
+            secureSessionMediaUris = listOf("private"),
+            scannedPages = listOf(page),
+        )
+        val original = CameraStore(state)
+        val restored = requireNotNull(original.retainScans(processingPage = false))
+        original.markPhotoCaptureFailed("late callback")
+        assertEquals(CameraUiState(mode = CameraMode.SCAN, scannedPages = listOf(page)), restored.uiState.value)
+        for (mode in listOf(CameraLaunchMode.STILL_IMAGE_SECURE, CameraLaunchMode.IMAGE_CAPTURE, CameraLaunchMode.VIDEO_CAPTURE)) {
+            assertNull(CameraStore(state.copy(launchMode = mode)).retainScans(processingPage = false))
+        }
+    }
+
+    @Test
+    fun scanProcessingAndPublicationContinueExactlyOnceAcrossRecreation() {
+        val store = CameraStore(CameraUiState(mode = CameraMode.SCAN, launchMode = CameraLaunchMode.DOCUMENT_SCAN))
+        store.markPhotoCaptureStarted()
+        val processing = requireNotNull(store.retainScans(processingPage = true))
+        assertTrue(processing.uiState.value.isCapturingPhoto)
+        store.addScannedPage(ScannedDocPage("p1", "/tmp/p1.jpg", DocumentFilterMode.ENHANCED))
+        assertTrue(processing.markPdfSavingStarted())
+        val publishing = requireNotNull(processing.retainScans(processingPage = false))
+        assertFalse(publishing.markPdfSavingStarted())
+        processing.markPdfSaved("content://media/external/downloads/42")
+        assertEquals("content://media/external/downloads/42", publishing.uiState.value.lastSavedPdfUri)
+        assertTrue(publishing.uiState.value.scannedPages.isEmpty())
+        assertEquals(CameraLaunchMode.DOCUMENT_SCAN, publishing.uiState.value.launchMode)
+    }
+
+    @Test
     fun pairingInstructionsKeepSignalTokensOutOfTheScannedValueAndCopyAction() {
         val code = requireNotNull(QrPayloadParser.parse("SGNL://LinkDevice/?uuid=abc&pub_key=xyz"))
         assertTrue(code.isSignalPairing)

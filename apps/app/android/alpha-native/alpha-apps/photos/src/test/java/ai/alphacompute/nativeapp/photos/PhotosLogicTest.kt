@@ -14,6 +14,26 @@ import org.junit.Test
 
 class PhotosLogicTest {
     @Test
+    fun reusedUriCannotKeepThePreviousImageOrExifVisible() {
+        val store = PhotosStore()
+        store.setPermissionState(PhotosPermissionState.FULL)
+        val original = sampleItems.first().copy(modifiedVersion = 7)
+        val changed = original.copy(modifiedVersion = 8)
+        assertFalse(original.bitmapKey(360) == changed.bitmapKey(360))
+        store.replaceItems(listOf(original))
+        store.openViewer(original.uriString)
+        store.setInfoSheetOpen(true)
+        val request = store.uiState.value.infoRequest
+        store.replaceItems(listOf(original.copy()))
+        assertEquals(original, store.uiState.value.activeViewerItem)
+        store.replaceItems(listOf(changed))
+        store.setLoadedExif(request, original.uriString, PhotoExifMetadata(cameraMake = "old"))
+        assertNull(store.uiState.value.activeViewerItem)
+        assertFalse(store.uiState.value.isInfoSheetOpen)
+        assertNull(store.uiState.value.activeExif)
+    }
+
+    @Test
     fun narrowingLibraryAccessDropsPrivateViewsAndPreservesSeparateOpenItem() {
         val store = PhotosStore()
         store.setPermissionState(PhotosPermissionState.FULL)
