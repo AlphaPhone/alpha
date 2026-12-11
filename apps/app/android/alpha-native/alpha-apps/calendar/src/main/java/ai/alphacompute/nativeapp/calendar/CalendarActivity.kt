@@ -1,7 +1,6 @@
 package ai.alphacompute.nativeapp.calendar
 
-import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
-import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
+import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
@@ -30,8 +29,9 @@ import java.time.ZoneId
 import kotlinx.coroutines.launch
 
 class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
-    private lateinit var transport: AlphaAgentTransport
-    private lateinit var remoteSyncClient: BinderCalendarRemoteSyncClient
+    private lateinit var agentProbe: AndroidBinderBrokerProbe
+    private var cloudProbe: AndroidCloudBrokerProbe? = null
+    private lateinit var localStore: AndroidLocalCalendarEventStore
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: CalendarStore
     private var isActivityResumed by mutableStateOf(false)
@@ -47,18 +47,29 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        transport = AlphaAgentTransportFactory.create(applicationContext)
-        remoteSyncClient = BinderCalendarRemoteSyncClient(
-            agentProbe = AndroidBinderBrokerProbe(applicationContext),
-            cloudProbe = AndroidCloudBrokerProbe(applicationContext),
-        )
+        agentProbe = AndroidBinderBrokerProbe(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "calendar")
+        localStore = AndroidLocalCalendarEventStore(applicationContext)
         store = CalendarStore(
             systemProvider = AndroidCalendarSystemProvider(applicationContext),
-            remoteSyncClient = remoteSyncClient,
             widgetBroadcaster = AndroidDayWidgetBroadcaster(applicationContext),
-            localEventStore = AndroidLocalCalendarEventStore(applicationContext),
+            localEventStore = localStore,
         )
+        lifecycleScope.launch {
+            agentProbe.ownerSession.collect { session ->
+                contextPublisher.clear()
+                cloudProbe?.disconnect()
+                cloudProbe = null
+                if (session == null) {
+                    store.setRemoteClient(NoOpCalendarRemoteSyncClient)
+                } else {
+                    val cloud = AndroidCloudBrokerProbe(applicationContext) { agentProbe.ownerSession.value === session }
+                    cloudProbe = cloud
+                    store.setRemoteClient(BinderCalendarRemoteSyncClient(agentProbe.forSession(session), cloud))
+                    if (isActivityResumed) refreshRemote()
+                }
+            }
+        }
         store.refreshLocalCalendar()
         handleIntent(intent)
 
@@ -67,6 +78,10 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
             AlphaAppTheme(themeMode = activeTheme) {
                 val uiState = store.uiState.collectAsState().value
                 val contextSnapshot = remember(uiState) { CalendarContextBuilder.fromState(uiState) }
+
+                LaunchedEffect(uiState.visibleMonth, isActivityResumed) {
+                    if (isActivityResumed) refreshRemote()
+                }
 
                 LaunchedEffect(isActivityResumed, contextSnapshot) {
                     if (isActivityResumed) {
@@ -86,10 +101,7 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
                     onSelectViewMode = store::selectViewMode,
                     onSelectDate = store::selectDate,
                     onJumpToToday = store::jumpToToday,
-                    onNavigatePeriod = { delta ->
-                        store.navigatePeriod(delta)
-                        lifecycleScope.launch { store.syncRemoteSources() }
-                    },
+                    onNavigatePeriod = store::navigatePeriod,
                     onSyncNow = {
                         store.refreshLocalCalendar()
                         lifecycleScope.launch { store.syncRemoteSources() }
@@ -150,10 +162,7 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
 
     override fun onStart() {
         super.onStart()
-        transport.connect()
-        remoteSyncClient.connect {
-            lifecycleScope.launch { store.syncRemoteSources() }
-        }
+        agentProbe.tryBind(onConnected = {}, onDisconnected = {})
         contextPublisher.connect()
     }
 
@@ -161,7 +170,14 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
         super.onResume()
         isActivityResumed = true
         store.refreshLocalCalendar()
-        lifecycleScope.launch { store.syncRemoteSources() }
+    }
+
+    private fun refreshRemote() {
+        val cloud = cloudProbe ?: return
+        cloud.connect(onConnected = {
+            if (cloud === cloudProbe && isActivityResumed) lifecycleScope.launch { store.syncRemoteSources() }
+        })
+        if (!cloud.isConnected) lifecycleScope.launch { store.syncRemoteSources() }
     }
 
     override fun onPause() {
@@ -172,12 +188,13 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
 
     override fun onStop() {
         contextPublisher.disconnect()
-        remoteSyncClient.disconnect()
-        transport.disconnect()
+        cloudProbe?.disconnect()
         super.onStop()
     }
 
     override fun onDestroy() {
+        agentProbe.unbind()
+        localStore.close()
         contextPublisher.close()
         super.onDestroy()
     }

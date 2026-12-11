@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.calendar
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
@@ -102,7 +103,7 @@ object NoOpCloudBrokerProbe : CloudBrokerProbe {
     override suspend fun request(frame: CloudRequestFrame, timeoutMs: Long): CloudResponseFrame? = null
 }
 
-class AndroidCloudBrokerProbe(context: Context) : CloudBrokerProbe {
+class AndroidCloudBrokerProbe(context: Context, private val isCurrent: () -> Boolean) : CloudBrokerProbe {
     private val appContext = context.applicationContext
     @Volatile
     private var remote: IBinder? = null
@@ -117,13 +118,14 @@ class AndroidCloudBrokerProbe(context: Context) : CloudBrokerProbe {
     private var disconnectedListener: (() -> Unit)? = null
 
     override val isConnected: Boolean
-        get() = bound && remote?.isBinderAlive == true
+        get() = isCurrent() && bound && remote?.isBinderAlive == true
 
     override fun connect() {
         connect(onConnected = {}, onDisconnected = {})
     }
 
     override fun connect(onConnected: () -> Unit, onDisconnected: () -> Unit) {
+        if (!isCurrent() || !AlphaCrossAppIntents.hasTrustedCore(appContext)) return
         connectedListener = onConnected
         disconnectedListener = onDisconnected
         if (isConnected) {
@@ -137,6 +139,7 @@ class AndroidCloudBrokerProbe(context: Context) : CloudBrokerProbe {
         }
         val conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                if (connection !== this || !isCurrent()) return
                 remote = service
                 readySignal.complete(service != null)
                 if (service != null) {
@@ -145,17 +148,27 @@ class AndroidCloudBrokerProbe(context: Context) : CloudBrokerProbe {
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
+                if (connection !== this) return
                 remote = null
-                bound = false
                 readySignal.complete(false)
+                readySignal = CompletableDeferred()
                 disconnectedListener?.invoke()
             }
 
             override fun onBindingDied(name: ComponentName?) {
-                remote = null
-                bound = false
-                readySignal.complete(false)
-                disconnectedListener?.invoke()
+                if (connection !== this) return
+                val listener = connectedListener
+                val disconnected = disconnectedListener
+                disconnect()
+                disconnected?.invoke()
+                if (listener != null && disconnected != null) connect(listener, disconnected)
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                if (connection !== this) return
+                val disconnected = disconnectedListener
+                disconnect()
+                disconnected?.invoke()
             }
         }
         val ok = runCatching {
@@ -260,6 +273,7 @@ class AndroidCloudBrokerProbe(context: Context) : CloudBrokerProbe {
                 data.writeString(null)
                 data.writeString(null)
                 data.writeStrongBinder(callback)
+                if (remote !== binder || !isCurrent()) return@withContext false
                 val ok = binder.transact(CalendarRemoteRoutes.TRANSACTION_CLOUD_REQUEST, data, reply, 0)
                 if (ok) reply.readException()
                 ok
@@ -276,6 +290,7 @@ class AndroidCloudBrokerProbe(context: Context) : CloudBrokerProbe {
         }
         if (!sent) return null
         return withTimeoutOrNull(timeoutMs) { deferred.await() }
+            ?.takeIf { it.callId == frame.callId && remote === binder && isCurrent() }
     }
 
     private fun readPfd(pfd: ParcelFileDescriptor): ByteArray {

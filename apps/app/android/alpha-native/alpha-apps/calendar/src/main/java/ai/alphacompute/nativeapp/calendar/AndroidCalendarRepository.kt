@@ -250,7 +250,7 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
     private fun resolveWritableCalendarId(preferredId: String): Long? {
         val calendars = readCalendars().orEmpty()
         preferredId.toLongOrNull()?.let { parsed ->
-            if (calendars.any { it.id == parsed.toString() && it.writable }) return parsed
+            return parsed.takeIf { calendars.any { it.id == preferredId && it.writable } }
         }
         val primary = calendars.firstOrNull { it.writable && it.isPrimary }
             ?: calendars.firstOrNull { it.writable }

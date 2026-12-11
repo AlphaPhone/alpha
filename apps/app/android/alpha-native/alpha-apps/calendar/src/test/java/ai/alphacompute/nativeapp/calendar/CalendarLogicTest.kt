@@ -11,6 +11,9 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZoneOffset
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -697,5 +700,89 @@ class CalendarLogicTest {
         assertTrue(replied)
         assertEquals("dev-42", store.uiState.value.selectedEventId)
         assertEquals(targetDate, store.uiState.value.selectedDate)
+    }
+
+    @Test
+    fun lateSnapshotAfterMonthChangeOrSignOutDoesNotReplaceCurrentState() = runTest {
+        val first = CompletableDeferred<CalendarRemoteSnapshot>()
+        val second = CompletableDeferred<CalendarRemoteSnapshot>()
+        var calls = 0
+        val remote = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) =
+                if (++calls == 1) first.await() else second.await()
+        }
+        val store = CalendarStore(remoteSyncClient = remote, zoneProvider = { utc }, todayProvider = { fixedToday })
+        val old = async(start = CoroutineStart.UNDISPATCHED) { store.syncRemoteSources() }
+        store.selectDate(fixedToday.plusMonths(1))
+        val latest = async(start = CoroutineStart.UNDISPATCHED) { store.syncRemoteSources() }
+        first.complete(CalendarRemoteSnapshot(cloudAccountEmail = "previous@example.org"))
+        old.await()
+        assertTrue(store.uiState.value.syncStatus.isSyncing)
+        assertNull(store.uiState.value.syncStatus.cloudAccountEmail)
+        store.setRemoteClient(NoOpCalendarRemoteSyncClient)
+        second.complete(CalendarRemoteSnapshot(cloudAccountEmail = "another@example.org"))
+        latest.await()
+        assertFalse(store.uiState.value.syncStatus.isSyncing)
+        assertNull(store.uiState.value.syncStatus.cloudAccountEmail)
+    }
+
+    @Test
+    fun duplicatedSaveCannotCreateTwiceOrCloseAReplacementDraft() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var saves = 0
+        val remote = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) =
+                CalendarRemoteSnapshot(
+                    calendars = listOf(CalendarAccount("remote", "Agent", "owner", CalendarSource.AGENT, true)),
+                )
+            override suspend fun createAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent {
+                saves++
+                gate.await()
+                return event.copy(id = "remote-id")
+            }
+        }
+        val store = CalendarStore(remoteSyncClient = remote, zoneProvider = { utc }, todayProvider = { fixedToday })
+        store.syncRemoteSources()
+        val first = store.openNewEventDraft(prefillTitle = "First event")
+        val saving = async(start = CoroutineStart.UNDISPATCHED) { store.saveDraft(first) }
+        assertNull(store.saveDraft(first))
+        val second = store.openNewEventDraft(prefillTitle = "Second event")
+        gate.complete(Unit)
+        assertEquals("First event", saving.await()?.title)
+        assertEquals(1, saves)
+        assertEquals(second, store.uiState.value.draft?.visit)
+        assertEquals("Second event", store.uiState.value.draft?.title)
+    }
+
+    @Test
+    fun failedProviderWritesPreserveDraftAndOriginalWithoutShadowCopy() = runTest {
+        val provider = object : CalendarSystemProvider by FakeCalendarSystemProvider() {
+            override fun updateEvent(event: CalendarEvent, zone: ZoneId) = false
+            override fun deleteEvent(eventId: String) = false
+        }
+        val cache = InMemoryLocalCalendarEventStore()
+        val store = CalendarStore(provider, localEventStore = cache, zoneProvider = { utc }, todayProvider = { fixedToday })
+        store.refreshLocalCalendar()
+        val created = requireNotNull(store.saveDraft(store.openNewEventDraft(prefillTitle = "Original")))
+        val edit = requireNotNull(store.openEditEventDraft(created.id))
+        assertTrue(store.updateDraftField(edit, CalendarDraftField.TITLE, "Revised"))
+        assertNull(store.saveDraft(edit))
+        assertEquals("Revised", store.uiState.value.draft?.title)
+        assertNotNull(store.uiState.value.draft?.errorMessage)
+        assertTrue(cache.readEvents(0L, Long.MAX_VALUE).isEmpty())
+        assertFalse(store.confirmDeleteEvent(created.id))
+        assertEquals("Original", store.uiState.value.events.single().title)
+    }
+
+    @Test
+    fun adjustingLateNightDurationRollsIntoNextDate() {
+        val store = CalendarStore(zoneProvider = { utc }, todayProvider = { fixedToday })
+        val visit = store.openNewEventDraft(startHour = 23, startMinute = 45)
+        assertTrue(store.adjustDraftDuration(visit, 15))
+        assertEquals(fixedToday.plusDays(1), store.uiState.value.draft?.endDate)
+        assertEquals(1, store.uiState.value.draft?.endHour)
+        assertTrue(store.adjustDraftStartTime(visit, 15))
+        assertEquals(fixedToday.plusDays(1), store.uiState.value.draft?.startDate)
+        assertEquals(15, store.uiState.value.draft?.endMinute)
     }
 }
