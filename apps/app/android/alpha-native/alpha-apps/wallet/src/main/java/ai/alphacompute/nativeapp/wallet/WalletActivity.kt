@@ -244,6 +244,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     }
 
     private fun openBankPortalUrl(rawUrl: String) {
+        if (!store.beginBankLinkOpen()) return
         val target = WalletBankLinkRouting.resolve(rawUrl)
         if (target == null) {
             store.reportBankLinkResult(opened = false)

@@ -567,8 +567,8 @@ object WalletPassJsonCodec {
         val seen = HashSet<String>()
         val out = ArrayList<WalletPassRecord>()
         for (item in array.take(WalletPassSecurity.MAX_PASSES)) {
-            val record = decodePass(item) ?: continue
-            if (!seen.add(record.id)) continue
+            val record = decodePass(item) ?: return emptyList()
+            if (WalletPassSecurity.containsPaymentCardData(record) || !seen.add(record.id)) return emptyList()
             out.add(record)
         }
         return out

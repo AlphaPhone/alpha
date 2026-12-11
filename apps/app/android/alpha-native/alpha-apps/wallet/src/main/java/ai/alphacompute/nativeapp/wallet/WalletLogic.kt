@@ -57,6 +57,7 @@ data class WalletUiState(
     val passBrightnessBoosted: Boolean = false,
     val copiedPassCode: String? = null,
     val isImportingPass: Boolean = false,
+    val isOpeningBankLink: Boolean = false,
     val passNoticeMessage: String? = null,
     val passErrorMessage: String? = null,
 ) {
@@ -619,21 +620,12 @@ class WalletStore(
         } catch (_: Exception) {
             emptyList()
         }
-        val valid = loaded.filter { !WalletPassSecurity.containsPaymentCardData(it) }
-            .distinctBy { it.id }
-            .take(WalletPassSecurity.MAX_PASSES)
+        val allValid = loaded.size <= WalletPassSecurity.MAX_PASSES &&
+            loaded.none { WalletPassSecurity.containsPaymentCardData(it) } &&
+            loaded.distinctBy { it.id }.size == loaded.size
+        if (!allValid) return
         _uiState.update { state ->
-            val currentSelected = state.selectedPassId?.takeIf { id -> valid.any { it.id == id } }
-            state.copy(
-                passes = valid,
-                selectedPassId = currentSelected,
-                activeSheet = if (state.activeSheet == WalletSheet.PASS_DETAIL && currentSelected == null) {
-                    WalletSheet.NONE
-                } else {
-                    state.activeSheet
-                },
-                passBrightnessBoosted = if (currentSelected == null) false else state.passBrightnessBoosted,
-            )
+            if (state.passes.isNotEmpty()) state else state.copy(passes = loaded)
         }
     }
 
@@ -681,12 +673,23 @@ class WalletStore(
         _uiState.update { it.copy(passNoticeMessage = null, passErrorMessage = null) }
     }
 
+    fun beginBankLinkOpen(): Boolean {
+        var began = false
+        _uiState.update {
+            began = !it.isOpeningBankLink
+            if (began) it.copy(isOpeningBankLink = true, passNoticeMessage = null, passErrorMessage = null) else it
+        }
+        return began
+    }
+
     fun reportBankLinkResult(opened: Boolean) {
         _uiState.update {
-            if (opened) {
-                it.copy(passNoticeMessage = "Opened bank portal in browser.", passErrorMessage = null)
+            if (!it.isOpeningBankLink) {
+                it
+            } else if (opened) {
+                it.copy(isOpeningBankLink = false, passNoticeMessage = "Opened bank portal in browser.", passErrorMessage = null)
             } else {
-                it.copy(passErrorMessage = "Could not open that bank quick-link.", passNoticeMessage = null)
+                it.copy(isOpeningBankLink = false, passErrorMessage = "Could not open that bank quick-link.", passNoticeMessage = null)
             }
         }
     }
@@ -882,7 +885,7 @@ class WalletStore(
             _uiState.update { it.copy(passErrorMessage = msg, passNoticeMessage = null) }
             return PassSaveResult.Rejected(msg)
         }
-        val updated = listOf(record) + current
+        val updated = current + record
         val err = savePassesSafely(updated)
         if (err != null) {
             _uiState.update { it.copy(passErrorMessage = err, passNoticeMessage = null) }

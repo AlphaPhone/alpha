@@ -411,11 +411,12 @@ class WalletPassesTest {
                   {"id":"badbank","kind":"BankLink","title":"BadBank","bankUrl":"http://insecure.example.com"}
                 ]
             """.trimIndent()
-            val sanitized = WalletPassJsonCodec.decodePasses(taintedJson)
-            assertEquals(1, sanitized.size)
-            assertEquals("dup", sanitized[0].id)
-            assertTrue(sanitized[0].archived)
-            assertFalse(sanitized[0].pinned)
+            assertTrue(WalletPassJsonCodec.decodePasses(taintedJson).isEmpty())
+            val archivedPinned = WalletPassJsonCodec.decodePasses(
+                """[{"id":"cafe","kind":"LoyaltyCard","title":"Cafe","barcodeFormat":"Code128","barcodeValue":"CAFE-1","pinned":true,"archived":true}]""",
+            ).single()
+            assertTrue(archivedPinned.archived)
+            assertFalse(archivedPinned.pinned)
         } finally {
             dir.deleteRecursively()
         }
