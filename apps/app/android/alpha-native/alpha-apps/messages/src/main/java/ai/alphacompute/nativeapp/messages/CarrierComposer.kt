@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.eliza.plugins.messages.SmsSendJournal
 import android.Manifest
 import android.content.Context
@@ -28,7 +29,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -39,12 +43,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -87,16 +92,19 @@ private fun decodePicture(context: Context, uri: Uri, budget: Int): MmsPicture {
     }
 }
 
-internal class CarrierComposer {
+internal class CarrierComposer(val draft: MessageDraftEditor) {
+    val editable get() = draft.ready && draft.conflict == null && !busy && pending == null
     var pictures by mutableStateOf<List<MmsPicture>>(emptyList())
     var lines by mutableStateOf(SmsLines(emptyList(), null, false))
     var selectedId by mutableStateOf<Int?>(null)
     var error by mutableStateOf<String?>(null)
     var busy by mutableStateOf(false)
     var review by mutableStateOf<CarrierSend?>(null)
-    var unknown by mutableStateOf<CarrierSend?>(null)
+    var pending by mutableStateOf<String?>(null)
+    var discard by mutableStateOf(false)
+    var canDiscard by mutableStateOf(false)
+    var checkStatus: () -> Unit = {}
     var chooseLine by mutableStateOf(false)
-    var captured: File? = null
     var capture: () -> Unit = {}
     var picker: () -> Unit = {}
     var showLines: () -> Unit = {}
@@ -105,11 +113,111 @@ internal class CarrierComposer {
 
 @Composable
 internal fun rememberCarrierComposer(
-    thread: MessageThread, text: String, revision: Long, current: () -> Boolean, submitted: () -> Unit,
-): CarrierComposer = key(thread.phoneNumber) {
-    val editor = remember { CarrierComposer() }
+    thread: MessageThread, text: String, revision: Long, owner: String, visit: Long,
+    current: () -> Boolean, submitted: () -> Unit, changeText: (String) -> Unit,
+): CarrierComposer = key(owner, visit, thread.phoneNumber) {
     val context = LocalContext.current.applicationContext
+    val draft = remember { MessageDraftEditor(context, DraftIdentity(owner, thread.phoneNumber)) }
+    val supported = remember { CarrierSend.recipients(thread.phoneNumber) != null }
+    val editor = remember { CarrierComposer(draft) }
     val scope = rememberCoroutineScope()
+    val latestText by rememberUpdatedState(text)
+    val latestChange by rememberUpdatedState(changeText)
+    val latestSubmitted by rememberUpdatedState(submitted)
+
+    fun restore(saved: MessageDraft) {
+        editor.pending = saved.pending
+        editor.pictures = saved.pictures
+        latestChange(saved.text)
+        draft.choose(saved, true)
+    }
+
+    var restoring by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(draft, draft.reload) {
+        if (!supported) {
+            draft.ready = true
+            return@LaunchedEffect
+        }
+        runCatching { draft.load() }.onSuccess { saved ->
+            if (saved == null || saved.empty) draft.ready = true
+            else if (latestText.isNotEmpty() && latestText != saved.text) draft.conflict = saved
+            else {
+                restoring = saved.text
+                restore(saved)
+            }
+        }.onFailure { draft.failure = "Could not open the saved draft." }
+    }
+    SideEffect {
+        if (restoring == text) restoring = null
+        if (supported && editor.editable && restoring == null) draft.edit(text, editor.pictures)
+        editor.canDiscard = editor.pending != null || editor.pictures.isNotEmpty() || text.isNotEmpty()
+    }
+    if (editor.discard) {
+        AlertDialog(
+            onDismissRequest = { editor.discard = false },
+            title = { Text("Discard draft?") },
+            text = { Text(if (editor.pending == null) "Remove the saved message and photos?" else "The carrier may still deliver this message. Only the saved draft will be removed.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    editor.discard = false
+                    scope.launch {
+                        val pending = editor.pending
+                        if (pending != null && runCatching { draft.settle(pending, clear = true) }.isFailure) {
+                            editor.error = "Could not discard the draft."
+                            return@launch
+                        }
+                        editor.pending = null
+                        editor.pictures = emptyList()
+                        editor.error = null
+                        restoring = ""
+                        latestChange("")
+                        draft.retry()
+                        if (supported) draft.edit("", emptyList())
+                    }
+                }) { Text("Discard") }
+            },
+            dismissButton = { TextButton(onClick = { editor.discard = false }) { Text("Cancel") } },
+        )
+    }
+    draft.conflict?.let { saved ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("A saved draft exists") },
+            text = { Text(if (saved.pending != null) "The earlier message is awaiting confirmation." else "Choose which draft to keep, including its photos.") },
+            confirmButton = { TextButton(onClick = { restoring = saved.text; restore(saved) }) { Text("Use saved draft") } },
+            dismissButton = {
+                if (saved.pending == null) {
+                    TextButton(onClick = { draft.choose(saved, false) }) { Text("Keep current draft") }
+                }
+            },
+        )
+    }
+    suspend fun checkReceipt(operation: String) = runCatching {
+        if (editor.pending != operation) return@runCatching
+        val status = withContext(Dispatchers.IO) { runCatching { CarrierJournal.open(context).status(operation) }.getOrNull() }
+        if (editor.pending != operation) return@runCatching
+        when (status) {
+            "sent", "delivered" -> {
+                draft.settle(operation, true)
+                editor.pending = null
+                editor.pictures = emptyList()
+                editor.error = null
+                restoring = ""
+                latestSubmitted()
+            }
+            "failed", "denied" -> {
+                draft.settle(operation, false)
+                editor.pending = null
+                editor.error = "Carrier reported failure. Review before sending again."
+            }
+            else -> editor.error = "Awaiting carrier confirmation. Checking does not send a second copy."
+        }
+    }.onFailure { editor.error = "Could not verify carrier confirmation." }
+    editor.checkStatus = { editor.pending?.let { scope.launch { checkReceipt(it) } } }
+    LaunchedEffect(editor.pending) {
+        val operation = editor.pending ?: return@LaunchedEffect
+        MessageDrafts.open(context).changes.collectLatest { checkReceipt(operation) }
+    }
     fun refreshLines(choose: Boolean) {
         scope.launch {
             editor.lines = withContext(Dispatchers.IO) { SmsSubscriptions.read(context) }
@@ -156,50 +264,22 @@ internal fun rememberCarrierComposer(
         runCatching { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
             .onFailure { editor.error = "No photo picker available." }
     }
-    fun captureUri(file: File) = FileProvider.getUriForFile(context, "${context.packageName}.mms", file)
-    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        editor.captured?.let { file ->
-            editor.captured = null
-            if (ok) attach(listOf(captureUri(file)), file) else file.delete()
-        }
+    val capture = remember { AlphaIntentUriGrants.CameraCapture(context, "mms-camera", "${context.packageName}.mms") }
+    DisposableEffect(capture) {
+        onDispose { capture.finish(false) }
+    }
+    val camera = rememberLauncherForActivityResult(AlphaIntentUriGrants.ExplicitGrantTakePicture()) { ok ->
+        capture.finish(ok)?.let { (uri, file) -> attach(listOf(uri), file) }
     }
     editor.capture = {
-        runCatching {
-            val directory = File(context.cacheDir, "mms-camera").apply { mkdirs() }
-            directory.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 3_600_000) it.delete() }
-            val file = File.createTempFile("photo-", ".jpg", directory)
-            editor.captured = file
-            camera.launch(captureUri(file))
-        }.onFailure {
-            editor.captured?.delete()
-            editor.captured = null
-            editor.error = "Could not open the camera."
-        }
+        if (!capture.launch { camera.launch(it) }) editor.error = "Could not open the camera."
     }
     val line = editor.lines.selected(editor.selectedId)
     editor.submit = {
         val recipients = CarrierSend.recipients(thread.phoneNumber)
         when {
-            editor.busy || !current() -> Unit
-            editor.unknown != null -> {
-                val operation = checkNotNull(editor.unknown).operation
-                scope.launch {
-                    val status = withContext(Dispatchers.IO) { runCatching { CarrierJournal.open(context).status(operation) }.getOrNull() }
-                    when (status) {
-                        "sent", "delivered", "submitted" -> {
-                            editor.unknown = null
-                            editor.pictures = emptyList()
-                            editor.error = null
-                            if (current()) submitted()
-                        }
-                        "failed", "denied" -> {
-                            editor.unknown = null
-                            editor.error = "Carrier reported failure. Review before sending again."
-                        }
-                        else -> editor.error = "Still awaiting carrier confirmation. No second copy sent."
-                    }
-                }
-            }
+            !editor.editable || !current() -> Unit
+            draft.failure != null -> editor.error = "Save this draft before sending."
             line == null -> refreshLines(true)
             recipients == null -> editor.error = "Use one to ten distinct phone numbers separated by commas."
             text.length > SmsSendJournal.MAX_BODY -> editor.error = "Shorten the message to 1,600 characters."
@@ -249,19 +329,26 @@ internal fun rememberCarrierComposer(
                     editor.error = null
                     scope.launch {
                         val job = coroutineContext[Job]
-                        val result = withContext(Dispatchers.IO) {
-                            review.send(context, userConfirmed = true) { job?.isActive == true && current() }
+                        val result = withContext(NonCancellable) {
+                            if (!runCatching { draft.seal(review) }.getOrDefault(false)) return@withContext null
+                            val dispatch = withContext(Dispatchers.IO) {
+                                review.send(context, userConfirmed = true) { job?.isActive == true && current() }
+                            }
+                            if (dispatch != SmsDispatchOutcome.SUBMITTED_TO_CARRIER && dispatch != SmsDispatchOutcome.UNKNOWN) {
+                                if (runCatching { draft.settle(review.operation, dispatch == SmsDispatchOutcome.SENT_VIA_CARRIER) }.isFailure) {
+                                    return@withContext SmsDispatchOutcome.UNKNOWN
+                                }
+                            }
+                            dispatch
                         }
                         editor.busy = false
                         when (result) {
-                            SmsDispatchOutcome.SENT_VIA_CARRIER, SmsDispatchOutcome.SUBMITTED_TO_CARRIER -> {
+                            null -> editor.error = "Draft changed or could not be saved. Review again."
+                            SmsDispatchOutcome.SENT_VIA_CARRIER -> {
                                 editor.pictures = emptyList()
                                 submitted()
                             }
-                            SmsDispatchOutcome.UNKNOWN -> {
-                                editor.unknown = review
-                                editor.error = "Confirmation unavailable. Send checks status without re-sending."
-                            }
+                            SmsDispatchOutcome.SUBMITTED_TO_CARRIER, SmsDispatchOutcome.UNKNOWN -> editor.pending = review.operation
                             SmsDispatchOutcome.BLOCKED_NO_PERMISSION -> editor.error = "Allow SMS and choose Messages as the default SMS app."
                             SmsDispatchOutcome.BLOCKED_SIM -> {
                                 editor.error = "SIM changed. Choose a SIM and review again."
@@ -281,10 +368,19 @@ internal fun rememberCarrierComposer(
 
 @Composable
 internal fun CarrierSummary(editor: CarrierComposer) {
+    val draft = editor.draft
+    draft.failure?.let {
+        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = draft::retry) { Text("Retry") }
+    }
+    if (editor.pending != null) TextButton(onClick = editor.checkStatus) { Text("Check status") }
     editor.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     Row(Modifier.horizontalScroll(rememberScrollState())) {
         TextButton(onClick = editor.showLines, enabled = !editor.busy) {
             Text(editor.lines.selected(editor.selectedId)?.label ?: "Choose SIM")
+        }
+        if (editor.canDiscard && !editor.busy && draft.ready) {
+            TextButton(onClick = { editor.discard = true }) { Text("Discard draft") }
         }
         editor.pictures.forEachIndexed { index, picture ->
             val image = remember(picture) {
@@ -298,7 +394,7 @@ internal fun CarrierSummary(editor: CarrierComposer) {
             image?.let { Image(it, "Photo ${index + 1}", Modifier.size(48.dp)) }
             IconButton(
                 onClick = { editor.pictures = editor.pictures - picture },
-                enabled = !editor.busy && editor.unknown == null,
+                enabled = editor.editable,
             ) { Icon(Icons.Outlined.Close, "Remove photo ${index + 1}") }
         }
     }
@@ -306,7 +402,7 @@ internal fun CarrierSummary(editor: CarrierComposer) {
 
 @Composable
 internal fun CarrierAttachmentOptions(editor: CarrierComposer, dismiss: () -> Unit) {
-    val enabled = !editor.busy && editor.pictures.size < PICTURE_LIMIT && editor.unknown == null
+    val enabled = editor.editable && editor.pictures.size < PICTURE_LIMIT
     ListItem(headlineContent = {
         TextButton(onClick = { dismiss(); editor.picker() }, enabled = enabled) { Text("Choose photos") }
     })

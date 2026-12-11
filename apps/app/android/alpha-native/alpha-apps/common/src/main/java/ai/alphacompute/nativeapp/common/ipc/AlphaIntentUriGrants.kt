@@ -140,7 +140,11 @@ object AlphaIntentUriGrants {
         }
     }
 
-    class CameraCapture(private val context: Context, private val directory: String) {
+    class CameraCapture(
+        private val context: Context,
+        private val directory: String,
+        private val authority: String = context.packageName + ".fileprovider",
+    ) {
         private var pending: UUID? = null
 
         fun save(state: android.os.Bundle) {
@@ -154,7 +158,7 @@ object AlphaIntentUriGrants {
         private fun file(id: UUID) = File(File(context.cacheDir, directory), "capture_$id.jpg")
 
         private fun uri(file: File) =
-            FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+            FileProvider.getUriForFile(context, authority, file)
 
         fun launch(open: (Uri) -> Unit): Boolean {
             if (pending != null) return false
@@ -174,8 +178,10 @@ object AlphaIntentUriGrants {
         fun finish(saved: Boolean): Pair<Uri, File>? {
             val capture = pending?.let(::file) ?: return null
             pending = null
-            if (saved && capture.isFile && capture.length() > 0L) {
-                runCatching { uri(capture) }.getOrNull()?.let { return it to capture }
+            val target = runCatching { uri(capture) }.getOrNull()
+            if (target != null) {
+                runCatching { context.revokeUriPermission(target, FLAG_READ_WRITE) }
+                if (saved && capture.isFile && capture.length() > 0L) return target to capture
             }
             capture.delete()
             return null

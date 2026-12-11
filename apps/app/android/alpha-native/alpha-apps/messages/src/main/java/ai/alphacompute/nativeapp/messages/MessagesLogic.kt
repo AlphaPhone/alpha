@@ -101,6 +101,8 @@ data class MessagesUiState(
     val lastSendError: String? = null,
     val isDraftingReply: Boolean = false,
     internal val draftRevision: Long = 0L,
+    internal val draftOwner: String? = null,
+    internal val conversationVisit: Long = 0L,
     val replyDraftStatus: String? = null,
     val readConversationVisit: ReadConversationVisit? = null,
 ) {
@@ -321,6 +323,26 @@ class MessagesStore(
         applySnapshot(perms, sysThreads)
     }
 
+    internal fun suspendSystemRows() {
+        providerRevision++
+        _uiState.update { state ->
+            val open = state.activeThread?.let { thread ->
+                thread.copy(
+                    senderName = if (thread.id.startsWith("msg-")) thread.senderName else "",
+                    messages = emptyList(), unreadCount = 0, timeLabel = "",
+                    lastUpdatedEpochSec = 0L, isVerificationOtp = false, notificationDigestHint = null,
+                )
+            }
+            state.copy(
+                threads = listOfNotNull(open),
+                readConversationVisit = state.readConversationVisit?.let { visit ->
+                    open?.let { ReadConversationVisit(it, visit.query) }
+                },
+                isDraftingReply = false, replyDraftStatus = null, draftRevision = state.draftRevision + 1,
+            )
+        }
+    }
+
     internal fun discardRevokedRows() {
         val current = smsProvider.permissionsSnapshot()
         val previous = _uiState.value.permissions
@@ -367,7 +389,12 @@ class MessagesStore(
                 syncedTotalUnread = MessagesOrganizer.totalUnreadCount(mergedThreads)
                 val nextActiveId = when {
                     matchedSys != null -> matchedSys.id
-                    state.activeThreadId != null && mergedThreads.any { it.id == state.activeThreadId } -> state.activeThreadId
+                    state.activeThread?.let { previous ->
+                        mergedThreads.any { candidate ->
+                            candidate.id == previous.id && (candidate.phoneNumber == previous.phoneNumber ||
+                                SmsSendGate.sameRecipient(candidate.phoneNumber, previous.phoneNumber))
+                        }
+                    } == true -> state.activeThreadId
                     else -> null
                 }
                 val before = if (state.activeThreadId != null && nextActiveId == null) state.enterThread(null) else state
@@ -457,6 +484,7 @@ class MessagesStore(
 
     private fun MessagesUiState.enterThread(threadId: String?) = copy(
         activeThreadId = threadId,
+        conversationVisit = conversationVisit + 1,
         draftRevision = draftRevision + 1,
         composerText = "",
         attachmentVisit = null,
@@ -481,11 +509,23 @@ class MessagesStore(
         }
     }
 
+    internal fun draftOwnerChanged(owner: String) {
+        if (_uiState.value.draftOwner == owner) return
+        providerRevision++
+        _uiState.update { state ->
+            state.enterThread(null).copy(
+                draftOwner = owner, searchQuery = "", newChatDraft = null,
+                threads = state.threads.filterNot { it.id.startsWith("msg-") },
+            )
+        }
+    }
+
     internal fun currentDraft(before: MessagesUiState): Boolean {
         val current = _uiState.value
         val thread = current.activeThread ?: return false
         val target = before.activeThread ?: return false
-        return current.draftRevision == before.draftRevision && current.composerText == before.composerText &&
+        return current.draftOwner == before.draftOwner && current.conversationVisit == before.conversationVisit &&
+            current.draftRevision == before.draftRevision && current.composerText == before.composerText &&
             (thread.phoneNumber == target.phoneNumber || SmsSendGate.sameRecipient(thread.phoneNumber, target.phoneNumber)) &&
             current.newChatDraft == null && current.attachmentVisit == null
     }
@@ -749,6 +789,7 @@ class MessagesStore(
             state.copy(
                 threads = nextThreads,
                 activeThreadId = newId,
+                conversationVisit = state.conversationVisit + 1,
                 draftRevision = state.draftRevision + 1,
                 isDraftingReply = false,
                 replyDraftStatus = null,

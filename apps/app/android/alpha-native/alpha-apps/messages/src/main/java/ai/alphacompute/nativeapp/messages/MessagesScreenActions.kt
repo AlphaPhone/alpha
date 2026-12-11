@@ -136,6 +136,11 @@ internal class MessagesScreenMounts {
         }
     }
 
+    fun releaseProviderRows() {
+        presented = null
+        drawn.update { it.copy(rows = emptyMap(), readThread = null, reply = null) }
+    }
+
     fun foregroundChanged(visible: Boolean) {
         searchPills.foregroundChanged(visible)
         drawn.update { it.copy(foreground = if (visible) it.foreground ?: MessagesForegroundVisit() else null) }

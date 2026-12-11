@@ -20,6 +20,10 @@ import android.provider.Telephony
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -27,9 +31,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
@@ -43,6 +54,8 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     private var smsObserverRegistered = false
     private var smsChangeJob: Job? = null
     private var smsRefreshJob: Job? = null
+    private var ownershipJob: Job? = null
+    private var verifiedOwner by mutableStateOf<String?>(null)
     private val refreshRequests = Channel<Unit>(Channel.CONFLATED)
     private var pendingIntent: Intent? = null
     private val smsContentObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -78,61 +91,78 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
         setContent {
             AlphaAppTheme {
                 val uiState by store.uiState.collectAsState()
+                val owner = uiState.draftOwner
+                if (owner == null) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    return@AlphaAppTheme
+                }
+                val ready = owner == verifiedOwner
                 val contextSnapshot = remember(uiState) { MessagesContextBuilder.fromState(uiState) }
 
-                LaunchedEffect(isActivityResumed, contextSnapshot) {
-                    if (isActivityResumed) {
+                LaunchedEffect(isActivityResumed, ready, contextSnapshot) {
+                    if (isActivityResumed && ready) {
                         contextPublisher.publish(contextSnapshot)
                     }
                 }
 
-                BackHandler(enabled = uiState.activeThreadId != null && uiState.attachmentVisit == null) {
+                BackHandler(enabled = ready && uiState.activeThreadId != null && uiState.attachmentVisit == null) {
                     store.closeThread()
                 }
 
-                MessagesScreen(
-                    uiState = uiState,
-                    mounts = mounts,
-                    onSearchChange = store::updateSearch,
-                    onSearchPillPlaced = { pill, visible ->
-                        mounts.searchPills.placed(pill, visible)
-                        currentScreen()
-                    },
-                    onOpenThread = store::openThread,
-                    onCloseThread = store::closeThread,
-                    onComposerChange = store::updateComposer,
-                    canSend = { isActivityResumed && store.currentDraft(uiState) },
-                    onSubmitted = {
-                        store.submitted(uiState)
-                        requestRefresh()
-                    },
-                    onRequestReplyDraft = { lifecycleScope.launch { store.generateAiReplyDraft() } },
-                    onDismissReplyDraftStatus = store::dismissReplyDraftStatus,
-                    onDismissSendError = store::dismissSendError,
-                    onDismissDigest = store::dismissDigest,
-                    onNewChatDialogChange = store::setNewChatDialogOpen,
-                    onNewChatDraftChange = { field, value -> store.updateNewChatDraft(field, value) },
-                    onAttachSheetChange = store::setAttachSheetOpen,
-                    onStartChat = { name, phone, firstMsg ->
-                        store.startOrOpenChat(
-                            recipientName = name,
-                            phoneNumber = phone,
-                            initialMessage = firstMsg,
-                            userInitiatedSend = false,
-                        )
-                    },
-                    onRequestPermissions = {
-                        val permissionsToRequest = buildList {
-                            add(Manifest.permission.READ_SMS)
-                            add(Manifest.permission.SEND_SMS)
-                            add(Manifest.permission.READ_CONTACTS)
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                add(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                        }.toTypedArray()
-                        permissionLauncher.launch(permissionsToRequest)
-                    },
-                )
+                Box(if (ready) Modifier else Modifier.alpha(0f).clearAndSetSemantics {}) {
+                    MessagesScreen(
+                        uiState = uiState,
+                        mounts = mounts,
+                        onSearchChange = store::updateSearch,
+                        onSearchPillPlaced = { pill, visible ->
+                            mounts.searchPills.placed(pill, visible)
+                            currentScreen()
+                        },
+                        onOpenThread = store::openThread,
+                        onCloseThread = store::closeThread,
+                        onComposerChange = store::updateComposer,
+                        canSend = {
+                            isActivityResumed && verifiedOwner == owner &&
+                                (transport.ownerSession.value?.ownerScope ?: DEVICE_DRAFTS) == owner &&
+                                store.currentDraft(uiState)
+                        },
+                        onSubmitted = {
+                            store.submitted(uiState)
+                            requestRefresh()
+                        },
+                        onRequestReplyDraft = { lifecycleScope.launch { store.generateAiReplyDraft() } },
+                        onDismissReplyDraftStatus = store::dismissReplyDraftStatus,
+                        onDismissSendError = store::dismissSendError,
+                        onDismissDigest = store::dismissDigest,
+                        onNewChatDialogChange = store::setNewChatDialogOpen,
+                        onNewChatDraftChange = { field, value -> store.updateNewChatDraft(field, value) },
+                        onAttachSheetChange = store::setAttachSheetOpen,
+                        onStartChat = { name, phone, firstMsg ->
+                            store.startOrOpenChat(
+                                recipientName = name,
+                                phoneNumber = phone,
+                                initialMessage = firstMsg,
+                                userInitiatedSend = false,
+                            )
+                        },
+                        onRequestPermissions = {
+                            val permissionsToRequest = buildList {
+                                add(Manifest.permission.READ_SMS)
+                                add(Manifest.permission.SEND_SMS)
+                                add(Manifest.permission.READ_CONTACTS)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    add(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }.toTypedArray()
+                            permissionLauncher.launch(permissionsToRequest)
+                        },
+                    )
+                }
+                if (!ready && isActivityResumed) {
+                    Dialog(onDismissRequest = {}) {
+                        Surface { CircularProgressIndicator() }
+                    }
+                }
                 SideEffect {
                     renderedState = uiState
                     currentScreen()
@@ -157,6 +187,19 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
         super.onStart()
         transport.connect()
         contextPublisher.connect()
+        ownershipJob = lifecycleScope.launch {
+            transport.ownerSession.collectLatest { session ->
+                val owner = session?.ownerScope ?: DEVICE_DRAFTS
+                if (session == null && store.uiState.value.draftOwner != DEVICE_DRAFTS) {
+                    verifiedOwner = null
+                    contextPublisher.clear()
+                    delay(1_200)
+                }
+                store.draftOwnerChanged(owner)
+                verifiedOwner = owner
+                requestRefresh()
+            }
+        }
         registerSmsObserver()
         smsChangeJob?.cancel()
         smsRefreshJob = lifecycleScope.launch {
@@ -165,6 +208,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                     requestRefresh()
                     continue
                 }
+                if (verifiedOwner == null || verifiedOwner != store.uiState.value.draftOwner) continue
                 pendingIntent?.let { queued ->
                     pendingIntent = null
                     handleIntent(queued)
@@ -194,9 +238,15 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     override fun onStop() {
         smsChangeJob?.cancel()
         smsChangeJob = null
+        ownershipJob?.cancel()
+        ownershipJob = null
+        verifiedOwner = null
         smsRefreshJob?.cancel()
         smsRefreshJob = null
         unregisterSmsObserver()
+        store.suspendSystemRows()
+        renderedState = null
+        mounts.releaseProviderRows()
         contextPublisher.disconnect()
         transport.disconnect()
         super.onStop()
@@ -231,7 +281,9 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     }
 
     override fun currentScreen(): MessagesScreenFrame? {
-        return mounts.frame(store.uiState.value.takeIf { it === renderedState }).also(::screenRendered)
+        val owner = verifiedOwner
+        val state = store.uiState.value.takeIf { owner != null && owner == it.draftOwner && it === renderedState }
+        return mounts.frame(state).also(::screenRendered)
     }
 
     protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
@@ -243,7 +295,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent, transport.ownerSession.value)?.let { verified ->
             MessagesAgentOpenHandler.apply(store, verified)
             return
         }

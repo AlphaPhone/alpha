@@ -35,7 +35,7 @@ internal data class SmsSendReceipt(
     fun record(context: Context, index: Int, success: Boolean) {
         if (index !in 0 until partCount) return
         if (operation != null) {
-            val settled = CarrierJournal.open(context).result(operation, index, success) ?: return
+            val settled = CarrierJournal.receipt(context, operation, index, success) ?: return
             if (settled.first() == rowId && isDefaultSmsApp(context)) updateRow(context, settled[1].toInt())
             return
         }

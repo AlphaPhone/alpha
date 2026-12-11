@@ -135,6 +135,7 @@ internal class CarrierSend(
 
     companion object {
         fun recipients(value: String): List<String>? {
+            if (value.length !in 1..512) return null
             val values = value.split(',', ';').map { SmsSendGate.destination(it) ?: return null }
             return values.takeIf { it.size <= SmsSendJournal.MAX_MMS_RECIPIENTS && it.distinct().size == it.size }
         }

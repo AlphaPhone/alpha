@@ -135,6 +135,7 @@ internal fun MessagesScreen(
             onSearchChange = onSearchChange,
             onSearchPillPlaced = onSearchPillPlaced,
             onOpenThread = onOpenThread,
+            onOpenDraft = { if (it.isEmpty()) onNewChatDialogChange(true) else onStartChat("", it, "") },
             onDismissDigest = onDismissDigest,
             onNewChatClick = { onNewChatDialogChange(true) },
             onRequestPermissions = onRequestPermissions,
@@ -155,6 +156,8 @@ internal fun MessagesScreen(
             canSend = canSend,
             onSubmitted = onSubmitted,
             revision = uiState.draftRevision,
+            owner = requireNotNull(uiState.draftOwner),
+            visit = uiState.conversationVisit,
             onRequestReplyDraft = onRequestReplyDraft,
             onDismissReplyDraftStatus = onDismissReplyDraftStatus,
             onDismissSendError = onDismissSendError,
@@ -165,6 +168,7 @@ internal fun MessagesScreen(
 
     uiState.newChatDraft?.let { draft ->
         NewChatDialog(
+            owner = requireNotNull(uiState.draftOwner),
             draft = draft,
             mounts = mounts,
             onDraftChange = onNewChatDraftChange,
@@ -181,6 +185,7 @@ private fun ConversationListScreen(
     onSearchChange: (String) -> Unit,
     onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onOpenThread: (String) -> Unit,
+    onOpenDraft: (String) -> Unit,
     onDismissDigest: () -> Unit,
     onNewChatClick: () -> Unit,
     onRequestPermissions: () -> Unit,
@@ -229,6 +234,9 @@ private fun ConversationListScreen(
                         placeholder = MESSAGES_SEARCH_LABEL,
                         onPlaced = onSearchPillPlaced,
                     )
+                }
+                if (uiState.newChatDraft == null && uiState.searchQuery.isBlank() && uiState.draftOwner != null) {
+                    SavedMessageDrafts(uiState.draftOwner, onOpenDraft)
                 }
             }
         },
@@ -516,6 +524,8 @@ private fun ConversationThreadScreen(
     readVisit: ReadConversationVisit?,
     composerText: String,
     revision: Long,
+    owner: String,
+    visit: Long,
     attachmentVisit: MessageAttachmentVisit?,
     mounts: MessagesScreenMounts,
     hasSendSmsPermission: Boolean,
@@ -535,7 +545,9 @@ private fun ConversationThreadScreen(
     val context = LocalContext.current
     val view = LocalView.current
     val listState = rememberLazyListState()
-    val carrier = rememberCarrierComposer(thread, composerText, revision, canSend, onSubmitted)
+    val carrier = rememberCarrierComposer(
+        thread, composerText, revision, owner, visit, canSend, onSubmitted, onComposerChange,
+    )
     val readLayout = remember(readVisit, view, listState) {
         readVisit?.let { ReadThreadLayout(it, view) { listState.layoutInfo.visibleItemsInfo.isNotEmpty() } }
     }
@@ -725,16 +737,23 @@ private fun ConversationThreadScreen(
                         }
                     }
                 }
+                SideEffect { if (!carrier.editable) mounts.composer(thread.id, false) }
                 CarrierSummary(carrier)
                 MessageComposerBar(
-                    canSend = !carrier.busy && (composerText.isNotBlank() || carrier.pictures.isNotEmpty()),                    value = composerText,
+                    canSend = carrier.editable && (composerText.isNotBlank() || carrier.pictures.isNotEmpty()),
+                    editable = carrier.editable,                    value = composerText,
                     thread = thread,
                     readVisit = readVisit,
                     mounts = mounts,
-                    modifier = Modifier.onGloballyPositioned { mounts.composer(thread.id, it.fullyVisible()) },
-                    canDraftReply = composerText.isBlank() && MessagesReplyDraftCodec.canDraftForThread(thread),
+                    modifier = Modifier.onGloballyPositioned { mounts.composer(thread.id, carrier.editable && it.fullyVisible()) },
+                    canDraftReply = carrier.editable && composerText.isBlank() && MessagesReplyDraftCodec.canDraftForThread(thread),
                     isDraftingReply = isDraftingReply,
-                    onValueChange = onComposerChange,
+                    onValueChange = { next ->
+                        if (carrier.editable) {
+                            if (CarrierSend.recipients(thread.phoneNumber) != null) carrier.draft.edit(next, carrier.pictures)
+                            onComposerChange(next)
+                        }
+                    },
                     onAttachClick = { onAttachSheetChange(true) },
                     onRequestReplyDraft = onRequestReplyDraft,
                     onSend = carrier.submit,
@@ -820,7 +839,7 @@ private fun ConversationThreadScreen(
                     headlineContent = { Text("Paste from clipboard") },
                     modifier = Modifier.clickable {
                         val clip = readClipboardText(context)
-                        if (!clip.isNullOrBlank()) {
+                        if (carrier.editable && !clip.isNullOrBlank()) {
                             val next = if (composerText.isBlank()) clip else "$composerText $clip"
                             onComposerChange(next)
                         }
@@ -958,6 +977,7 @@ private fun MessageBubbleItem(
 @Composable
 private fun MessageComposerBar(
     canSend: Boolean,
+    editable: Boolean,
     value: String,
     thread: MessageThread,
     readVisit: ReadConversationVisit?,
@@ -977,7 +997,8 @@ private fun MessageComposerBar(
         MessageReplyLayout(thread.id, transport, readVisit, view) { currentValue }
     }
     fun reportReply() {
-        if (layout.attached) mounts.reply(DrawnMessageReply(layout.mount))
+        if (!editable) mounts.retireReply(layout.mount)
+        else if (layout.attached) mounts.reply(DrawnMessageReply(layout.mount))
     }
     DisposableEffect(layout, mounts) {
         layout.attached = true
@@ -1006,11 +1027,12 @@ private fun MessageComposerBar(
         ) {
             FilledIconButton(
                 onClick = onAttachClick,
+                enabled = editable,
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 ),
-                modifier = modifier.size(44.dp),
+                modifier = modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
@@ -1051,6 +1073,7 @@ private fun MessageComposerBar(
                         BasicTextField(
                             value = value,
                             onValueChange = onValueChange,
+                            readOnly = !editable,
                             onTextLayout = {
                                 layout.laidOutText = it.layoutInput.text.text
                                 reportReply()
@@ -1082,7 +1105,7 @@ private fun MessageComposerBar(
                             disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                             disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                         ),
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Send,
@@ -1098,19 +1121,26 @@ private fun MessageComposerBar(
 
 @Composable
 private fun NewChatDialog(
+    owner: String,
     draft: NewChatDraft,
     mounts: MessagesScreenMounts,
     onDraftChange: (NewChatField, String) -> Unit,
     onDismiss: () -> Unit,
     onCreate: (name: String, phone: String, initialMessage: String) -> Unit,
 ) {
+    val editor = rememberNewChatEditor(owner, draft, onDraftChange)
+    val valid = CarrierSend.recipients(draft.phoneNumber.ifBlank { draft.recipient }) != null
+    fun discard() {
+        editor.edit("", emptyList())
+        onDismiss()
+    }
     val layouts = remember(draft.visit) { mutableMapOf<View, NewChatLayout>() }
     fun layoutOf(view: View) = layouts.getOrPut(view) { NewChatLayout(draft.visit, view) }
     fun report(layout: NewChatLayout) {
         if (layout.attached) mounts.newChat(layout.drawn(draft))
     }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::discard,
         title = {
             val view = LocalView.current
             val layout = layoutOf(view)
@@ -1131,12 +1161,24 @@ private fun NewChatDialog(
         text = {
             val layout = layoutOf(LocalView.current)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                editor.failure?.let { failure ->
+                    Text(failure, color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = editor::retry) { Text("Retry") }
+                }
                 for (field in NewChatField.entries) {
                     val multiline = field == NewChatField.MESSAGE
                     OutlinedTextField(
                         value = draft.value(field),
-                        onValueChange = { onDraftChange(field, it) },
+                        readOnly = !editor.ready,
+                        isError = field == NewChatField.PHONE_NUMBER && draft.phoneNumber.isNotBlank() && !valid,
+                        onValueChange = { value ->
+                            editor.edit(draft.edit(field, value).encodeFields(), emptyList())
+                            onDraftChange(field, value)
+                        },
                         label = { Text(field.label) },
+                        supportingText = if (field == NewChatField.PHONE_NUMBER) {
+                            { Text(if (!valid) "Enter a phone number. Separate group numbers with commas." else "Add group numbers with commas.") }
+                        } else null,
                         singleLine = !multiline,
                         maxLines = if (multiline) 3 else 1,
                         modifier = Modifier.onGloballyPositioned {
@@ -1149,8 +1191,11 @@ private fun NewChatDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onCreate(draft.recipient, draft.phoneNumber, draft.message) },
-                enabled = draft.recipient.isNotBlank() || draft.phoneNumber.isNotBlank(),
+                onClick = {
+                    onCreate(draft.recipient, draft.phoneNumber, draft.message)
+                    editor.edit("", emptyList())
+                },
+                enabled = valid && editor.ready && editor.conflict == null,
             ) {
                 Text("Continue")
             }
@@ -1158,7 +1203,7 @@ private fun NewChatDialog(
         dismissButton = {
             val layout = layoutOf(LocalView.current)
             TextButton(
-                onClick = onDismiss,
+                onClick = ::discard,
                 modifier = Modifier.onGloballyPositioned {
                     layout.cancel.coordinates = it
                     report(layout)

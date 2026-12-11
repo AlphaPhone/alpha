@@ -1,0 +1,171 @@
+package ai.alphacompute.nativeapp.messages
+
+import android.content.Context
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+internal class MessageDraftEditor(context: Context, val id: DraftIdentity) {
+    private val repository = MessageDrafts.open(context)
+    private var persisted = MessageDraft()
+    @Volatile private var latest: MessageDraft? = null
+    var ready by mutableStateOf(false)
+    var reload by mutableStateOf(0)
+    var conflict by mutableStateOf<MessageDraft?>(null)
+    var failure by mutableStateOf<String?>(null)
+
+    suspend fun load(): MessageDraft? = MessageDrafts.writes.async {
+        persisted = repository.read(id) ?: MessageDraft()
+        latest = persisted
+        persisted
+    }.await()
+
+    fun edit(text: String, pictures: List<MmsPicture>) {
+        if (!ready || conflict != null || failure != null) return
+        val last = latest
+        if (last?.pending != null || last?.text == text && last.pictures == pictures) return
+        val next = MessageDraft(text, pictures)
+        latest = next
+        MessageDrafts.writes.launch {
+            if (latest !== next) return@launch
+            val result = runCatching {
+                val revision = repository.save(id, next.copy(revision = persisted.revision), persisted.pictures != pictures)
+                persisted = next.copy(revision = revision)
+            }
+            val saved = if (result.exceptionOrNull() is DraftConflict) runCatching { repository.read(id) ?: MessageDraft() }.getOrNull() else null
+            withContext(Dispatchers.Main) {
+                if (latest !== next) return@withContext
+                if (saved != null) conflict = saved
+                else if (result.isFailure) failure = "Draft not saved. Check storage and shorten the draft, then retry."
+            }
+        }
+    }
+
+    fun retry() {
+        if (!ready) reload++
+        latest = null
+        failure = null
+    }
+
+    fun choose(snapshot: MessageDraft, useSaved: Boolean) {
+        persisted = snapshot
+        latest = if (useSaved) snapshot else null
+        conflict = null
+        ready = true
+    }
+
+    suspend fun seal(request: CarrierSend): Boolean = MessageDrafts.writes.async {
+        val draft = persisted
+        if (draft.empty || draft.pending != null || draft.text.trim() != request.text || draft.pictures != request.pictures) {
+            return@async false
+        }
+        val pending = draft.copy(pending = request.operation)
+        val revision = repository.save(id, pending, writePictures = false)
+        persisted = pending.copy(revision = revision)
+        latest = persisted
+        true
+    }.await()
+
+    suspend fun settle(operation: String, clear: Boolean) = MessageDrafts.writes.async {
+        repository.settle(operation, clear)
+        persisted = if (clear) MessageDraft() else persisted.copy(pending = null)
+        latest = persisted
+    }.await()
+}
+
+@Composable
+internal fun SavedMessageDrafts(owner: String, open: (String) -> Unit) = key(owner) {
+    val context = LocalContext.current
+    val repository = remember { MessageDrafts.open(context) }
+    var addresses by remember { mutableStateOf(emptyList<String>()) }
+    var visible by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf(false) }
+    LaunchedEffect(owner) {
+        repository.changes.collectLatest {
+            val loaded = withContext(Dispatchers.IO) { runCatching { repository.addresses(owner) } }
+            addresses = loaded.getOrDefault(emptyList())
+            error = loaded.isFailure
+        }
+    }
+    if (error) Text("Could not read saved drafts.")
+    if (addresses.isNotEmpty()) {
+        val title = if (owner == DEVICE_DRAFTS) "Device drafts" else "Saved drafts"
+        TextButton(onClick = { visible = true }) { Text("$title · ${addresses.size}") }
+        if (visible) AlertDialog(
+            onDismissRequest = { visible = false },
+            title = { Text(title) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    addresses.forEach { address ->
+                        TextButton(onClick = { visible = false; open(address) }) { Text(address.ifEmpty { "New conversation" }) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { visible = false }) { Text("Close") } },
+        )
+    }
+}
+
+internal const val DEVICE_DRAFTS = "device"
+
+@Composable
+internal fun rememberNewChatEditor(
+    owner: String,
+    draft: NewChatDraft,
+    change: (NewChatField, String) -> Unit,
+): MessageDraftEditor = key(owner, draft.visit) {
+    val context = LocalContext.current
+    val editor = remember { MessageDraftEditor(context, DraftIdentity(owner, "")) }
+    val encoded = remember(draft) { draft.encodeFields() }
+    val latest by rememberUpdatedState(encoded)
+    var restoring by remember { mutableStateOf<String?>(null) }
+    fun restore(saved: MessageDraft) {
+        val snapshot = decodeNewDraft(saved.text)
+        restoring = snapshot.encodeFields()
+        for (field in NewChatField.entries) change(field, snapshot.value(field))
+        editor.choose(saved, true)
+    }
+    LaunchedEffect(editor, editor.reload) {
+        runCatching {
+            val saved = editor.load()
+            when {
+                saved == null || saved.empty || saved.text == latest -> editor.ready = true
+                latest.isEmpty() -> restore(saved)
+                else -> editor.conflict = saved
+            }
+        }.onFailure { editor.failure = "Could not read the saved conversation." }
+    }
+    SideEffect {
+        if (restoring == encoded) restoring = null
+        if (restoring == null) editor.edit(encoded, emptyList())
+    }
+    editor.conflict?.let { saved ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Choose a new conversation draft") },
+            text = { Text("A saved draft has a different recipient or message.") },
+            confirmButton = { TextButton(onClick = { restore(saved) }) { Text("Use saved draft") } },
+            dismissButton = { TextButton(onClick = { editor.choose(saved, false) }) { Text("Keep current draft") } },
+        )
+    }
+    editor
+}

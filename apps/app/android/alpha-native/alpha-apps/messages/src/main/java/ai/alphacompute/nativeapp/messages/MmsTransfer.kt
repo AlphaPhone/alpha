@@ -196,7 +196,7 @@ internal object MmsTransfer {
         try {
             if (intent.action == SEND) {
                 val outcome = sendConfirmed(success, nonce, intent.getByteArrayExtra(SmsManager.EXTRA_MMS_DATA)) ?: return
-                val row = CarrierJournal.open(context).result(nonce, 0, outcome) ?: return
+                val row = CarrierJournal.receipt(context, nonce, 0, outcome) ?: return
                 if (isDefaultSmsApp(context)) {
                     context.contentResolver.update(
                         Mms.CONTENT_URI, ContentValues().apply { put(Mms.MESSAGE_BOX, row[1].toInt()) },
