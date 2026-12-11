@@ -1,5 +1,8 @@
 package ai.alphacompute.nativeapp.clock
 
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.activity.compose.BackHandler
@@ -76,12 +79,14 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,6 +97,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -104,6 +112,85 @@ import androidx.compose.ui.unit.sp
 import java.time.ZoneId
 
 internal val CLOCK_ASK_ALPHA_DOCK_CLEARANCE = 108.dp
+
+internal val LocalClockScreenMounts = staticCompositionLocalOf<ClockScreenMounts?> { null }
+
+internal class ClockScreenMounts(private val changed: () -> Unit) {
+    private val controls = mutableMapOf<Any, Pair<String, LayoutCoordinates>>()
+    private val fieldText = mutableMapOf<String, String>()
+    private val covers = mutableSetOf<Any>()
+    private val searchFrames = SearchPillFrames<ClockScreenPage.CityPicker> { it.query }
+
+    val covered: Boolean get() = covers.isNotEmpty()
+
+    fun visibleLabels(page: ClockScreenPage?): Set<String> = buildSet {
+        for ((label, placement) in controls.values) {
+            if (!placement.isAttached) continue
+            val bounds = placement.boundsInWindow()
+            val inWindow = placement.size.width > 0 && placement.size.height > 0 &&
+                bounds.width + 1 >= placement.size.width && bounds.height + 1 >= placement.size.height
+            if (!inWindow) continue
+            when (label) {
+                ALARM_LABEL_FIELD -> if (page is ClockScreenPage.Alarm && fieldText[label] == page.draft.label) add(label)
+                TIMER_LABEL_FIELD -> if (page is ClockScreenPage.TimerDraft && fieldText[label] == page.label) add(label)
+                SEARCH_CITY_LABEL -> if (page is ClockScreenPage.CityPicker && searchFrames.capture(page) != null) {
+                    add(label)
+                    if (page.query.isNotEmpty()) add(CLEAR_SEARCH_LABEL)
+                }
+                else -> add(label)
+            }
+        }
+    }
+
+    fun placed(token: Any, label: String, placement: LayoutCoordinates) {
+        controls[token] = label to placement
+        changed()
+    }
+
+    fun remove(token: Any) {
+        val removed = controls.remove(token) ?: return
+        fieldText.remove(removed.first)
+        changed()
+    }
+
+    fun textLaidOut(label: String, value: String) {
+        fieldText[label] = value
+        changed()
+    }
+
+    fun citySearchPlaced(pill: MountedSearchPill, placed: Boolean) {
+        searchFrames.placed(pill, placed)
+        changed()
+    }
+
+    fun foregroundChanged(visible: Boolean) {
+        searchFrames.foregroundChanged(visible)
+    }
+
+    fun cover(token: Any, visible: Boolean) {
+        if (if (visible) covers.add(token) else covers.remove(token)) changed()
+    }
+}
+
+@Composable
+private fun Modifier.clockControl(label: String): Modifier {
+    val mounts = LocalClockScreenMounts.current ?: return this
+    val token = remember(label) { Any() }
+    DisposableEffect(mounts, token) {
+        onDispose { mounts.remove(token) }
+    }
+    return onGloballyPositioned { mounts.placed(token, label, it) }
+}
+
+@Composable
+private fun ClockMenuCover(visible: Boolean) {
+    val mounts = LocalClockScreenMounts.current ?: return
+    val token = remember { Any() }
+    DisposableEffect(mounts, token, visible) {
+        mounts.cover(token, visible)
+        onDispose { mounts.cover(token, false) }
+    }
+}
 
 private val AlphaElectricBlue = Color(0xFF0000FF)
 
@@ -209,6 +296,8 @@ internal fun ClockScreen(
     onSaveAlarmDraft: (Long) -> Unit,
     onDismissRinging: () -> Unit,
     onSnoozeRinging: () -> Unit,
+    onOpenTimerCreator: () -> Unit,
+    onCloseTimerCreator: () -> Unit,
     onUpdateTimerCreator: (Int?, Int?, Int?, String?) -> Unit,
     onStartTimerFromCreator: () -> Unit,
     onStartPresetTimer: (Long, String) -> Unit,
@@ -230,7 +319,7 @@ internal fun ClockScreen(
 ) {
     val palette = rememberOgClockPalette()
     val snackbarHostState = remember { SnackbarHostState() }
-    var showNewTimerPage by remember { mutableStateOf(false) }
+    val showNewTimerPage = uiState.selectedTab == ClockTab.TIMER && uiState.timerCreatorVisit != null
 
     LaunchedEffect(uiState.statusBanner) {
         val message = uiState.statusBanner ?: return@LaunchedEffect
@@ -244,15 +333,10 @@ internal fun ClockScreen(
         onDismissStatusBanner()
     }
 
-    LaunchedEffect(uiState.selectedTab) {
-        if (uiState.selectedTab != ClockTab.TIMER) {
-            showNewTimerPage = false
-        }
-    }
-
-    BackHandler(enabled = showNewTimerPage) {
-        showNewTimerPage = false
-    }
+    BackHandler(enabled = showNewTimerPage && uiState.ringingAlert == null &&
+        uiState.alarmDraft == null && !uiState.showAddCitySheet,
+        onBack = onCloseTimerCreator,
+    )
 
     val ringing = uiState.ringingAlert
     val alarmDraft = uiState.alarmDraft
@@ -268,11 +352,8 @@ internal fun ClockScreen(
             uiState = uiState,
             palette = palette,
             onUpdateCreator = onUpdateTimerCreator,
-            onBack = { showNewTimerPage = false },
-            onStart = {
-                onStartTimerFromCreator()
-                showNewTimerPage = false
-            },
+            onBack = onCloseTimerCreator,
+            onStart = onStartTimerFromCreator,
         )
         else -> Box(modifier = Modifier.fillMaxSize()) {
             ClockMainShell(
@@ -284,7 +365,7 @@ internal fun ClockScreen(
                 onEditAlarm = onEditAlarm,
                 onToggleAlarm = onToggleAlarm,
                 onDeleteAlarm = onDeleteAlarm,
-                onOpenNewTimerPage = { showNewTimerPage = true },
+                onOpenNewTimerPage = onOpenTimerCreator,
                 onStartPresetTimer = onStartPresetTimer,
                 onPauseTimer = onPauseTimer,
                 onResumeTimer = onResumeTimer,
@@ -491,12 +572,6 @@ private fun OgClockTabsBar(
         ) {
             for (tab in OgTabOrder) {
                 val selected = tab == selectedTab
-                val displayLabel = when (tab) {
-                    ClockTab.WORLD -> "World"
-                    ClockTab.ALARMS -> "Alarms"
-                    ClockTab.TIMER -> "Timers"
-                    ClockTab.STOPWATCH -> "Stopwatch"
-                }
                 val icon: ImageVector = when (tab) {
                     ClockTab.WORLD -> Icons.Outlined.Public
                     ClockTab.ALARMS -> Icons.Outlined.Alarm
@@ -513,7 +588,8 @@ private fun OgClockTabsBar(
                         .clip(CircleShape)
                         .background(bg)
                         .clickable { onSelectTab(tab) }
-                        .semantics { contentDescription = tab.label },
+                        .semantics { contentDescription = tab.label }
+                        .clockControl(tab.label),
                     contentAlignment = Alignment.Center,
                 ) {
                     Row(
@@ -528,7 +604,7 @@ private fun OgClockTabsBar(
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = displayLabel,
+                            text = tab.label,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = fg,
@@ -580,7 +656,7 @@ private fun OgEmptyState(
                 contentColor = Color.White,
             ),
             contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
-            modifier = Modifier.height(48.dp),
+            modifier = Modifier.height(48.dp).clockControl(actionLabel),
         ) {
             Icon(
                 imageVector = Icons.Rounded.Add,
@@ -689,7 +765,7 @@ private fun WorldClockTabContent(
                             contentColor = Color.White,
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                        modifier = Modifier.height(44.dp),
+                        modifier = Modifier.height(44.dp).clockControl(ADD_CITY_LABEL),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
@@ -733,6 +809,7 @@ private fun WorldCityCard(
         .replace(" | ", " \u00B7 ")
     val zoneAbbr = AlarmScheduleCalculator.formatWorldZoneAbbr(nowEpochMs, city.timeZoneId)
     var menuExpanded by remember { mutableStateOf(false) }
+    ClockMenuCover(menuExpanded)
 
     Surface(
         shape = RoundedCornerShape(22.dp),
@@ -913,7 +990,7 @@ private fun AlarmsTabContent(
                             contentColor = Color.White,
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                        modifier = Modifier.height(44.dp),
+                        modifier = Modifier.height(44.dp).clockControl(NEW_ALARM_LABEL),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
@@ -922,7 +999,7 @@ private fun AlarmsTabContent(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Add alarm",
+                            text = NEW_ALARM_LABEL,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -964,6 +1041,7 @@ private fun OgAlarmCard(
         .filter { it.isNotEmpty() }
         .joinToString(" \u00B7 ")
     var menuExpanded by remember { mutableStateOf(false) }
+    ClockMenuCover(menuExpanded)
 
     Surface(
         shape = RoundedCornerShape(22.dp),
@@ -1129,12 +1207,13 @@ private fun TimerTabContent(
                         color = AlphaElectricBlue,
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp),
+                            .height(44.dp)
+                            .clockControl(NEW_TIMER_LABEL),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
-                                contentDescription = "New timer",
+                                contentDescription = NEW_TIMER_LABEL,
                                 tint = Color.White,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -1149,7 +1228,7 @@ private fun TimerTabContent(
                 OgEmptyState(
                     icon = Icons.Outlined.Timer,
                     title = "No timers",
-                    actionLabel = "New timer",
+                    actionLabel = NEW_TIMER_LABEL,
                     palette = palette,
                     onAction = onOpenNewTimerPage,
                 )
@@ -1438,17 +1517,17 @@ private fun NewTimerPage(
                     .padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+                IconButton(onClick = onBack, modifier = Modifier.size(44.dp).clockControl(BACK_TO_TIMERS_LABEL)) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                        contentDescription = "Back to timers",
+                        contentDescription = BACK_TO_TIMERS_LABEL,
                         tint = palette.foreground,
                         modifier = Modifier.size(28.dp),
                     )
                 }
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = "New timer",
+                    text = NEW_TIMER_LABEL,
                     fontFamily = FontFamily.Default,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 19.sp,
@@ -1499,11 +1578,11 @@ private fun NewTimerPage(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TimerStepperColumn(
-                            label = "Hours",
+                            unit = TimerDraftUnit.HOURS,
                             value = uiState.timerCreatorHours,
                             palette = palette,
-                            onIncrement = { onUpdateCreator((uiState.timerCreatorHours + 1) % 24, null, null, null) },
-                            onDecrement = { onUpdateCreator((uiState.timerCreatorHours - 1).mod(24), null, null, null) },
+                            onIncrement = { onUpdateCreator(TimerDraftUnit.HOURS.adjusted(uiState.timerCreatorHours, true), null, null, null) },
+                            onDecrement = { onUpdateCreator(TimerDraftUnit.HOURS.adjusted(uiState.timerCreatorHours, false), null, null, null) },
                         )
                         Text(
                             text = ":",
@@ -1512,11 +1591,11 @@ private fun NewTimerPage(
                             color = palette.mutedForeground,
                         )
                         TimerStepperColumn(
-                            label = "Minutes",
+                            unit = TimerDraftUnit.MINUTES,
                             value = uiState.timerCreatorMinutes,
                             palette = palette,
-                            onIncrement = { onUpdateCreator(null, (uiState.timerCreatorMinutes + 1) % 60, null, null) },
-                            onDecrement = { onUpdateCreator(null, (uiState.timerCreatorMinutes - 1).mod(60), null, null) },
+                            onIncrement = { onUpdateCreator(null, TimerDraftUnit.MINUTES.adjusted(uiState.timerCreatorMinutes, true), null, null) },
+                            onDecrement = { onUpdateCreator(null, TimerDraftUnit.MINUTES.adjusted(uiState.timerCreatorMinutes, false), null, null) },
                         )
                         Text(
                             text = ":",
@@ -1525,11 +1604,11 @@ private fun NewTimerPage(
                             color = palette.mutedForeground,
                         )
                         TimerStepperColumn(
-                            label = "Seconds",
+                            unit = TimerDraftUnit.SECONDS,
                             value = uiState.timerCreatorSeconds,
                             palette = palette,
-                            onIncrement = { onUpdateCreator(null, null, (uiState.timerCreatorSeconds + 5) % 60, null) },
-                            onDecrement = { onUpdateCreator(null, null, (uiState.timerCreatorSeconds - 5).mod(60), null) },
+                            onIncrement = { onUpdateCreator(null, null, TimerDraftUnit.SECONDS.adjusted(uiState.timerCreatorSeconds, true), null) },
+                            onDecrement = { onUpdateCreator(null, null, TimerDraftUnit.SECONDS.adjusted(uiState.timerCreatorSeconds, false), null) },
                         )
                     }
                 }
@@ -1548,7 +1627,7 @@ private fun NewTimerPage(
 
 @Composable
 private fun TimerStepperColumn(
-    label: String,
+    unit: TimerDraftUnit,
     value: Int,
     palette: OgClockPalette,
     onIncrement: () -> Unit,
@@ -1559,15 +1638,16 @@ private fun TimerStepperColumn(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
-            text = label,
+            text = unit.label,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = palette.mutedForeground,
         )
-        IconButton(onClick = onIncrement, modifier = Modifier.size(44.dp)) {
+        val increase = unit.controlLabel(true)
+        IconButton(onClick = onIncrement, modifier = Modifier.size(44.dp).clockControl(increase)) {
             Icon(
                 imageVector = Icons.Rounded.Add,
-                contentDescription = "Increase $label",
+                contentDescription = increase,
                 tint = palette.foreground,
                 modifier = Modifier.size(20.dp),
             )
@@ -1579,10 +1659,11 @@ private fun TimerStepperColumn(
             color = palette.foreground,
             style = TextStyle(fontFeatureSettings = "tnum"),
         )
-        IconButton(onClick = onDecrement, modifier = Modifier.size(44.dp)) {
+        val decrease = unit.controlLabel(false)
+        IconButton(onClick = onDecrement, modifier = Modifier.size(44.dp).clockControl(decrease)) {
             Icon(
                 imageVector = Icons.Rounded.Remove,
-                contentDescription = "Decrease $label",
+                contentDescription = decrease,
                 tint = palette.foreground,
                 modifier = Modifier.size(20.dp),
             )
@@ -1864,6 +1945,11 @@ private fun AlarmEditorSheetOverlay(
     )
     val countdown = AlarmScheduleCalculator.formatCountdownUntil(nextFireMs, nowEpochMs)
     var snoozeMenuOpen by remember { mutableStateOf(false) }
+    ClockMenuCover(snoozeMenuOpen)
+    fun adjustTime(unit: AlarmDraftUnit, increase: Boolean) {
+        val (hour, minute) = unit.adjust(draft, increase)
+        onTimeChange(hour, minute)
+    }
 
     Box(
         modifier = Modifier
@@ -1949,13 +2035,15 @@ private fun AlarmEditorSheetOverlay(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                val increaseHour = AlarmDraftUnit.HOUR.controlLabel(true)
+                                val decreaseHour = AlarmDraftUnit.HOUR.controlLabel(false)
                                 IconButton(
-                                    onClick = { onTimeChange(draft.hour + 1, draft.minute) },
-                                    modifier = Modifier.size(44.dp),
+                                    onClick = { adjustTime(AlarmDraftUnit.HOUR, true) },
+                                    modifier = Modifier.size(44.dp).clockControl(increaseHour),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Add,
-                                        contentDescription = "Increase hour",
+                                        contentDescription = increaseHour,
                                         tint = palette.foreground,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -1968,12 +2056,12 @@ private fun AlarmEditorSheetOverlay(
                                     style = TextStyle(fontFeatureSettings = "tnum"),
                                 )
                                 IconButton(
-                                    onClick = { onTimeChange(draft.hour - 1, draft.minute) },
-                                    modifier = Modifier.size(44.dp),
+                                    onClick = { adjustTime(AlarmDraftUnit.HOUR, false) },
+                                    modifier = Modifier.size(44.dp).clockControl(decreaseHour),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Remove,
-                                        contentDescription = "Decrease hour",
+                                        contentDescription = decreaseHour,
                                         tint = palette.foreground,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -1989,13 +2077,15 @@ private fun AlarmEditorSheetOverlay(
                             )
 
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                val increaseMinute = AlarmDraftUnit.MINUTE.controlLabel(true)
+                                val decreaseMinute = AlarmDraftUnit.MINUTE.controlLabel(false)
                                 IconButton(
-                                    onClick = { onTimeChange(draft.hour, draft.minute + 1) },
-                                    modifier = Modifier.size(44.dp),
+                                    onClick = { adjustTime(AlarmDraftUnit.MINUTE, true) },
+                                    modifier = Modifier.size(44.dp).clockControl(increaseMinute),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Add,
-                                        contentDescription = "Increase minute",
+                                        contentDescription = increaseMinute,
                                         tint = palette.foreground,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -2008,12 +2098,12 @@ private fun AlarmEditorSheetOverlay(
                                     style = TextStyle(fontFeatureSettings = "tnum"),
                                 )
                                 IconButton(
-                                    onClick = { onTimeChange(draft.hour, draft.minute - 1) },
-                                    modifier = Modifier.size(44.dp),
+                                    onClick = { adjustTime(AlarmDraftUnit.MINUTE, false) },
+                                    modifier = Modifier.size(44.dp).clockControl(decreaseMinute),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Remove,
-                                        contentDescription = "Decrease minute",
+                                        contentDescription = decreaseMinute,
                                         tint = palette.foreground,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -2264,7 +2354,8 @@ private fun AlarmEditorSheetOverlay(
                         shape = CircleShape,
                         modifier = Modifier
                             .weight(1f)
-                            .height(50.dp),
+                            .height(50.dp)
+                            .clockControl(CANCEL_ALARM_LABEL),
                     ) {
                         Text(
                             text = CANCEL_ALARM_LABEL,
@@ -2327,6 +2418,7 @@ private fun AddWorldCitySheetOverlay(
 ) {
     val matches = remember(query) { WorldClockCatalog.search(query) }
     val localZone = remember { ZoneId.systemDefault() }
+    val screenMounts = LocalClockScreenMounts.current
 
     Box(
         modifier = Modifier
@@ -2389,10 +2481,10 @@ private fun AddWorldCitySheetOverlay(
                         color = palette.foreground,
                         modifier = Modifier.weight(1f),
                     )
-                    IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onClose, modifier = Modifier.size(44.dp).clockControl(CLOSE_CITY_PICKER_LABEL)) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
-                            contentDescription = CANCEL_ALARM_LABEL,
+                            contentDescription = CLOSE_CITY_PICKER_LABEL,
                             tint = palette.foreground,
                             modifier = Modifier.size(20.dp),
                         )
@@ -2403,7 +2495,9 @@ private fun AddWorldCitySheetOverlay(
                     query = query,
                     onQueryChange = onQueryChange,
                     placeholder = SEARCH_CITY_LABEL,
-                    modifier = Modifier.padding(horizontal = 20.dp),
+                    onPlaced = { pill, placed -> screenMounts?.citySearchPlaced(pill, placed) },
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                        .clockControl(SEARCH_CITY_LABEL),
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -2597,6 +2691,7 @@ private fun OgBorderlessInputField(
     palette: OgClockPalette,
     modifier: Modifier = Modifier,
 ) {
+    val screenMounts = LocalClockScreenMounts.current
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = palette.secondary,
@@ -2620,6 +2715,7 @@ private fun OgBorderlessInputField(
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
+                onTextLayout = { screenMounts?.textLaidOut(contentDescription, it.layoutInput.text.text) },
                 singleLine = true,
                 textStyle = TextStyle(
                     fontSize = 16.sp,
@@ -2629,6 +2725,7 @@ private fun OgBorderlessInputField(
                 cursorBrush = SolidColor(palette.foreground),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clockControl(contentDescription)
                     .semantics { this.contentDescription = contentDescription },
             )
         }

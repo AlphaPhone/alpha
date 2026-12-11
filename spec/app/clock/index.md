@@ -24,6 +24,13 @@ screen.
 > World Clock, Alarms, Timers and Stopwatch, open one editor at a time, and
 > have Back close it before leaving Clock.
 
+On the signed native Clock, Ask Alpha can open the mounted alarm or timer
+draft and fill its labeled field, adjust the draft time, or open and search
+the World Clock city picker. Each action confirms on the composed Clock
+view. The owner reviews **Cancel** before Ask Alpha discards an alarm
+draft. Starting a timer, scheduling an alarm and choosing a city stay
+with the owner's Clock controls.
+
 ### Clock holds its active tab, starting on World, the sheet showing over it, any ringing alarm or timer, and whether alert audio is active
 
 An alarm and a timer are each named by an id of their own, so one is never

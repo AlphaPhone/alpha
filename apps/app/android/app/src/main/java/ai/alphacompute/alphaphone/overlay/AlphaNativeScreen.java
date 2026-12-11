@@ -109,6 +109,16 @@ final class AlphaNativeScreen {
     private static final Set<Control> CALENDAR_OVERVIEW = Set.of(CALENDAR_MONTH_PICKER, CALENDAR_TODAY, CALENDAR_ADD);
     private static final Set<Control> CALENDAR_DRAFT = Set.of(CALENDAR_CANCEL, new Control("field", "Title"),
         new Control("field", "Location"), new Control("field", "Notes"));
+    private static final ComponentName NATIVE_CLOCK = new ComponentName("ai.alphacompute.native.clock",
+        "ai.alphacompute.nativeapp.clock.ClockActivity");
+    private static final String CLOCK_NEW_ALARM = "clock-new-alarm";
+    private static final String CLOCK_EDIT_ALARM = "clock-edit-alarm";
+    private static final Control CLOCK_CANCEL = new Control("button", "Cancel");
+    private static final Set<Control> CLOCK_TABS = Set.of(new Control("button", "Alarms"), new Control("button", "Timers"),
+        new Control("button", "Stopwatch"), new Control("button", "World"));
+    private static final Set<Control> CLOCK_ALARM_DRAFT = Set.of(CLOCK_CANCEL, new Control("field", "Alarm label"),
+        new Control("button", "Increase hour"), new Control("button", "Decrease hour"),
+        new Control("button", "Increase minute"), new Control("button", "Decrease minute"));
     private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
@@ -265,6 +275,18 @@ final class AlphaNativeScreen {
             CALENDAR_NEW_EVENT, CALENDAR_DRAFT,
             CALENDAR_EDIT_EVENT, CALENDAR_DRAFT,
             "calendar-event-detail", Set.of(new Control("button", "Close event"), new Control("button", "Edit event")))),
+        new App(NATIVE_CLOCK, "Clock", Map.of(
+            "clock-alarms", withButton(CLOCK_TABS, "New alarm"),
+            "clock-timer", withButton(CLOCK_TABS, "New timer"),
+            "clock-stopwatch", CLOCK_TABS,
+            "clock-world", withButton(CLOCK_TABS, "Add city"),
+            CLOCK_NEW_ALARM, CLOCK_ALARM_DRAFT,
+            CLOCK_EDIT_ALARM, CLOCK_ALARM_DRAFT,
+            "clock-new-timer", Set.of(new Control("field", "Timer label"), new Control("button", "Back to timers"),
+                new Control("button", "Increase Hours"), new Control("button", "Decrease Hours"),
+                new Control("button", "Increase Minutes"), new Control("button", "Decrease Minutes"),
+                new Control("button", "Increase Seconds"), new Control("button", "Decrease Seconds")),
+            "clock-add-city", Set.of(new Control("field", "Search cities"), CLEAR_SEARCH, new Control("button", "Close add city")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
                 NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.RESIDENT_AGENT),
@@ -285,6 +307,12 @@ final class AlphaNativeScreen {
                 "settings-os-themes", Set.of(new Control("button", "Back")))));
 
     private enum Roots { SINGLE, HUD_WITH_UNDERLAY }
+
+    private static Set<Control> withButton(Set<Control> controls, String label) {
+        var extended = new HashSet<>(controls);
+        extended.add(new Control("button", label));
+        return Set.copyOf(extended);
+    }
 
     private record Target(ActivityId activity, App app, Roots roots) {}
 
@@ -316,6 +344,9 @@ final class AlphaNativeScreen {
     }
 
     private static boolean reviewsNativeDraftChange(App app, String layer, Control control) {
+        if (NATIVE_CLOCK.equals(app.activity())) {
+            return clockAlarmDraft(layer) && CLOCK_CANCEL.equals(control);
+        }
         if (NATIVE_CALENDAR.equals(app.activity())) {
             return (CALENDAR_NEW_EVENT.equals(layer) || CALENDAR_EDIT_EVENT.equals(layer)) && CALENDAR_CANCEL.equals(control);
         }
@@ -326,6 +357,10 @@ final class AlphaNativeScreen {
         if (!NATIVE_MESSAGES.equals(app.activity().getPackageName())) return false;
         if (NATIVE_NEW_CONVERSATION.equals(layer)) return NEW_MESSAGE_DRAFT.equals(control);
         return NATIVE_MESSAGES_THREAD.equals(layer) && ("field".equals(control.role()) || "Back".equals(control.label()));
+    }
+
+    private static boolean clockAlarmDraft(String layer) {
+        return CLOCK_NEW_ALARM.equals(layer) || CLOCK_EDIT_ALARM.equals(layer);
     }
 
     private record OfferedAction(DirectAction action, String controlId, String reviewId, String consequence, boolean disabled, String value) {
@@ -596,6 +631,9 @@ final class AlphaNativeScreen {
 
         String draftReviewDetail(String app, String layer) {
             if (value == null) {
+                if ("clock".equals(app) && clockAlarmDraft(layer) && CLOCK_CANCEL.equals(control)) {
+                    return "Clock\n\nCancel can discard unsaved changes to the current alarm draft.";
+                }
                 if ("calendar".equals(app) && (CALENDAR_NEW_EVENT.equals(layer) || CALENDAR_EDIT_EVENT.equals(layer))
                     && CALENDAR_CANCEL.equals(control)) {
                     return "Calendar\n\nCancel discards unsaved changes to the current event draft.";

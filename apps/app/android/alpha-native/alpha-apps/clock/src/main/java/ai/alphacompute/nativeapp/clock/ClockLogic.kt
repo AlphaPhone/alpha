@@ -36,7 +36,7 @@ sealed interface ClockSyncEvent {
 
 enum class ClockTab(val label: String) {
     ALARMS("Alarms"),
-    TIMER("Timer"),
+    TIMER("Timers"),
     STOPWATCH("Stopwatch"),
     WORLD("World"),
 }
@@ -146,7 +146,8 @@ data class ClockUiState(
     val timerCreatorMinutes: Int = 5,
     val timerCreatorSeconds: Int = 0,
     val timerCreatorLabel: String = "",
-    val showAddCitySheet: Boolean = false,
+    val timerCreatorVisit: Long? = null,
+    val cityPickerVisit: Long? = null,
     val citySearchQuery: String = "",
     val canScheduleExactAlarms: Boolean = true,
     val nowEpochMs: Long = System.currentTimeMillis(),
@@ -154,6 +155,8 @@ data class ClockUiState(
     val agentLive: Boolean = false,
     val isSyncing: Boolean = false,
 ) {
+    val showAddCitySheet: Boolean get() = cityPickerVisit != null
+
     val ringingAlert: RingingAlert?
         get() {
             val ringingAlarm = alarms.firstOrNull { it.isRinging }
@@ -839,7 +842,9 @@ class ClockStore(
 
     fun selectTab(tab: ClockTab) {
         persistSelectedTab(tab)
-        _uiState.update { it.copy(selectedTab = tab, statusBanner = null) }
+        _uiState.update {
+            it.copy(selectedTab = tab, statusBanner = null, timerCreatorVisit = it.timerCreatorVisit.takeIf { tab == ClockTab.TIMER })
+        }
     }
 
     fun applyParsedIntent(parsed: ParsedClockIntent): Boolean {
@@ -1071,6 +1076,7 @@ class ClockStore(
         _uiState.update {
             it.copy(
                 selectedTab = ClockTab.ALARMS,
+                timerCreatorVisit = null,
                 statusBanner = "Alarm set for ${AlarmScheduleCalculator.formatAlarmTime(saved.hour, saved.minute)}",
             )
         }
@@ -1137,6 +1143,7 @@ class ClockStore(
         _uiState.update { state ->
             state.copy(
                 selectedTab = ClockTab.ALARMS,
+                timerCreatorVisit = null,
                 alarms = state.alarms.map { if (it.id == alarmId) ringing else it },
             )
         }
@@ -1211,6 +1218,16 @@ class ClockStore(
         return true
     }
 
+    fun openTimerCreator(): Long {
+        val visit = nextDraftVisit++
+        _uiState.update { it.copy(timerCreatorVisit = visit) }
+        return visit
+    }
+
+    fun closeTimerCreator() {
+        _uiState.update { it.copy(timerCreatorVisit = null) }
+    }
+
     fun updateTimerCreator(hours: Int? = null, minutes: Int? = null, seconds: Int? = null, label: String? = null) {
         _uiState.update { state ->
             state.copy(
@@ -1250,6 +1267,7 @@ class ClockStore(
                 selectedTab = ClockTab.TIMER,
                 timers = listOf(record) + state.timers,
                 timerCreatorLabel = "",
+                timerCreatorVisit = null,
                 statusBanner = "Timer started (${AlarmScheduleCalculator.formatTimerDuration(durationMs)})",
             )
         }
@@ -1484,12 +1502,14 @@ class ClockStore(
         onSyncEvent?.invoke(ClockSyncEvent.SyncStopwatch)
     }
 
-    fun openAddCitySheet() {
-        _uiState.update { it.copy(showAddCitySheet = true, citySearchQuery = "") }
+    fun openAddCitySheet(): Long {
+        val visit = nextDraftVisit++
+        _uiState.update { it.copy(cityPickerVisit = visit, citySearchQuery = "") }
+        return visit
     }
 
     fun closeAddCitySheet() {
-        _uiState.update { it.copy(showAddCitySheet = false, citySearchQuery = "") }
+        _uiState.update { it.copy(cityPickerVisit = null, citySearchQuery = "") }
     }
 
     fun updateCitySearch(query: String) {
@@ -1500,7 +1520,7 @@ class ClockStore(
         val validZone = runCatching { ZoneId.of(timeZoneId) }.getOrNull() ?: return null
         val existing = _uiState.value.worldCities
         if (existing.any { it.city.equals(city, ignoreCase = true) && it.timeZoneId == validZone.id }) {
-            _uiState.update { it.copy(showAddCitySheet = false, statusBanner = "$city already added") }
+            _uiState.update { it.copy(cityPickerVisit = null, statusBanner = "$city already added") }
             return null
         }
         val record = WorldCityRecord(
@@ -1519,7 +1539,7 @@ class ClockStore(
         _uiState.update { state ->
             state.copy(
                 worldCities = state.worldCities + record,
-                showAddCitySheet = false,
+                cityPickerVisit = null,
                 citySearchQuery = "",
                 statusBanner = "Added ${record.city}",
             )

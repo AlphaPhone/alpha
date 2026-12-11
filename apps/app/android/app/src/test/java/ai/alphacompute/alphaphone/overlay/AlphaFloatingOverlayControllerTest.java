@@ -356,6 +356,28 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"
+    @Test public void keepsNativeClockTimerAndAlarmFieldsOnTheirOwnDrafts() throws Exception {
+        var clock = new ComponentName("ai.alphacompute.native.clock", "ai.alphacompute.nativeapp.clock.ClockActivity");
+        var timer = nativeAction("clock", "clock-new-timer", "field", "Timer label");
+        var timerDraft = AlphaNativeScreen.Offer.parse(clock, List.of(timer,
+            nativeAction("clock", "clock-new-timer", "button", "Increase Seconds")), 1);
+        assertNotNull(timerDraft);
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(
+            nativeAction("clock", "clock-timer", "field", "Timer label")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(timer,
+            nativeAction("clock", "clock-new-timer", "button", "Start")), 1));
+
+        var cancel = nativeAction("clock", "clock-new-alarm", "button", "Cancel");
+        var alarmDraft = AlphaNativeScreen.Offer.parse(clock, List.of(cancel,
+            nativeAction("clock", "clock-new-alarm", "field", "Alarm label")), 2);
+        assertNotNull(alarmDraft);
+        JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, alarmDraft));
+        var controls = metadata.getJSONObject("screen").getJSONArray("controls");
+        assertEquals("destructive", controls.getJSONObject(0).getString("consequence"));
+        assertFalse(controls.getJSONObject(1).has("consequence"));
+    }
+
     private static DirectAction nativeAction(String view, String layer, String role, String label) {
         Bundle extras = new Bundle();
         extras.putString("protocol", "ai.alphacompute.screen.v1");

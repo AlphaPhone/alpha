@@ -24,6 +24,7 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -38,7 +39,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-class ClockActivity : ScreenActionActivity<ClockUiState>() {
+class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     private lateinit var brokerProbe: AndroidBinderBrokerProbe
     private lateinit var transport: AlphaAgentTransport
     private lateinit var database: AlphaClockDatabase
@@ -50,6 +51,10 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
     private var pendingRingtoneDraftVisit: Long? = null
     private var hasRequestedNotificationPermission = false
     private var ownsNotificationPrompt = false
+    private val screenFrames = ClockScreenFrames()
+    private val screenMounts = ClockScreenMounts(::captureScreen)
+    private var renderedClock: ClockUiState? = null
+    private var screenForeground = false
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -194,63 +199,68 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
                     }
                 }
 
-                ClockScreen(
-                    uiState = uiState,
-                    onSelectTab = store::selectTab,
-                    onNewAlarm = { store.openNewAlarmDraft() },
-                    onEditAlarm = { store.openEditAlarmDraft(it) },
-                    onToggleAlarm = { store.toggleAlarm(it) },
-                    onDeleteAlarm = { store.deleteAlarm(it) },
-                    onDraftTimeChange = store::updateAlarmDraftTime,
-                    onDraftToggleDay = store::toggleAlarmDraftDay,
-                    onDraftSetDaysMask = store::setAlarmDraftDaysMask,
-                    onDraftLabelChange = store::updateAlarmDraftLabel,
-                    onDraftVibrateChange = store::updateAlarmDraftVibrate,
-                    onDraftPickRingtone = ::launchRingtonePicker,
-                    onDraftSilentRingtone = { visit ->
-                        store.updateAlarmDraftRingtone(visit, "silent", "Silent")
-                    },
-                    onDraftSnoozeChange = store::updateAlarmDraftSnooze,
-                    onCloseAlarmDraft = { store.closeAlarmDraft(it) },
-                    onSaveAlarmDraft = { store.saveAlarmDraft(it) },
-                    onDismissRinging = {
-                        uiState.ringingAlert?.let { alert ->
-                            AndroidClockAlertScheduler.cancelNotification(applicationContext, alert.id)
-                        }
-                        ringer.stop()
-                        store.dismissRingingAlert()
-                    },
-                    onSnoozeRinging = {
-                        uiState.ringingAlert?.let { alert ->
-                            AndroidClockAlertScheduler.cancelNotification(applicationContext, alert.id)
-                        }
-                        ringer.stop()
-                        store.snoozeRingingAlert()
-                    },
-                    onUpdateTimerCreator = store::updateTimerCreator,
-                    onStartTimerFromCreator = { store.startTimerFromCreator() },
-                    onStartPresetTimer = { durationMs, label ->
-                        store.createAndStartTimer(durationMs, label)
-                    },
-                    onPauseTimer = { store.pauseTimer(it) },
-                    onResumeTimer = { store.resumeTimer(it) },
-                    onResetTimer = { store.resetTimer(it) },
-                    onAddMinuteTimer = { store.addMinuteToTimer(it) },
-                    onDeleteTimer = { store.deleteTimer(it) },
-                    onToggleStopwatch = store::toggleStopwatch,
-                    onLapStopwatch = { store.recordStopwatchLap() },
-                    onResetStopwatch = store::resetStopwatch,
-                    onOpenAddCity = store::openAddCitySheet,
-                    onCloseAddCity = store::closeAddCitySheet,
-                    onCitySearchChange = store::updateCitySearch,
-                    onAddCity = { city -> store.addWorldCity(city.city, city.region, city.timeZoneId) },
-                    onRemoveCity = { store.removeWorldCity(it) },
-                    onOpenExactAlarmSettings = ::openExactAlarmSettings,
-                    onDismissStatusBanner = store::clearStatusBanner,
-                )
+                CompositionLocalProvider(LocalClockScreenMounts provides screenMounts) {
+                    ClockScreen(
+                        uiState = uiState,
+                        onSelectTab = store::selectTab,
+                        onNewAlarm = { store.openNewAlarmDraft() },
+                        onEditAlarm = { store.openEditAlarmDraft(it) },
+                        onToggleAlarm = { store.toggleAlarm(it) },
+                        onDeleteAlarm = { store.deleteAlarm(it) },
+                        onDraftTimeChange = store::updateAlarmDraftTime,
+                        onDraftToggleDay = store::toggleAlarmDraftDay,
+                        onDraftSetDaysMask = store::setAlarmDraftDaysMask,
+                        onDraftLabelChange = store::updateAlarmDraftLabel,
+                        onDraftVibrateChange = store::updateAlarmDraftVibrate,
+                        onDraftPickRingtone = ::launchRingtonePicker,
+                        onDraftSilentRingtone = { visit ->
+                            store.updateAlarmDraftRingtone(visit, "silent", "Silent")
+                        },
+                        onDraftSnoozeChange = store::updateAlarmDraftSnooze,
+                        onCloseAlarmDraft = { store.closeAlarmDraft(it) },
+                        onSaveAlarmDraft = { store.saveAlarmDraft(it) },
+                        onDismissRinging = {
+                            uiState.ringingAlert?.let { alert ->
+                                AndroidClockAlertScheduler.cancelNotification(applicationContext, alert.id)
+                            }
+                            ringer.stop()
+                            store.dismissRingingAlert()
+                        },
+                        onSnoozeRinging = {
+                            uiState.ringingAlert?.let { alert ->
+                                AndroidClockAlertScheduler.cancelNotification(applicationContext, alert.id)
+                            }
+                            ringer.stop()
+                            store.snoozeRingingAlert()
+                        },
+                        onOpenTimerCreator = { store.openTimerCreator() },
+                        onCloseTimerCreator = store::closeTimerCreator,
+                        onUpdateTimerCreator = store::updateTimerCreator,
+                        onStartTimerFromCreator = { store.startTimerFromCreator() },
+                        onStartPresetTimer = { durationMs, label ->
+                            store.createAndStartTimer(durationMs, label)
+                        },
+                        onPauseTimer = { store.pauseTimer(it) },
+                        onResumeTimer = { store.resumeTimer(it) },
+                        onResetTimer = { store.resetTimer(it) },
+                        onAddMinuteTimer = { store.addMinuteToTimer(it) },
+                        onDeleteTimer = { store.deleteTimer(it) },
+                        onToggleStopwatch = store::toggleStopwatch,
+                        onLapStopwatch = { store.recordStopwatchLap() },
+                        onResetStopwatch = store::resetStopwatch,
+                        onOpenAddCity = { store.openAddCitySheet() },
+                        onCloseAddCity = store::closeAddCitySheet,
+                        onCitySearchChange = store::updateCitySearch,
+                        onAddCity = { city -> store.addWorldCity(city.city, city.region, city.timeZoneId) },
+                        onRemoveCity = { store.removeWorldCity(it) },
+                        onOpenExactAlarmSettings = ::openExactAlarmSettings,
+                        onDismissStatusBanner = store::clearStatusBanner,
+                    )
+                }
 
                 SideEffect {
-                    screenRendered(currentScreen())
+                    renderedClock = uiState
+                    captureScreen()
                 }
             }
         }
@@ -315,9 +325,26 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
         super.onDestroy()
     }
 
-    override fun currentScreen(): ClockUiState = store.uiState.value
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        screenForeground = topResumed
+        screenMounts.foregroundChanged(topResumed)
+        captureScreen()
+    }
 
-    override fun describeScreen(state: ClockUiState) = store.clockScreenSurface(state)
+    private fun captureScreen() {
+        val rendered = renderedClock
+        if (rendered == null || !screenForeground || screenMounts.covered) {
+            screenFrames.clear()
+            screenRendered(null)
+        } else {
+            screenFrames.rendered(rendered, screenMounts.visibleLabels(rendered.screenPage()))
+            screenRendered(currentScreen())
+        }
+    }
+
+    override fun currentScreen(): ClockScreenFrame? = screenFrames.current(store.uiState.value)
+
+    override fun describeScreen(state: ClockScreenFrame) = store.clockScreenSurface(state, screenFrames)
 
     private fun launchRingtonePicker(visit: Long, currentUri: String?) {
         pendingRingtoneDraftVisit = visit
