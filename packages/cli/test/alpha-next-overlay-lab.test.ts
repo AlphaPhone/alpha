@@ -62,7 +62,7 @@ async function exercise(fixture: ReturnType<typeof lab>, target?: string) {
   }
 }
 
-function lab(original: boolean, resident: boolean, brokenConsent = false, backPresses = 1) {
+function lab(original: boolean, resident: boolean, brokenConsent = false, backPresses = 1, recorder = "live") {
   let backs = 0;
   let consent = original;
   let host = clock;
@@ -70,6 +70,7 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
   let tray = false;
   let attachment = false;
   let listening = false;
+  let recordingChecks = 0;
   const actions: string[] = [];
   const bounds = (x: number) => "[" + String(x - 5) + ",10][" + String(x + 5) + ",20]";
   const adb = (...args: string[]) => {
@@ -90,9 +91,12 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
     if (command === "shell dumpsys window displays") return "mCurrentFocus=Window{42 u0 " + (expanded ? sheet : host + "/.Activity") + "}";
     if (command.startsWith("shell dumpsys package")) return "android.permission.RECORD_AUDIO: granted=true";
     if (command.startsWith("shell dumpsys activity service")) {
+      if (recorder === "ended" && host === notes && listening && recordingChecks++ > 0) listening = false;
       return [
         "mode=" + (expanded ? "SHEET" : "PILL"), "sheet=" + (expanded ? bounds(12) : "none"),
         "composerBusy=" + String(attachment || listening), "voiceListening=" + String(listening), "voiceSpeaking=false",
+        "recorderStarted=" + String(listening && recorder !== "missing"),
+        "recorderReleased=" + String(!listening && recorder !== "stuck"),
         "seeScreen=" + String(consent), "screenReady=" + String(consent || brokenConsent), "screenCurrent=" + String(consent),
         "screenOwned=" + String(host === notes), "accessibility=true", "residentServing=" + String(resident),
         "turnInFlight=false", "attach=" + bounds(20), "capture=" + (tray ? bounds(30) : "none"),
@@ -183,6 +187,31 @@ test("consent violations restore the original preference and cannot continue to 
   expect(stages).toContainEqual(expect.objectContaining({ stage: "restore-consent", status: "passed" }));
   expect(fixture.actions).not.toContain("50");
   expect(fixture.restored()).toBe(true);
+});
+
+test("a listening indicator cannot substitute for microphone acquisition or confirmed release", async () => {
+  for (const recorder of ["missing", "stuck"]) {
+    const fixture = lab(false, true, false, 1, recorder);
+    const result = await exercise(fixture);
+    expect(result.ok).toBe(false);
+    const { stages } = result.data as { stages: unknown[] };
+    expect(stages).toContainEqual(expect.objectContaining({
+      stage: "voice-cross-app", status: "failed",
+      detail: recorder === "missing" ? "Core did not confirm microphone acquisition" : "Stop did not release microphone",
+    }));
+    expect(fixture.actions.slice(-2)).toEqual(["50", "60"]);
+  }
+});
+
+test("a spontaneous end between the second activity switch and Stop fails the deliberate Stop check", async () => {
+  const fixture = lab(false, true, false, 1, "ended");
+  const result = await exercise(fixture);
+  expect(result.ok).toBe(false);
+  const { stages } = result.data as { stages: unknown[] };
+  expect(stages).toContainEqual(expect.objectContaining({
+    stage: "voice-cross-app", status: "failed", detail: "Microphone ended before Stop",
+  }));
+  expect(fixture.actions).not.toContain("60");
 });
 
 test("an unconfigured resident blocks microphone input and prevents a false acceptance report", async () => {

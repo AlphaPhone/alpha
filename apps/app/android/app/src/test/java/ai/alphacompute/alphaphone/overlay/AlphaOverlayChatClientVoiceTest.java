@@ -1182,6 +1182,42 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
+    public void recordingEvidenceRequiresTheCurrentMicrophoneAndItsActualRelease() throws Exception {
+        var listener = new RecordingListener();
+        var starts = new ArrayList<java.util.function.Consumer<JSONObject>>();
+        var stops = new ArrayList<java.util.function.Consumer<JSONObject>>();
+        try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            if ("startRecording".equals(method)) starts.add(resolve);
+            if ("cancelRecording".equals(method)) stops.add(resolve);
+            return true;
+        })) {
+            client.continueHandedOffVoice("", "", listener.transcripts::add);
+            assertTrue(client.isVoiceActivityActive());
+            assertFalse(client.recorderStarted());
+            var first = new JSONObject().put("recordingId", "first").put("status", "recording");
+            starts.get(0).accept(first);
+            assertTrue(client.recorderStarted());
+            assertFalse(client.recorderReleased());
+            client.stopActiveVoiceSession();
+            assertFalse(client.recorderStarted());
+            assertFalse(client.recorderReleased());
+            stops.get(0).accept(new JSONObject());
+            assertTrue(client.recorderReleased());
+            client.continueHandedOffVoice("", "", listener.transcripts::add);
+            starts.get(0).accept(first);
+            assertFalse(client.recorderStarted());
+            starts.get(1).accept(new JSONObject().put("recordingId", "second").put("status", "recording"));
+            stops.get(0).accept(new JSONObject());
+            client.handleSpeechEvent("recordingStopped", new JSONObject().put("recordingId", "first"), 1L);
+            assertTrue(client.recorderStarted());
+            client.handleSpeechEvent("recordingStopped", new JSONObject().put("recordingId", "second").put("status", "failed"), 2L);
+            assertFalse(client.recorderStarted());
+            assertFalse(client.isVoiceActivityActive());
+            assertTrue(listener.transcripts.isEmpty());
+        }
+    }
+
+    @Test
     public void mutingDropsUnsentHandoffWordsAndStopCannotResume() {
         RecordingListener listener = new RecordingListener();
         var starts = new AtomicInteger();

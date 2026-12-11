@@ -71,6 +71,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertFalse(output.toString().contains("private"));
             assertEquals(BuildConfig.DEBUG, output.toString().contains("screenReady=true screenCurrent=true"));
             assertEquals(BuildConfig.DEBUG, output.toString().contains("composerBusy=true attachments=0"));
+            assertEquals(BuildConfig.DEBUG, output.toString().contains("recorderStarted=false recorderReleased=true"));
             setField(overlay, "foregroundPackage", "other.app");
             output.getBuffer().setLength(0);
             overlay.dumpState(writer);

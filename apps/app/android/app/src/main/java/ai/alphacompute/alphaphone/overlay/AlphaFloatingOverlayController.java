@@ -930,6 +930,7 @@ public final class AlphaFloatingOverlayController implements
                 + " screenOwned=" + (active && screen.ownedDirectActionApp)
                 + " accessibility=" + (AlphaAccessibilityService.live() != null)
                 + " residentServing=" + (ai.eliza.os.agent.AgentService.channel().policy().servingEpoch() > 0L));
+            out.println("recorderStarted=" + chatClient.recorderStarted() + " recorderReleased=" + chatClient.recorderReleased());
             out.println("composerBusy=" + composerBusy() + " attachments=" + pendingAttachments.size()
                 + " attach=" + screenBounds(attachButton) + " capture=" + screenBounds(attachScreenshotTile)
                 + " captureEnabled=" + capturing + " remove=" + screenBounds(remove));

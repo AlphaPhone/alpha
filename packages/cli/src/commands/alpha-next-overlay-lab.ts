@@ -72,6 +72,10 @@ async function waitFor<T>(read: () => T, accept: (value: T) => boolean, failure:
   throw new LabFailure(failure);
 }
 
+function recording(state: Readout) {
+  return state.voiceListening === "true" && state.recorderStarted === "true" && state.recorderReleased === "false";
+}
+
 function labHosts(all: boolean) {
   const hosts = new Set([CLOCK, NOTES]);
   if (all) {
@@ -318,23 +322,27 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
       }
       await launch(ASSISTANT);
       const talk = control(ASSISTANT, "Talk");
+      let stopped = false;
       tap(ASSISTANT, talk.bounds);
       try {
         await sleepMs(300);
         await launch(CLOCK);
-        await waitFor(live, state => state.voiceListening === "true", "Assistant microphone did not reach Core");
+        await waitFor(live, recording, "Core did not confirm microphone acquisition");
         await launch(NOTES);
         await sleepMs(300);
-        requireEvidence(live().voiceListening === "true", "Microphone did not survive the second activity switch");
+        requireEvidence(recording(live()), "Microphone did not survive the second activity switch");
       } finally {
         const state = live();
         if (state.voiceListening === "true") {
           const host = on(focus(), SHEET) ? SHEET : on(focus(), NOTES) ? NOTES : CLOCK;
           await tapOverlay("stop", host);
-          await waitFor(live, value => value.voiceListening === "false" && value.voiceSpeaking === "false", "Stop did not release microphone");
+          await waitFor(live, value => value.voiceListening === "false" && value.voiceSpeaking === "false"
+            && value.recorderStarted === "false" && value.recorderReleased === "true", "Stop did not release microphone");
+          stopped = true;
         }
       }
-      return "Assistant speech continued in Core over Clock and Notes and stopped on request";
+      requireEvidence(stopped, "Microphone ended before Stop");
+      return "Core confirmed recording after handoff over Clock and Notes, then confirmed release on Stop";
     });
   }
   for (const stage of STEPS) {

@@ -413,6 +413,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private volatile String handedConversation = "";
     private volatile boolean freshConversation;
     private volatile VoiceCapture voiceCapture;
+    private volatile String confirmedRecorder = "";
     private volatile String pendingForkContext = "";
     private volatile String activeRecordingId = "";
     private volatile String foregroundAppMode = "standard";
@@ -1696,6 +1697,20 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     /** Returns true while voice capture, paused voice, a turn whose reply will be spoken, or spoken reply playback is active. */
     public boolean isVoiceActivityActive() {
         return voiceCapture != null || speaking.get() || voicePaused.get() || spokenTurn.get() != 0L;
+    }
+
+    boolean recorderStarted() {
+        VoiceCapture capture = voiceCapture;
+        return capture != null && capture.recording && !capture.recordingId.isEmpty()
+            && capture.recordingId.equals(confirmedRecorder);
+    }
+
+    boolean recorderReleased() {
+        return confirmedRecorder.isEmpty();
+    }
+
+    private void recordingReleased(String recordingId) {
+        if (confirmedRecorder.equals(recordingId)) confirmedRecorder = "";
     }
 
     /** Returns true while the turn in flight is a spoken one whose reply will be spoken. */
@@ -3274,6 +3289,17 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     void handleSpeechEvent(String eventName, JSONObject data, long timestampMs) {
+        if ("recordingStopped".equals(eventName) && data != null) {
+            String id = resolveRecordingId(data, "");
+            if (!id.isEmpty()) onVoiceThread(() -> {
+                recordingReleased(id);
+                VoiceCapture capture = voiceCapture;
+                if (capture != null && capture.recording && id.equals(capture.recordingId)) {
+                    finishVoiceCapture(capture, "Recording ended", null);
+                }
+            });
+            return;
+        }
         if ("liveCaptureBargeIn".equals(eventName)) {
             if (speaking.get()) {
                 interruptSpeechAndListen();
@@ -3394,6 +3420,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             result -> onVoiceThread(() -> {
                 if (currentVoiceCapture(capture) && capture.recording) {
                     capture.recordingId = resolveRecordingId(result, "");
+                    if (!capture.recordingId.isEmpty() && "recording".equals(result.optString("status"))) {
+                        confirmedRecorder = capture.recordingId;
+                    }
                 }
             }),
             (code, message) -> onVoiceThread(() -> {
@@ -3414,6 +3443,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             "overlay-stop-" + UUID.randomUUID(),
             new JSONObject(),
             result -> onVoiceThread(() -> {
+                recordingReleased(capture.recordingId);
                 if (currentVoiceCapture(capture)) transcribeRecording(dispatcher, capture, resolveRecordingId(result, capture.recordingId));
             }),
             (code, message) -> onVoiceThread(() -> finishVoiceCapture(capture, "", null))
@@ -3435,7 +3465,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             capture.recording ? "cancelRecording" : "cancel",
             "overlay-cancel-" + UUID.randomUUID(),
             options,
-            ignored -> {},
+            ignored -> onVoiceThread(() -> recordingReleased(capture.recordingId)),
             (code, message) -> {}
         );
     }
