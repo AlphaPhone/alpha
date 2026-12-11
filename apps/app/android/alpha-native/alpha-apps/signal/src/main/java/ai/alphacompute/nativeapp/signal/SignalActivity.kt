@@ -11,6 +11,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -41,6 +42,7 @@ import kotlinx.coroutines.withContext
 class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     private lateinit var agentClient: ResidentAgentClient
     private lateinit var contextPublisher: AlphaContextPublisher
+    private lateinit var contactPhotoLoader: AlphaContactPhotoLoader
     private lateinit var store: SignalStore
     private var activeSession by mutableStateOf<ResidentSession?>(null)
     private val frameCache = SignalScreenFrameCache()
@@ -97,10 +99,12 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
         val probe = AndroidBinderBrokerProbe(applicationContext)
         agentClient = BinderResidentAgentClient(probe, "signal")
         contextPublisher = AlphaContextPublisher.create(applicationContext, "signal")
+        contactPhotoLoader = AlphaContactPhotoLoader(applicationContext)
         lifecycleScope.launch {
             agentClient.ownerSession.collect { session ->
                 if (activeSession === session) return@collect
                 renderedState = null
+                contactPhotoLoader.clearAll()
                 contextPublisher.clear()
                 pendingImportVisit = null
                 pendingExportVisit = null
@@ -195,6 +199,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
             SignalScreen(
                 uiState = uiState,
+                contactPhotoLoader = contactPhotoLoader,
                 onRetryStatus = { lifecycleScope.launch { store.refreshStatusAndData() } },
                 onDeviceNameChange = store::updateDeviceName,
                 onStartLink = { lifecycleScope.launch { store.startDeviceLinking() } },
@@ -258,6 +263,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
     override fun onResume() {
         super.onResume()
+        contactPhotoLoader.clearMisses()
         isActivityResumed = true
         if (activeSession != null && activeSession === agentClient.ownerSession.value &&
             agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE
@@ -279,6 +285,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
     override fun onDestroy() {
         agentClient.disconnect()
+        contactPhotoLoader.clearAll()
         contextPublisher.close()
         super.onDestroy()
     }
