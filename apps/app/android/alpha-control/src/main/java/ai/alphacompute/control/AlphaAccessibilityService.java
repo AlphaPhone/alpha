@@ -30,6 +30,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -309,6 +311,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private final AtomicLong foregroundEventEpoch = new AtomicLong(0L);
     private final AtomicLong pendingSystemUiEpoch = new AtomicLong(0L);
     private final AtomicBoolean serviceDestroyed = new AtomicBoolean(false);
+    private final WindowChangeWaiters windowChangeWaiters = new WindowChangeWaiters();
     private final Runnable overlayEnvTrailingCheck = () -> {
         overlayEnvTrailingPending.set(false);
         refreshOverlayEnvironmentIfNeeded(true);
@@ -360,9 +363,86 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return activePackage;
     }
 
+    static final class WindowChangeWaiters {
+        private final CopyOnWriteArrayList<CountDownLatch> latches = new CopyOnWriteArrayList<>();
+
+        void register(CountDownLatch latch) {
+            if (latch != null) {
+                latches.add(latch);
+            }
+        }
+
+        void unregister(CountDownLatch latch) {
+            if (latch != null) {
+                latches.remove(latch);
+            }
+        }
+
+        boolean onWindowEvent(
+            int eventType,
+            String previousPackage,
+            String nextPackage,
+            String previousActivity,
+            String nextActivity
+        ) {
+            boolean packageChanged = !safeToken(nextPackage).equals(safeToken(previousPackage));
+            boolean activityChanged = !safeToken(nextActivity).equals(safeToken(previousActivity));
+            if (packageChanged || activityChanged) {
+                notifyAllWaiters();
+                return true;
+            }
+            return false;
+        }
+
+        private void notifyAllWaiters() {
+            if (latches.isEmpty()) return;
+            for (CountDownLatch latch : latches) {
+                latches.remove(latch);
+                latch.countDown();
+            }
+        }
+
+        private static String safeToken(String value) {
+            return value == null ? "" : value;
+        }
+    }
+
     /** Returns the last observed non-overlay foreground activity class name. */
     public String currentForegroundActivity() {
         return activeActivity;
+    }
+
+    /** Registers a one-shot latch released when a non-overlay package or activity transition occurs. */
+    public void registerWindowChangeLatch(CountDownLatch latch) {
+        windowChangeWaiters.register(latch);
+    }
+
+    /** Unregisters a previously registered window-change latch. */
+    public void unregisterWindowChangeLatch(CountDownLatch latch) {
+        windowChangeWaiters.unregister(latch);
+    }
+
+    /** Fingerprints the windows other than Alpha's and the primary window's node tree, so a closed dialog, sheet, menu or keyboard reads as a change. */
+    public String windowSignature() {
+        StringBuilder signature = new StringBuilder();
+        List<AccessibilityWindowInfo> windows = getWindows();
+        for (AccessibilityWindowInfo window : windows) {
+            if (window.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue;
+            AccessibilityNodeInfo root = window.getRoot();
+            if (root != null && isSelfNode(root)) continue;
+            signature.append(window.getId()).append(':').append(window.getType()).append(':').append(window.getLayer()).append(';');
+        }
+        AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
+        AccessibilityNodeInfo primaryRoot = primary == null ? null : primary.getRoot();
+        if (primaryRoot != null) appendTreeShape(primaryRoot, signature, new int[] { 256 });
+        return signature.toString();
+    }
+
+    private static void appendTreeShape(AccessibilityNodeInfo node, StringBuilder signature, int[] budget) {
+        if (node == null || budget[0]-- <= 0) return;
+        signature.append('(').append(node.getClassName()).append('#').append(node.getViewIdResourceName());
+        for (int i = 0; i < node.getChildCount(); i++) appendTreeShape(node.getChild(i), signature, budget);
+        signature.append(')');
     }
 
     ForegroundTarget liveForegroundTarget() {
@@ -469,6 +549,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 return;
             }
             String previousPackage = activePackage;
+            String previousActivity = activeActivity;
             CharSequence pkg = rawEventPkg;
             CharSequence cls = event.getClassName();
             if (pkg != null && pkg.length() > 0 && !SELF_PACKAGE.equals(pkg.toString())) {
@@ -487,6 +568,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 lastObservedNodes.set(0);
                 lastRetryObserveElapsedMs.set(0L);
             }
+            windowChangeWaiters.onWindowEvent(type, previousPackage, activePackage, previousActivity, activeActivity);
             notifyOverlayForeground(activePackage, activeActivity);
             ControlListener listener = LISTENER.get();
             if (listener != null) {

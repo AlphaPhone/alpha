@@ -8,6 +8,9 @@ import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -400,5 +403,134 @@ class WalletLogicTest {
             assertTrue(matrix.isDark(matrix.size - 1, 0))
             assertTrue(matrix.isDark(matrix.size - 8, 8))
         }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun uninitializedWalletSuppressesSpuriousConnectionBannerWhilePreservingRealActionAndRpcErrors() = runTest {
+        var linked = true
+        var nextStatus: WalletApiResult<WalletStatusPayload> = WalletApiResult.Ok(
+            WalletStatusPayload(custody = WalletCustody.NONE, canHold = true, accounts = emptyList()),
+        )
+        var nextCreate: WalletApiResult<WalletStatusPayload> = WalletApiResult.Unavailable("RPC unreachable")
+        var statusGate: CompletableDeferred<WalletApiResult<WalletStatusPayload>>? = null
+
+        val fakeClient = object : WalletApiClient {
+            override val isAgentLinked: Boolean
+                get() = linked
+
+            override suspend fun getStatus(): WalletApiResult<WalletStatusPayload> {
+                val gate = statusGate
+                if (gate != null) {
+                    statusGate = null
+                    return gate.await()
+                }
+                return nextStatus
+            }
+
+            override suspend fun createWallet(): WalletApiResult<WalletStatusPayload> = nextCreate
+
+            override suspend fun switchWallet(on: Boolean): WalletApiResult<WalletStatusPayload> = nextStatus
+
+            override suspend fun getHoldings(): WalletApiResult<WalletHoldingsPayload> =
+                WalletApiResult.Ok(WalletHoldingsPayload(emptyList(), emptyList()))
+
+            override suspend fun getPendingRequests(): WalletApiResult<List<WalletPendingRequest>> =
+                WalletApiResult.Ok(emptyList())
+
+            override suspend fun getActivity(): WalletApiResult<List<WalletOperation>> =
+                WalletApiResult.Ok(emptyList())
+
+            override suspend fun submitSendRequest(
+                family: WalletFamily,
+                asset: String,
+                recipient: String,
+                amount: String,
+            ): WalletApiResult<WalletPendingRequest> = WalletApiResult.Unavailable("Wallet is not connected.")
+
+            override suspend fun openReview(requestId: Long): WalletApiResult<WalletReviewTerms> =
+                WalletApiResult.Unavailable("Wallet is not connected.")
+
+            override suspend fun decideTransfer(
+                requestId: Long,
+                approve: Boolean,
+                intentId: String?,
+                commitment: String?,
+            ): WalletApiResult<String> = WalletApiResult.Unavailable("Wallet is not connected.")
+
+            override suspend fun getPendingAgentApprovals(): WalletApiResult<List<AgentApprovalItem>> =
+                WalletApiResult.Ok(emptyList())
+
+            override suspend fun resolveAgentApproval(
+                approvalId: String,
+                revision: String,
+                approve: Boolean,
+            ): WalletApiResult<String> = WalletApiResult.Unavailable("Wallet is not connected.")
+        }
+
+        val store = WalletStore(apiClient = fakeClient, biometricAuthenticator = FakeBiometric())
+        store.refresh()
+        assertEquals(WalletCustody.NONE, store.uiState.value.custody)
+        assertNull(store.uiState.value.errorMessage)
+        assertFalse(shouldShowWalletBanner(WalletSectionTab.CRYPTO, store.uiState.value))
+
+        nextStatus = WalletApiResult.Unavailable("Wallet is not connected.")
+        store.refresh()
+        assertEquals(WalletCustody.NONE, store.uiState.value.custody)
+        assertNull(store.uiState.value.errorMessage)
+        assertFalse(shouldShowWalletBanner(WalletSectionTab.CRYPTO, store.uiState.value))
+
+        val slowInitialRefresh = CompletableDeferred<WalletApiResult<WalletStatusPayload>>()
+        statusGate = slowInitialRefresh
+        val firstJob = launch { store.refresh() }
+        nextStatus = WalletApiResult.Ok(
+            WalletStatusPayload(custody = WalletCustody.NONE, canHold = true, accounts = emptyList()),
+        )
+        val secondJob = launch { store.refresh() }
+        advanceUntilIdle()
+        slowInitialRefresh.complete(WalletApiResult.Unavailable("Wallet is not connected."))
+        firstJob.join()
+        secondJob.join()
+        assertEquals(WalletCustody.NONE, store.uiState.value.custody)
+        assertNull(store.uiState.value.errorMessage)
+        assertFalse(shouldShowWalletBanner(WalletSectionTab.CRYPTO, store.uiState.value))
+
+        nextCreate = WalletApiResult.Unavailable("Wallet is not connected.")
+        store.createWallet()
+        assertEquals("Wallet is not connected.", store.uiState.value.errorMessage)
+        assertTrue(shouldShowWalletBanner(WalletSectionTab.CRYPTO, store.uiState.value))
+
+        nextStatus = WalletApiResult.Ok(
+            WalletStatusPayload(
+                custody = WalletCustody.READY,
+                canHold = true,
+                accounts = listOf(
+                    WalletAccount(
+                        family = WalletFamily.EVM,
+                        address = "0x1111111111111111111111111111111111111111",
+                        network = "Ethereum",
+                        nativeSymbol = "ETH",
+                        nativeDecimals = 18,
+                        connected = true,
+                        canSend = true,
+                    ),
+                ),
+            ),
+        )
+        store.refresh()
+        assertEquals(WalletCustody.READY, store.uiState.value.custody)
+        assertNull(store.uiState.value.errorMessage)
+
+        nextStatus = WalletApiResult.Unavailable("RPC node unreachable.")
+        store.refresh()
+        assertEquals(WalletCustody.READY, store.uiState.value.custody)
+        assertEquals("RPC node unreachable.", store.uiState.value.errorMessage)
+        assertTrue(shouldShowWalletBanner(WalletSectionTab.CRYPTO, store.uiState.value))
+
+        linked = false
+        store.refresh()
+        assertEquals(WalletCustody.UNLINKED, store.uiState.value.custody)
+        assertNull(store.uiState.value.errorMessage)
+        assertFalse(shouldShowWalletBanner(WalletSectionTab.CRYPTO, store.uiState.value))
     }
 }

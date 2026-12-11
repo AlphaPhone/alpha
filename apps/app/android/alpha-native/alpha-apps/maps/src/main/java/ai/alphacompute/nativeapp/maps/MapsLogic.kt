@@ -747,12 +747,14 @@ object MapsAgentOpenHandler {
                 return true
             }
             "search" -> {
-                if (query.isNullOrBlank()) {
+                val searchQuery = query?.takeIf { it.isNotBlank() } ?: name?.takeIf { it.isNotBlank() }
+                if (searchQuery.isNullOrBlank()) {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return false
                 }
-                val found = store.submitSearch(query)
-                verified.reply(true, """{"view":"maps","query":"${BinderJsonCodec.escape(query)}","count":${found.size}}""", null)
+                ensureInitialLocation(store, awaitLocation)
+                val found = store.submitSearch(searchQuery)
+                verified.reply(true, """{"view":"maps","query":"${BinderJsonCodec.escape(searchQuery)}","count":${found.size}}""", null)
                 return true
             }
             "directions", "navigate" -> {
@@ -778,8 +780,12 @@ object MapsAgentOpenHandler {
                     verified.reply(true, """{"view":"maps","action":"$segment","state":"$navState"}""", null)
                     return true
                 }
-                if (!query.isNullOrBlank()) {
-                    val found = store.submitSearch(query)
+                val navQuery = query?.takeIf { it.isNotBlank() }
+                    ?: name?.takeIf { it.isNotBlank() }
+                    ?: address?.takeIf { it.isNotBlank() }
+                if (!navQuery.isNullOrBlank()) {
+                    ensureInitialLocation(store, awaitLocation)
+                    val found = store.submitSearch(navQuery)
                     val first = found.firstOrNull()
                     if (first != null) {
                         store.selectPlace(first)
@@ -848,12 +854,15 @@ object MapsAgentOpenHandler {
                     verified.reply(true, """{"view":"maps","action":"place"}""", null)
                     return true
                 }
-                if (!query.isNullOrBlank()) {
-                    val found = store.submitSearch(query)
+                val placeQuery = query?.takeIf { it.isNotBlank() }
+                    ?: if (segment == "place") name?.takeIf { it.isNotBlank() } ?: address?.takeIf { it.isNotBlank() } else null
+                if (!placeQuery.isNullOrBlank()) {
+                    ensureInitialLocation(store, awaitLocation)
+                    val found = store.submitSearch(placeQuery)
                     if (segment == "place") {
                         found.firstOrNull()?.let { store.selectPlace(it, centerCamera = true) }
                     }
-                    verified.reply(true, """{"view":"maps","query":"${BinderJsonCodec.escape(query)}","count":${found.size}}""", null)
+                    verified.reply(true, """{"view":"maps","query":"${BinderJsonCodec.escape(placeQuery)}","count":${found.size}}""", null)
                     return true
                 }
                 verified.reply(true, """{"view":"maps"}""", null)
@@ -863,6 +872,16 @@ object MapsAgentOpenHandler {
                 verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                 return false
             }
+        }
+    }
+
+    private suspend fun ensureInitialLocation(
+        store: MapsStore,
+        awaitLocation: suspend () -> GeoPoint?,
+    ) {
+        if (store.uiState.value.userLocation != null) return
+        awaitLocation()?.let { fix ->
+            store.onUserLocationUpdated(fix, accuracyMeters = null, isApproximate = true)
         }
     }
 }

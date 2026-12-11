@@ -167,7 +167,7 @@ object PhoneProviderMappers {
                 CallLogEntry(
                     id = "syslog-${row.id}",
                     contactId = resolved?.id,
-                    displayName = row.cachedName?.trim()?.takeIf { it.isNotEmpty() } ?: resolved?.name,
+                    displayName = resolved?.name ?: row.cachedName?.trim()?.takeIf { it.isNotEmpty() },
                     phoneNumber = formattedNumber.ifEmpty { row.number },
                     direction = mapCallDirection(row.callType),
                     groupLabel = groupLabel,

@@ -38,6 +38,10 @@ data class SignalStatus(
     val error: String? = null,
     val backend: String? = null,
     val authStage: String? = null,
+    val configured: Boolean = true,
+    val qrExpiresAt: Long = 0L,
+    val serverNowMs: Long = 0L,
+    val troubleCode: String? = null,
 ) {
     val isLinked: Boolean
         get() = connected && state == SignalConnectionState.CONNECTED
@@ -134,6 +138,18 @@ data class SignalAttachmentPayload(
     override fun hashCode(): Int = 31 * attachment.hashCode() + bytes.contentHashCode()
 }
 
+data class SignalReaction(
+    val emoji: String,
+    val count: Int,
+    val chosen: Boolean = false,
+)
+
+data class SignalQuote(
+    val id: String,
+    val author: String,
+    val text: String,
+)
+
 data class SignalMessage(
     val id: String,
     val chatId: String,
@@ -144,12 +160,21 @@ data class SignalMessage(
     val timestamp: Long,
     val read: Boolean,
     val attachments: List<SignalAttachment> = emptyList(),
+    val replyTo: String? = null,
+    val quote: SignalQuote? = null,
+    val reactions: List<SignalReaction> = emptyList(),
+    val edited: Boolean = false,
+    val deletedForEveryone: Boolean = false,
 ) {
     val isOutbound: Boolean
         get() = direction.equals("outbound", ignoreCase = true)
 
+    val numericId: Long?
+        get() = id.trim().toLongOrNull()?.takeIf { it > 0L }
+
     val previewLabel: String
         get() {
+            if (deletedForEveryone) return "Message deleted"
             if (text.isNotBlank()) return text
             val first = attachments.firstOrNull() ?: return ""
             return when {
