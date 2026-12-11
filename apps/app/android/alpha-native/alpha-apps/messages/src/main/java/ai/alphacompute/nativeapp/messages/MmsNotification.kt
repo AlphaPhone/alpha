@@ -4,6 +4,7 @@ import ai.eliza.plugins.messages.MmsPdu
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import androidx.core.net.toUri
 import android.provider.Telephony
 import android.provider.Telephony.Mms
 import java.net.URI
@@ -78,6 +79,17 @@ internal data class MmsNotification(
     }
 }
 
+internal data class MmsAddresses(val sender: String?, val others: List<String>) {
+    val group get() = others.distinct().size > 1
+
+    fun conversation(own: String?): List<String> {
+        if (!group) return listOfNotNull(sender)
+        return (listOfNotNull(sender) + others.filterNot {
+            own != null && SmsSendGate.sameRecipient(it, own)
+        }).distinct()
+    }
+}
+
 internal object MmsInbox {
     private const val PREVIEW_CHARS = 8192
     val imageTypes = setOf("image/jpeg", "image/png", "image/gif", "image/webp")
@@ -124,16 +136,25 @@ internal object MmsInbox {
             put(Mms.Addr.CHARSET, 106)
             put(Mms.Addr.MSG_ID, row)
         }
-        return checkNotNull(context.contentResolver.insert(Uri.parse("content://mms/$row/addr"), values))
+        return checkNotNull(context.contentResolver.insert("content://mms/$row/addr".toUri(), values))
     }
 
-    private fun addresses(context: Context, row: Long, type: Int): List<String> = buildList {
+    private fun addresses(context: Context, row: Long): MmsAddresses {
+        var from: String? = null
+        val recipients = mutableListOf<String>()
         context.contentResolver.query(
-            Uri.parse("content://mms/$row/addr"), arrayOf(Mms.Addr.ADDRESS),
-            "${Mms.Addr.TYPE}=?", arrayOf(type.toString()), null,
+            "content://mms/$row/addr".toUri(), arrayOf(Mms.Addr.ADDRESS, Mms.Addr.TYPE),
+            null, null, null,
         )?.use { cursor ->
-            while (size < 20 && cursor.moveToNext()) cursor.getString(0)?.let { add(it) }
+            while (recipients.size <= 20 && cursor.moveToNext()) {
+                val address = cursor.getString(0) ?: continue
+                when (cursor.getInt(1)) {
+                    MmsNotification.FROM -> from = address
+                    MmsNotification.TO, MmsNotification.CC -> recipients += address
+                }
+            }
         }
+        return MmsAddresses(from, recipients)
     }
 
     private fun android.database.Cursor.notice(sender: String?) = runCatching {
@@ -147,13 +168,14 @@ internal object MmsInbox {
             arrayOf(media.rowId.toString(), MmsNotification.TYPE.toString()), null,
         )?.use {
             if (!it.moveToFirst() || it.getInt(7) != media.subscription) return null
-            val sender = addresses(context, media.rowId, MmsNotification.FROM).firstOrNull()
+            val sender = addresses(context, media.rowId).sender
             it.notice(sender)?.takeIf { notice -> notice.key(media.rowId, media.subscription) == key }
         }
     }
 
     fun notices(context: Context): List<RawSmsRow> {
         val rows = mutableListOf<RawSmsRow>()
+        val ownNumbers = mutableMapOf<Int, String?>()
         val resolver = context.contentResolver
         resolver.query(
             Mms.CONTENT_URI, mediaColumns,
@@ -166,9 +188,14 @@ internal object MmsInbox {
                 val thread = cursor.getLong(1)
                 val box = cursor.getInt(6)
                 val subscription = cursor.getInt(7)
-                val address = addresses(
-                    context, id, if (box == Mms.MESSAGE_BOX_INBOX) MmsNotification.FROM else MmsNotification.TO,
-                ).joinToString(", ")
+                val participants = addresses(context, id)
+                val group = participants.group && box == Mms.MESSAGE_BOX_INBOX
+                if (group && subscription !in ownNumbers) ownNumbers[subscription] = SmsSubscriptions.ownNumber(context, subscription)
+                val address = when {
+                    box != Mms.MESSAGE_BOX_INBOX -> participants.others.joinToString(", ")
+                    group -> participants.conversation(ownNumbers[subscription]).joinToString(", ")
+                    else -> participants.sender.orEmpty()
+                }
                 var media = MessageMedia(id, subscription = subscription, sizeBytes = cursor.getLong(8))
                 val body = if (cursor.getInt(5) == MmsNotification.TYPE) {
                     val notice = cursor.notice(address)
@@ -188,7 +215,7 @@ internal object MmsInbox {
                     val text = mutableListOf<String>()
                     cursor.getString(11)?.takeIf { it.isNotBlank() }?.let(text::add)
                     resolver.query(
-                        Uri.parse("content://mms/$id/part"), arrayOf(Mms.Part._ID, Mms.Part.CONTENT_TYPE, Mms.Part.TEXT),
+                        "content://mms/$id/part".toUri(), arrayOf(Mms.Part._ID, Mms.Part.CONTENT_TYPE, Mms.Part.TEXT),
                         null, null, Mms.Part.SEQ,
                     )?.use { parts ->
                         while (parts.position < 31 && parts.moveToNext()) {
@@ -209,7 +236,7 @@ internal object MmsInbox {
                     id = "mms-$id",
                     threadId = if (thread > 0) thread.toString() else "mms-$id",
                     address = address,
-                    body = body,
+                    body = if (group) "From ${participants.sender ?: "unknown"} · $body" else body,
                     dateEpochMs = cursor.getLong(2) * 1000L,
                     type = box,
                     read = cursor.getInt(3) != 0,

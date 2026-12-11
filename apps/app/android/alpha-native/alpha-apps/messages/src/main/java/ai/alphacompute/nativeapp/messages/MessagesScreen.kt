@@ -115,7 +115,8 @@ internal fun MessagesScreen(
     onOpenThread: (String) -> Unit,
     onCloseThread: () -> Unit,
     onComposerChange: (String) -> Unit,
-    onSendMessage: () -> Unit,
+    canSend: () -> Boolean,
+    onSubmitted: () -> Unit,
     onRequestReplyDraft: () -> Unit = {},
     onDismissReplyDraftStatus: () -> Unit = {},
     onDismissSendError: () -> Unit = {},
@@ -151,7 +152,9 @@ internal fun MessagesScreen(
             replyDraftStatus = uiState.replyDraftStatus,
             onBack = onCloseThread,
             onComposerChange = onComposerChange,
-            onSendMessage = onSendMessage,
+            canSend = canSend,
+            onSubmitted = onSubmitted,
+            revision = uiState.draftRevision,
             onRequestReplyDraft = onRequestReplyDraft,
             onDismissReplyDraftStatus = onDismissReplyDraftStatus,
             onDismissSendError = onDismissSendError,
@@ -512,6 +515,7 @@ private fun ConversationThreadScreen(
     thread: MessageThread,
     readVisit: ReadConversationVisit?,
     composerText: String,
+    revision: Long,
     attachmentVisit: MessageAttachmentVisit?,
     mounts: MessagesScreenMounts,
     hasSendSmsPermission: Boolean,
@@ -520,7 +524,8 @@ private fun ConversationThreadScreen(
     replyDraftStatus: String?,
     onBack: () -> Unit,
     onComposerChange: (String) -> Unit,
-    onSendMessage: () -> Unit,
+    canSend: () -> Boolean,
+    onSubmitted: () -> Unit,
     onRequestReplyDraft: () -> Unit,
     onDismissReplyDraftStatus: () -> Unit,
     onDismissSendError: () -> Unit,
@@ -530,6 +535,7 @@ private fun ConversationThreadScreen(
     val context = LocalContext.current
     val view = LocalView.current
     val listState = rememberLazyListState()
+    val carrier = rememberCarrierComposer(thread, composerText, revision, canSend, onSubmitted)
     val readLayout = remember(readVisit, view, listState) {
         readVisit?.let { ReadThreadLayout(it, view) { listState.layoutInfo.visibleItemsInfo.isNotEmpty() } }
     }
@@ -594,7 +600,9 @@ private fun ConversationThreadScreen(
                                 text = if (thread.transport == MessageTransportKind.RCS) {
                                     "RCS - End-to-end encrypted"
                                 } else {
-                                    "SMS - ${thread.phoneNumber}"
+                                    val mode = if (carrier.pictures.isNotEmpty() ||
+                                        (CarrierSend.recipients(thread.phoneNumber)?.size ?: 0) > 1) "MMS" else "SMS"
+                                    "$mode · ${thread.phoneNumber}"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -604,7 +612,7 @@ private fun ConversationThreadScreen(
                     }
                 },
                 actions = {
-                    if (thread.phoneNumber.any(Char::isDigit)) {
+                    if (SmsSendGate.destination(thread.phoneNumber) != null) {
                         IconButton(onClick = { openDialer(context, thread.phoneNumber) }) {
                             Icon(
                                 imageVector = Icons.Outlined.Call,
@@ -618,7 +626,6 @@ private fun ConversationThreadScreen(
             }
         },
         bottomBar = {
-            // Pure native Material 3 SMS/RCS composer - ZERO cheesy AI reply chips!
             DisposableEffect(thread.id) {
                 onDispose { mounts.composer(thread.id, false) }
             }
@@ -644,7 +651,7 @@ private fun ConversationThreadScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             if (composerText.isNotBlank()) {
-                                TextButton(onClick = onSendMessage) {
+                                TextButton(onClick = carrier.submit) {
                                     Text("Retry")
                                 }
                             }
@@ -718,18 +725,19 @@ private fun ConversationThreadScreen(
                         }
                     }
                 }
+                CarrierSummary(carrier)
                 MessageComposerBar(
-                    value = composerText,
+                    canSend = !carrier.busy && (composerText.isNotBlank() || carrier.pictures.isNotEmpty()),                    value = composerText,
                     thread = thread,
                     readVisit = readVisit,
                     mounts = mounts,
-                    attachModifier = Modifier.onGloballyPositioned { mounts.composer(thread.id, it.fullyVisible()) },
+                    modifier = Modifier.onGloballyPositioned { mounts.composer(thread.id, it.fullyVisible()) },
                     canDraftReply = composerText.isBlank() && MessagesReplyDraftCodec.canDraftForThread(thread),
                     isDraftingReply = isDraftingReply,
                     onValueChange = onComposerChange,
                     onAttachClick = { onAttachSheetChange(true) },
                     onRequestReplyDraft = onRequestReplyDraft,
-                    onSend = onSendMessage,
+                    onSend = carrier.submit,
                 )
             }
         },
@@ -806,6 +814,7 @@ private fun ConversationThreadScreen(
                         Icon(Icons.Outlined.Close, contentDescription = MESSAGES_CLOSE_ATTACHMENTS_LABEL)
                     }
                 }
+                CarrierAttachmentOptions(carrier) { onAttachSheetChange(false) }
                 ListItem(
                     leadingContent = { Icon(Icons.Outlined.ContentPaste, contentDescription = null) },
                     headlineContent = { Text("Paste from clipboard") },
@@ -818,7 +827,7 @@ private fun ConversationThreadScreen(
                         onAttachSheetChange(false)
                     },
                 )
-                if (thread.phoneNumber.any(Char::isDigit)) {
+                if (SmsSendGate.destination(thread.phoneNumber) != null) {
                     ListItem(
                         leadingContent = { Icon(Icons.Outlined.Call, contentDescription = null) },
                         headlineContent = { Text("Call ${thread.senderName}") },
@@ -948,11 +957,12 @@ private fun MessageBubbleItem(
 
 @Composable
 private fun MessageComposerBar(
+    canSend: Boolean,
     value: String,
     thread: MessageThread,
     readVisit: ReadConversationVisit?,
     mounts: MessagesScreenMounts,
-    attachModifier: Modifier,
+    modifier: Modifier,
     canDraftReply: Boolean = false,
     isDraftingReply: Boolean = false,
     onValueChange: (String) -> Unit,
@@ -1000,7 +1010,7 @@ private fun MessageComposerBar(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 ),
-                modifier = attachModifier.size(44.dp),
+                modifier = modifier.size(44.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
@@ -1052,7 +1062,7 @@ private fun MessageComposerBar(
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(
-                                onSend = { if (value.isNotBlank()) onSend() },
+                                onSend = { if (canSend) onSend() },
                             ),
                             modifier = Modifier.fillMaxWidth()
                                 .onGloballyPositioned {
@@ -1065,7 +1075,7 @@ private fun MessageComposerBar(
 
                     FilledIconButton(
                         onClick = onSend,
-                        enabled = value.isNotBlank(),
+                        enabled = canSend,
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = AlphaBrandBlue,
                             contentColor = Color.White,
@@ -1142,7 +1152,7 @@ private fun NewChatDialog(
                 onClick = { onCreate(draft.recipient, draft.phoneNumber, draft.message) },
                 enabled = draft.recipient.isNotBlank() || draft.phoneNumber.isNotBlank(),
             ) {
-                Text("Start")
+                Text("Continue")
             }
         },
         dismissButton = {

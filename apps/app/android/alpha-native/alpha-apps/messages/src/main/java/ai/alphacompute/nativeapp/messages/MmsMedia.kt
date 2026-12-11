@@ -3,7 +3,7 @@ package ai.alphacompute.nativeapp.messages
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,7 +36,7 @@ internal fun mmsSampleSize(width: Int, height: Int, maxSide: Int): Int {
 }
 
 private fun loadMmsImage(context: Context, part: Long, maxSide: Int): Bitmap? = runCatching {
-    val uri = Uri.parse("content://mms/part/$part")
+    val uri = "content://mms/part/$part".toUri()
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     fun decode() = checkNotNull(context.contentResolver.openInputStream(uri)).use {
         BitmapFactory.decodeStream(it, null, options)

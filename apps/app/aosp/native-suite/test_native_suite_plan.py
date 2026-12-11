@@ -1411,7 +1411,15 @@ class NativeSuitePlanTest(unittest.TestCase):
             if dangerous_requested:
                 expected_by_pkg[spec["application_id"]] = dangerous_requested
 
-        self.assertEqual(granted_by_pkg, expected_by_pkg)
+        owner_requested = {"ai.alphacompute.native.messages": {"android.permission.READ_PHONE_STATE"}}
+        for package, permissions in owner_requested.items():
+            self.assertTrue(permissions <= expected_by_pkg[package])
+            self.assertTrue(permissions.isdisjoint(granted_by_pkg[package]))
+        declared_by_pkg = {
+            package: grants | owner_requested.get(package, set())
+            for package, grants in granted_by_pkg.items()
+        }
+        self.assertEqual(declared_by_pkg, expected_by_pkg)
 
         core_dangerous: set[str] = set()
         for rel in ("manifests/main/AndroidManifest.xml", "manifests/core/AndroidManifest.xml"):

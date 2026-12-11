@@ -5,12 +5,13 @@ plugins {
 }
 
 val codecSource = rootProject.file("../../../../.eliza/packages/os/android/messages/src/main/java")
-val mmsCodec = "ai/eliza/plugins/messages/MmsPdu.java"
+val messagingSources = listOf("MmsPdu", "ReviewedSmsSendCore", "SmsSendJournal")
+    .map { "ai/eliza/plugins/messages/$it.java" }
 val stagedMmsDir = layout.buildDirectory.dir("staged-src/mms")
 val stageMmsCodec by tasks.registering(Sync::class) {
-    from(codecSource) { include(mmsCodec) }
+    from(codecSource) { include(messagingSources) }
     into(stagedMmsDir)
-    inputs.file(codecSource.resolve(mmsCodec)).withPathSensitivity(PathSensitivity.RELATIVE)
+    messagingSources.forEach { inputs.file(codecSource.resolve(it)).withPathSensitivity(PathSensitivity.RELATIVE) }
 }
 
 android {

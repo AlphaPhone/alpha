@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.messages
 
 import ai.eliza.plugins.messages.MmsPdu
+import ai.eliza.plugins.messages.ReviewedCarrierJournal
 import android.Manifest
 import android.app.Activity
 import android.app.PendingIntent
@@ -10,11 +11,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Build
 import android.provider.Telephony
 import android.provider.Telephony.Mms
 import android.telephony.SmsManager
-import android.telephony.SubscriptionManager
 import androidx.core.content.FileProvider
 import java.io.File
 import java.util.UUID
@@ -22,6 +23,7 @@ import java.util.UUID
 internal object MmsTransfer {
     private const val DOWNLOAD = "download"
     private const val RECEIPT = "receipt"
+    private const val SEND = "send"
     private const val TIMEOUT = 5 * 60 * 1000L
     private const val MAX_AGE = 60 * 60 * 1000L
 
@@ -60,25 +62,25 @@ internal object MmsTransfer {
         }
     }
 
-    @Suppress("DEPRECATION")
-    fun manager(context: Context, subscription: Int): SmsManager {
-        require(SubscriptionManager.isValidSubscriptionId(subscription))
+    private fun manager(context: Context, subscription: Int): SmsManager {
         check(isDefaultSmsApp(context) && context.checkSelfPermission(Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED)
-        return if (Build.VERSION.SDK_INT >= 31) {
-            requireNotNull(context.getSystemService(SmsManager::class.java)).createForSubscriptionId(subscription)
-        } else {
-            SmsManager.getSmsManagerForSubscriptionId(subscription)
-        }
+        return SmsSubscriptions.manager(context, subscription)
     }
 
     private fun callback(context: Context, action: String, nonce: String, media: MessageMedia? = null): PendingIntent {
         val intent = Intent(context, MmsTransferReceiver::class.java)
+            .setPackage(context.packageName)
             .setAction(action)
             .setData(Uri.fromParts("alpha-mms", nonce, null))
             .putExtra("row", media?.rowId ?: -1L)
             .putExtra("key", media?.pendingKey)
             .putExtra("subscription", media?.subscription ?: -1)
-        return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
+        val flags = when {
+            action != SEND -> PendingIntent.FLAG_IMMUTABLE
+            Build.VERSION.SDK_INT >= 31 -> PendingIntent.FLAG_MUTABLE
+            else -> 0
+        }
+        return PendingIntent.getBroadcast(context, 0, intent, flags or PendingIntent.FLAG_ONE_SHOT)
     }
 
     @Synchronized
@@ -105,6 +107,77 @@ internal object MmsTransfer {
         }
     }
 
+    private const val outboxSelection =
+        "${Mms._ID}=? AND ${Mms.MESSAGE_BOX}=? AND ${Mms.CREATOR}=? AND ${Mms.TRANSACTION_ID}=?"
+
+    private fun outboxArguments(context: Context, row: Long, operation: String) =
+        arrayOf(row.toString(), Mms.MESSAGE_BOX_OUTBOX.toString(), context.packageName, operation)
+
+    fun sendConfirmed(success: Boolean, operation: String, response: ByteArray?): Boolean? {
+        if (!success) return false
+        if (response == null) return true
+        val confirmation = runCatching { MmsPdu.parse(response) }.getOrNull() ?: return null
+        if (confirmation.type != MmsPdu.SEND_CONF || confirmation.responseStatus < 0 ||
+            (confirmation.transactionId != null && confirmation.transactionId != operation)
+        ) return null
+        return confirmation.responseStatus == MmsPdu.RESPONSE_OK
+    }
+
+    fun send(
+        context: Context, manager: SmsManager, request: CarrierSend, pdu: ByteArray,
+        journal: ReviewedCarrierJournal, now: Long, ready: () -> Boolean,
+    ): SmsDispatchOutcome {
+        val operation = request.operation
+        require(UUID.fromString(operation).toString() == operation)
+        val resolver = context.contentResolver
+        var row = 0L
+        var attempted = false
+        try {
+            val source = transferFile(context, operation)
+            source.writeBytes(pdu)
+            val values = ContentValues().apply {
+                put(Mms.THREAD_ID, Telephony.Threads.getOrCreateThreadId(context, request.recipients.toSet()))
+                put(Mms.DATE, now / 1000L)
+                put(Mms.READ, 1)
+                put(Mms.SEEN, 1)
+                put(Mms.MESSAGE_BOX, Mms.MESSAGE_BOX_OUTBOX)
+                put(Mms.MESSAGE_TYPE, MmsPdu.SEND_REQ)
+                put(Mms.TRANSACTION_ID, operation)
+                put(Mms.MMS_VERSION, MmsPdu.VERSION_1_2)
+                put(Mms.CONTENT_TYPE, "application/vnd.wap.multipart.related")
+                put(Mms.MESSAGE_SIZE, pdu.size)
+                put(Mms.TEXT_ONLY, if (request.pictures.isEmpty()) 1 else 0)
+                put(Mms.SUBSCRIPTION_ID, request.line.id)
+            }
+            val uri = checkNotNull(resolver.insert(Mms.Outbox.CONTENT_URI, values))
+            row = checkNotNull(uri.lastPathSegment).toLong()
+            journal.bind(operation, row)
+            MmsInbox.insertAddress(context, row, "insert-address-token", MmsNotification.FROM)
+            request.recipients.forEach { MmsInbox.insertAddress(context, row, it, MmsNotification.TO) }
+            storeParts(context, row, request.parts(), mutableListOf())
+            val result = callback(context, SEND, operation)
+            val sourceUri = contentUri(context, source)
+            check(ready() && isDefaultSmsApp(context))
+            attempted = true
+            manager.sendMultimediaMessage(context, sourceUri, null, null, result)
+            journal.returned(operation, true)
+            return SmsDispatchOutcome.SUBMITTED_TO_CARRIER
+        } catch (error: Exception) {
+            if (attempted) {
+                runCatching { journal.returned(operation, false) }
+                return SmsDispatchOutcome.UNKNOWN
+            }
+            cleanup(context, file(context, operation))
+            if (row > 0) runCatching {
+                resolver.delete(Mms.CONTENT_URI, outboxSelection, outboxArguments(context, row, operation))
+            }
+            journal.denied(operation)
+            return SmsDispatchOutcome.FAILED_CARRIER_ERROR
+        } finally {
+            SmsStoreChangeBus.notifyChanged()
+        }
+    }
+
     private fun acknowledge(context: Context, subscription: Int, transaction: String) {
         val manager = manager(context, subscription)
         val nonce = UUID.randomUUID().toString()
@@ -121,6 +194,17 @@ internal object MmsTransfer {
         if (intent.data?.scheme != "alpha-mms" || runCatching { UUID.fromString(nonce).toString() }.getOrNull() != nonce) return
         val target = file(context, nonce)
         try {
+            if (intent.action == SEND) {
+                val outcome = sendConfirmed(success, nonce, intent.getByteArrayExtra(SmsManager.EXTRA_MMS_DATA)) ?: return
+                val row = CarrierJournal.open(context).result(nonce, 0, outcome) ?: return
+                if (isDefaultSmsApp(context)) {
+                    context.contentResolver.update(
+                        Mms.CONTENT_URI, ContentValues().apply { put(Mms.MESSAGE_BOX, row[1].toInt()) },
+                        outboxSelection, outboxArguments(context, row[0], nonce),
+                    )
+                }
+                return
+            }
             if (intent.action != DOWNLOAD) return
             val key = intent.getStringExtra("key")?.takeIf { it.matches(Regex("[0-9a-f]{64}")) } ?: return
             val media = MessageMedia(intent.getLongExtra("row", -1), key, subscription = intent.getIntExtra("subscription", -1))
@@ -145,6 +229,10 @@ internal object MmsTransfer {
         val row = media.rowId
         val resolver = context.contentResolver
         val sender = notice.sender ?: message.from?.let(SmsSendGate::destination)
+        val addresses = MmsAddresses(sender, message.to + message.cc)
+        val members = if (addresses.group) {
+            addresses.conversation(SmsSubscriptions.ownNumber(context, media.subscription))
+        } else listOfNotNull(sender)
         val values = ContentValues().apply {
             put(Mms.MESSAGE_TYPE, MmsNotification.RETRIEVED)
             put(Mms.MMS_VERSION, if (message.version < 0) MmsPdu.VERSION_1_2 else message.version)
@@ -153,7 +241,9 @@ internal object MmsTransfer {
             if (message.date > 0L) put(Mms.DATE_SENT, message.date)
             message.subject?.let { put(Mms.SUBJECT, it.take(1024)); put(Mms.SUBJECT_CHARSET, 106) }
             message.messageId?.let { put(Mms.MESSAGE_ID, it.take(256)) }
-            if (notice.sender == null && sender != null) put(Mms.THREAD_ID, Telephony.Threads.getOrCreateThreadId(context, sender))
+            if (members.isNotEmpty() && (notice.sender == null || addresses.group)) {
+                put(Mms.THREAD_ID, Telephony.Threads.getOrCreateThreadId(context, members.toSet()))
+            }
         }
         val written = mutableListOf<Uri>()
         try {
@@ -191,7 +281,7 @@ internal object MmsTransfer {
                 part.contentId?.let { put(Mms.Part.CONTENT_ID, it.take(256)) }
                 part.location?.let { put(Mms.Part.CONTENT_LOCATION, it.take(256)) }
             }
-            val uri = checkNotNull(resolver.insert(Uri.parse("content://mms/$row/part"), values))
+            val uri = checkNotNull(resolver.insert("content://mms/$row/part".toUri(), values))
             written += uri
             if (!text) checkNotNull(resolver.openOutputStream(uri)).use { it.write(part.data) }
         }

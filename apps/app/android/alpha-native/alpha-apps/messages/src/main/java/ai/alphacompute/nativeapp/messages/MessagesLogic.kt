@@ -481,6 +481,26 @@ class MessagesStore(
         }
     }
 
+    internal fun currentDraft(before: MessagesUiState): Boolean {
+        val current = _uiState.value
+        val thread = current.activeThread ?: return false
+        val target = before.activeThread ?: return false
+        return current.draftRevision == before.draftRevision && current.composerText == before.composerText &&
+            (thread.phoneNumber == target.phoneNumber || SmsSendGate.sameRecipient(thread.phoneNumber, target.phoneNumber)) &&
+            current.newChatDraft == null && current.attachmentVisit == null
+    }
+
+    internal fun submitted(before: MessagesUiState) {
+        if (!currentDraft(before)) return
+        providerRevision++
+        _uiState.update {
+            it.copy(
+                composerText = "", isDraftingReply = false, draftRevision = it.draftRevision + 1,
+                lastSendError = null, replyDraftStatus = null,
+            )
+        }
+    }
+
     fun dismissSendError() {
         _uiState.update { it.copy(lastSendError = null) }
     }
@@ -593,7 +613,7 @@ class MessagesStore(
      */
     fun sendMessage(
         explicitBody: String? = null,
-        userInitiatedTap: Boolean = true,
+        userInitiatedTap: Boolean = false,
     ): SmsDispatchOutcome {
         if (!userInitiatedTap) return SmsDispatchOutcome.BLOCKED_SAFETY_GATE
         val thread = _uiState.value.activeThread ?: return SmsDispatchOutcome.BLOCKED_SAFETY_GATE
@@ -612,6 +632,9 @@ class MessagesStore(
             else -> {
                 val reason = when (outcome) {
                     SmsDispatchOutcome.BLOCKED_NO_PERMISSION -> "Allow SMS access to send this message."
+                    SmsDispatchOutcome.UNKNOWN -> "Carrier confirmation unavailable. Check the conversation before sending again."
+                    SmsDispatchOutcome.BLOCKED_SIM -> "Choose a SIM before sending."
+                    SmsDispatchOutcome.BLOCKED_CALL -> "Finish the call before sending."
                     SmsDispatchOutcome.BLOCKED_SAFETY_GATE -> "Enter a valid phone number to send a text message."
                     else -> "Message could not be sent via carrier. Check signal or SIM and try again."
                 }
@@ -689,7 +712,7 @@ class MessagesStore(
         val threads = _uiState.value.threads
         val existing = threads.firstOrNull { thread ->
             SmsSendGate.sameRecipient(cleanPhone, thread.phoneNumber)
-        } ?: if (!userInitiatedSend && initialMessage.isBlank()) {
+        } ?: if (!userInitiatedSend && initialMessage.isBlank() && cleanPhone.none { it == ',' || it == ';' }) {
             val key = MessagesNotificationContract.canonicalAddressKey(cleanPhone)
             threads.singleOrNull { MessagesNotificationContract.canonicalAddressKey(it.phoneNumber) == key }
         } else null

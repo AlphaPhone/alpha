@@ -13,7 +13,6 @@ import android.os.Build
 import android.os.IBinder
 import android.provider.ContactsContract
 import android.provider.Telephony
-import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -60,6 +59,9 @@ enum class SmsDispatchOutcome {
     SUBMITTED_TO_CARRIER,
     BLOCKED_NO_PERMISSION,
     FAILED_CARRIER_ERROR,
+    UNKNOWN,
+    BLOCKED_SIM,
+    BLOCKED_CALL,
     BLOCKED_SAFETY_GATE,
 }
 
@@ -73,9 +75,9 @@ object SmsSendGate {
         raw.filterNot { it.isWhitespace() || it in "().-" }.takeIf(phone::matches)
 
     fun sameRecipient(first: String, second: String): Boolean {
-        val a = destination(first) ?: return false
-        val b = destination(second) ?: return false
-        return a == b
+        val a = CarrierSend.recipients(first) ?: return false
+        val b = CarrierSend.recipients(second) ?: return false
+        return a.toSet() == b.toSet()
     }
 
     fun evaluate(
@@ -274,17 +276,13 @@ object SmsPersistencePlanner {
 internal fun isDefaultSmsApp(context: Context): Boolean = SmsPersistencePlanner.resolveDefaultSmsApp(
     sdkInt = Build.VERSION.SDK_INT,
     isRoleSmsHeld = {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            context.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_SMS) == true
-        } else {
-            false
-        }
+        context.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_SMS) == true
     },
     legacyDefaultSmsPackage = { Telephony.Sms.getDefaultSmsPackage(context) },
     ownPackageName = context.packageName,
 )
 
-private fun SmsPersistenceRecord.toContentValues(): ContentValues = ContentValues().apply {
+internal fun SmsPersistenceRecord.toContentValues(): ContentValues = ContentValues().apply {
     put(Telephony.Sms.ADDRESS, address)
     put(Telephony.Sms.BODY, body)
     put(Telephony.Sms.DATE, dateEpochMs)
@@ -398,31 +396,9 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
 
             SmsSendGateDecision.ALLOW_CARRIER_SEND -> {
                 val dialable = SmsSendGate.destination(destinationAddress) ?: return SmsDispatchOutcome.BLOCKED_SAFETY_GATE
-                val manager = resolveSmsManager() ?: return SmsDispatchOutcome.FAILED_CARRIER_ERROR
-                val text = body.trim()
-                val parts = runCatching { manager.divideMessage(text) }.getOrNull()
-                    ?.takeIf { it.isNotEmpty() } ?: return SmsDispatchOutcome.FAILED_CARRIER_ERROR
-                val record = SmsPersistencePlanner.buildSentRecord(dialable, text, System.currentTimeMillis())
-                    ?.copy(type = SmsProviderMappers.MESSAGE_TYPE_OUTBOX) ?: return SmsDispatchOutcome.BLOCKED_SAFETY_GATE
-                val receipt = if (isDefaultSmsApp(appContext)) {
-                    val uri = runCatching {
-                        appContext.contentResolver.insert(Telephony.Sms.Outbox.CONTENT_URI, record.toContentValues())
-                    }.getOrNull() ?: return SmsDispatchOutcome.FAILED_CARRIER_ERROR
-                    val id = uri.lastPathSegment?.toLongOrNull() ?: return SmsDispatchOutcome.FAILED_CARRIER_ERROR
-                    SmsSendReceipt(id, record.dateEpochMs, parts.size)
-                } else null
-                try {
-                    val callbacks = receipt?.callbacks(appContext)
-                    if (parts.size > 1) {
-                        manager.sendMultipartTextMessage(dialable, null, parts, callbacks, null)
-                    } else {
-                        manager.sendTextMessage(dialable, null, text, callbacks?.single(), null)
-                    }
-                    SmsDispatchOutcome.SUBMITTED_TO_CARRIER
-                } catch (_: RuntimeException) {
-                    receipt?.record(appContext, 0, false)
-                    SmsDispatchOutcome.FAILED_CARRIER_ERROR
-                }
+                val line = SmsSubscriptions.read(appContext).selected(null) ?: return SmsDispatchOutcome.BLOCKED_SIM
+                CarrierSend(listOf(dialable), body.trim(), line, null)
+                    .send(appContext, userConfirmed = userInitiatedTap) { true }
             }
         }
     }
@@ -476,15 +452,6 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
                 null,
             )?.use { cursor -> cursor.count } ?: 0
         }.getOrDefault(0)
-    }
-
-    @Suppress("DEPRECATION")
-    private fun resolveSmsManager(): SmsManager? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            appContext.getSystemService(SmsManager::class.java)
-        } else {
-            SmsManager.getDefault()
-        }
     }
 
     override fun resolveContactName(address: String): String? {

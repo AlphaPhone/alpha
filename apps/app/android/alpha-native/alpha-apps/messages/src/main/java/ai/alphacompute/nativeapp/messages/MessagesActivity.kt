@@ -101,7 +101,11 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                     onOpenThread = store::openThread,
                     onCloseThread = store::closeThread,
                     onComposerChange = store::updateComposer,
-                    onSendMessage = { store.sendMessage(userInitiatedTap = true) },
+                    canSend = { isActivityResumed && store.currentDraft(uiState) },
+                    onSubmitted = {
+                        store.submitted(uiState)
+                        requestRefresh()
+                    },
                     onRequestReplyDraft = { lifecycleScope.launch { store.generateAiReplyDraft() } },
                     onDismissReplyDraftStatus = store::dismissReplyDraftStatus,
                     onDismissSendError = store::dismissSendError,
@@ -114,7 +118,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                             recipientName = name,
                             phoneNumber = phone,
                             initialMessage = firstMsg,
-                            userInitiatedSend = true,
+                            userInitiatedSend = false,
                         )
                     },
                     onRequestPermissions = {
@@ -250,7 +254,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
             extraText = intent.getStringExtra(Intent.EXTRA_TEXT),
         ) ?: return
 
-        val recipient = parsed.primaryRecipient
+        val recipient = parsed.recipients.takeIf { it.isNotEmpty() }?.joinToString(", ")
         if (recipient != null) {
             // Strictly pre-fills draft only; NEVER auto-sends on intent launch!
             store.startOrOpenChat(
