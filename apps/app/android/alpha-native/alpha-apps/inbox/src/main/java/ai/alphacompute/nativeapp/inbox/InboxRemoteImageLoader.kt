@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.inbox
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.Base64
 import android.util.LruCache
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -44,8 +45,27 @@ internal class InboxRemoteImageLoader(
         }
     }
 
-    /** Fetches a remote image for the mail WebView with every protection of [loadBitmap]; runs on the calling thread. */
+    /** Fetches a remote image with every protection of [loadBitmap]; runs on the calling thread. */
     fun fetchImage(url: String): RemoteImageBytes? = fetcher.fetch(url)
+
+    suspend fun decodeBase64Bitmap(base64Payload: String): Bitmap? {
+        if (base64Payload.isBlank() || base64Payload.length > MAX_INLINE_BYTES * 2) return null
+        val cacheKey = "data:${base64Payload.hashCode()}:${base64Payload.length}"
+        cache.get(cacheKey)?.let { return it }
+        val started = generation.get()
+        return withContext(Dispatchers.IO) {
+            cache.get(cacheKey)?.let { return@withContext it }
+            val bytes = runCatching { Base64.decode(base64Payload, Base64.DEFAULT) }.getOrNull()
+                ?.takeIf { it.isNotEmpty() && it.size <= MAX_INLINE_BYTES }
+                ?: return@withContext null
+            val bitmap = decodeBoundedBitmap(bytes, MAX_DIMENSION_PX) ?: return@withContext null
+            synchronized(cache) {
+                if (generation.get() != started) return@withContext null
+                cache.put(cacheKey, bitmap)
+            }
+            bitmap
+        }
+    }
 
     fun clear() {
         synchronized(cache) {
@@ -72,6 +92,7 @@ internal class InboxRemoteImageLoader(
     companion object {
         private const val DEFAULT_CACHE_KB = 12 * 1024
         private const val MAX_DIMENSION_PX = 1_080
+        private const val MAX_INLINE_BYTES = 4 * 1024 * 1024
     }
 }
 

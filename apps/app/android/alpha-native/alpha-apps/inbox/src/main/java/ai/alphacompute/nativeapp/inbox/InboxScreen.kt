@@ -6,15 +6,7 @@ import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.AlphaTheme
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
-import android.annotation.SuppressLint
 import android.graphics.Bitmap
-import android.view.View
-import android.view.ViewGroup
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -103,15 +95,21 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.LinkInteractionListener
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import java.io.ByteArrayInputStream
 
 private val INBOX_DOCK_CLEARANCE = 96.dp
 
@@ -1039,15 +1037,11 @@ private fun MessageBodySection(
     onOpenMailto: (String) -> Unit,
 ) {
     val darkTheme = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
-    val preparedHtml = remember(msg.bodyHtml, loadRemoteImages, darkTheme) {
-        InboxHtmlSanitizer.buildDocument(
-            rawHtml = msg.bodyHtml,
-            loadRemoteImages = loadRemoteImages,
-            darkTheme = darkTheme,
-        )
+    val parsedRich = remember(msg.bodyHtml) {
+        InboxRichBodyParser.parse(msg.bodyHtml)
     }
-    val fallbackRemoteImages = remember(msg.bodyHtml, preparedHtml) {
-        if (preparedHtml == null) MailRemoteImageParser.extractRemoteImages(msg.bodyHtml) else emptyList()
+    val fallbackRemoteImages = remember(msg.bodyHtml, parsedRich) {
+        if (parsedRich == null) MailRemoteImageParser.extractRemoteImages(msg.bodyHtml) else emptyList()
     }
 
     Column(
@@ -1061,19 +1055,19 @@ private fun MessageBodySection(
             cc = msg.summary.cc,
         )
 
-        if (preparedHtml != null) {
-            if (preparedHtml.remoteImageCount > 0 && !loadRemoteImages) {
+        if (parsedRich != null) {
+            if (parsedRich.remoteImageCount > 0 && !loadRemoteImages) {
                 BlockedRemoteImagesBanner(
-                    imageCount = preparedHtml.remoteImageCount,
+                    imageCount = parsedRich.remoteImageCount,
                     onShowImages = onShowImages,
                 )
             }
-            MailHtmlBodyWebView(
-                messageId = msg.summary.id,
-                prepared = preparedHtml,
+            RichEmailBlocksView(
+                blocks = parsedRich.blocks,
                 loadRemoteImages = loadRemoteImages,
                 darkTheme = darkTheme,
                 remoteImageLoader = remoteImageLoader,
+                onShowImages = onShowImages,
                 onOpenLink = onOpenLink,
                 onOpenMailto = onOpenMailto,
             )
@@ -1179,87 +1173,261 @@ private fun BlockedRemoteImagesBanner(
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun MailHtmlBodyWebView(
-    messageId: String,
-    prepared: PreparedMailHtml,
+private fun RichEmailBlocksView(
+    blocks: List<MailRichBlock>,
     loadRemoteImages: Boolean,
     darkTheme: Boolean,
     remoteImageLoader: InboxRemoteImageLoader,
+    onShowImages: () -> Unit,
     onOpenLink: (String) -> Unit,
     onOpenMailto: (String) -> Unit,
 ) {
-    val renderKey = "$messageId:$loadRemoteImages:$darkTheme:${prepared.documentHtml.hashCode()}"
-    AndroidView(
+    val linkColor = if (darkTheme) Color(0xFF8A93FF) else AlphaBrandBlue
+    val codeBackground = if (darkTheme) Color(0xFF16161B) else Color(0xFFF1F1F5)
+    val linkListener = remember(onOpenLink, onOpenMailto) {
+        LinkInteractionListener { annotation ->
+            val url = (annotation as? LinkAnnotation.Url)?.url ?: return@LinkInteractionListener
+            if (url.startsWith("mailto:", ignoreCase = true)) {
+                onOpenMailto(url)
+            } else {
+                onOpenLink(url)
+            }
+        }
+    }
+
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        factory = { ctx ->
-            WebView(ctx).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        blocks.forEach { block ->
+            when (block) {
+                is MailRichBlock.Heading -> {
+                    val annotated = remember(block.spans, linkColor, codeBackground, linkListener) {
+                        buildRichAnnotatedString(block.spans, linkColor, codeBackground, linkListener)
+                    }
+                    val style = when (block.level) {
+                        1 -> MaterialTheme.typography.titleLarge
+                        2 -> MaterialTheme.typography.titleMedium
+                        else -> MaterialTheme.typography.titleSmall
+                    }
+                    Text(
+                        text = annotated,
+                        style = style,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                is MailRichBlock.Paragraph -> {
+                    val annotated = remember(block.spans, linkColor, codeBackground, linkListener) {
+                        buildRichAnnotatedString(block.spans, linkColor, codeBackground, linkListener)
+                    }
+                    Text(
+                        text = annotated,
+                        style = MaterialTheme.typography.bodyLarge,
+                        lineHeight = 24.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                is MailRichBlock.Bullet -> {
+                    val annotated = remember(block.spans, linkColor, codeBackground, linkListener) {
+                        buildRichAnnotatedString(block.spans, linkColor, codeBackground, linkListener)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text(
+                            text = "*",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = annotated,
+                            style = MaterialTheme.typography.bodyLarge,
+                            lineHeight = 24.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                is MailRichBlock.Quote -> {
+                    val annotated = remember(block.spans, linkColor, codeBackground, linkListener) {
+                        buildRichAnnotatedString(block.spans, linkColor, codeBackground, linkListener)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.5.dp)
+                                .heightIn(min = 24.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(MaterialTheme.colorScheme.outlineVariant),
+                        )
+                        Text(
+                            text = annotated,
+                            style = MaterialTheme.typography.bodyMedium,
+                            lineHeight = 22.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                is MailRichBlock.Divider -> {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    )
+                }
+                is MailRichBlock.InlineImage -> {
+                    InlineRichImageBlock(
+                        block = block,
+                        loadRemoteImages = loadRemoteImages,
+                        remoteImageLoader = remoteImageLoader,
+                        onShowImages = onShowImages,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun buildRichAnnotatedString(
+    spans: List<MailInlineSpan>,
+    linkColor: Color,
+    codeBackground: Color,
+    linkListener: LinkInteractionListener,
+): AnnotatedString = buildAnnotatedString {
+    for (span in spans) {
+        val style = SpanStyle(
+            fontWeight = if (span.bold) FontWeight.SemiBold else null,
+            fontStyle = if (span.italic) FontStyle.Italic else null,
+            textDecoration = if (span.underline) TextDecoration.Underline else null,
+            fontFamily = if (span.code) FontFamily.Monospace else null,
+            background = if (span.code) codeBackground else Color.Unspecified,
+        )
+        val linkUrl = span.linkUrl
+        if (linkUrl != null) {
+            val linkAnnotation = LinkAnnotation.Url(
+                url = linkUrl,
+                styles = TextLinkStyles(
+                    style = style.copy(
+                        color = linkColor,
+                        textDecoration = TextDecoration.Underline,
+                    ),
+                ),
+                linkInteractionListener = linkListener,
+            )
+            pushLink(linkAnnotation)
+            append(span.text)
+            pop()
+        } else {
+            pushStyle(style)
+            append(span.text)
+            pop()
+        }
+    }
+}
+
+@Composable
+private fun InlineRichImageBlock(
+    block: MailRichBlock.InlineImage,
+    loadRemoteImages: Boolean,
+    remoteImageLoader: InboxRemoteImageLoader,
+    onShowImages: () -> Unit,
+) {
+    when (val source = block.source) {
+        is MailImageSource.DataUri -> {
+            var bitmap by remember(source.base64Payload) { mutableStateOf<Bitmap?>(null) }
+            LaunchedEffect(source.base64Payload) {
+                bitmap = remoteImageLoader.decodeBase64Bitmap(source.base64Payload)
+            }
+            val loaded = bitmap
+            if (loaded != null) {
+                InlineDecodedImageCard(bitmap = loaded, altText = block.altText)
+            }
+        }
+        is MailImageSource.RemoteHttps -> {
+            if (!loadRemoteImages) {
+                if (block.altText.isNotBlank()) {
+                    Surface(
+                        onClick = onShowImages,
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Image,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = block.altText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            } else {
+                RemoteMessageImageItem(
+                    image = MailRemoteImage(url = source.url, altText = block.altText),
+                    remoteImageLoader = remoteImageLoader,
                 )
-                setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                isVerticalScrollBarEnabled = false
-                isHorizontalScrollBarEnabled = false
-                overScrollMode = View.OVER_SCROLL_NEVER
-                settings.javaScriptEnabled = false
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                settings.domStorageEnabled = false
-                settings.setSupportMultipleWindows(false)
-                settings.loadsImagesAutomatically = true
-                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                settings.blockNetworkLoads = true
             }
-        },
-        update = { webView ->
-            webView.settings.blockNetworkImage = !loadRemoteImages
-            webView.webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                ): Boolean {
-                    val targetUrl = request?.url?.toString().orEmpty()
-                    val safe = InboxHtmlSanitizer.sanitizeLinkHref(targetUrl) ?: return true
-                    if (safe.startsWith("mailto:", ignoreCase = true)) {
-                        onOpenMailto(safe)
-                    } else {
-                        onOpenLink(safe)
-                    }
-                    return true
-                }
+        }
+    }
+}
 
-                override fun shouldInterceptRequest(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                ): WebResourceResponse? {
-                    val url = request?.url?.toString().orEmpty()
-                    if (url.startsWith("data:", ignoreCase = true) || url == "about:blank") {
-                        return null
-                    }
-                    val image = (if (loadRemoteImages) remoteImageLoader.fetchImage(url) else null)
-                        ?: return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                    return WebResourceResponse(image.mimeType, null, ByteArrayInputStream(image.bytes))
-                }
-
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    super.onPageFinished(view, url)
-                    view?.post { view.requestLayout() }
-                }
+@Composable
+private fun InlineDecodedImageCard(
+    bitmap: Bitmap,
+    altText: String,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier.padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = altText.ifBlank { "Inline email image" },
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .clip(RoundedCornerShape(10.dp)),
+            )
+            if (altText.isNotBlank()) {
+                Text(
+                    text = altText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            if (webView.tag != renderKey) {
-                webView.tag = renderKey
-                webView.loadDataWithBaseURL(null, prepared.documentHtml, "text/html", "utf-8", null)
-            }
-        },
-        onRelease = { webView ->
-            webView.stopLoading()
-            webView.webViewClient = WebViewClient()
-            webView.loadUrl("about:blank")
-            webView.destroy()
-        },
-    )
+        }
+    }
 }
 
 @Composable

@@ -241,7 +241,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     }
 
     private fun openExternalLink(url: String) {
-        val safeUrl = InboxHtmlSanitizer.sanitizeLinkHref(url) ?: return
+        val safeUrl = InboxRichBodyParser.sanitizeLinkHref(url) ?: return
         val uri = runCatching { Uri.parse(safeUrl) }.getOrNull() ?: return
         val scheme = uri.scheme?.lowercase() ?: return
         if (scheme == "mailto") {
