@@ -119,7 +119,7 @@ it('Keeps the exact checklist Add item review in the mounted Notes editor (spec/
   await next.fill(item);
   const add = page.getByRole("button", { name: "Add item", exact: true });
   await expect.element(add).toBeEnabled();
-  const shown = screenShown("notes", 1, false, true);
+  const shown = screenShown("notes", 1, false, true, false);
   expect(shown?.description.controls).toContainEqual(expect.objectContaining({ role: "button", label: "Add item", consequence: "outward" }));
   expect(JSON.stringify(shown?.description)).not.toContain(item);
   const action = { type: "screen_press", label: "Add item" } as const;
@@ -1716,7 +1716,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   };
   const staleFormat = await prepareFormat();
   const request = { type: "screen_press", label: "Turn into checklist" } as const;
-  const shown = screenShown("notes", 1, false, true);
+  const shown = screenShown("notes", 1, false, true, false);
   expect(shown?.description.controls).toContainEqual(expect.objectContaining({ label: request.label }));
   expect(screenRunNow(request, true, screenVisit(shown, "Press Turn into checklist"))).toBe("ControlNotRun");
   const exactDetail = `Each nonblank line becomes an unchecked item. Lines over 500 characters are shortened. This can save the note automatically.\n${expectedItems.map((item, index) => `${index + 1}. ${item}`).join("\n")}`;
@@ -1768,7 +1768,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   await expect.element(bodyText).toHaveValue(oversizedBody);
   expect(read()?.reviewOffer).toBeUndefined();
   expect(offered("Turn into checklist")).toBeUndefined();
-  const oversizedVisit = screenVisit(screenShown("notes", 2, false, true), "Press Turn into checklist");
+  const oversizedVisit = screenVisit(screenShown("notes", 2, false, true, false), "Press Turn into checklist");
   expect(screenRunNow(request, true, oversizedVisit)).toBe("ControlNotRun");
   await turnIntoChecklist.click();
   await expect.element(bodyText).not.toBeInTheDocument();

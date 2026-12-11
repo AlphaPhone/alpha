@@ -496,7 +496,8 @@ pure def lawAPageBrowserWithheldIsNeverSent(peer: Peer): bool = not(sendsPage(tr
 > screen in front shows and to press a button or fill a field I name there,
 > so that "what do you see?", "turn on the flash" and "set the title to
 > test" just work, while nothing private is read and nothing that sends,
-> calls or deletes happens without my approval.
+> calls or deletes happens without my approval: a review card's yes, or my
+> own words clearly choosing the answer to a question the screen asks me.
 
 ### A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card
 
@@ -1077,7 +1078,7 @@ Alpha, recovering device settings, signing out of Alpha Cloud and
 disconnecting Google. The view marks such a question
 `data-screen-asks`, and it is described as the layer in front, with its
 title, its text and its buttons, and each consequential button marked as
-answering that question (`answers`); a send inside one, the body of an email as
+answering that question (`answers`), as below; a send inside one, the body of an email as
 it would go, and the subjects and senders of the emails or drafts it names
 stay withheld as everywhere, its title giving their count. A question that
 pays, or that gives a provider, a cloud or the agent more of the owner's
@@ -1154,8 +1155,26 @@ was, while a chip that removes a picture from a draft stays consequential,
 and a photo's "Remove from
 favorites" only unmarks it, as "Favorite" marks it again.
 
+A consequential button of a question marked `data-screen-asks` that is the
+layer in front is described as an answer of that question (`answers`),
+which no other control is. A turn sent while a review card waits in Ask
+Alpha for the owner's yes, the cards that turn carries for the agent to
+decide, describes no answer: the question's buttons are then described as
+any consequential control is, so a yes decides the card it names and never
+also the question behind it. A control the native Notes list offers is
+never an answer, since that offer carries no consequence. The model below
+takes whether a control answers the question in front as the phone's
+reading of the view gives it, and states only what a waiting card does to
+it.
+
 ```quint
 type ScreenView = OrdinaryView | HomeView | WalletSections | WalletPassDraft | WalletPassDetail | WalletReceive | WalletTransferDraft | WithheldView
+
+pure def describesAnswer(answersInFront: bool, reviewWaits: bool): bool = answersInFront and not(reviewWaits)
+
+pure def lawNoAnswerIsDescribedWhileAReviewWaits(answersInFront: bool): bool = not(describesAnswer(answersInFront, true))
+
+pure def lawAControlThatAnswersNoQuestionInFrontIsNeverDescribedAnAnswer(reviewWaits: bool): bool = not(describesAnswer(false, reviewWaits))
 
 pure def describesScreen(observed: bool, sensitive: bool, shown: ScreenView, peer: Peer): bool =
   observed and not(sensitive) and shown != WithheldView and peer.takes
@@ -1198,7 +1217,7 @@ pure def lawAnOwnedScreenChoiceSendsOnlyItsCapturedPicture(before: bool, capture
   (ownedScreenPart(ComposerScreen, before, captured, after) == ChosenPictureWithoutAppName) == (before and captured and after)
 ```
 
-### A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review
+### A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front
 
 The phone declares `screen.control.v1`, and the agent proposes a
 `screen_press` or a `screen_fill` that names a control by the label the
@@ -1246,17 +1265,27 @@ for the outcome of that exact attempt. A new screen reading retires the
 old result. If the phone cannot confirm the outcome in time, it reports
 that the action is unconfirmed.
 
-A press or fill of a control that is not consequential, or a press of a
-consequential button answering a `data-screen-asks` question in front,
-proposed for the owner's own message whose words name it, choose that
-answer or supply the text to fill, runs right after the reply with no
-card; an answering button never waits on a review card, and runs only
-directly for the turn that described it as answering. Ask before Alpha
-acts covers the actions named in Settings
-(`spec/app/settings/preferences.md`). Several controls of one reply run
-in order, stopping at the first that does not run or once the view,
-layer, tab or heading in front has changed. Every other consequential
-control and every other press or fill requires a review card
+A press or fill of a control that is not consequential, proposed for the
+owner's own message whose words name it or supply the text to fill, runs
+right after the reply with no card. Ask before Alpha acts covers the
+actions named in Settings (`spec/app/settings/preferences.md`). Several
+controls of one reply run in order, stopping at the first that does not run
+or once the view, layer, tab or heading in front has changed. A press of an
+answer of the question in front needs no card: the question is its own
+review. eliza's rule decides whether the owner's own message chooses it
+(a message that asks, negates or backs out never does, and neither does a
+spoken message of one word, which a recognizer can make of noise or of
+Alpha's own voice; a turn is spoken when Alpha sends it on the voice
+channel). When it does, the phone runs the press right after the reply, as
+that live message's direct request, whatever Ask before Alpha acts says,
+and the question closes as the owner's own tap closes it; otherwise
+nothing is pressed and no card is shown, and the agent tells the owner
+what the question asks and its choices and waits for their answer, in chat
+or by their own tap. The phone never draws a review card for a press of a
+button the turn described as an answer, whatever a reply proposes, and
+runs one only as that direct request, never for a workflow, a scheduled
+run or a native control. Every other
+consequential control and every other press or fill requires a review card
 that names the control ("Press “Delete”") and where it stands (the layer,
 tab and heading in front, the group it sits in, and its fields and their
 contents). The control runs only after the owner approves and only while
@@ -1267,8 +1296,9 @@ the card could not be shown and the screen action did not run.
 An Inbox draft field stays bound to the composer session, account and
 draft in front at the time of the request. An offered rewrite also stops
 if that draft's revision changes before approval.
-Whether a control is consequential is decided on the phone when it runs,
-whatever the agent was told. A control inside a review or approval card is
+Whether a control is consequential, and whether it answers the question
+in front as the turn's description said it did, is decided on the phone
+when it runs, whatever the agent was told. A control inside a review or approval card is
 never described and never matched, so no press of the agent's can approve
 one.
 
@@ -1277,7 +1307,8 @@ withheld view, or once the owner's request is no longer the current one,
 and that on Home a step runs only when the owner's request explicitly
 asked to press that control.
 The rest of this rule, the exact label, the disabled and read-only
-controls, the review card and its approval, is kept by the phone's shell
+controls, whether a button answers the question in front, the review card
+and its approval, is kept by the phone's shell
 when it runs the step, and the model does not check it.
 
 ```quint

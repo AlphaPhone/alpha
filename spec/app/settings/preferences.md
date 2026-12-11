@@ -336,13 +336,18 @@ The approvals area asks it before carrying one out. Settings names the
 covered actions under the switch as Alpha's earlier build did: Web, Camera,
 Photos, the texter's number and text drafts. A text Alpha drafts is only
 ever sent by the owner's own tap. Writing a note and moving between Alpha's
-own screens are never held for it.
+own screens are never held for it, and neither is pressing the answer to a
+question the screen in front asks, in Photos, Files or anywhere else, once
+the owner's own words clearly choose it: their words are the approval it
+asks for (`spec/app/assistant/context.md`).
 
 ```quint
-type Act = WebAction | CameraAction | PhotosAction | FilesAction | TexterNumberRead | TextDraft | NoteWrite | InAppMove
+type Act = WebAction | CameraAction | PhotosAction | FilesAction | TexterNumberRead | TextDraft | NoteWrite | InAppMove | ScreenAnswer
 
 pure def governed(act: Act): bool =
   act == WebAction or act == CameraAction or act == PhotosAction or act == FilesAction or act == TexterNumberRead or act == TextDraft
+
+pure def lawAnAnswerTheOwnersWordsChoseIsNeverHeld(act: Act): bool = act == ScreenAnswer implies not(governed(act))
 ```
 
 ### The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, after a change the phone did not answer in time and when that recovery ends, with ten seconds to answer, never while a change or a recovery is in flight

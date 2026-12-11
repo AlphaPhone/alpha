@@ -181,7 +181,7 @@ describe("Ask Alpha inline email draft card", () => {
     expect(world.inbox.changes).toEqual([]);
   });
 
-  it('Changes a new draft’s title, exact text and rewritten text through Inbox without sending (spec/app/inbox/drafts.md, "Story: Write a message"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', async () => {
+  it('Changes a new draft’s title, exact text and rewritten text through Inbox without sending (spec/app/inbox/drafts.md, "Story: Write a message"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review or as the answer the owner\'s words chose to the question in front")', async () => {
     const world = { ...scene(), phone: true, image: true };
     world.ask.metadata = [];
     const address = "shawmakesmagic@gmail.com";

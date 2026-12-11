@@ -39,7 +39,7 @@ import { MediaExecutors } from "./executors.vibe"
 import { Talk, keepUpTo } from "./talk.vibe"
 import { sameBrowserPage } from "./words.ts"
 import { navigateFilesForReply, opensAtOnce } from "./views.vibe"
-import { isScreenOperation, sameInboxScreenDraft, screenRunNow, screenSpotNow, screenWords, type InboxScreenDraft, type ScreenOperation, type ScreenVisit } from "./screen-control.vibe"
+import { isScreenOperation, sameInboxScreenDraft, screenCarded, screenGoesAhead, screenRunNow, screenSpotNow, screenWords, type InboxScreenDraft, type ScreenOperation, type ScreenVisit } from "./screen-control.vibe"
 
 interface ReviewDetails {
   readonly screenVisit?: ScreenVisit
@@ -328,7 +328,7 @@ function reviewFromReply(proposal: Proposal, opened: Session, actions: ReadonlyM
 }
 
 // spec/app/photos/index.md, "The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it"
-/** Whether `operation` opens at once as asked. `atOnce` (off when Ask before Alpha acts is on) governs Browser, keypad, conversation, new-event, volume, Photos filter and open, and field-fill operations. Opening a new contact form, changing appearance or text size, a plain navigation press and an explicit press answering a `data-screen-asks` question run directly. */
+/** Whether `operation` opens at once as asked. `atOnce` (off when Ask before Alpha acts is on) governs Browser, keypad, conversation, new-event, volume, Photos filter and open, and field-fill operations. Opening a new contact form, changing appearance or text size, a plain navigation press and the answer of the question in front run directly. */
 function opensAtOnceAsAsked(operation: DeviceOperation | undefined, atOnce: boolean, visit: ScreenVisit | undefined): boolean {
   switch (operation?.type) {
     case "browser_navigate":
@@ -350,10 +350,8 @@ function opensAtOnceAsAsked(operation: DeviceOperation | undefined, atOnce: bool
       return true
     case "sms_compose":
       return atOnce && composeOpensOnly(operation)
-    case "screen_press": {
-      const run = screenRunNow(operation, false, visit)
-      return run === "ControlRunsNow" || run === "ControlAnswers"
-    }
+    case "screen_press":
+      return screenGoesAhead(screenRunNow(operation, false, visit))
     case "screen_fill":
       return atOnce && screenRunNow(operation, false, visit) === "ControlRunsNow"
     default:
@@ -373,7 +371,7 @@ function askedOpen(proposal: Proposal, opened: Session, message: string, actions
 function directOpenSteps(answer: readonly Proposal[], opened: Session, message: string, actions: ReadonlyMap<string, ReplyAction>, at: number, atOnce: boolean, visit: ScreenVisit | undefined): readonly Proposal[] {
   const asked = answer.filter((proposal) => askedOpen(proposal, opened, message, actions, at, atOnce, visit))
   if (asked.length === 1) return asked
-  // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": several screen steps of one reply run one after another, in the reply's order.
+  // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": several screen steps of one reply run one after another, in the reply's order.
   if (asked.length > 1 && asked.every((proposal) => {
     const step = readOperation(proposal.payload.operation)?.operation
     return step !== undefined && isScreenOperation(step)
@@ -508,10 +506,7 @@ function spokenOperation(proposal: Proposal, opened: Session, message: string, r
   if (op === undefined || op.type === "sms_send" || !Number.isFinite(expires) || expires <= at) return undefined
   if (reply.spoken?.pagesOnly === true && op.type !== "browser_navigate") return undefined
   if (reply.spoken?.noFiles === true && op.type.startsWith("files_")) return undefined
-  if (isScreenOperation(op)) {
-    const run = screenRunNow(op, false, reply.screenVisit)
-    if (run === "ControlNotRun" || run === "ControlAnswers") return undefined
-  }
+  if (isScreenOperation(op) && !screenCarded(screenRunNow(op, false, reply.screenVisit))) return undefined
   if (needsMessage(op) && !filter.hasOpenMessage) return undefined
   const request = proposal.payload.requestMessageId
   if (request !== undefined && request !== message) return undefined
@@ -1032,7 +1027,7 @@ effect function enrolled(
 }
 
 /** The same phone enrollment and receipt journal, limited to the active Core screen turn. */
-// spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+// spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 export effect function coreScreenEnrollment(runtime: Runtime, current: () => Promise<boolean>, executeScreen: (operation: ScreenOperation, call: ExecutorCall) => Promise<unknown>) {
   const offered = try Schema.decodeUnknownEffect(protocol)(try tryPromise(() => runtime.request(`${prefix}/capabilities`)))
   if (!offered.deviceActions.capabilities.includes(screenControlCapability) || !(try tryPromise(current))) return undefined
@@ -1454,7 +1449,7 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
       if (proposal.id === continued?.id || filter.directOpens.has(proposal.id)) return undefined
       const screenRun = isScreenOperation(op) ? screenRunNow(op, false, reply.screenVisit) : undefined
       const spot = isScreenOperation(op) && reply.screenVisit?.revision === revision && (try reviewContext(revision, view))
-        && screenRun !== "ControlNotRun" && screenRun !== "ControlAnswers" ? screenSpotNow(op, reply.screenVisit) : undefined
+        && screenRun !== undefined && screenCarded(screenRun) ? screenSpotNow(op, reply.screenVisit) : undefined
       if (isScreenOperation(op) && spot === undefined) return undefined
       const inboxDraft = op.type === "screen_fill" ? reply.inboxDraft : undefined
       if (inboxDraft !== undefined && !sameInboxScreenDraft(inboxDraft, true)) return undefined

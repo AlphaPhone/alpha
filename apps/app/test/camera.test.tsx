@@ -418,7 +418,7 @@ describe("Camera on a phone", () => {
     await press("Favorite");
     await until(alpha, library, Viewer, (state) => state.favourite);
     await until(alpha, library, Library, (state) => state.library.status === "Loaded" && state.job.done.length === 1 && state.cameraItem > 0);
-    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": unmarking a favourite is not consequential, as marking it is not
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": unmarking a favourite is not consequential, as marking it is not
     const unmark = seeScreen(document)?.controls.find(({ control }) => control.label === "Remove from favorites")?.control;
     expect([unmark?.role, unmark?.consequence]).toEqual(["button", undefined]);
     await press("Remove from favorites");

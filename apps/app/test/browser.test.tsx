@@ -758,7 +758,7 @@ describe("The Browser on a phone", () => {
     });
     await until(alpha, runtime, Tabs, (s) => s.native.length === 2);
     expect([...world.browser.tabs.values()].map((one) => one.private)).toEqual([false, true]);
-    expect(screenShown("browser", 1, false, true)).toBeUndefined();
+    expect(screenShown("browser", 1, false, true, false)).toBeUndefined();
     // spec/app/browser/index.md, "Picking another open tab shows it and uncovers the page"
     await press(/^Tabs\b/);
     await until(alpha, runtime, Tabs, (s) => s.layer === "Switcher");
@@ -776,7 +776,7 @@ describe("The Browser on a phone", () => {
     await press(/^Tabs\b/);
     await until(alpha, runtime, Tabs, (s) => s.layer === "Switcher");
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
-    const switcher = screenShown("browser", 2, false, true)?.description;
+    const switcher = screenShown("browser", 2, false, true, false)?.description;
     expect(switcher?.controls.map(({ label }) => label)).toContain("Close current tab");
     expect(JSON.stringify(switcher)).not.toMatch(/enclave\.example|keys-in-hardware|Keys in the chip/u);
     expect(button("Close tab 2, Keys in the chip")).toBeDefined();

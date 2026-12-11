@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+// spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 import { NOT_DISPATCHED, chooseScreenControl, readTurnContext, screenControlRun } from "@elizaos/agent";
 import type { ReminderListRecord } from "@repo/launcher-records";
 import { BrowserReview, ChoiceSelect, ConfirmDialog, InboxChangeReview, InboxDiscardDialog, InboxDraftReview, Tabs, TabsContent } from "@repo/ui";
@@ -26,7 +26,7 @@ import wallet from "../src/wallet/index.tsx";
 import { closeAll, drawn, later, open, typeInto, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
-import { submitTyped } from "./review-support.tsx";
+import { approveButtons, directProposal, reviewProposal, submitTyped } from "./review-support.tsx";
 
 underAct();
 
@@ -40,8 +40,9 @@ interface TurnSent {
   readonly screen?: {
     readonly layer?: string;
     readonly text?: string;
-    readonly controls: ReadonlyArray<{ readonly role?: string; readonly label: string; readonly value?: string; readonly disabled?: true }>;
+    readonly controls: ReadonlyArray<{ readonly role?: string; readonly label: string; readonly value?: string; readonly disabled?: true; readonly consequence?: string; readonly answers?: true }>;
   };
+  readonly pendingReviews?: ReadonlyArray<unknown>;
 }
 
 const askMounts = (view: "Settings" | "Wallet"): Mount[] => [
@@ -179,7 +180,7 @@ describe("screen-dom and screen-control security hardening", () => {
     act(() => { phone.unmount(); });
   });
 
-  it('classifies destructive and outward controls including BrowserReview confirm actions so unreviewed runs are blocked (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', () => {
+  it('classifies destructive and outward controls including BrowserReview confirm actions so unreviewed runs are blocked (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review or as the answer the owner\'s words chose to the question in front")', () => {
     mountPage([
       "<main>",
       '  <button type="button">Clear data</button>',
@@ -227,7 +228,7 @@ describe("screen-dom and screen-control security hardening", () => {
     act(() => { root.unmount(); });
   });
 
-  it('describes a question the owner is asked as the layer in front, its going-ahead buttons consequential and its way out not, while an email\'s subject, body and Send and a review of what the agent may read stay withheld (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card")', () => {
+  it('describes a question the owner is asked as the layer in front, its going-ahead buttons consequential answers of it and its way out not, while an email\'s subject, body and Send and a review of what the agent may read stay withheld (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card")', () => {
     mountPage("<main><h1>Inbox</h1></main>");
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -275,7 +276,7 @@ describe("screen-dom and screen-control security hardening", () => {
     act(() => { root.unmount(); });
   });
 
-  it('distinguishes ConfirmDialog screen="asks" from screen="reviewed" with identical visible text in describeScreen, turn context, and screenAction (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', async () => {
+  it('distinguishes ConfirmDialog screen="asks" from screen="reviewed" with identical visible text in describeScreen, turn context, and screenAction (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review or as the answer the owner\'s words chose to the question in front")', async () => {
     mountPage("<main><h1>Inbox</h1></main>");
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -311,7 +312,7 @@ describe("screen-dom and screen-control security hardening", () => {
         truncated: false,
       });
       expect(readTurnContext({ content: { metadata: { observation: { view: "inbox", revision: 5, sensitive: false }, screen: asksWire } } }).screen).toEqual(asksWire);
-      const asksVisit = screenVisit(screenShown("inbox", 5, false, true), "Yes, discard it");
+      const asksVisit = screenVisit(screenShown("inbox", 5, false, true, false), "Yes, discard it");
       const asksSpot = screenSpotNow(pressDiscard, asksVisit);
       expect(asksSpot).toContain("Discard this draft?");
       expect(screenRunNow(pressDiscard, false, asksVisit)).toBe("ControlAnswers");
@@ -343,7 +344,7 @@ describe("screen-dom and screen-control security hardening", () => {
         truncated: false,
       });
       expect(readTurnContext({ content: { metadata: { observation: { view: "inbox", revision: 5, sensitive: false }, screen: reviewedWire } } }).screen).toEqual(reviewedWire);
-      const reviewedVisit = screenVisit(screenShown("inbox", 5, false, true), "Press Discard");
+      const reviewedVisit = screenVisit(screenShown("inbox", 5, false, true, false), "Press Discard");
       const reviewedSpot = screenSpotNow(pressDiscard, reviewedVisit);
       expect(reviewedSpot).toBe(asksSpot);
       expect(screenRunNow(pressDiscard, false, reviewedVisit)).toBe("ControlNeedsReview");
@@ -370,7 +371,7 @@ describe("screen-dom and screen-control security hardening", () => {
     }
   });
 
-  it('presses the visible control under Ask Alpha and refuses a withheld view (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', async () => {
+  it('presses the visible control under Ask Alpha and refuses a withheld view (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review or as the answer the owner\'s words chose to the question in front")', async () => {
     let clicks = 0;
     const page = mountPage('<main><button type="button">Next</button></main>');
     page.querySelector("button")?.addEventListener("click", () => { clicks += 1; });
@@ -383,7 +384,7 @@ describe("screen-dom and screen-control security hardening", () => {
     try {
       const owner = () => Promise.resolve(true);
       const press = { type: "screen_press", label: "Next" } as const;
-      const clock = screenVisit(screenShown("clock", 1, false, true), "Press Next");
+      const clock = screenVisit(screenShown("clock", 1, false, true, false), "Press Next");
       const pressed = await runtime.runPromise(screenAction(press, owner, false, clock));
       expect(pressed).toEqual({ kind: "applied" });
       expect(clicks).toBe(1);
@@ -393,7 +394,7 @@ describe("screen-dom and screen-control security hardening", () => {
       timer.maxLength = 4;
       timer.value = "Tea";
       page.querySelector("main")?.appendChild(timer);
-      const timerVisit = screenVisit(screenShown("clock", 1, false, true), "Fill Timer label");
+      const timerVisit = screenVisit(screenShown("clock", 1, false, true, false), "Fill Timer label");
       const timerFill = { type: "screen_fill", label: "Timer label", value: "🚀🚀" } as const;
       expect(await runtime.runPromise(screenAction({ ...timerFill, value: "🚀🚀x" }, owner, false, timerVisit))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
       expect(timer.value).toBe("Tea");
@@ -405,7 +406,7 @@ describe("screen-dom and screen-control security hardening", () => {
       cities.setAttribute("aria-label", "City");
       cities.innerHTML = '<option value="home">Home</option><option value="il">Springfield</option><option value="ma">Springfield</option><optgroup disabled><option value="ny">New York</option><option value="la">Hidden</option></optgroup><option value="la">Los Angeles</option>';
       page.querySelector("main")?.appendChild(cities);
-      const cityVisit = screenVisit(screenShown("clock", 1, false, true), "Fill City");
+      const cityVisit = screenVisit(screenShown("clock", 1, false, true, false), "Fill City");
       const cityFill = { type: "screen_fill", label: "City" } as const;
       for (const value of ["New York", "Springfield", "Los Angeles"]) {
         expect(await runtime.runPromise(screenAction({ ...cityFill, value }, owner, false, cityVisit))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
@@ -431,7 +432,7 @@ describe("screen-dom and screen-control security hardening", () => {
           ]}
           onValueChange={() => undefined}
         />));
-        const soundVisit = screenVisit(screenShown("clock", 1, false, true), "Fill Alarm sound");
+        const soundVisit = screenVisit(screenShown("clock", 1, false, true, false), "Fill Alarm sound");
         const sound = { type: "screen_fill", label: "Alarm sound" } as const;
         for (const value of ["Chime", "Calm", "pulse-id"]) {
           expect(await runtime.runPromise(screenAction({ ...sound, value }, owner, false, soundVisit))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
@@ -476,7 +477,7 @@ describe("screen-dom and screen-control security hardening", () => {
       layer.querySelector("button")?.addEventListener("click", () => { layerClicks += 1; });
       document.body.appendChild(layer);
       try {
-        const original = screenVisit(screenShown("clock", 1, false, true), "Press Next");
+        const original = screenVisit(screenShown("clock", 1, false, true, false), "Press Next");
         const overlap = layer.cloneNode(true);
         document.body.appendChild(overlap);
         expect(screenRunNow(press, false, original)).toBe("ControlNotRun");
@@ -484,7 +485,7 @@ describe("screen-dom and screen-control security hardening", () => {
         layer.setAttribute("data-state", "closed");
         layer.setAttribute("data-state", "open");
         expect(await runtime.runPromise(screenAction(press, owner, false, original))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
-        const reopened = screenVisit(screenShown("clock", 1, false, true), "Press Next");
+        const reopened = screenVisit(screenShown("clock", 1, false, true, false), "Press Next");
         expect(await runtime.runPromise(screenAction(press, owner, false, reopened))).toEqual({ kind: "applied" });
         expect(layerClicks).toBe(1);
       } finally {
@@ -495,7 +496,7 @@ describe("screen-dom and screen-control security hardening", () => {
       field.setAttribute("aria-label", "Search");
       home.appendChild(field);
       const fill = { type: "screen_fill", label: "Search", value: "draft" } as const;
-      const seen = screenShown("home", 2, false, true);
+      const seen = screenShown("home", 2, false, true, false);
       expect(seen?.description.controls.map((control) => control.label)).toEqual(["Next", "Search"]);
       const refusal = { kind: "refused", code: NOT_DISPATCHED };
       const named = screenVisit(seen, "Please tap Next.");
@@ -517,7 +518,7 @@ describe("screen-dom and screen-control security hardening", () => {
       let dialogClicks = 0;
       dialog.querySelector("button")?.addEventListener("click", () => { dialogClicks += 1; });
       document.body.appendChild(dialog);
-      const overlay = screenVisit(screenShown("home", 2, false, true), "Press Next");
+      const overlay = screenVisit(screenShown("home", 2, false, true, false), "Press Next");
       expect(screenRunNow(press, true, overlay)).toBe("ControlNotRun");
       expect(await runtime.runPromise(screenAction(press, owner, true, named))).toEqual(refusal);
       expect(dialogClicks).toBe(0);
@@ -549,13 +550,77 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": Settings under the full chat is described as it draws, General not disabled.
     await vi.waitFor(() => expect((world.ask.metadata?.[0] as TurnSent | undefined)?.screen?.controls.find(({ label }) => label === "General")).toMatchObject({ label: "General" }));
     expect((world.ask.metadata?.[0] as TurnSent).screen?.controls.find(({ label }) => label === "General")?.disabled).toBeUndefined();
-    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": the chat lowers to its sheet and the press reaches Settings' own General row.
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": the chat lowers to its sheet and the press reaches Settings' own General row.
     await vi.waitFor(async () => {
       if (review.receipts.length === 0) await later(alpha, 150);
       expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-general" })]);
     }, { timeout: 10_000 });
     await until(alpha, alpha.runtime, Shell.Machine, (s) => Shell.showing(s, "Settings") && s.assistant === "Sheet");
     await until(alpha, alpha.runtime, Pages.Machine, (s) => s.page === "General");
+  });
+
+  it('Let my agent see the screen in front and work its controls: under "Discard this draft?" the turn describes Discard as its answer, which runs at once as the owner\'s own direct request and never draws a card, and while a card waits for a yes no answer is described (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const world = { ...scene(), phone: true, image: true };
+    const review = textReview(world.notes.owner, "review-keep", { type: "screen_press", label: "Keep" });
+    world.telephony.textReview = review;
+    const { alpha, runtime } = await askOver(world, "Settings", "Sheet");
+    let discarded = 0;
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const question = createRoot(host);
+    act(() => { question.render(<InboxDiscardDialog open onDiscard={() => { discarded += 1; }} onKeep={() => undefined} />); });
+    const sent = (turn: number) => world.ask.metadata?.[turn] as TurnSent | undefined;
+    const discardSent = (turn: number) => sent(turn)?.screen?.controls.find(({ label }) => label === "Discard");
+    const turnDone = async (turn: number) => {
+      await vi.waitFor(() => expect(world.ask.metadata).toHaveLength(turn + 1));
+      await until(alpha, runtime, Conversation.Machine, (s) => s.turn.reply === "Complete");
+      await later(alpha, 300);
+    };
+    world.ask.metadata = [];
+    const propose = (id: string, label: string, direct: boolean) => {
+      Object.assign(review.proposal, { id, state: "pending" });
+      review.proposal.payload.operation = { type: "screen_press", label };
+      world.ask.nextActions = () => {
+        review.proposal.payload.requestMessageId = direct ? `m${world.ask.said.length}u` : undefined;
+        return [direct ? directProposal(id) : reviewProposal(id)];
+      };
+    };
+
+    propose("review-discard", "Discard", false);
+    world.ask.nextReplyChunks = ["Review Discard on your phone."];
+    await submitTyped(alpha, runtime, "Discard it for review");
+    await turnDone(0);
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": the question's Discard is told as its answer.
+    expect([sent(0)?.screen?.layer, discardSent(0)]).toEqual(["Discard this draft?", { role: "button", label: "Discard", consequence: "destructive", answers: true }]);
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": no card ever stands for an answer.
+    expect([approveButtons(), discarded, review.receipts]).toEqual([[], 0, []]);
+
+    propose("press-discard", "Discard", true);
+    world.ask.nextReplyChunks = ["Discarding the draft."];
+    await submitTyped(alpha, runtime, "Yes, discard it");
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": the answer the owner's words chose runs at once, with no card.
+    await vi.waitFor(async () => {
+      if (review.receipts.length === 0) await later(alpha, 150);
+      expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-discard" })]);
+    }, { timeout: 10_000 });
+    await turnDone(1);
+    expect([discarded, approveButtons()]).toEqual([1, []]);
+
+    propose("review-keep", "Keep", false);
+    world.ask.nextReplyChunks = ["Review Keep on your phone."];
+    await submitTyped(alpha, runtime, "Maybe keep it");
+    await turnDone(2);
+    await vi.waitFor(() => expect(approveButtons()).toHaveLength(1));
+    expect(document.body.textContent).not.toContain("Press “Discard”");
+    propose("press-discard-again", "Discard", true);
+    world.ask.nextReplyChunks = ["Discarding the draft."];
+    await submitTyped(alpha, runtime, "Yes");
+    await turnDone(3);
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": while the Keep card waits for a yes, Discard is told only as consequential, and a press of it does not run at once.
+    expect([sent(3)?.pendingReviews?.length, discardSent(3), discarded, review.receipts.length]).toEqual([1, { role: "button", label: "Discard", consequence: "destructive" }, 1, 1]);
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": the press goes back to a card of its own.
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Press “Discard”"));
+    act(() => { question.unmount(); });
   });
 
   it('Wallet describes public navigation and withholds a transfer draft once the owner types (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card")', async () => {

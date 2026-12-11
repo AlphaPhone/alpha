@@ -1,8 +1,8 @@
-// spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+// spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 import { NOT_DISPATCHED, chooseScreenControl, screenControlRun, type DeviceOperation, type ScreenControl, type ScreenDescription } from "@elizaos/agent"
 import { fillNamedChoice } from "@repo/ui"
 import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
-import { describesScreen, screenStepAllowed, statesSensitive, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
+import { describesAnswer, describesScreen, screenStepAllowed, statesSensitive, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
@@ -201,12 +201,18 @@ function homeAddVisitOf(root: Element): string | undefined {
     ? root.getAttribute("data-home-add-visit") ?? undefined : undefined
 }
 
-/** What a told turn sent now tells the agent the view in front draws, bound to the observation's `view` and `revision`; nothing from a sensitive or withheld view. */
-export function screenShown(view: string, revision: number, sensitive: boolean, told: boolean, ownerWords?: string): CapturedScreen | undefined {
+function answering(control: ScreenControl, answers: boolean): ScreenControl {
+  const { answers: _answers, ...unmarked } = control
+  return answers ? control : unmarked
+}
+
+/** What a told turn sent now tells the agent the view in front draws, bound to the observation's `view` and `revision`; nothing from a sensitive or withheld view, and no answer of the question in front while a review card waits for the owner's yes. */
+export function screenShown(view: string, revision: number, sensitive: boolean, told: boolean, reviewWaits: boolean, ownerWords?: string): CapturedScreen | undefined {
   const page = frontDocument()
   if (page === undefined || !told || sensitive || (view !== "wallet" && screenWithheld(view))) return undefined
-  const seen = seeScreen(page)
-  if (seen === undefined || !describesScreen(told, sensitive, shownAs(view, seen.layer), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
+  const looked = seeScreen(page)
+  if (looked === undefined || !describesScreen(told, sensitive, shownAs(view, looked.layer), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
+  const seen = { ...looked, controls: looked.controls.map((one) => ({ ...one, control: answering(one.control, describesAnswer(one.control.answers === true, reviewWaits)) })) }
   const requested = ownerWords === undefined ? undefined : requestedControl(seen, ownerWords)
   const description = describeScreen(seen, view, revision, view === "home" && requested?.control.role === "field" ? undefined : requested)
   const { root, layer, tab, heading } = seen
@@ -262,10 +268,10 @@ function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Name
   const closesHomeAdd = role === "button" && label === "Close Add to Home" && target.element.hasAttribute("data-screen-press-receipt")
   const insideHome = homeAdd ? (target.element.hasAttribute("data-home-add-row") || closesHomeAdd) && place.root.contains(target.element)
     : home?.contains(target.element) === true
-  return exposed?.control.label === label && exposed.control.role === role && exposed.control.answers === target.control.answers
+  return exposed?.control.label === label && exposed.control.role === role
     && controlVisit !== false && exposed.controlVisit === controlVisit
     && !screenObserveOnly(target.element) && (!atHome || (label === visit.homeLabel && insideHome))
-    ? { seen, target } : undefined
+    ? { seen, target: { ...target, control: answering(target.control, exposed.control.answers === true) } } : undefined
 }
 
 function nativeNamed(operation: ScreenOperation, place: NativeScreenPlace): ScreenControl | undefined {
@@ -275,10 +281,20 @@ function nativeNamed(operation: ScreenOperation, place: NativeScreenPlace): Scre
   return place.offer.actionable?.includes(place.offer.controls.indexOf(choice.control)) === false ? undefined : choice.control
 }
 
+/** Whether a press or fill whose unreviewed run is `run` goes ahead with no card: a control that runs at once, or the answer of the question in front, which runs only as the owner's own direct request. */
+export function screenGoesAhead(run: ScreenRun): boolean {
+  return run === "ControlRunsNow" || run === "ControlAnswers"
+}
+
+/** Whether `run` is one a review card may stand for: never an answer of the question in front, whose question is its own review. */
+export function screenCarded(run: ScreenRun): boolean {
+  return run === "ControlRunsNow" || run === "ControlNeedsReview"
+}
+
 function runs(found: Named, reviewed: string | boolean | undefined): boolean {
-  const run = screenControlRun(found.target.control, false)
-  if (run === "ControlAnswers") return reviewed === false || reviewed === undefined
-  return screenControlRun(found.target.control, typeof reviewed === "string" || reviewed === true) === "ControlRunsNow"
+  const isReviewed = typeof reviewed === "string" || reviewed === true
+  const unreviewed = screenControlRun(found.target.control, false)
+  return (unreviewed === "ControlAnswers" ? !isReviewed : screenControlRun(found.target.control, isReviewed) === "ControlRunsNow")
     && (typeof reviewed !== "string" || screenSpot(found.seen, found.target) === reviewed)
 }
 
@@ -327,7 +343,7 @@ export function screenWords(operation: ScreenOperation, visit?: ScreenVisit): { 
     : { title: `Press “${operation.label}”`, detail: spot === "" ? "Alpha presses this control on the screen in front for you." : spot }
 }
 
-/** Presses or fills the one control `operation` names by its exact label in the view in front, while the owner's request is still `current`, lowering Ask Alpha from full height first: never on a sensitive or withheld view or a protected control, a Camera setting only through `confirmPress`, an answering button of a `data-screen-asks` question only directly without a card, and any other consequential control only after a card, at the `reviewed` spot. */
+/** Presses or fills the one control `operation` names by its exact label in the view in front, while the owner's request is still `current`, lowering Ask Alpha from full height first: never on a sensitive or withheld view or a protected control, a Camera setting only through `confirmPress`, and, after a card, only where the card showed it, at the `reviewed` spot; a consequential control only after a card, but for the answer of the question in front the turn described, which runs only unreviewed, as the owner's own direct request. */
 export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: string | boolean | undefined, visit: ScreenVisit | undefined, confirmPress?: ConfirmedPress) {
   const still = tryPromise(current) catch () => false
   const conversation = try Conversation

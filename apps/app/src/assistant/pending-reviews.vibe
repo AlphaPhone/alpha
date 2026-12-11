@@ -17,7 +17,7 @@ import { SlackDesk } from "../slack/desk.vibe"
 import { TelegramDesk } from "../telegram/desk.vibe"
 import { type MediaCard, MediaReview } from "./media-review.vibe"
 import { type RecordingSummary, reviewRecordingSummary, saveRecordingSummary } from "./recording-summary.vibe"
-import { type Board, Talk } from "./talk.vibe"
+import { type Board, type Seen, Talk } from "./talk.vibe"
 
 export type PendingReviewKind =
   | "sms"
@@ -123,7 +123,7 @@ export function hasPendingEmailDraft(board: Board, conversation: number, convers
  * making same-turn self-approval impossible.
  */
 export effect function capturePendingReviews(input: {
-  readonly board: Board
+  readonly seen: Seen
   readonly conversation: number
   readonly conversationId: string | undefined
   readonly revision: number
@@ -133,7 +133,7 @@ export effect function capturePendingReviews(input: {
   const now = try Clock.currentTimeMillis
   const summaries: PendingReviewSummary[] = []
   const targets = new Map<string, PendingReviewTarget>()
-  const seen = input.board.snapshot()
+  const seen = input.seen
 
   for (const card of seen.media) {
     if (card.conversation !== input.conversation || card.revision !== input.revision

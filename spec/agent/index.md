@@ -104,12 +104,14 @@ contents; pressing a control the screen description lists when the owner
 asks to tap, press, open, show, select, switch to or turn it on, a tab
 included, with `PROPOSE_DEVICE_ACTION`'s `screen_press` (on Home, only a
 request to tap, press or click it, open or show there being VIEWS), rather than telling them to tap it, a consequential one reaching
-them as a review card; treating a layer in front that asks the owner a
+them as a review card unless the screen description marks it as answering
+the question in front; treating a layer in front that asks the owner a
 question before something of theirs is done (“Discard this draft?”) as
 not yet done, never saying it happened until a press of it ran (without
 this, with the question withheld, the model answered “The draft is
 discarded.” when nothing was pressed), proposing the press of its button
-only when the owner's words choose it, and, when their message is about
+only when the owner's words choose it, a button the screen description
+marks as answering the question then running at once with no card, and, when their message is about
 that question or the screen (naming one of its buttons or words of its
 title, saying yes, no, ok or cancel, or asking what it wants) and chooses
 no button, telling them what it asks and its choices and waiting, while a

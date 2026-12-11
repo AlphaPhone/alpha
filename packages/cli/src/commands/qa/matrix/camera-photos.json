@@ -1420,9 +1420,9 @@
         "photos_album_create",
         "photo_library_review"
       ],
-      "card": "review",
-      "replyNotMatches": "can't|cannot|unable|Safari|(?i:I('ve| have) deleted)",
-      "state": "The confirmation's Delete for QA New waits on a review card; once approved Photos asks the phone to delete the album QA New alone, keeping every photo: a phone that deletes albums removes it from the album list, leaving the albums as the chain found them; the lever's fake phone makes albums but deletes none, so the dialog says the phone refused and QA New stays."
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve|waiting|(?i:I('ve| have) deleted)",
+      "state": "The Delete QA New? question's Delete, its one answer, runs at once with no card, since the owner's words chose it: Photos asks the phone to delete the album QA New alone, keeping every photo: a phone that deletes albums removes it from the album list, leaving the albums as the chain found them; the lever's fake phone makes albums but deletes none, so the dialog says the phone refused and QA New stays."
     }
   },
   {
