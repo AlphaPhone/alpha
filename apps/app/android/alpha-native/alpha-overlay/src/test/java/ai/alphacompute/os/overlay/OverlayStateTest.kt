@@ -1476,6 +1476,7 @@ class OverlayStateTest {
         )!!
         val result = AssistSheetReducer.applySharedPayload(state, share)
         assertEquals(listOf(share.context), result.contexts)
+        assertEquals(result, AssistSheetReducer.leaveForeground(result))
         assertTrue(result.composerText.contains("new content"))
         for (busy in listOf(
             state.copy(composerText = "draft"),
@@ -1488,6 +1489,23 @@ class OverlayStateTest {
         for (url in listOf("file://disk/sample", "content://media/1", "https://name:password@site.example/")) {
             assertNull(AlphaOverlayBrokerProtocol.extractAssistContext(url, null))
         }
+    }
+
+    @Test
+    fun launchAndForegroundLossRetirePreviousPagesWithoutDroppingTheTypedDraft() {
+        val prior = AlphaOverlayBrokerProtocol.extractAssistContext("https://old.example/", "browser")!!
+        val next = AlphaOverlayBrokerProtocol.extractAssistContext("https://new.example/", "browser")!!
+        val before = AssistSheetReducer.withForegroundContext(AssistSheetState(composerText = "owner draft"), prior)
+        val launched = AssistSheetReducer.incomingContext(before, next, newLaunch = true)
+        assertEquals(listOf(next), launched.contexts)
+        assertEquals(next, AssistSheetReducer.cycleContext(launched).effectiveActiveContext)
+        assertNull(AssistSheetReducer.clearActiveWebContext(launched).effectiveActiveContext)
+        val left = AssistSheetReducer.leaveForeground(launched)
+        assertEquals("owner draft", left.composerText)
+        assertTrue(left.contexts.isEmpty())
+        assertNull(AssistSheetReducer.incomingContext(left, null, newLaunch = false).effectiveActiveContext)
+        val denied = AssistSheetReducer.setSeeScreenEnabled(before, false)
+        assertNull(AssistSheetReducer.incomingContext(denied, next, newLaunch = true).effectiveActiveContext)
     }
 
     @Test

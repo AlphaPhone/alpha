@@ -220,6 +220,9 @@ class AlphaOverlayAgentClientTest {
         var currentChecks = 0
         client.sendReviewedEmail(null, turn, 1) { ++currentChecks == 1 }
         assertEquals(1, sent.size)
+        currentChecks = 0
+        client.sendReviewedEmail(null, turn, 1) { ++currentChecks <= 2 }
+        assertEquals(1, sent.size)
         client.sendReviewedEmail(null, turn, 1) { true }
         assertEquals(2, sent.size)
         assertEquals("/api/conversations/chat-one/messages", sent.last().path)
@@ -383,6 +386,54 @@ class AlphaOverlayAgentClientTest {
         assertTrue(outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed)
         val failed = outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed
         assertEquals(AlphaOverlayBrokerProtocol.NO_AI_ENGINE_MESSAGE, failed.message)
+    }
+
+    @Test
+    fun lostForegroundStopsConversationAndLegacyPostsEvenAfterRetryOrRefresh() = runBlocking {
+        val page = requireNotNull(AlphaOverlayBrokerProtocol.extractAssistContext("https://page.example/", "browser"))
+        for (scenario in listOf("lookup", "retry", "legacy", "legacy retry", "refresh", "fallback", "sensitive")) {
+            val paths = CopyOnWriteArrayList<String>()
+            val current = AtomicBoolean(true)
+            val lookups = AtomicInteger(0)
+            val transport = FakeTransport(
+                onBind = { conn, _ -> conn.onServiceConnected(null, FakeBinder()); true },
+                onRequest = { _, frame, respond ->
+                    if (frame.method == "GET") {
+                        val id = lookups.incrementAndGet()
+                        if (scenario == "lookup" || scenario == "legacy") current.set(false)
+                        if (scenario.startsWith("legacy")) respond(AlphaOverlayAgentClient.BinderHttpResponse(405, ""))
+                        else respond(AlphaOverlayAgentClient.BinderHttpResponse(200, """{"id":"chat-$id"}"""))
+                    } else {
+                        paths.add(frame.path)
+                        assertTrue(frame.bodyUtf8.contains("page.example"))
+                        current.set(false)
+                        val status = when (scenario) {
+                            "refresh" -> 404
+                            "fallback" -> 405
+                            else -> 503
+                        }
+                        respond(AlphaOverlayAgentClient.BinderHttpResponse(status, "", "NOT_READY"))
+                    }
+                    true
+                },
+            )
+            val client = AlphaOverlayAgentClient(null, transport, transientRetryBackoffMs = 0L)
+            assertTrue(client.bind())
+            val result = client.sendChatFor(
+                null, "Explain", page.copy(isSensitive = scenario == "sensitive"), emptyList(), emptyList(), 1,
+                contextCurrent = { current.get() },
+            )
+            assertTrue(scenario, result is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed)
+            assertEquals(scenario, 412, (result as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed).status)
+            val expected = when (scenario) {
+                "lookup", "legacy", "sensitive" -> emptyList()
+                "legacy retry" -> listOf("/api/chat")
+                else -> listOf("/api/conversations/chat-1/messages")
+            }
+            assertEquals(scenario, expected, paths)
+            if (scenario == "refresh") assertEquals(2, lookups.get())
+            client.unbind()
+        }
     }
 
     @Test

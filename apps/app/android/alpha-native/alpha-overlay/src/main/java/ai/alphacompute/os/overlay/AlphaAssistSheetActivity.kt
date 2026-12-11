@@ -88,7 +88,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private var historyForFreshConversation: List<AssistTurn>? = null
     private var originalChat: OverlayReceiptStore.SavedConversation? = null
     private var pendingInitialPrompt: String? = null
-    private var pendingEmail: Intent? = null
+    @Volatile private var pendingEmail: Intent? = null
     private var emailHandoff: Job? = null
     private var ttsEngine: TextToSpeech? = null
     private var ttsReady: Boolean = false
@@ -209,6 +209,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
         lifecycleScope.launch { agentClient.ownerSession.collect(::switchOwner) }
         screenOff = AlphaCrossAppIntents.onScreenOff(this) {
+            sheetState = AssistSheetReducer.leaveForeground(sheetState)
             retireEmail()
             voiceEntry.retire()
             requestingMic = false
@@ -409,6 +410,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        sheetState = AssistSheetReducer.leaveForeground(sheetState)
         retireEmail()
         resumed = false
         super.onPause()
@@ -943,6 +945,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 session = session,
                 prompt = resolvedPrompt,
                 activeContext = activeContext,
+                contextCurrent = { sheetState.effectiveActiveContext === activeContext },
                 sharedAttachments = attachments,
                 images = images,
                 nextSnapId = sheetState.nextSnapId,

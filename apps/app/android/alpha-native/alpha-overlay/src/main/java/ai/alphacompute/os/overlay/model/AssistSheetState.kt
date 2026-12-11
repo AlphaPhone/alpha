@@ -422,10 +422,15 @@ object AssistSheetReducer {
         )
     }
 
-    internal fun incomingContext(state: AssistSheetState, context: ActiveAppContext?, newLaunch: Boolean): AssistSheetState =
-        if (context != null) withForegroundContext(state, context)
-        else if (newLaunch && state.contexts.isNotEmpty()) state.copy(contexts = emptyList(), activeContextIndex = 0)
-        else state
+    internal fun incomingContext(state: AssistSheetState, context: ActiveAppContext?, newLaunch: Boolean): AssistSheetState {
+        val base = if (newLaunch && state.contexts.isNotEmpty()) state.copy(contexts = emptyList(), activeContextIndex = 0) else state
+        return if (context == null) base else withForegroundContext(base, context)
+    }
+
+    internal fun leaveForeground(state: AssistSheetState): AssistSheetState =
+        if (state.contexts.any { it.packageName.isNotBlank() || it.webUri != null }) {
+            state.copy(contexts = emptyList(), activeContextIndex = 0)
+        } else state
 
     fun clearActiveWebContext(state: AssistSheetState): AssistSheetState {
         val current = state.activeContext ?: return state
