@@ -97,3 +97,18 @@ diff --git a/java/src/com/android/inputmethod/latin/utils/ImportantNoticeUtils.j
              return false;
          }
  
+diff --git a/java/src/com/android/inputmethod/latin/LatinIME.java b/java/src/com/android/inputmethod/latin/LatinIME.java
+--- a/java/src/com/android/inputmethod/latin/LatinIME.java
++++ b/java/src/com/android/inputmethod/latin/LatinIME.java
+@@ -1992,6 +1992,11 @@
+         final Keyboard keyboard = mKeyboardSwitcher.getKeyboard();
+         final int keyboardMode = keyboard != null ? keyboard.mId.mMode : -1;
+         p.println("  Keyboard mode = " + keyboardMode);
++        if (keyboard != null) {
++            p.println("  Keyboard theme = " + keyboard.mThemeId);
++            p.println("  Keyboard width = " + keyboard.mOccupiedWidth);
++            p.println("  Keyboard height = " + keyboard.mOccupiedHeight);
++        }
+         final SettingsValues settingsValues = mSettings.getCurrent();
+         p.println(settingsValues.dump());
+         p.println(mDictionaryFacilitator.dump(this /* context */));
