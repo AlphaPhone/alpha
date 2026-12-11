@@ -303,16 +303,12 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     @Test
     public void explicitScreenshotAttachmentOnOwnedAppIncludesImageWithoutAutoCapture() throws Exception {
         AtomicInteger captureCalls = new AtomicInteger();
-        AlphaOverlayChatClient.ScreenSnapshot notesClear = AlphaOverlayChatClient.snapshotFromObservation(
-            "ai.alphacompute.native.notes",
-            "Notes",
-            "NotesActivity",
-            AlphaControlPolicy.ScreenProtection.ScreenClear,
-            null,
-            Collections.emptyList(),
-            ""
-        );
-        AlphaAccessibilityService.CapturedObservation clear = captureTarget(notesClear.packageName, AlphaControlPolicy.ScreenProtection.ScreenClear);
+        var clear = captureTarget("ai.alphacompute.native.notes", AlphaControlPolicy.ScreenProtection.ScreenClear);
+        var notesClear = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(clear, "Notes", true, "");
+        assertTrue(notesClear.ownedDirectActionApp);
+        assertEquals(clear.primaryWindowId, notesClear.primaryWindowId);
+        assertEquals(0, notesClear.readableNodes);
+        assertEquals("", notesClear.summary);
         AtomicReference<AlphaAccessibilityService.CapturedObservation> visible = new AtomicReference<>(clear);
         AtomicReference<AlphaAccessibilityService.CapturedObservation> afterRead = new AtomicReference<>(clear);
         try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(
@@ -323,6 +319,9 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                 return new byte[] {(byte) 0xFF, (byte) 0xD8, 1, 2, (byte) 0xFF, (byte) 0xD9};
             }
         )) {
+            var withheld = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(clear, "Notes", false, "");
+            assertNull(chooseScreen(client, withheld));
+            assertEquals(0, captureCalls.get());
             AlphaOverlayAttachments.AttachmentItem explicitShot = chooseScreen(client, notesClear);
             assertNotNull(explicitShot);
             assertEquals(1, captureCalls.get());

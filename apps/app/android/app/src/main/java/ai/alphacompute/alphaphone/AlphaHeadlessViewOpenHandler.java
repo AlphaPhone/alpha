@@ -15,7 +15,6 @@ import ai.alphacompute.ipc.IAlphaActionCallback;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentService;
 import ai.eliza.os.agent.ChannelPolicy.CallerKind;
-import ai.eliza.os.agent.ChannelPolicy.FailCode;
 import ai.eliza.os.agent.ChannelPolicy.Outcome;
 import ai.eliza.os.agent.ChannelPolicy.Topic;
 import android.app.ActivityOptions;
@@ -39,7 +38,6 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -340,6 +338,8 @@ public final class AlphaHeadlessViewOpenHandler {
 
     /** Side-effect abstraction enabling deterministic JVM tests for all launch and navigation paths. */
     public interface LaunchExecutor {
+        default boolean isCurrent() { return true; }
+        default ViewOrigin origin() { return null; }
         boolean isSignedAlphaInstalled(String packageName);
         boolean launchAgentOpen(String packageName, String rawUri, String claimId, String payloadJson,
             Consumer<Boolean> onCallbackResult);
@@ -382,6 +382,24 @@ public final class AlphaHeadlessViewOpenHandler {
     @FunctionalInterface
     public interface AgentRpc {
         CompletableFuture<AgentChannel.Response> request(String method, String path, byte[] body);
+    }
+
+    public record ViewOrigin(AgentChannel channel, long epoch) implements AgentRpc {
+        public ViewOrigin(AgentChannel channel) {
+            this(channel, channel == null ? 0L : channel.policy().servingEpoch());
+        }
+
+        public boolean current() {
+            return channel != null && epoch > 0 && channel.policy().servingEpoch() == epoch;
+        }
+
+        @Override public CompletableFuture<AgentChannel.Response> request(String method, String path, byte[] body) {
+            if (channel == null) return CompletableFuture.completedFuture(null);
+            synchronized (channel.policy()) {
+                return current() ? channel.request(CallerKind.RENDERER, method, path, body)
+                    : CompletableFuture.completedFuture(null);
+            }
+        }
     }
 
     /** Incremental line-buffered SSE scanner extracting {@code VIEWS}, {@code BROWSER_OPEN}, and Maps handoffs. */
@@ -532,17 +550,18 @@ public final class AlphaHeadlessViewOpenHandler {
 
     private static final ConcurrentHashMap<String, AtomicLong> TURN_EPOCHS = new ConcurrentHashMap<>();
 
-    private static final Map<String, String> ACTIVE_VIEW_FEED_SUBSCRIPTIONS = new LinkedHashMap<>();
+    private record ViewFeed(ViewOrigin origin, String clientId) {}
+    private static final Map<ViewFeed, String> ACTIVE_VIEW_FEED_SUBSCRIPTIONS = new LinkedHashMap<>();
     private static final long LAST_LAUNCHED_VIEW_WINDOW_MS = 180_000L;
-    private static volatile String lastLaunchedView = "";
-    private static volatile long lastLaunchedViewAtMs;
+    private record RecentView(String id, long atNanos, ViewOrigin origin) {}
+    private static volatile RecentView lastLaunchedView;
 
     private AlphaHeadlessViewOpenHandler() {}
 
     private static Map<String, ViewTarget> buildViewTargets() {
         Map<String, ViewTarget> map = new LinkedHashMap<>();
         register(map, new ViewTarget("home", "home", "/", null, true), "home screen", "launcher");
-        register(map, new ViewTarget("back", "back", "/", null, false), "go back", "previous");
+        register(map, new ViewTarget("back", "back", "/", null, false), "go back", "previous", "previous screen");
         register(map, new ViewTarget("phone", "phone", "/", null, false), "dialer", "keypad");
         register(map, new ViewTarget("messages", "messages", "/", null, false), "sms", "texts");
         register(map, new ViewTarget("contacts", "contacts", "/", null, false), "people");
@@ -1183,29 +1202,24 @@ public final class AlphaHeadlessViewOpenHandler {
         );
     }
 
-    static void recordLaunchedView(String viewId) {
+    static void recordLaunchedView(String viewId, ViewOrigin origin) {
         String normalized = normalizeObservationView(viewId);
         if (normalized == null || OBSERVATION_VIEW_HOME.equals(normalized) || "back".equals(normalized)) {
             clearLastLaunchedView();
             return;
         }
-        lastLaunchedView = normalized;
-        lastLaunchedViewAtMs = System.currentTimeMillis();
+        lastLaunchedView = new RecentView(normalized, System.nanoTime(), origin);
     }
 
     static void clearLastLaunchedView() {
-        lastLaunchedView = "";
-        lastLaunchedViewAtMs = 0L;
+        lastLaunchedView = null;
     }
 
-    private static String currentLastLaunchedView() {
-        String view = lastLaunchedView;
-        long at = lastLaunchedViewAtMs;
-        if (view == null || view.isEmpty() || at <= 0L) return null;
-        if ((System.currentTimeMillis() - at) > LAST_LAUNCHED_VIEW_WINDOW_MS) {
-            return null;
-        }
-        return view;
+    static String currentLastLaunchedView() {
+        RecentView view = lastLaunchedView;
+        if (view == null || (view.origin() != null && !view.origin().current())) return null;
+        long elapsed = System.nanoTime() - view.atNanos();
+        return elapsed >= 0 && elapsed <= TimeUnit.MILLISECONDS.toNanos(LAST_LAUNCHED_VIEW_WINDOW_MS) ? view.id() : null;
     }
 
     static String resolveForegroundObservationView(
@@ -1818,10 +1832,12 @@ public final class AlphaHeadlessViewOpenHandler {
     }
 
     /** Dispatches a prepared {@code VIEWS}, Maps, or Browser command handoff asynchronously on the Headless Core worker. */
-    public static void dispatchPreparedAsync(Context context, AgentChannel channel, PreparedView prepared) {
+    public static void dispatchPreparedAsync(Context context, ViewOrigin origin, PreparedView prepared) {
         if (context == null || prepared == null) return;
         boolean directHandoff = prepared.isMapsHandoff() || prepared.isBrowserCommand();
-        if (!directHandoff && channel == null) return;
+        if (origin == null || !origin.current()) return;
+        LaunchExecutor executor = createAndroidExecutor(context, origin);
+        if (!executor.isCurrent()) return;
         if (directHandoff) {
             if (!handoffDedupAllow(prepared.requestId())) return;
         } else {
@@ -1830,23 +1846,20 @@ public final class AlphaHeadlessViewOpenHandler {
         Context appContext = context.getApplicationContext();
         VIEW_EXECUTOR.execute(() -> {
             AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
-            LaunchExecutor executor = createAndroidExecutor(appContext);
-            AgentRpc rpc = channel == null
-                ? null
-                : (method, path, body) -> channel.request(CallerKind.RENDERER, method, path, body);
-            executePreparedView(prepared, policy, executor, rpc);
+            executePreparedView(prepared, policy, executor, origin);
         });
     }
 
     /** Dispatches a prepared {@code MAPS_NAVIGATION_START} or {@code MAPS_SELECT} handoff asynchronously. */
-    public static void dispatchMapsHandoffAsync(Context context, PreparedMapsHandoff prepared) {
+    private static void dispatchMapsHandoffAsync(Context context, ViewOrigin origin, PreparedMapsHandoff prepared) {
         if (context == null || prepared == null) return;
-        if (prepared.buildAlphaUri().isEmpty()) return;
+        LaunchExecutor executor = createAndroidExecutor(context, origin);
+        if (!executor.isCurrent() || prepared.buildAlphaUri().isEmpty()) return;
         if (!handoffDedupAllow(prepared.requestKey())) return;
         Context appContext = context.getApplicationContext();
         VIEW_EXECUTOR.execute(() -> {
             AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
-            executeMapsHandoff(prepared, policy, createAndroidExecutor(appContext));
+            executeMapsHandoff(prepared, policy, executor);
         });
     }
 
@@ -2141,18 +2154,25 @@ public final class AlphaHeadlessViewOpenHandler {
                 payloadJson,
                 callbackResult == null ? null : callbackResult::complete
             )) {
-                recordLaunchedView("maps");
+                if (!executor.isCurrent()) return false;
                 executor.collapseOverlay();
-                if (!awaitCallback) return true;
-                try {
-                    Boolean confirmed = callbackResult.get(ACTION_CALLBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                    return !Boolean.FALSE.equals(confirmed);
-                } catch (Exception timedOut) {
-                    return true;
-                }
+                if (awaitCallback && !Boolean.TRUE.equals(confirmation(callbackResult, executor, ACTION_CALLBACK_TIMEOUT_MS))) return false;
+                recordLaunchedView("maps", executor.origin());
+                return true;
             }
         }
         return false;
+    }
+
+    private static Boolean confirmation(CompletableFuture<Boolean> pending, LaunchExecutor executor, long timeout) {
+        try {
+            Boolean accepted = pending.get(timeout, TimeUnit.MILLISECONDS);
+            return executor.isCurrent() ? accepted : null;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException unavailable) {
+        }
+        return null;
     }
 
     /** Dispatches {@code alpha://browser/back}, {@code /forward}, or {@code /reload} to signed native Alpha Browser. */
@@ -2186,14 +2206,10 @@ public final class AlphaHeadlessViewOpenHandler {
                 payloadJson,
                 callbackResult == null ? null : callbackResult::complete
             )) {
+                if (!executor.isCurrent()) return false;
                 executor.collapseOverlay();
                 if (!awaitCallback) return true;
-                try {
-                    Boolean confirmed = callbackResult.get(ACTION_CALLBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                    return !Boolean.FALSE.equals(confirmed);
-                } catch (Exception timedOut) {
-                    return true;
-                }
+                return Boolean.TRUE.equals(confirmation(callbackResult, executor, ACTION_CALLBACK_TIMEOUT_MS));
             }
         }
         return false;
@@ -2206,7 +2222,7 @@ public final class AlphaHeadlessViewOpenHandler {
         LaunchExecutor executor,
         AgentRpc rpc
     ) {
-        if (command == null || !command.interactFrame() || policy == null || executor == null || rpc == null) {
+        if (command == null || !command.interactFrame() || policy == null || executor == null || rpc == null || !executor.isCurrent()) {
             return false;
         }
         String subaction = normalizeBrowserSubaction(command.subaction());
@@ -2228,7 +2244,7 @@ public final class AlphaHeadlessViewOpenHandler {
             }
             JSONObject claimJson = new JSONObject(new String(claimResp.body(), StandardCharsets.UTF_8));
             String claimId = claimJson.optString("claimId", "").trim();
-            if (claimId.isEmpty()) return false;
+            if (claimId.isEmpty() || !executor.isCurrent()) return false;
 
             boolean dispatched = launchBrowserCommand(policy, executor, subaction, claimId);
             JSONObject resultReq = new JSONObject()
@@ -2249,12 +2265,13 @@ public final class AlphaHeadlessViewOpenHandler {
             } else {
                 resultReq.put("error", "Browser could not run " + subaction + " right now.");
             }
-            rpc.request(
+            if (!executor.isCurrent()) return false;
+            var settled = rpc.request(
                 "POST",
                 ROUTE_INTERACT_RESULT,
                 resultReq.toString().getBytes(StandardCharsets.UTF_8)
             ).get(AGENT_RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            return dispatched;
+            return dispatched && settled != null && settled.status() >= 200 && settled.status() < 300 && executor.isCurrent();
         } catch (Exception failed) {
             warnQuietly("Browser interact failed for " + subaction + ": " + failed.getMessage());
             return false;
@@ -2264,32 +2281,28 @@ public final class AlphaHeadlessViewOpenHandler {
     /** Handles an incoming {@code Topic.VIEW} {@code view:interact} frame asynchronously on the Headless Core worker. */
     public static boolean handleViewInteractEventAsync(
         Context context,
-        AgentChannel channel,
+        ViewOrigin origin,
         String expectedClientId,
         JSONObject event
     ) {
-        if (context == null || channel == null || event == null) return false;
+        if (context == null || origin == null || event == null) return false;
+        LaunchExecutor executor = createAndroidExecutor(context, origin);
+        if (!executor.isCurrent()) return false;
         PreparedBrowserCommand command = extractBrowserCommandInteract(event, expectedClientId);
         if (command != null) {
             if (!claimDedupAllow(command.requestId())) return false;
             Context appContext = context.getApplicationContext();
             VIEW_EXECUTOR.execute(() -> {
                 AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
-                executeBrowserInteractFrame(
-                    command,
-                    policy,
-                    createAndroidExecutor(appContext),
-                    (method, path, body) -> channel.request(CallerKind.RENDERER, method, path, body)
-                );
+                executeBrowserInteractFrame(command, policy, executor, origin);
             });
             return true;
         }
         PreparedBrowserCommand unsupported = extractUnsupportedBrowserCommandInteract(event, expectedClientId);
         if (unsupported != null && claimDedupAllow(unsupported.requestId())) {
-            VIEW_EXECUTOR.execute(() -> failUnsupportedBrowserInteractFrame(
-                unsupported,
-                (method, path, body) -> channel.request(CallerKind.RENDERER, method, path, body)
-            ));
+            VIEW_EXECUTOR.execute(() -> {
+                if (executor.isCurrent()) failUnsupportedBrowserInteractFrame(unsupported, origin);
+            });
             return true;
         }
         return false;
@@ -2379,45 +2392,48 @@ public final class AlphaHeadlessViewOpenHandler {
             || clientId == null || !CLIENT_ID_PATTERN.matcher(clientId).matches()) {
             return;
         }
+        ViewOrigin origin = new ViewOrigin(channel);
+        if (!origin.current()) return;
         Context appContext = context.getApplicationContext();
-        synchronized (ACTIVE_VIEW_FEED_SUBSCRIPTIONS) {
-            if (ACTIVE_VIEW_FEED_SUBSCRIPTIONS.containsKey(clientId)) {
-                return;
+        ViewFeed feed = new ViewFeed(origin, clientId);
+        String subId = "hv-" + UUID.randomUUID();
+        AgentChannel.Listener listener = new AgentChannel.Listener() {
+            @Override public void head(String id, long index, int status, Map<String, String> headers) {}
+            @Override public void chunk(String id, long index, byte[] data) {}
+
+            @Override public void event(String id, long index, JSONObject event) {
+                if (origin.current()) handleViewInteractEventAsync(appContext, origin, clientId, event);
             }
-            while (ACTIVE_VIEW_FEED_SUBSCRIPTIONS.size() >= MAX_VIEW_FEED_SUBSCRIPTIONS) {
-                Iterator<Map.Entry<String, String>> it = ACTIVE_VIEW_FEED_SUBSCRIPTIONS.entrySet().iterator();
-                if (!it.hasNext()) break;
-                Map.Entry<String, String> eldest = it.next();
-                it.remove();
-                try {
-                    channel.abort(VIEW_FEED_OWNER, eldest.getValue());
-                } catch (Throwable ignored) {
+
+            @Override public void settled(String id, Outcome outcome, byte[] body) {
+                synchronized (ACTIVE_VIEW_FEED_SUBSCRIPTIONS) {
+                    ACTIVE_VIEW_FEED_SUBSCRIPTIONS.remove(feed, subId);
                 }
             }
-            String subId = "hv-" + UUID.randomUUID();
-            FailCode refused;
-            try {
-                refused = channel.subscribe(VIEW_FEED_OWNER, subId, Topic.VIEW, clientId, new AgentChannel.Listener() {
-                    @Override public void head(String id, long index, int status, Map<String, String> headers) {}
-                    @Override public void chunk(String id, long index, byte[] data) {}
-
-                    @Override public void event(String id, long index, JSONObject event) {
-                        handleViewInteractEventAsync(appContext, channel, clientId, event);
-                    }
-
-                    @Override public void settled(String id, Outcome outcome, byte[] body) {
-                        synchronized (ACTIVE_VIEW_FEED_SUBSCRIPTIONS) {
-                            if (subId.equals(ACTIVE_VIEW_FEED_SUBSCRIPTIONS.get(clientId))) {
-                                ACTIVE_VIEW_FEED_SUBSCRIPTIONS.remove(clientId);
-                            }
-                        }
-                    }
-                });
-            } catch (Throwable unavailable) {
-                return;
+        };
+        Map.Entry<ViewFeed, String> evicted = null;
+        synchronized (ACTIVE_VIEW_FEED_SUBSCRIPTIONS) {
+            if (ACTIVE_VIEW_FEED_SUBSCRIPTIONS.containsKey(feed)) return;
+            synchronized (channel.policy()) {
+                if (!origin.current()) return;
+                try {
+                    if (channel.subscribe(VIEW_FEED_OWNER, subId, Topic.VIEW, clientId, listener) != null) return;
+                } catch (RuntimeException unavailable) {
+                    return;
+                }
             }
-            if (refused == null) {
-                ACTIVE_VIEW_FEED_SUBSCRIPTIONS.put(clientId, subId);
+            if (ACTIVE_VIEW_FEED_SUBSCRIPTIONS.size() >= MAX_VIEW_FEED_SUBSCRIPTIONS) {
+                var oldest = ACTIVE_VIEW_FEED_SUBSCRIPTIONS.entrySet().iterator();
+                var entry = oldest.next();
+                evicted = Map.entry(entry.getKey(), entry.getValue());
+                oldest.remove();
+            }
+            ACTIVE_VIEW_FEED_SUBSCRIPTIONS.put(feed, subId);
+        }
+        if (evicted != null) {
+            try {
+                evicted.getKey().origin().channel().abort(VIEW_FEED_OWNER, evicted.getValue());
+            } catch (RuntimeException ignored) {
             }
         }
     }
@@ -2425,6 +2441,7 @@ public final class AlphaHeadlessViewOpenHandler {
     /** Dispatches a prepared {@code BROWSER_OPEN} handoff asynchronously, gating non-{@code atOnce} opens behind owner review. */
     public static void dispatchBrowserOpenAsync(
         Context context,
+        ViewOrigin origin,
         PreparedBrowserOpen prepared,
         BrowserOpenReviewer reviewer
     ) {
@@ -2432,22 +2449,19 @@ public final class AlphaHeadlessViewOpenHandler {
         String safeUrl = sanitizeBrowserOpenUrl(prepared.url());
         if (safeUrl == null) return;
         if (!prepared.atOnce() && reviewer == null) return;
-        if (!browserOpenDedupAllow(prepared.requestKey())) return;
+        LaunchExecutor executor = createAndroidExecutor(context, origin);
+        if (!executor.isCurrent() || !browserOpenDedupAllow(prepared.requestKey())) return;
         Context appContext = context.getApplicationContext();
+        Runnable open = () -> {
+            if (executor.isCurrent()) launchBrowserUrl(AlphaSuitePolicyLoader.load(appContext), executor, safeUrl);
+        };
         if (prepared.atOnce()) {
-            VIEW_EXECUTOR.execute(() -> {
-                AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
-                launchBrowserUrl(policy, createAndroidExecutor(appContext), safeUrl);
+            VIEW_EXECUTOR.execute(open);
+        } else {
+            reviewer.review("Open this page?", safeUrl, "Open", "Cancel", approved -> {
+                if (Boolean.TRUE.equals(approved)) VIEW_EXECUTOR.execute(open);
             });
-            return;
         }
-        reviewer.review("Open this page?", safeUrl, "Open", "Cancel", approved -> {
-            if (!Boolean.TRUE.equals(approved)) return;
-            VIEW_EXECUTOR.execute(() -> {
-                AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
-                launchBrowserUrl(policy, createAndroidExecutor(appContext), safeUrl);
-            });
-        });
     }
 
     /** Executes a {@code BROWSER_OPEN} handoff synchronously (immediate when {@code atOnce}, else owner-reviewed). */
@@ -2498,7 +2512,8 @@ public final class AlphaHeadlessViewOpenHandler {
             String pkg = rule.applicationId();
             if (!executor.isSignedAlphaInstalled(pkg)) continue;
             if (executor.launchAgentOpen(pkg, deepUri, null, payloadJson, null)) {
-                recordLaunchedView("browser");
+                if (!executor.isCurrent()) return false;
+                recordLaunchedView("browser", executor.origin());
                 executor.collapseOverlayForBrowserPage();
                 return true;
             }
@@ -2509,34 +2524,34 @@ public final class AlphaHeadlessViewOpenHandler {
     /** Dispatches any prepared {@code VIEWS} or {@code BROWSER_OPEN} handoff found inside an SSE event on a background thread. */
     public static void handleSseEventAsync(
         Context context,
-        AgentChannel channel,
+        ViewOrigin origin,
         JSONObject event,
         String expectedClientId
     ) {
-        handleSseEventAsync(context, channel, event, expectedClientId, null);
+        handleSseEventAsync(context, origin, event, expectedClientId, null);
     }
 
     /** Dispatches any prepared {@code VIEWS}, Maps, or {@code BROWSER_OPEN} handoff found inside an SSE event on a background thread. */
     public static void handleSseEventAsync(
         Context context,
-        AgentChannel channel,
+        ViewOrigin origin,
         JSONObject event,
         String expectedClientId,
         BrowserOpenReviewer reviewer
     ) {
-        if (context == null || channel == null || event == null || expectedClientId == null || expectedClientId.isBlank()) {
+        if (context == null || origin == null || event == null || expectedClientId == null || expectedClientId.isBlank()) {
             return;
         }
         JSONArray actionResults = event.optJSONArray("actionResults");
         String turnKey = extractTurnKey(event, UUID.randomUUID().toString());
         PreparedView prepared = extractPreparedView(actionResults, expectedClientId, turnKey);
         if (prepared != null) {
-            dispatchPreparedAsync(context, channel, prepared);
+            dispatchPreparedAsync(context, origin, prepared);
         }
         if (prepared == null || !"maps".equals(prepared.viewId())) {
             PreparedMapsHandoff mapsHandoff = extractPreparedMapsHandoff(actionResults, expectedClientId, turnKey);
             if (mapsHandoff != null) {
-                dispatchMapsHandoffAsync(context, mapsHandoff);
+                dispatchMapsHandoffAsync(context, origin, mapsHandoff);
             }
         }
         PreparedBrowserOpen browserOpen = extractPreparedBrowserOpen(
@@ -2545,29 +2560,29 @@ public final class AlphaHeadlessViewOpenHandler {
             turnKey
         );
         if (browserOpen != null) {
-            dispatchBrowserOpenAsync(context, browserOpen, reviewer);
+            dispatchBrowserOpenAsync(context, origin, browserOpen, reviewer);
         }
     }
 
     /** Dispatches any prepared {@code VIEWS}, Maps, or {@code BROWSER_OPEN} handoff found inside a unary JSON reply body. */
     public static void handleUnaryReplyBytesAsync(
         Context context,
-        AgentChannel channel,
+        ViewOrigin origin,
         byte[] replyBody,
         String expectedClientId
     ) {
-        handleUnaryReplyBytesAsync(context, channel, replyBody, expectedClientId, null);
+        handleUnaryReplyBytesAsync(context, origin, replyBody, expectedClientId, null);
     }
 
     /** Dispatches any prepared {@code VIEWS}, Maps, or {@code BROWSER_OPEN} handoff found inside a unary JSON reply body. */
     public static void handleUnaryReplyBytesAsync(
         Context context,
-        AgentChannel channel,
+        ViewOrigin origin,
         byte[] replyBody,
         String expectedClientId,
         BrowserOpenReviewer reviewer
     ) {
-        if (context == null || channel == null || replyBody == null || replyBody.length == 0
+        if (context == null || origin == null || replyBody == null || replyBody.length == 0
             || expectedClientId == null || expectedClientId.isBlank()) {
             return;
         }
@@ -2577,12 +2592,12 @@ public final class AlphaHeadlessViewOpenHandler {
             String turnKey = extractTurnKey(root, UUID.randomUUID().toString());
             PreparedView prepared = extractPreparedView(actionResults, expectedClientId, turnKey);
             if (prepared != null) {
-                dispatchPreparedAsync(context, channel, prepared);
+                dispatchPreparedAsync(context, origin, prepared);
             }
             if (prepared == null || !"maps".equals(prepared.viewId())) {
                 PreparedMapsHandoff mapsHandoff = extractPreparedMapsHandoff(actionResults, expectedClientId, turnKey);
                 if (mapsHandoff != null) {
-                    dispatchMapsHandoffAsync(context, mapsHandoff);
+                    dispatchMapsHandoffAsync(context, origin, mapsHandoff);
                 }
             }
             PreparedBrowserOpen browserOpen = extractPreparedBrowserOpen(
@@ -2591,7 +2606,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 turnKey
             );
             if (browserOpen != null) {
-                dispatchBrowserOpenAsync(context, browserOpen, reviewer);
+                dispatchBrowserOpenAsync(context, origin, browserOpen, reviewer);
             }
         } catch (JSONException ignored) {
         }
@@ -2723,7 +2738,7 @@ public final class AlphaHeadlessViewOpenHandler {
         LaunchExecutor executor,
         AgentRpc rpc
     ) {
-        if (prepared == null || policy == null || executor == null) return false;
+        if (prepared == null || policy == null || executor == null || !executor.isCurrent()) return false;
         if (prepared.isMapsHandoff()) {
             PreparedMapsHandoff handoff = PreparedMapsHandoff.deserialize(prepared.subview());
             return executeMapsHandoff(handoff, policy, executor);
@@ -2752,7 +2767,7 @@ public final class AlphaHeadlessViewOpenHandler {
             }
             JSONObject claimJson = new JSONObject(new String(claimResp.body(), StandardCharsets.UTF_8));
             String claimId = claimJson.optString("claimId", "").trim();
-            if (claimId.isEmpty()) return false;
+            if (claimId.isEmpty() || !executor.isCurrent()) return false;
             JSONObject savedTarget = claimJson.optJSONObject("target");
 
             boolean switched;
@@ -2781,12 +2796,13 @@ public final class AlphaHeadlessViewOpenHandler {
                 .put("claimId", claimId)
                 .put("success", switched)
                 .put("result", resultObj);
-            rpc.request(
+            if (!executor.isCurrent()) return false;
+            var settled = rpc.request(
                 "POST",
                 ROUTE_INTERACT_RESULT,
                 resultReq.toString().getBytes(StandardCharsets.UTF_8)
             ).get(AGENT_RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            return switched;
+            return switched && settled != null && settled.status() >= 200 && settled.status() < 300 && executor.isCurrent();
         } catch (Exception failed) {
             warnQuietly("View handoff failed for " + prepared.viewId() + ": " + failed.getMessage());
             return false;
@@ -2802,7 +2818,7 @@ public final class AlphaHeadlessViewOpenHandler {
         boolean savedNote,
         JSONObject savedTarget
     ) {
-        if (policy == null || executor == null || rawViewId == null || rawViewId.isBlank()) return false;
+        if (policy == null || executor == null || rawViewId == null || rawViewId.isBlank() || !executor.isCurrent()) return false;
         ViewTarget route = resolveViewRoute(rawViewId);
         if (route == null) return false;
         if (route.home()) {
@@ -2810,25 +2826,25 @@ public final class AlphaHeadlessViewOpenHandler {
             AlphaContextRegistryService.clearForegroundRegistered();
             AlphaAgentBrokerService.clearRecentNativeCaller();
             executor.collapseOverlay();
-            return executor.launchHome();
+            return executor.isCurrent() && executor.launchHome();
         }
         if ("back".equals(route.canonicalViewId())) {
             clearLastLaunchedView();
             AlphaContextRegistryService.clearForegroundRegistered();
             AlphaAgentBrokerService.clearRecentNativeCaller();
             executor.collapseOverlayForBack();
-            return executor.performBack();
+            return executor.isCurrent() && executor.performBack() && executor.isCurrent();
         }
         if (route.systemSettingsAction() != null && !route.systemSettingsAction().isBlank()) {
             if (executor.launchSystemSettings(route.systemSettingsAction())) {
-                recordLaunchedView(route.canonicalViewId());
+                recordLaunchedView(route.canonicalViewId(), executor.origin());
                 executor.collapseOverlay();
                 return true;
             }
             if (route.fallbackSystemSettingsAction() != null
                 && !route.fallbackSystemSettingsAction().isBlank()
                 && executor.launchSystemSettings(route.fallbackSystemSettingsAction())) {
-                recordLaunchedView(route.canonicalViewId());
+                recordLaunchedView(route.canonicalViewId(), executor.origin());
                 executor.collapseOverlay();
                 return true;
             }
@@ -2852,7 +2868,7 @@ public final class AlphaHeadlessViewOpenHandler {
             if (OS_SETTINGS_PACKAGE.equals(pkg)) {
                 String settingsRoute = route.settingsRoute() == null ? "hub" : route.settingsRoute();
                 if (executor.launchSettingsRoute(pkg, settingsRoute) || executor.launchPackage(pkg)) {
-                    recordLaunchedView(route.canonicalViewId());
+                    recordLaunchedView(route.canonicalViewId(), executor.origin());
                     executor.collapseOverlay();
                     return true;
                 }
@@ -2869,7 +2885,8 @@ public final class AlphaHeadlessViewOpenHandler {
                     payloadJson,
                     callbackResult == null ? null : callbackResult::complete
                 )) {
-                recordLaunchedView(route.canonicalViewId());
+                if (!executor.isCurrent()) return false;
+                recordLaunchedView(route.canonicalViewId(), executor.origin());
                 if (shouldForceCollapseOverlayForView(route)) {
                     executor.collapseOverlayForBrowserPage();
                 } else {
@@ -2879,29 +2896,15 @@ public final class AlphaHeadlessViewOpenHandler {
                 if (!awaitCallback) {
                     return true;
                 }
-                if (savedNote) {
-                    try {
-                        Boolean confirmed = callbackResult.get(SAVED_NOTE_CALLBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                        return Boolean.TRUE.equals(confirmed);
-                    } catch (Exception timedOut) {
-                        return false;
-                    }
-                }
-                try {
-                    Boolean confirmed = callbackResult.get(ACTION_CALLBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                    if (!Boolean.FALSE.equals(confirmed)) {
-                        return true;
-                    }
-                } catch (Exception timedOut) {
-                    return true;
-                }
-                if (!isRootRoute(route)) {
-                    clearLastLaunchedView();
-                    return false;
-                }
+                Boolean confirmed = confirmation(callbackResult, executor,
+                    savedNote ? SAVED_NOTE_CALLBACK_TIMEOUT_MS : ACTION_CALLBACK_TIMEOUT_MS);
+                if (Boolean.TRUE.equals(confirmed)) return true;
+                if (!executor.isCurrent()) return false;
+                clearLastLaunchedView();
+                if (confirmed == null || savedNote || !isRootRoute(route)) return false;
             }
-            if (!savedNote && executor.launchPackage(pkg)) {
-                recordLaunchedView(route.canonicalViewId());
+            if (!savedNote && executor.isCurrent() && executor.launchPackage(pkg)) {
+                recordLaunchedView(route.canonicalViewId(), executor.origin());
                 if (!overlayCollapsed) {
                     if (shouldForceCollapseOverlayForView(route)) {
                         executor.collapseOverlayForBrowserPage();
@@ -3095,10 +3098,23 @@ public final class AlphaHeadlessViewOpenHandler {
 
     /** Creates the live Android {@link LaunchExecutor} bound to {@code context}. */
     public static LaunchExecutor createAndroidExecutor(Context context) {
+        return createAndroidExecutor(context, new ViewOrigin(AgentService.channel()));
+    }
+
+    private static LaunchExecutor createAndroidExecutor(Context context, ViewOrigin origin) {
         Context appContext = context.getApplicationContext();
+        AlphaAgentService.Session session = AlphaAgentService.servingSession(appContext);
         return new LaunchExecutor() {
+            @Override public ViewOrigin origin() { return origin; }
+
+            @Override public boolean isCurrent() {
+                return session != null && origin != null && origin.channel() == AgentService.channel()
+                    && session.epoch() == origin.epoch() && origin.current()
+                    && session.equals(AlphaAgentService.servingSession(appContext));
+            }
+
             @Override public boolean isSignedAlphaInstalled(String packageName) {
-                return isInstalledSignedPackage(appContext, packageName);
+                return isCurrent() && isInstalledSignedPackage(appContext, packageName);
             }
 
             @Override public boolean launchAgentOpen(
@@ -3127,7 +3143,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 PackageManager pm = appContext.getPackageManager();
                 if (pm == null || rawUri == null || rawUri.isBlank()) return false;
                 Uri uri = Uri.parse(rawUri);
-                AlphaAgentService.Session session = AlphaAgentService.servingSession(appContext);
+                if (!isSignedAlphaInstalled(packageName)) return false;
                 Intent intent = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, uri)
                     .setPackage(packageName)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -3138,10 +3154,14 @@ public final class AlphaHeadlessViewOpenHandler {
                 if (onReceipt != null) {
                     IAlphaActionCallback.Stub callback = new IAlphaActionCallback.Stub() {
                         @Override public void onResult(String id, boolean switched, String resultJson, String errorCode) {
-                            if (session != null && session.equals(AlphaAgentService.servingSession(appContext))) {
-                                onReceipt.accept(new ActionOpenReceipt(switched, resultJson, errorCode));
-                            } else {
-                                onReceipt.accept(new ActionOpenReceipt(false, null, AlphaIpcContract.FAIL_NOT_READY));
+                            if (claimId != null && !claimId.equals(id)) return;
+                            long identity = android.os.Binder.clearCallingIdentity();
+                            try {
+                                onReceipt.accept(isCurrent()
+                                    ? new ActionOpenReceipt(switched, resultJson, errorCode)
+                                    : new ActionOpenReceipt(false, null, AlphaIpcContract.FAIL_NOT_READY));
+                            } finally {
+                                android.os.Binder.restoreCallingIdentity(identity);
                             }
                         }
                     };
@@ -3155,7 +3175,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 if (pm.resolveActivity(intent, 0) == null) {
                     return false;
                 }
-                if (!AlphaCorePluginDispatch.scopeAgentOpen(appContext, intent, session)) return false;
+                if (!isCurrent() || !AlphaCorePluginDispatch.scopeAgentOpen(appContext, intent, session)) return false;
                 try {
                     Bundle options = Build.VERSION.SDK_INT >= 34
                         ? ActivityOptions.makeBasic().setShareIdentityEnabled(true).toBundle()
@@ -3168,6 +3188,7 @@ public final class AlphaHeadlessViewOpenHandler {
             }
 
             @Override public boolean launchSettingsRoute(String packageName, String route) {
+                if (!isSignedAlphaInstalled(packageName)) return false;
                 PackageManager pm = appContext.getPackageManager();
                 if (pm == null) return false;
                 Intent intent = new Intent(OS_SETTINGS_OPEN_ACTION)
@@ -3180,6 +3201,7 @@ public final class AlphaHeadlessViewOpenHandler {
                     return false;
                 }
                 try {
+                    if (!isCurrent()) return false;
                     appContext.startActivity(intent);
                     return true;
                 } catch (RuntimeException unavailable) {
@@ -3195,6 +3217,7 @@ public final class AlphaHeadlessViewOpenHandler {
                     return false;
                 }
                 try {
+                    if (!isCurrent()) return false;
                     appContext.startActivity(intent);
                     return true;
                 } catch (RuntimeException unavailable) {
@@ -3203,12 +3226,14 @@ public final class AlphaHeadlessViewOpenHandler {
             }
 
             @Override public boolean launchPackage(String packageName) {
+                if (!isSignedAlphaInstalled(packageName)) return false;
                 PackageManager pm = appContext.getPackageManager();
                 if (pm == null || packageName == null || packageName.isBlank()) return false;
                 Intent intent = pm.getLaunchIntentForPackage(packageName);
                 if (intent == null) return false;
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 try {
+                    if (!isCurrent()) return false;
                     appContext.startActivity(intent);
                     return true;
                 } catch (RuntimeException unavailable) {
@@ -3221,15 +3246,17 @@ public final class AlphaHeadlessViewOpenHandler {
                     .addCategory(Intent.CATEGORY_HOME)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 try {
+                    if (!isCurrent()) return false;
                     appContext.startActivity(home);
                     return true;
                 } catch (RuntimeException fallback) {
                     AlphaAccessibilityService a11y = AlphaAccessibilityService.live();
-                    return a11y != null && a11y.runGlobalAction("home");
+                    return isCurrent() && a11y != null && a11y.runGlobalAction("home");
                 }
             }
 
             @Override public boolean performBack() {
+                if (!isCurrent()) return false;
                 LaunchExecutor self = this;
                 String defaultHomePackage = resolveDefaultHomePackage(appContext);
                 BackNavigationProbe probe = new BackNavigationProbe() {
@@ -3273,13 +3300,14 @@ public final class AlphaHeadlessViewOpenHandler {
                     }
 
                     @Override public boolean dispatchBack() {
+                        if (!self.isCurrent()) return false;
                         AlphaAccessibilityService a11y = AlphaAccessibilityService.live();
                         if (a11y != null && a11y.runGlobalAction("back")) {
                             return true;
                         }
                         AlphaControlBridgeClient bridge = new AlphaControlBridgeClient(appContext);
                         try {
-                            if (bridge.connect(500L) && bridge.supportsInjectEvents()) {
+                            if (bridge.connect(500L) && bridge.supportsInjectEvents() && self.isCurrent()) {
                                 boolean down = bridge.injectKeyEvent(KeyEvent.KEYCODE_BACK, 0, KeyEvent.ACTION_DOWN);
                                 boolean up = bridge.injectKeyEvent(KeyEvent.KEYCODE_BACK, 0, KeyEvent.ACTION_UP);
                                 if (down && up) {
@@ -3323,7 +3351,7 @@ public final class AlphaHeadlessViewOpenHandler {
             }
 
             @Override public void collapseOverlay() {
-                if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
+                if (!BuildConfig.ALPHA_CORE_HEADLESS || !isCurrent()) return;
                 try {
                     AlphaFloatingOverlayController.shared(appContext).collapseToPillForViewOpen(false);
                 } catch (RuntimeException ignored) {
@@ -3331,7 +3359,7 @@ public final class AlphaHeadlessViewOpenHandler {
             }
 
             @Override public void collapseOverlayForBrowserPage() {
-                if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
+                if (!BuildConfig.ALPHA_CORE_HEADLESS || !isCurrent()) return;
                 try {
                     AlphaFloatingOverlayController.shared(appContext).collapseToPillForViewOpen(true);
                 } catch (RuntimeException ignored) {
@@ -3339,7 +3367,7 @@ public final class AlphaHeadlessViewOpenHandler {
             }
 
             @Override public void collapseOverlayForBack() {
-                if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
+                if (!BuildConfig.ALPHA_CORE_HEADLESS || !isCurrent()) return;
                 try {
                     AlphaFloatingOverlayController.shared(appContext).collapseToPillForBackSync(400L);
                 } catch (RuntimeException ignored) {

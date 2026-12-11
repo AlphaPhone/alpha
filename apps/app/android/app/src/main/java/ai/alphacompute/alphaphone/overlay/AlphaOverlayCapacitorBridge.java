@@ -732,10 +732,12 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         String id = options.optString("id", "");
         String resolvedId = id.isEmpty() ? UUID.randomUUID().toString() : id;
         PreparedAgentAsk prepared = prepareAgentAsk(options);
-        AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(prepared);
+        AgentChannel channel = AgentService.channel();
+        var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel);
+        AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(channel, prepared);
         FailCode refused;
         try {
-            refused = dispatchPreparedAsk(prepared, resolvedId, false, new AgentChannel.Listener() {
+            refused = dispatchPreparedAsk(origin, prepared, resolvedId, false, new AgentChannel.Listener() {
                 @Override public void head(String id, long index, int status, Map<String, String> headers) {}
                 @Override public void chunk(String id, long index, byte[] data) {}
                 @Override public void event(String id, long index, JSONObject event) {}
@@ -743,10 +745,10 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                 @Override public void settled(String id, Outcome outcome, byte[] body) {
                     mapsRelay.close();
                     if (outcome.kind() == ai.eliza.os.agent.ChannelPolicy.OutcomeKind.RESPONSE) {
-                        if (prepared.viewClientId() != null) {
+                        if (prepared.viewClientId() != null && origin.current() && outcome.status() >= 200 && outcome.status() < 300) {
                             AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
                                 appContext,
-                                AgentService.channel(),
+                                origin,
                                 body,
                                 prepared.viewClientId(),
                                 browserReviewer()
@@ -773,14 +775,17 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     private void handleAgentStream(String callId, JSONObject options) {
         String id = options.optString("id", "");
         PreparedAgentAsk prepared = prepareAgentAsk(options);
-        AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(prepared);
-        AlphaHeadlessViewOpenHandler.SseViewScanner scanner = prepared.viewClientId() == null
-            ? null
-            : new AlphaHeadlessViewOpenHandler.SseViewScanner(prepared.viewClientId());
+        AgentChannel channel = AgentService.channel();
+        var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel);
+        AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(channel, prepared);
         FailCode refused;
         try {
-            refused = dispatchPreparedAsk(prepared, id, true, new AgentChannel.Listener() {
+            refused = dispatchPreparedAsk(origin, prepared, id, true, new AgentChannel.Listener() {
+                private AlphaHeadlessViewOpenHandler.SseViewScanner scanner;
+
                 @Override public void head(String streamId, long index, int status, Map<String, String> headers) {
+                    scanner = prepared.viewClientId() != null && status >= 200 && status < 300
+                        ? new AlphaHeadlessViewOpenHandler.SseViewScanner(prepared.viewClientId()) : null;
                     JSONObject frame = agentFrame(streamId, "head", index);
                     JSONObject named = new JSONObject();
                     try {
@@ -797,14 +802,14 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                 }
 
                 @Override public void chunk(String streamId, long index, byte[] data) {
-                    if (scanner != null) {
+                    if (scanner != null && origin.current()) {
                         AlphaHeadlessViewOpenHandler.PreparedView preparedView = scanner.acceptChunk(data);
                         if (preparedView != null) {
-                            AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, AgentService.channel(), preparedView);
+                            AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, origin, preparedView);
                         }
                         AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = scanner.latestBrowserOpen();
                         if (browserOpen != null && browserOpen.atOnce()) {
-                            AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(appContext, browserOpen, null);
+                            AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(appContext, origin, browserOpen, null);
                         }
                     }
                     JSONObject frame = agentFrame(streamId, "chunk", index);
@@ -819,16 +824,17 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
 
                 @Override public void settled(String streamId, Outcome outcome, byte[] body) {
                     mapsRelay.close();
-                    if (scanner != null) {
+                    if (scanner != null && origin.current() && outcome.kind() == ai.eliza.os.agent.ChannelPolicy.OutcomeKind.END) {
                         scanner.finish();
                         AlphaHeadlessViewOpenHandler.PreparedView preparedView = scanner.latest();
                         if (preparedView != null) {
-                            AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, AgentService.channel(), preparedView);
+                            AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, origin, preparedView);
                         }
                         AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = scanner.latestBrowserOpen();
                         if (browserOpen != null) {
                             AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(
                                 appContext,
+                                origin,
                                 browserOpen,
                                 browserReviewer()
                             );
@@ -836,7 +842,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                         if (preparedView == null && browserOpen == null && body != null && body.length > 0) {
                             AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
                                 appContext,
-                                AgentService.channel(),
+                                origin,
                                 body,
                                 prepared.viewClientId(),
                                 browserReviewer()
@@ -858,7 +864,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         }
     }
 
-    private AlphaMapsNavigationRelay.Session openMapsNavigationRelay(PreparedAgentAsk prepared) {
+    private AlphaMapsNavigationRelay.Session openMapsNavigationRelay(AgentChannel channel, PreparedAgentAsk prepared) {
         if (!BuildConfig.ALPHA_CORE_HEADLESS || prepared == null || prepared.viewClientId() == null) {
             return AlphaMapsNavigationRelay.noop();
         }
@@ -866,7 +872,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         if (convId == null || convId.isBlank()) {
             return AlphaMapsNavigationRelay.noop();
         }
-        return AlphaMapsNavigationRelay.open(appContext, suitePolicy, AgentService.channel(), convId, prepared.headers());
+        return AlphaMapsNavigationRelay.open(appContext, suitePolicy, channel, convId, prepared.headers());
     }
 
     private void handleAgentSubscribe(String callId, JSONObject options) {
@@ -989,21 +995,18 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     }
 
     private FailCode dispatchPreparedAsk(
+        AlphaHeadlessViewOpenHandler.ViewOrigin origin,
         PreparedAgentAsk prepared,
         String id,
         boolean streamed,
         AgentChannel.Listener listener
     ) {
-        return AgentService.channel().ask(
-            owner,
-            id,
-            prepared.method(),
-            prepared.path(),
-            streamed,
-            prepared.body(),
-            prepared.headers(),
-            listener
-        );
+        synchronized (origin.channel().policy()) {
+            if (!origin.current()) return FailCode.NOT_READY;
+            return origin.channel().ask(
+                owner, id, prepared.method(), prepared.path(), streamed, prepared.body(), prepared.headers(), listener
+            );
+        }
     }
 
     private void handleCloud(String callId, String method, JSONObject options) {

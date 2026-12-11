@@ -236,13 +236,15 @@ public class AlphaHeadlessPhoneStatusAndBackRoutingTest {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         String clientId = "alpha-headless-back-route";
         RecordingBackExecutor executor = new RecordingBackExecutor(Set.of());
-        AlphaHeadlessViewOpenHandler.recordLaunchedView("notes");
+        AlphaHeadlessViewOpenHandler.recordLaunchedView("notes", null);
+        assertEquals("notes", AlphaHeadlessViewOpenHandler.currentLastLaunchedView());
 
         JSONArray backResults = new JSONArray().put(makeViewsAction("req-back-1", clientId, "back"));
         AlphaHeadlessViewOpenHandler.PreparedView backView =
             AlphaHeadlessViewOpenHandler.extractPreparedView(backResults, clientId);
         assertNotNull(backView);
         assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(backView, policy, executor, okRpc("claim-back-1")));
+        assertNull(AlphaHeadlessViewOpenHandler.currentLastLaunchedView());
         assertEquals(1, executor.backCalls);
         assertEquals(0, executor.homeCalls);
         assertEquals(0, executor.collapseCalls);

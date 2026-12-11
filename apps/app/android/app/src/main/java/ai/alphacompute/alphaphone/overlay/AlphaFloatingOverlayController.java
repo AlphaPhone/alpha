@@ -2,6 +2,7 @@ package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
+import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.widget.AlphaWidgetTheme;
 import ai.alphacompute.control.AlphaAccessibilityService;
@@ -902,6 +903,24 @@ public final class AlphaFloatingOverlayController implements
         out.println("dock=" + screenBounds(pillContainer) + " sheet=" + screenBounds(mode == Mode.SHEET ? sheetCard : null)
             + " composer=" + screenBounds(mode == Mode.SHEET ? inputField : null)
             + " expand=" + screenBounds(mode == Mode.SHEET ? sheetExpandButton : null));
+        if (BuildConfig.DEBUG) {
+            var screen = capturedScreen;
+            boolean ready = mode == Mode.SHEET && canCaptureScreenshotNow();
+            boolean active = ready && screen != null && screen.packageName.equals(foregroundPackage);
+            boolean capturing = attachScreenshotTile != null && attachScreenshotTile.isShown() && attachScreenshotTile.isEnabled();
+            var remove = pendingAttachments.size() == 1 && pendingAttachmentsRow != null
+                ? pendingAttachmentsRow.findViewWithTag(AlphaOverlayAttachments.class) : null;
+            out.println("seeScreen=" + seeScreenEnabled + " screenReady=" + ready + " screenCurrent=" + active
+                + " screenOwned=" + (active && screen.ownedDirectActionApp)
+                + " accessibility=" + (AlphaAccessibilityService.live() != null)
+                + " residentServing=" + (ai.eliza.os.agent.AgentService.channel().policy().servingEpoch() > 0L));
+            out.println("composerBusy=" + composerBusy() + " attachments=" + pendingAttachments.size()
+                + " attach=" + screenBounds(attachButton) + " capture=" + screenBounds(attachScreenshotTile)
+                + " captureEnabled=" + capturing + " remove=" + screenBounds(remove));
+            out.println("talk=" + screenBounds(sendButton != null && "Talk".equals(sendButton.getContentDescription())
+                ? sendButton : null) + " stop=" + screenBounds(isVoiceSessionActive() && !controlActive
+                ? (mode == Mode.SHEET ? sheetVoiceStopButton : pillCancelButton) : null));
+        }
     }
 
     private static String screenBounds(View view) {
@@ -1555,6 +1574,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void clearResidentState() {
+        AlphaAgentBrokerService.clearRecentNativeCaller();
         clearPendingVoiceHandoff();
         AlphaAccessibilityService.clearAssistWebUri();
         stopVoiceForProtectedOrLockedState();
@@ -6798,6 +6818,7 @@ public final class AlphaFloatingOverlayController implements
             );
             remove.setPadding(dp(5), dp(5), dp(5), dp(5));
             remove.setImageTintList(ColorStateList.valueOf(activePalette.secondary()));
+            if (BuildConfig.DEBUG) remove.setTag(AlphaOverlayAttachments.class);
             remove.setOnClickListener(view -> removePendingAttachment(item.id()));
             LinearLayout.LayoutParams removeLp = new LinearLayout.LayoutParams(dp(24), dp(24));
             removeLp.setMarginStart(dp(4));

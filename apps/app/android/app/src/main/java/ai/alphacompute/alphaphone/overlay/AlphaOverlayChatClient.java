@@ -628,7 +628,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         boolean owned = AlphaNativeScreen.isOwnedScreenPackage(pkg);
         if (owned) {
-            return new ScreenSnapshot(pkg, label, null, false, false, "", 0, true);
+            int target = seeScreen && hasLivePrimaryWindow ? obs.primaryWindowId : -1;
+            return new ScreenSnapshot(pkg, label, null, false, false, "", 0, true, null, "", target, null);
         }
         ScreenSnapshot emptyExternal = new ScreenSnapshot(pkg, label, null, false, false, "", 0);
         return seeScreen && isBrowserAppPackage(pkg) ? applyActiveContext(emptyExternal, activeContextJson) : emptyExternal;
@@ -2742,9 +2743,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         boolean allowTransientRetry,
         BooleanSupplier leaseSourceCurrent
     ) throws Exception {
-        reply.viewChannel = channel;
+        var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel);
+        reply.viewOrigin = origin;
         Map<String, Object> safeHeaders = requestHeaders == null ? Map.of() : requestHeaders;
-        long epoch = channel.policy().servingEpoch();
+        long epoch = origin.epoch();
+        BooleanSupplier current = () -> origin.current() && (turnGen < 0 || isTurnCurrent(turnGen));
         ByteArrayOutputStream sseRemainder = new ByteArrayOutputStream();
         ByteArrayOutputStream errorChunkBody = new ByteArrayOutputStream();
         AtomicBoolean terminalReported = new AtomicBoolean(false);
@@ -2759,15 +2762,18 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(channel, convId, safeHeaders);
         AgentChannel.Call call;
         try {
-            call = channel.requestStream(CallerKind.RENDERER, "POST", path, body, safeHeaders, new AgentChannel.Listener() {
+            var stream = new AgentChannel.Listener() {
                 @Override public void head(String id, long index, int status, Map<String, String> headers) {
+                    if (status < 200 || status >= 300) {
+                        reply.viewOrigin = null;
+                    }
                     if (status >= 400) {
                         errorStatus.compareAndSet(0, status);
                     }
                 }
 
                 @Override public void chunk(String id, long index, byte[] data) {
-                    if (data == null || data.length == 0) return;
+                    if (data == null || data.length == 0 || !current.getAsBoolean()) return;
                     int status = errorStatus.get();
                     if (allowConversationReset && status == 404) return;
                     synchronized (lock) {
@@ -2801,8 +2807,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 }
 
                 @Override public void event(String id, long index, JSONObject event) {
-                    if (event == null) return;
-                    if (allowConversationReset && errorStatus.get() == 404) return;
+                    if (event == null || !current.getAsBoolean() || errorStatus.get() >= 400) return;
                     synchronized (lock) {
                         if (!terminalReported.get()
                             && consumeEventObject(event, reply, screen, speakReply, allowTransientRetry, deferredTransientRetry)) {
@@ -2812,6 +2817,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 }
 
                 @Override public void settled(String id, Outcome outcome, byte[] replyBody) {
+                    if (!current.getAsBoolean()) {
+                        if (terminalReported.compareAndSet(false, true) && (turnGen < 0 || isTurnCurrent(turnGen))) {
+                            notifyAssistantError(AGENT_STARTING_UP);
+                        }
+                        done.complete(StreamTurnResult.SETTLED);
+                        return;
+                    }
                     int failedStatus = errorStatus.get();
                     boolean ended = outcome != null && (outcome.kind() == OutcomeKind.END || outcome.kind() == OutcomeKind.RESPONSE);
                     String finalText;
@@ -2893,10 +2905,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                             if (speakReply && !finalText.isEmpty()) speakTurnReply(finalText);
                             listener.onAssistantDone(finalText, speakReply && !finalText.isEmpty());
                             AlphaHeadlessViewOpenHandler.PreparedBrowserOpen pendingBrowser = reply.pendingBrowserOpen;
-                            if (pendingBrowser != null) {
+                            if (ended && pendingBrowser != null && reply.viewOrigin != null && current.getAsBoolean()) {
                                 reply.pendingBrowserOpen = null;
                                 AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(
                                     appContext,
+                                    reply.viewOrigin,
                                     pendingBrowser,
                                     listener::onProposalReview
                                 );
@@ -2905,10 +2918,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                             if (devClient != null && !safeHeaders.isEmpty()) {
                                 devClient.pollAndReviewPendingProposalsAsync(channel, listener::onTrackedProposalReview);
                             }
-                            if (reply.viewChannel != null && !reply.dispatchedPreparedView && replyBody != null && replyBody.length > 0) {
+                            if (ended && reply.viewOrigin != null && current.getAsBoolean() && !reply.dispatchedPreparedView && replyBody != null && replyBody.length > 0) {
                                 AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
                                     appContext,
-                                    reply.viewChannel,
+                                    reply.viewOrigin,
                                     replyBody,
                                     headlessViewClientId,
                                     listener::onProposalReview
@@ -2938,7 +2951,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     }
                     done.complete(StreamTurnResult.SETTLED);
                 }
-            });
+            };
+            synchronized (channel.policy()) {
+                if (!current.getAsBoolean()) {
+                    throw new IllegalStateException("Resident changed before stream admission");
+                }
+                call = channel.requestStream(CallerKind.RENDERER, "POST", path, body, safeHeaders, stream);
+            }
         } catch (RuntimeException | Error failed) {
             mapsRelay.close();
             activeCall.compareAndSet(opened, null);
@@ -2984,7 +3003,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         boolean ready;
         boolean done;
         boolean dispatchedPreparedView;
-        AgentChannel viewChannel;
+        AlphaHeadlessViewOpenHandler.ViewOrigin viewOrigin;
         final String turnScope = UUID.randomUUID().toString();
         final AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurnReviews;
         AlphaHeadlessViewOpenHandler.PreparedBrowserOpen pendingBrowserOpen;
@@ -3176,13 +3195,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     reply.pendingReviewDecisions.addAll(reviewDecisions);
                 }
             }
-            if (reply.viewChannel != null) {
+            if (reply.viewOrigin != null && reply.viewOrigin.current()) {
                 String turnKey = AlphaHeadlessViewOpenHandler.extractTurnKey(obj, reply.turnScope);
                 AlphaHeadlessViewOpenHandler.PreparedView preparedView =
                     AlphaHeadlessViewOpenHandler.extractPreparedView(actionResults, headlessViewClientId, turnKey);
                 if (preparedView != null) {
                     reply.dispatchedPreparedView = true;
-                    AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, reply.viewChannel, preparedView);
+                    AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, reply.viewOrigin, preparedView);
                 }
                 AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen =
                     AlphaHeadlessViewOpenHandler.extractPreparedBrowserOpen(
@@ -3192,7 +3211,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     );
                 if (browserOpen != null) {
                     if (browserOpen.atOnce()) {
-                        AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(appContext, browserOpen, null);
+                        AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(appContext, reply.viewOrigin, browserOpen, null);
                     } else {
                         reply.pendingBrowserOpen = browserOpen;
                     }

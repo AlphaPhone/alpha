@@ -196,6 +196,10 @@ public final class AlphaAgentBrokerService extends Service {
             return !destroyed && session != null && session.equals(sessionSupplier.get());
         }
 
+        AlphaHeadlessViewOpenHandler.ViewOrigin viewOrigin() {
+            return session == null ? null : new AlphaHeadlessViewOpenHandler.ViewOrigin(channel, session.epoch());
+        }
+
         boolean attach(AutoCloseable resource) {
             synchronized (channel.policy()) {
                 if (!ended) {
@@ -266,8 +270,8 @@ public final class AlphaAgentBrokerService extends Service {
     private volatile MapsNavigationRelayOpener mapsRelayOpener;
     private volatile boolean destroyed;
     private static final long RECENT_NATIVE_CALLER_WINDOW_MS = 120_000L;
-    private static volatile String recentNativeCallerPackage = "";
-    private static volatile long recentNativeCallerAtMs;
+    private record RecentCaller(String packageName, long atNanos, AlphaHeadlessViewOpenHandler.ViewOrigin origin) {}
+    private static volatile RecentCaller recentNativeCaller;
 
     private volatile Supplier<AlphaAgentService.Session> sessionSupplier = () -> AlphaAgentService.servingSession(this);
     private final Map<String, ActiveHandle> active = new ConcurrentHashMap<>();
@@ -276,7 +280,6 @@ public final class AlphaAgentBrokerService extends Service {
     private final IAlphaAgentBroker.Stub binder = new IAlphaAgentBroker.Stub() {
         @Override public String getStatusJson() {
             String callingPkg = requireAuthorizedPackage();
-            recordRecentNativeCaller(callingPkg);
             Log.i(TAG, "getStatusJson caller=" + callingPkg);
             return AlphaAgentService.suiteStatus(AlphaAgentBrokerService.this).toString();
         }
@@ -681,7 +684,7 @@ public final class AlphaAgentBrokerService extends Service {
                             }
                             if (clientId != null && outcome.status() >= 200 && outcome.status() < 300) {
                                 AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
-                                    AlphaAgentBrokerService.this, handle.channel, replyBody, clientId);
+                                    AlphaAgentBrokerService.this, handle.viewOrigin(), replyBody, clientId);
                             }
                             cb.onResponse(id, (int) outcome.status(), packed.inlineBody(), packed.bodyFd());
                         } catch (IOException failed) {
@@ -700,10 +703,13 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     private AgentChannel.Listener streamListener(ActiveHandle handle, IAlphaStreamCallback cb, String clientId) {
-        var viewScanner = clientId == null ? null : new AlphaHeadlessViewOpenHandler.SseViewScanner(clientId);
         return new AgentChannel.Listener() {
+            private AlphaHeadlessViewOpenHandler.SseViewScanner viewScanner;
+
             @Override public void head(String id, long index, int status, Map<String, String> headers) {
                 if (handle.ended || !handle.current()) return;
+                viewScanner = clientId != null && status >= 200 && status < 300
+                    ? new AlphaHeadlessViewOpenHandler.SseViewScanner(clientId) : null;
                 try {
                     cb.onHead(id, index, status, encodeHeaders(headers));
                 } catch (RemoteException dead) {
@@ -739,7 +745,7 @@ public final class AlphaAgentBrokerService extends Service {
 
             private void dispatchView(AlphaHeadlessViewOpenHandler.PreparedView prepared) {
                 if (prepared != null) {
-                    AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(AlphaAgentBrokerService.this, handle.channel, prepared);
+                    AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(AlphaAgentBrokerService.this, handle.viewOrigin(), prepared);
                 }
             }
         };
@@ -770,7 +776,7 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     /** Records the most recent foreground native app package interacting with the agent broker. */
-    public static void recordRecentNativeCaller(String packageName) {
+    private void recordRecentNativeCaller(String packageName) {
         if (packageName == null || packageName.isBlank()) return;
         String pkg = packageName.trim();
         if ("ai.alphacompute.alphaphone".equals(pkg)
@@ -778,25 +784,22 @@ public final class AlphaAgentBrokerService extends Service {
             || "ai.alphacompute.native.assistant".equals(pkg)) {
             return;
         }
-        recentNativeCallerPackage = pkg;
-        recentNativeCallerAtMs = System.currentTimeMillis();
+        var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(agentChannel());
+        if (origin.current()) recentNativeCaller = new RecentCaller(pkg, System.nanoTime(), origin);
     }
 
     /** Returns the most recent native app package that contacted the broker within the freshness window. */
     public static String currentRecentNativeCallerPackage() {
-        String pkg = recentNativeCallerPackage;
-        long at = recentNativeCallerAtMs;
-        if (pkg == null || pkg.isEmpty() || at <= 0L) return "";
-        if ((System.currentTimeMillis() - at) > RECENT_NATIVE_CALLER_WINDOW_MS) {
-            return "";
-        }
-        return pkg;
+        RecentCaller caller = recentNativeCaller;
+        if (caller == null || !caller.origin().current()) return "";
+        long elapsed = System.nanoTime() - caller.atNanos();
+        return elapsed >= 0 && elapsed <= java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(RECENT_NATIVE_CALLER_WINDOW_MS)
+            ? caller.packageName() : "";
     }
 
     /** Clears the recent native caller hint (for example when Home is explicitly opened). */
     public static void clearRecentNativeCaller() {
-        recentNativeCallerPackage = "";
-        recentNativeCallerAtMs = 0L;
+        recentNativeCaller = null;
     }
 
     private String requireAuthorizedPackage() {

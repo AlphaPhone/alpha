@@ -53,6 +53,38 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 35)
 public final class AlphaFloatingOverlayControllerTest {
+    @Test public void overlayDiagnosticsExposeConsentAndTargetContinuityWithoutContent() {
+        var host = Robolectric.buildActivity(Activity.class).setup();
+        try {
+            var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host.get()));
+            var input = new EditText(host.get());
+            input.setText("private draft");
+            setField(overlay, "inputField", input);
+            setField(overlay, "mode", AlphaFloatingOverlayController.Mode.SHEET);
+            setField(overlay, "foregroundPackage", "private.app");
+            overlay.setSeeScreenEnabledForTest(true);
+            overlay.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
+                "private.app", "private label", "https://private.example", false, false, "private summary", 1, 42));
+            var output = new java.io.StringWriter();
+            var writer = new java.io.PrintWriter(output);
+            overlay.dumpState(writer);
+            assertFalse(output.toString().contains("private"));
+            assertEquals(BuildConfig.DEBUG, output.toString().contains("screenReady=true screenCurrent=true"));
+            assertEquals(BuildConfig.DEBUG, output.toString().contains("composerBusy=true attachments=0"));
+            setField(overlay, "foregroundPackage", "other.app");
+            output.getBuffer().setLength(0);
+            overlay.dumpState(writer);
+            assertFalse(output.toString().contains("screenCurrent=true"));
+            overlay.setSeeScreenEnabledForTest(false);
+            output.getBuffer().setLength(0);
+            overlay.dumpState(writer);
+            assertFalse(output.toString().contains("screenReady=true"));
+            assertFalse(output.toString().contains("private"));
+        } finally {
+            host.pause().stop().destroy();
+        }
+    }
+
     @Test public void systemGestureOnlyAdmitsContextWhileVoiceRequiresAnUnconsumedTrustedEntry() {
         int assist = VoiceInteractionSession.SHOW_WITH_ASSIST;
         int gesture = VoiceInteractionSession.SHOW_SOURCE_ASSIST_GESTURE;
@@ -549,6 +581,7 @@ public final class AlphaFloatingOverlayControllerTest {
             setField(overlay, "rootView", root);
             callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.SHEET));
 
+            overlay.setSeeScreenEnabledForTest(true);
             EditText composer = root.findViewById(R.id.alpha_overlay_input);
             View send = root.findViewById(R.id.alpha_overlay_send);
             LinearLayout messages = getField(overlay, "messagesList");
@@ -583,6 +616,7 @@ public final class AlphaFloatingOverlayControllerTest {
             overlay.onForegroundWindowChanged("com.example.foreground", "com.example.foreground.MainActivity", false, false);
             shadowOf(Looper.getMainLooper()).idle();
 
+            overlay.setSeeScreenEnabledForTest(true);
             EditText composer = root.findViewById(R.id.alpha_overlay_input);
             View send = root.findViewById(R.id.alpha_overlay_send);
             TextView privacyBadge = root.findViewById(R.id.alpha_overlay_privacy_badge);
@@ -630,6 +664,7 @@ public final class AlphaFloatingOverlayControllerTest {
             shadowOf(Looper.getMainLooper()).idle();
             assertTrue(composer.isAttachedToWindow() && composer.isShown());
             assertEquals(View.GONE, privacyBadge.getVisibility());
+            overlay.setSeeScreenEnabledForTest(true);
             String fallbackLiteral = "Local draft while the app screen is hidden";
             composer.setText("Fill Message Alpha with " + fallbackLiteral);
             assertTrue(send.performClick());
