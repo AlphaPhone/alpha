@@ -1039,6 +1039,7 @@ describe("Account", () => {
 
   it("exposes 3-way AI mode switcher, Gemma 4 catalog, and Billing review-to-Stripe checkout inside AccountPanel (spec/app/account/billing.md, \"Story: Pay in the browser\")", async () => {
     const deleted: string[] = [];
+    let canDelete = false;
     const localLlm = () => ({
       status: () => Promise.resolve({
         deviceRamMb: 8192,
@@ -1046,8 +1047,9 @@ describe("Account", () => {
         models: PINNED_LOCAL_MODELS.map(({ id }) => ({ id, installed: id === DEFAULT_LOCAL_MODEL_ID && deleted.length === 0 })),
       }),
       delete: ({ modelId }: { readonly modelId: string }) => {
+        if (!canDelete) return Promise.resolve({ ok: true, deletedModelId: "different-model" });
         deleted.push(modelId);
-        return Promise.resolve({ ok: true });
+        return Promise.resolve({ ok: true, deletedModelId: modelId });
       },
     });
     const { alpha, scene, runtime } = await bootFreeAccount({ localLlm });
@@ -1066,6 +1068,11 @@ describe("Account", () => {
     await pressOnTop("Cancel");
     await press("Delete");
     expect(deleted).toEqual([]);
+    await pressOnTop("Delete model");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t confirm model deletion"));
+    expect(deleted).toEqual([]);
+    canDelete = true;
+    await press("Delete");
     await pressOnTop("Delete model");
     await vi.waitFor(() => expect(button("Delete")).toBeUndefined());
     expect(deleted).toEqual([DEFAULT_LOCAL_MODEL_ID]);
