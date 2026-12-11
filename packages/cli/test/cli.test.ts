@@ -2057,13 +2057,17 @@ sys.exit(2)
         fs.writeFileSync(path.join(tmpModels, "updater-state"), ownerState);
         fs.writeFileSync(path.join(tmpModels, "updater-job"), "scheduled");
         const busy = await executePixelDeploy(deployment);
-        expect(busy.stages.at(-1)).toMatchObject({ stage: "deploy-core-apk", status: "failed", detail: expect.stringContaining("UPDATE_STATUS_DOWNLOADING") });
+        const busyStage = busy.stages.at(-1);
+        expect(busyStage).toMatchObject({ stage: "deploy-core-apk", status: "failed" });
+        expect(busyStage?.detail).toContain("UPDATE_STATUS_DOWNLOADING");
         expect(fs.existsSync(path.join(tmpModels, "local-install"))).toBe(false);
         expect([observed("updater-state"), observed("updater-job")]).toEqual([ownerState, "scheduled"]);
       }
       fs.writeFileSync(engine, "");
       const unknown = await executePixelDeploy(deployment);
-      expect(unknown.stages.at(-1)).toMatchObject({ stage: "deploy-core-apk", status: "failed", detail: expect.stringContaining("no update status") });
+      const unknownStage = unknown.stages.at(-1);
+      expect(unknownStage).toMatchObject({ stage: "deploy-core-apk", status: "failed" });
+      expect(unknownStage?.detail).toContain("no update status");
 
       const signed = { ...localApks, coreCertSha256: parsedCore.certSha256, coreVersionCode: 704 };
       const direct = await executePixelDeploy({ ...deployment, localApks: signed, compatibility: evaluatePixelCompatibility(device, signed, discovered) });
