@@ -99,6 +99,7 @@ public final class AlphaControlPolicy {
         blocked.add("ai.alphacompute.wallet");
         blocked.add("ai.alphacompute.settings");
         blocked.add("ai.alphacompute.native.assistant");
+        blocked.add("ai.alphacompute.native.calendar");
         blocked.add("ai.alphacompute.native.workflows");
         blocked.add("ai.alphacompute.native.wallet");
         blocked.add("ai.alphacompute.os.overlay");

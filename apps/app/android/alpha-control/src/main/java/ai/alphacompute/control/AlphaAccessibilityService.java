@@ -1371,12 +1371,19 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
     /** Captures the foreground window, refusing any broader fallback on a window denial. */
     public ScreenshotCapture captureTier1Screenshot(int maxWidth, int jpegQuality) {
+        return captureTier1Screenshot(maxWidth, jpegQuality, null, -1);
+    }
+
+    ScreenshotCapture captureTier1Screenshot(int maxWidth, int jpegQuality, String owner, int windowId) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return new ScreenshotCapture(null, 0, 0, "SCREENSHOT_API_UNSUPPORTED");
         }
         boolean wholeDisplay = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
         CaptureTarget target = captureTarget(wholeDisplay);
         if (target == null) return new ScreenshotCapture(null, 0, 0, "SCREEN_PROTECTED");
+        if (owner != null && !target.equals(new CaptureTarget(owner, windowId))) {
+            return new ScreenshotCapture(null, 0, 0, "SCREEN_CHANGED");
+        }
         long now = SystemClock.elapsedRealtime();
         if (!AlphaControlPolicy.isScreenshotAllowed(lastScreenshotElapsedMs.get(), now, false)) {
             return new ScreenshotCapture(null, 0, 0, "SCREENSHOT_THROTTLED");

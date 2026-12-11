@@ -468,6 +468,9 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
 
   it("blocks expanded security packages and matches restricted activity substrings case-insensitively", () => {
     const expandedBlocked = [
+      "ai.alphacompute.native.calendar",
+      "ai.alphacompute.native.wallet",
+      "ai.alphacompute.native.workflows",
       "com.android.credentialmanager",
       "com.android.vpndialogs",
       "com.android.certinstaller",

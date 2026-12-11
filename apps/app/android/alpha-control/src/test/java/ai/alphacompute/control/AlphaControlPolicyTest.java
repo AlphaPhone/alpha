@@ -20,13 +20,25 @@ public final class AlphaControlPolicyTest {
         if (!condition) throw new AssertionError(message);
     }
 
+    @Test
+    public void captureCannotFollowAnAppSwitchOrWindowReplacement() {
+        var clear = new AlphaAccessibilityService.CapturedObservation(3, "reader", "Book", null,
+            AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 4, List.of());
+        var locked = new AlphaAccessibilityService.CapturedObservation(4, "reader", "Book", null,
+            AlphaControlPolicy.ScreenProtection.ScreenLocked, 1, 4, List.of());
+        check(AlphaUiControlExecutor.matchesCaptureWindow(clear, "reader", 4), "same window can publish");
+        check(!AlphaUiControlExecutor.matchesCaptureWindow(clear, "other", 4), "changed package");
+        check(!AlphaUiControlExecutor.matchesCaptureWindow(clear, "reader", 5), "same app changed windows");
+        check(!AlphaUiControlExecutor.matchesCaptureWindow(locked, "reader", 4), "locked before publish");
+    }
+
     /** Verify blocked packages, Play Store billing activities, HTTPS URLs, screen protection, and keycode allowlists. */
     @Test
     public void testPolicyRules() {
         check(AlphaControlPolicy.isBlockedTarget("com.android.permissioncontroller", null), "permissioncontroller must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("com.android.packageinstaller", null), "packageinstaller must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("com.android.settings", null), "settings must be blocked");
-        for (String target : List.of("ai.alphacompute.native.assistant", "ai.alphacompute.os.overlay", "ai.alphacompute.os.settings")) {
+        for (String target : List.of("ai.alphacompute.native.assistant", "ai.alphacompute.native.calendar", "ai.alphacompute.os.overlay", "ai.alphacompute.os.settings")) {
             check(AlphaControlPolicy.isBlockedTarget(target, null), target + " must be blocked");
         }
         check(AlphaControlPolicy.isBlockedTarget("proton.android.pass", null), "password managers must be blocked");
@@ -303,7 +315,7 @@ public final class AlphaControlPolicyTest {
                 new AlphaUiControlExecutor.TransportResponse(200, "{\"op\":null}".getBytes(StandardCharsets.UTF_8))
             ),
             (op, snapId, expectedPkg) -> new AlphaUiControlExecutor.StepOutcome("done", null, null),
-            (includeNonInteractive, maxNodes, shot, readback) -> {
+            (includeNonInteractive, maxNodes, readback) -> {
                 startupObserved.countDown();
                 return 1;
             },
@@ -339,7 +351,7 @@ public final class AlphaControlPolicyTest {
             null,
             clickTransport,
             (op, snapId, expectedPkg) -> new AlphaUiControlExecutor.StepOutcome("done", null, null),
-            (includeNonInteractive, maxNodes, shot, readback) -> {
+            (includeNonInteractive, maxNodes, readback) -> {
                 pushCount.incrementAndGet();
                 readbacks.add(readback);
                 return nextSnap.incrementAndGet();
@@ -372,7 +384,7 @@ public final class AlphaControlPolicyTest {
                 return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, "{}".getBytes(StandardCharsets.UTF_8)));
             },
             (op, snapId, expectedPkg) -> new AlphaUiControlExecutor.StepOutcome("refused", "NODE_CLICK_FAILED", null),
-            (includeNonInteractive, maxNodes, shot, readback) -> {
+            (includeNonInteractive, maxNodes, readback) -> {
                 refusedPushCount.incrementAndGet();
                 return 99;
             },
@@ -420,7 +432,7 @@ public final class AlphaControlPolicyTest {
                     default -> new AlphaUiControlExecutor.StepOutcome("done", null, null, 11);
                 };
             },
-            (includeNonInteractive, maxNodes, shot, readback) -> {
+            (includeNonInteractive, maxNodes, readback) -> {
                 throw new AssertionError("a named target must not fall back to an unrelated screen observation");
             },
             () -> true,
@@ -475,7 +487,7 @@ public final class AlphaControlPolicyTest {
                 return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, "{}".getBytes(StandardCharsets.UTF_8)));
             },
             null,
-            (includeNonInteractive, maxNodes, shot, readback) -> 0,
+            (includeNonInteractive, maxNodes, readback) -> 0,
             () -> true,
             0L
         );
@@ -513,7 +525,7 @@ public final class AlphaControlPolicyTest {
                 );
             },
             null,
-            (includeNonInteractive, maxNodes, shot, readback) -> {
+            (includeNonInteractive, maxNodes, readback) -> {
                 connectedPush.countDown();
                 return 1;
             },
