@@ -221,6 +221,7 @@ internal fun InboxScreen(
                 onShowImages = onShowImages,
                 onOpenLink = onOpenLink,
                 onRetryLoad = { uiState.selectedMessageId?.let(onOpenMessage) },
+                onAskAlpha = onAskAlphaAboutMessage,
             )
         }
         else -> {
@@ -975,6 +976,7 @@ private fun InboxMessageViewer(
     onShowImages: (String) -> Unit,
     onOpenLink: (String) -> Unit,
     onRetryLoad: () -> Unit,
+    onAskAlpha: (MailSummary) -> Unit,
 ) {
     val activeSummary = uiState.threadMessages.lastOrNull()?.summary
         ?: uiState.messages.firstOrNull { it.id == uiState.selectedMessageId }
@@ -1136,6 +1138,13 @@ private fun InboxMessageViewer(
                         onOpenLink = onOpenLink,
                         onDownloadAttachment = { att -> onDownloadAttachment(msg.summary.id, att) },
                     )
+                    if (msg.summary.id == uiState.selectedMessageId && msg.summary.draftId == null) {
+                        TextButton(
+                            enabled = !uiState.isLoadingThread && !uiState.isOperating &&
+                                uiState.connectionStatus == InboxConnectionStatus.CONNECTED,
+                            onClick = { onAskAlpha(msg.summary) },
+                        ) { Text("Ask Alpha about this email") }
+                    }
                 }
                 if (uiState.threadMessages.isEmpty() && activeSummary != null) {
                     item(key = "message-preview-fallback") {

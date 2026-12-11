@@ -1,5 +1,7 @@
 package ai.alphacompute.os.overlay
 
+import ai.alphacompute.ipc.AlphaAppAsk
+import ai.alphacompute.nativeapp.common.ipc.ReviewedEmailTurn
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import android.os.SystemClock
@@ -86,6 +88,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private var historyForFreshConversation: List<AssistTurn>? = null
     private var originalChat: OverlayReceiptStore.SavedConversation? = null
     private var pendingInitialPrompt: String? = null
+    private var pendingEmail: Intent? = null
+    private var emailHandoff: Job? = null
     private var ttsEngine: TextToSpeech? = null
     private var ttsReady: Boolean = false
     private var pendingReadAloud: Pair<Int, String>? = null
@@ -205,6 +209,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
         lifecycleScope.launch { agentClient.ownerSession.collect(::switchOwner) }
         screenOff = AlphaCrossAppIntents.onScreenOff(this) {
+            retireEmail()
             voiceEntry.retire()
             requestingMic = false
             keepLaunchDraft()
@@ -351,6 +356,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private fun switchOwner(next: ResidentSession?) {
         if (owner === next) return
         if (owner != null) {
+            retireEmail()
             activeChatJob?.cancel()
             attachmentDecodeJobs.toList().forEach { it.cancel() }
             camera.finish(false)
@@ -375,6 +381,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         }
         sheetState = AssistSheetReducer.setBrokerConnected(sheetState, next != null)
         if (!picker.ownerChanged(next)) camera.finish(false)
+        takeReviewedEmail()
         takeLaunchPrompt()
         takeVoiceEntry()
     }
@@ -402,6 +409,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        retireEmail()
         resumed = false
         super.onPause()
     }
@@ -413,6 +421,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             sheetState,
             SeeScreenPreferenceSync.readSeeScreenEnabled(this),
         )
+        takeReviewedEmail()
         takeLaunchPrompt()
         takeVoiceEntry()
     }
@@ -515,6 +524,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        retireEmail()
         voiceEntry.retire()
         requestingMic = false
         keepLaunchDraft()
@@ -879,7 +889,11 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             .hide(WindowInsetsCompat.Type.ime())
     }
 
-    private fun submitAndPersist(prompt: String, origin: SubmissionOrigin = SubmissionOrigin.Owner) {
+    private fun submitAndPersist(
+        prompt: String,
+        origin: SubmissionOrigin = SubmissionOrigin.Owner,
+        reviewed: ReviewedEmailTurn? = null,
+    ) {
         hideSoftKeyboard()
         ownerComposer.retire()
         stopReadAloud()
@@ -919,8 +933,13 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             ?: quotedPrompt
         sheetState = pendingState
         activeChatJob?.cancel()
+        val reviewRequest = pendingEmail
         activeChatJob = lifecycleScope.launch {
-            val outcome = agentClient.sendChatFor(
+            val outcome = if (reviewed != null) {
+                agentClient.sendReviewedEmail(session, reviewed, sheetState.nextSnapId) {
+                    reviewRequest != null && emailCurrent(reviewRequest, session)
+                }
+            } else agentClient.sendChatFor(
                 session = session,
                 prompt = resolvedPrompt,
                 activeContext = activeContext,
@@ -975,10 +994,52 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         finish()
     }
 
+    private fun retireEmail() {
+        pendingEmail = null
+        emailHandoff?.cancel()
+        emailHandoff = null
+    }
+
+    private fun emailCurrent(request: Intent, session: ResidentSession): Boolean =
+        pendingEmail === request && session === owner && isCurrentOwner() && resumed && !isFinishing &&
+            AlphaCrossAppIntents.isUnlocked(this) &&
+            AlphaAppAsk.matchesOwner(request, session.ownerScope, session.epoch, SystemClock.elapsedRealtime())
+
+    private fun takeReviewedEmail() {
+        val request = pendingEmail ?: return
+        val session = owner ?: return
+        if (!resumed || emailHandoff?.isActive == true) return
+        emailHandoff = lifecycleScope.launch {
+            val turn = if (emailCurrent(request, session)) ReviewedEmailTurn.consume(request, session) else null
+            if (pendingEmail !== request) return@launch
+            if (turn == null || !emailCurrent(request, session) || !canChangeChat() || sheetState.attachSheetOpen) {
+                pendingEmail = null
+                sheetState = sheetState.copy(statusMessage = "Email not sent. Review the message again in Inbox.")
+                return@launch
+            }
+            sheetState = AssistSheetReducer.incomingContext(sheetState, null, true)
+            submitAndPersist(turn.question, SubmissionOrigin.ReviewedEmail, turn)
+        }
+    }
+
     private fun applyIncomingIntent(intent: Intent?) {
         if (intent == null) return
         if (!AlphaCrossAppIntents.isUnlocked(this)) return
         val trusted = AlphaCrossAppIntents.isTrustedAsk(this, intent)
+        if (intent.action == ReviewedEmailTurn.ACTION || (trusted && AlphaAppAsk.requiresOwner(intent))) {
+            setIntent(Intent())
+            if (!trusted || intent.action != ReviewedEmailTurn.ACTION) return
+            pendingEmail = intent
+            mainHandler.postDelayed({
+                if (pendingEmail === intent) {
+                    val wasWaiting = emailHandoff == null
+                    retireEmail()
+                    if (wasWaiting) sheetState = sheetState.copy(statusMessage = "Email request expired. Try again in Inbox.")
+                }
+            }, AlphaAppAsk.MAX_AGE_MS)
+            takeReviewedEmail()
+            return
+        }
         val streamUris = extractStreamUris(intent)
         val launchRequest = parseLaunchRequest(
             promptExtra = intent.getStringExtra(EXTRA_INITIAL_PROMPT),

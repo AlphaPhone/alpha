@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay.ipc
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
+import ai.alphacompute.nativeapp.common.ipc.ReviewedEmailTurn
 import ai.alphacompute.os.overlay.model.ActiveAppContext
 import android.app.KeyguardManager
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
@@ -440,6 +441,28 @@ class AlphaOverlayAgentClient internal constructor(
     ): AlphaOverlayBrokerProtocol.BrokerChatOutcome = sendChatFor(
         ownerSession.value, prompt, activeContext, sharedAttachments, images, nextSnapId, timeoutMs,
     )
+
+    internal suspend fun sendReviewedEmail(
+        session: ResidentSession?,
+        turn: ReviewedEmailTurn,
+        nextSnapId: Int,
+        current: () -> Boolean,
+    ): AlphaOverlayBrokerProtocol.BrokerChatOutcome {
+        val unavailable = AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable("Couldn’t confirm delivery. Check this chat.")
+        if (!current() || session !== ownerSession.value) return unavailable
+        val conversation = resolveConversationId(session, DEFAULT_TIMEOUT_MS) ?: return unavailable
+        if (!current() || session !== ownerSession.value || conversation != conversationId) return unavailable
+        val frame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
+            callId = nextCallId("msg"),
+            conversationId = conversation,
+            prompt = turn.question,
+            reviewedEmail = turn.email,
+        )
+        val response = executeRequest(
+            frame, AlphaOverlayBrokerProtocol.CHAT_TIMEOUT_MS, allowDeadRebindRetry = false, session = session,
+        ) ?: return unavailable
+        return toBrokerChatOutcome(response, nextSnapId)
+    }
 
     internal suspend fun sendChatFor(
         session: ResidentSession?,

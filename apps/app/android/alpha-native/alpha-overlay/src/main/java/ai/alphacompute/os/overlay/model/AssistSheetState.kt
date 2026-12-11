@@ -38,6 +38,7 @@ data class AssistTurn(
     val quotedText: String? = null,
     val errorAction: AlphaOverlayBrokerProtocol.ChatFailureAction = AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
     val showErrorRecovery: Boolean = false,
+    val pendingEmail: Boolean = false,
 )
 
 /** OG Alpha dock presentation mode for the overlay bar and expanded sheet. */
@@ -174,7 +175,7 @@ internal class OwnerComposerVisit {
  * `/api/chat` replies. Never fabricates tool receipts or fake success answers when offline.
  */
 object AssistSheetReducer {
-    internal enum class SubmissionOrigin { Owner, Launch }
+    internal enum class SubmissionOrigin { Owner, Launch, ReviewedEmail }
 
     internal sealed interface Submission {
         data class Local(val state: AssistSheetState) : Submission
@@ -484,7 +485,7 @@ object AssistSheetReducer {
     }
 
     internal fun answersScreenReadLocally(state: AssistSheetState, prompt: String, origin: SubmissionOrigin): Boolean =
-        AlphaIpcContract.isExplicitScreenRead(prompt) && (origin == SubmissionOrigin.Launch ||
+        origin != SubmissionOrigin.ReviewedEmail && AlphaIpcContract.isExplicitScreenRead(prompt) && (origin == SubmissionOrigin.Launch ||
             state.attachedScreenshots.isEmpty() && state.sharedAttachments.none { it.isNotBlank() })
 
     /** Appends a pending user turn (or rewinds/replaces when editing) before invoking `POST /api/chat`. */
@@ -493,7 +494,7 @@ object AssistSheetReducer {
         rawPrompt: String = state.composerText,
         origin: SubmissionOrigin = SubmissionOrigin.Owner,
     ): Submission? {
-        if (state.isSending) return null
+        if (state.isSending || origin == SubmissionOrigin.ReviewedEmail && (!state.canSwitchChat || state.attachSheetOpen)) return null
         val trimmed = rawPrompt.trim()
         val screenshots = state.attachedScreenshots
         if (trimmed.isEmpty() && screenshots.isEmpty()) return null
@@ -543,6 +544,7 @@ object AssistSheetReducer {
             isError = false,
             attachments = screenshots,
             quotedText = resolvedQuote,
+            pendingEmail = origin == SubmissionOrigin.ReviewedEmail,
         )
         val nextState = state.copy(
             turns = baseTurns + pendingTurn,
@@ -579,6 +581,7 @@ object AssistSheetReducer {
                     answer = cleanAnswer,
                     isPending = false,
                     isError = false,
+                    pendingEmail = false,
                 )
             } else {
                 turn
@@ -604,6 +607,14 @@ object AssistSheetReducer {
         errorMessage: String,
         errorAction: AlphaOverlayBrokerProtocol.ChatFailureAction = AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
     ): AssistSheetState {
+        if (state.turns.any { it.id == turnId && it.pendingEmail }) {
+            return state.copy(
+                turns = state.turns.filterNot { it.id == turnId },
+                isSending = false,
+                voicePhase = OverlayVoiceUiPhase.IDLE,
+                statusMessage = "Email delivery unconfirmed. Check this chat before trying again from Inbox.",
+            )
+        }
         val message = errorMessage.trim().ifEmpty { "Alpha Core is unavailable." }
         val resolvedAction = if (errorAction != AlphaOverlayBrokerProtocol.ChatFailureAction.NONE) {
             errorAction

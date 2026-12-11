@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay.ipc
 
 import ai.alphacompute.ipc.AlphaSuitePolicy
+import ai.alphacompute.nativeapp.common.ipc.ReviewedEmail
 import ai.alphacompute.notifications.NotificationPrivacyFilter
 import ai.alphacompute.os.overlay.model.ActiveAppContext
 import ai.alphacompute.os.overlay.model.AntiSlopPolicy
@@ -214,7 +215,9 @@ object AlphaOverlayBrokerProtocol {
         images: List<OverlayImageAttachment> = emptyList(),
         sharedAttachments: List<String> = emptyList(),
         askBeforeActing: Boolean = false,
+        reviewedEmail: ReviewedEmail? = null,
     ): BrokerRequestFrame {
+        require(reviewedEmail == null || (images.isEmpty() && sharedAttachments.isEmpty() && activeContext == null))
         val safeId = java.net.URLEncoder.encode(conversationId.trim(), "UTF-8").replace("+", "%20")
         val root = JSONObject().put("text", prompt.trim())
         val validImages = images.filter { it.data.isNotBlank() && it.mimeType.isNotBlank() && it.name.isNotBlank() }
@@ -231,7 +234,8 @@ object AlphaOverlayBrokerProtocol {
             root.put("images", imageArray)
         }
         val metadata = JSONObject().put("source", "os-overlay")
-        if (askBeforeActing) {
+        if (reviewedEmail != null) metadata.put("reviewedEmail", JSONObject(reviewedEmail.json))
+        if (askBeforeActing || reviewedEmail != null) {
             metadata.put("askBeforeActing", true)
         }
         if (activeContext != null) {

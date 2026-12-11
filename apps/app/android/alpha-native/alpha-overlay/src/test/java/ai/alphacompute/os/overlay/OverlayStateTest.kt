@@ -54,6 +54,21 @@ import org.junit.Test
  */
 class OverlayStateTest {
 
+    @Test
+    fun canceledMailDoesNotLeaveAQuestionOrAReplayAction() {
+        val initial = AssistSheetState.defaultState()
+        val started = requireNotNull(AssistSheetReducer.beginSubmission(
+            initial, "Summarize this email", AssistSheetReducer.SubmissionOrigin.ReviewedEmail,
+        )) as AssistSheetReducer.Submission.Broker
+        val canceled = AssistSheetReducer.failSubmission(started.state, started.turnId, "Canceled")
+        assertTrue(canceled.turns.isEmpty())
+        assertFalse(canceled.isSending)
+        assertTrue(canceled.composerText.isEmpty())
+        assertNull(AssistSheetReducer.beginSubmission(
+            initial.copy(composerText = "Private question"), "Summarize", AssistSheetReducer.SubmissionOrigin.ReviewedEmail,
+        ))
+    }
+
     private val pauseId = "0123456789abcdef0123456789abcdef"
 
     private fun runningVirtualDisplayFixture(

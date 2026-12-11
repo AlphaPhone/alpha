@@ -403,6 +403,23 @@ class InboxStore(
         }
     }
 
+    internal fun reviewMessage(summary: MailSummary): InboxEmailReview? =
+        InboxEmailReview.from(uiState.value, summary).also { review ->
+            if (review == null) _uiState.update {
+                it.copy(statusNotice = "Open a current email with plain text that fits in one Alpha message.")
+            }
+        }
+
+    internal suspend fun recheckMessage(review: InboxEmailReview): Boolean {
+        if (!review.matches(uiState.value)) return false
+        val visit = mailbox
+        val read = threadRead
+        val result = cloudClient.readThreadOrMessage(review.accountId, review.messageId, review.threadId)
+        if (mailbox != visit || threadRead != read || !review.matches(uiState.value)) return false
+        if (result is CloudCallResult.ReauthRequired) return revokeAccess()
+        return result is CloudCallResult.Ok && review.matches(result.value)
+    }
+
     fun closeMessage() {
         threadRead++
         _uiState.update {
@@ -776,6 +793,13 @@ class InboxStore(
         return true
     }
 
+    internal fun acceptsExternalNavigation(): Boolean {
+        val state = _uiState.value
+        if (!state.isSending && (state.composeDraft == null || state.composeDraft == ComposeDraft())) return true
+        _uiState.update { it.copy(statusNotice = "Finish or discard your current email before opening a link.") }
+        return false
+    }
+
     fun openCompose(initial: ComposeDraft = ComposeDraft()) {
         sendAttempt++
         _uiState.update { it.copy(composeDraft = initial, isSending = false) }
@@ -1002,32 +1026,17 @@ object InboxContextBuilder {
                 view = "inbox",
                 route = "/inbox/compose",
                 screen = "inbox-compose",
-                summary = AlphaContextContract.sanitizeSummary(
-                    "${draft.mode.title}: ${draft.subject.ifBlank { "New email" }}",
-                ),
-                metadata = buildMap {
-                    put("mode", draft.mode.wire)
-                    state.activeAccount?.email?.let { put("account", it) }
-                },
+                summary = "Editing an email",
+                metadata = mapOf("mode" to draft.mode.wire),
             )
         }
-        val selectedId = state.selectedMessageId
-        if (selectedId != null) {
-            val summary = state.threadMessages.lastOrNull()?.summary
-                ?: state.messages.firstOrNull { it.id == selectedId }
-            val sender = summary?.let { MailTextUtils.senderDisplayName(it.from) }.orEmpty()
-            val subject = summary?.subject.orEmpty()
+        if (state.selectedMessageId != null) {
             return ForegroundContextSnapshot(
                 view = "inbox",
-                route = "/inbox/message/$selectedId",
+                route = "/inbox/message",
                 screen = "inbox-message",
-                focusedEntityId = selectedId,
-                summary = AlphaContextContract.sanitizeSummary("Reading email from $sender: $subject"),
-                metadata = buildMap {
-                    put("folder", state.folder.name.lowercase())
-                    put("threadCount", state.threadMessages.size.toString())
-                    state.activeAccount?.email?.let { put("account", it) }
-                },
+                summary = "Reading an email",
+                metadata = mapOf("folder" to state.folder.name.lowercase()),
             )
         }
         return ForegroundContextSnapshot(
@@ -1041,7 +1050,6 @@ object InboxContextBuilder {
                 put("folder", state.folder.name.lowercase())
                 put("unreadCount", state.unreadCount.toString())
                 put("connectionStatus", state.connectionStatus.name.lowercase())
-                state.activeAccount?.email?.let { put("account", it) }
             },
         )
     }
@@ -1050,7 +1058,9 @@ object InboxContextBuilder {
 object InboxAgentOpenHandler {
     fun apply(store: InboxStore, verified: VerifiedAgentOpen, onOpenMessage: (String) -> Unit): Boolean {
         val target = verified.parseTarget()
-        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "inbox")) {
+        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "inbox") ||
+            !store.acceptsExternalNavigation()
+        ) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }
@@ -1081,6 +1091,7 @@ object InboxAgentOpenHandler {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return false
                 }
+                store.closeCompose()
                 onOpenMessage(msgId)
                 verified.reply(true, """{"messageId":"${BinderJsonCodec.escape(msgId)}"}""")
                 return true

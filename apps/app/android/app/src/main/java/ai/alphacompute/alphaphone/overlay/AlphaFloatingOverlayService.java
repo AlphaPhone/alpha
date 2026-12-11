@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.ipc.AlphaAppAsk;
 import ai.alphacompute.ipc.AlphaVoiceContinuation;
 import android.os.ResultReceiver;
 import ai.alphacompute.alphaphone.AlphaAgentService;
@@ -160,6 +161,12 @@ public final class AlphaFloatingOverlayService extends Service {
         return requested >= 0L && requested <= now && now - requested <= 5_000L;
     }
 
+    static boolean acceptsAppAsk(Intent intent, AlphaAgentService.Session serving, long now) {
+        if (!ACTION_ASK_ALPHA.equals(intent.getAction()) || !freshRequest(intent, now)) return false;
+        return !AlphaAppAsk.requiresOwner(intent)
+            || serving != null && AlphaAppAsk.matchesOwner(intent, serving.ownerScope(), serving.epoch(), now);
+    }
+
     static boolean acceptsVoiceHandoff(Intent intent, AlphaAgentService.Session serving, long now) {
         if (serving == null || intent == null || !ACTION_HANDOFF_VOICE.equals(intent.getAction())
             || !freshRequest(intent, now) || serving.epoch() != intent.getLongExtra("handoff_epoch", 0L)
@@ -206,7 +213,8 @@ public final class AlphaFloatingOverlayService extends Service {
                 sameOwner
             );
         } else if (intent != null && ACTION_ASK_ALPHA.equals(intent.getAction())
-            && freshRequest(intent, android.os.SystemClock.elapsedRealtime())) {
+            && acceptsAppAsk(intent, AlphaAppAsk.requiresOwner(intent) ? AlphaAgentService.servingSession(this) : null,
+                android.os.SystemClock.elapsedRealtime())) {
             controller.askFromApp(intent.getStringExtra(EXTRA_PROMPT), intent.getBooleanExtra(EXTRA_START_VOICE, false));
         }
         return START_STICKY;

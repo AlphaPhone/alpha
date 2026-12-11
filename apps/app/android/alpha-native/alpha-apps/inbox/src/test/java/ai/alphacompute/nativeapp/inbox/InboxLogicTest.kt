@@ -375,6 +375,41 @@ class InboxLogicTest {
     }
 
     @Test
+    fun refreshedMailboxKeepsUnsentTextAndExternalNavigationCannotOverwriteIt() = runTest {
+        var grant = "a"
+        val probe = FakeCloudProbe { frame ->
+            val body = when (frame.path) {
+                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
+                    """[{"connected":true,"connectionId":"$grant","grantedCapabilities":["google.gmail.triage","google.gmail.send"]}]"""
+                AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> """{"messages":[]}"""
+                else -> error("No send or mutation expected")
+            }
+            CloudResponseFrame(frame.callId, 200, body)
+        }
+        val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
+        store.refreshAll()
+        val draft = ComposeDraft(toText = "friend@example.org", bodyText = "Not ready")
+        store.openCompose(draft)
+        store.refreshAll()
+        assertTrue(store.uiState.value.composeDraft === draft)
+        assertFalse(store.acceptsExternalNavigation())
+        for (route in listOf("message/other", "compose?body=Replace", "search?q=other")) {
+            var refused = false
+            val request = VerifiedAgentOpen("alpha://inbox/$route", "c", 1, "n", null) { _, switched, _, _ ->
+                refused = !switched
+            }
+            assertFalse(InboxAgentOpenHandler.apply(store, request) { error("No navigation expected") })
+            assertTrue(refused)
+            assertTrue(store.uiState.value.composeDraft === draft)
+        }
+        grant = "b"
+        store.refreshAll()
+        assertNull(store.uiState.value.composeDraft)
+        assertTrue(store.acceptsExternalNavigation())
+        assertTrue(probe.requests.none { it.method == "POST" })
+    }
+
+    @Test
     fun screenActionsContextAndAgentOpenSupportComposeAndSearch() = runTest {
         val probe = FakeCloudProbe(isConnected = false) { null }
         val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())

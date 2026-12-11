@@ -1,6 +1,5 @@
 package ai.alphacompute.nativeapp.inbox
 
-import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
@@ -13,12 +12,14 @@ import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
+import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
@@ -34,20 +35,61 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal class InboxTask(application: Application) : AndroidViewModel(application) {
+    val transport = AlphaAgentTransportFactory.create(application)
+    private val current = MutableStateFlow<Mailbox?>(null)
+    val mailbox = current.asStateFlow()
+
+    inner class Mailbox(val owner: ResidentSession) {
+        val scope = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
+        private val database = AlphaInboxCacheDatabase(getApplication<Application>(), owner)
+        val cloud = AndroidPlatformCloudProbe(getApplication<Application>()) { transport.ownerSession.value === owner }
+        val store = InboxStore(
+            cloudClient = InboxCloudClient(cloud),
+            cache = SqliteInboxCachePersistence(database),
+            attachmentSink = MediaStoreAttachmentSink(getApplication<Application>()),
+        )
+
+        fun close() {
+            scope.cancel()
+            cloud.disconnect()
+            database.close()
+        }
+    }
+
+    init {
+        viewModelScope.launch {
+            transport.ownerSession.collect { owner ->
+                current.value?.close()
+                current.value = owner?.let { Mailbox(it) }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        current.value?.close()
+        transport.disconnect()
+    }
+}
+
 class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
-    private lateinit var agentTransport: AlphaAgentTransport
+    private val task by viewModels<InboxTask>()
+    private val agentTransport get() = task.transport
     private lateinit var cloudProbe: AndroidPlatformCloudProbe
     private lateinit var contextPublisher: AlphaContextPublisher
-    private lateinit var cacheDb: AlphaInboxCacheDatabase
     private lateinit var remoteImageLoader: InboxRemoteImageLoader
     private lateinit var avatarLoader: InboxSenderAvatarLoader
     private lateinit var store: InboxStore
@@ -57,30 +99,25 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: InboxUiState? = null
     private val screenFrames = InboxScreenFrames()
+    private var activeEmailReview by mutableStateOf<InboxEmailReview?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        agentTransport = AlphaAgentTransportFactory.create(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "inbox")
         remoteImageLoader = InboxRemoteImageLoader()
         avatarLoader = InboxSenderAvatarLoader(applicationContext, remoteImageLoader)
-        pendingIntent = intent
+        if (savedInstanceState == null) pendingIntent = intent
         lifecycleScope.launch {
-            agentTransport.ownerSession.collect { session ->
-                if (activeSession === session) return@collect
+            task.mailbox.collect { mailbox ->
+                if (activeSession === mailbox?.owner) return@collect
                 closeSession()
-                if (session == null) return@collect
-                sessionScope = CoroutineScope(lifecycleScope.coroutineContext + SupervisorJob(lifecycleScope.coroutineContext[Job]))
-                cacheDb = AlphaInboxCacheDatabase(applicationContext, session)
-                cloudProbe = AndroidPlatformCloudProbe(applicationContext) { agentTransport.ownerSession.value === session }
-                store = InboxStore(
-                    cloudClient = InboxCloudClient(cloudProbe),
-                    cache = SqliteInboxCachePersistence(cacheDb),
-                    attachmentSink = MediaStoreAttachmentSink(applicationContext),
-                )
-                activeSession = session
+                if (mailbox == null || mailbox.owner !== agentTransport.ownerSession.value) return@collect
+                sessionScope = mailbox.scope
+                cloudProbe = mailbox.cloud
+                store = mailbox.store
+                activeSession = mailbox.owner
                 if (isActivityResumed) refreshSession()
                 pendingIntent?.let { queued ->
                     pendingIntent = null
@@ -100,24 +137,25 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                 }
                 return@setContent
             }
-            key(session) { AccountScreen(store, sessionScope) }
+            key(session) { AccountScreen(store, sessionScope, session) }
         }
     }
 
     @Composable
-    private fun AccountScreen(store: InboxStore, sessionScope: CoroutineScope) {
+    private fun AccountScreen(store: InboxStore, sessionScope: CoroutineScope, session: ResidentSession) {
         val activeThemeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
         AlphaAppTheme(themeMode = activeThemeMode) {
             val uiState = store.uiState.collectAsState().value
             val contextSnapshot = remember(uiState) { InboxContextBuilder.fromState(uiState) }
 
             LaunchedEffect(isActivityResumed, contextSnapshot) {
-                if (isActivityResumed) {
+                if (isActivityResumed && session === agentTransport.ownerSession.value) {
                     contextPublisher.publish(contextSnapshot)
                 }
             }
 
-            LaunchedEffect(uiState.pendingAuthUrl) {
+            LaunchedEffect(isActivityResumed, uiState.pendingAuthUrl) {
+                if (!isActivityResumed || session !== agentTransport.ownerSession.value) return@LaunchedEffect
                 val authUrl = uiState.pendingAuthUrl
                 if (!authUrl.isNullOrBlank()) {
                     store.consumePendingAuthUrl()
@@ -167,9 +205,10 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                 onSendDraft = { sessionScope.launch { store.sendCurrentDraft() } },
                 onCloseCompose = store::closeCompose,
                 onConnectGoogle = {
-                    sessionScope.launch {
+                    lifecycleScope.launch {
+                        if (!isActivityResumed || session !== agentTransport.ownerSession.value) return@launch
                         val url = store.startGoogleConnect()
-                        if (url == null) {
+                        if (url == null && isActivityResumed && session === agentTransport.ownerSession.value) {
                             openAlphaSettings()
                         }
                     }
@@ -177,15 +216,27 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                 onOpenSettings = ::openAlphaSettings,
                 onOpenLink = ::openMailLink,
                 onAskAlphaAboutMessage = { summary ->
-                    val sender = MailTextUtils.senderDisplayName(summary.from)
-                    AlphaCrossAppIntents.launchAskAlpha(
-                        context = this,
-                        initialPrompt = "Help me reply to \"$sender\" about \"${summary.subject}\"",
-                    )
+                    if (activeSession === session && session === agentTransport.ownerSession.value &&
+                        uiState === store.uiState.value && isActivityResumed
+                    ) activeEmailReview = store.reviewMessage(summary)
                 },
                 onClearNotice = store::clearStatusNotice,
             )
 
+            val review = activeEmailReview
+            if (review != null && isActivityResumed && review.matches(uiState)) {
+                InboxReviewDialog(
+                    review = review,
+                    onDismiss = { if (activeEmailReview === review) activeEmailReview = null },
+                    onSend = { turn ->
+                        store.recheckMessage(review) && activeEmailReview === review && isActivityResumed &&
+                            session === activeSession && session === agentTransport.ownerSession.value &&
+                            AlphaCrossAppIntents.isUnlocked(this) && turn.launch(this, session)
+                    },
+                )
+            } else if (review != null) {
+                SideEffect { if (activeEmailReview === review) activeEmailReview = null }
+            }
             SideEffect {
                 displayedState = uiState
                 currentScreen()
@@ -195,6 +246,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        activeEmailReview = null
         setIntent(intent)
         if (activeSession == null || activeSession !== agentTransport.ownerSession.value) pendingIntent = intent
         else handleIncomingIntent(intent)
@@ -216,8 +268,9 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         val session = activeSession ?: return
         if (session !== agentTransport.ownerSession.value) return
         val store = store
-        sessionScope.launch {
+        lifecycleScope.launch {
             val allowed = withContext(Dispatchers.IO) { AlphaShareChoices.readImagesAllowed(applicationContext) }
+            if (session !== agentTransport.ownerSession.value || session !== activeSession) return@launch
             if (!allowed) {
                 remoteImageLoader.clear()
                 avatarLoader.clearRemoteCache()
@@ -236,6 +289,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     }
 
     override fun onPause() {
+        activeEmailReview = null
         isActivityResumed = false
         contextPublisher.clear()
         super.onPause()
@@ -250,26 +304,25 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private fun closeSession() {
         if (activeSession == null) return
         activeSession = null
+        activeEmailReview = null
         displayedState = null
         currentScreen()
-        sessionScope.cancel()
         contextPublisher.clear()
         cloudProbe.disconnect()
         avatarLoader.clearAll()
         remoteImageLoader.clear()
-        cacheDb.close()
     }
 
     override fun onDestroy() {
         closeSession()
-        agentTransport.disconnect()
         contextPublisher.close()
         super.onDestroy()
     }
 
     override fun currentScreen(): InboxScreenFrame? {
         val state = displayedState?.takeIf {
-            activeSession != null && activeSession === agentTransport.ownerSession.value && it === store.uiState.value
+            activeEmailReview == null && activeSession != null && activeSession === agentTransport.ownerSession.value &&
+                it === store.uiState.value
         }
         return screenFrames.capture(state).also(::screenRendered)
     }
@@ -280,10 +333,12 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent, activeSession)?.let { verified ->
             InboxAgentOpenHandler.apply(store, verified) { msgId ->
-                sessionScope.launch { store.openMessage(msgId) }
+                val target = store
+                sessionScope.launch { target.openMessage(msgId) }
             }
             return
         }
+        if (!store.acceptsExternalNavigation()) return
         val uriStr = intent.dataString
         if (!uriStr.isNullOrBlank()) {
             MailtoIntentParser.parse(uriStr)?.let { draft ->
