@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.assistant
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
@@ -91,7 +92,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private val takePhotoLauncher = registerForActivityResult(
-        ActivityResultContracts.TakePicture(),
+        AlphaIntentUriGrants.ExplicitGrantTakePicture(),
     ) { saved ->
         val capturedUri = pendingCameraUri
         val capturedFile = pendingCameraFile

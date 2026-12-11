@@ -1,7 +1,9 @@
 package ai.alphacompute.os.settings.device
 
+import android.telephony.TelephonyManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,11 +17,16 @@ class DevicePrivacyControllerTest {
         var openedDisplayCount = 0
         var openedUsbCount = 0
         var openedBatteryCount = 0
+        var openedMobileNetworkCount = 0
+        var openedCellularSecurityCount = 0
+        var openedSimLockCount = 0
         var openedSecurityCount = 0
         var lastPeakRefreshRate: Float? = null
         var lastAdaptiveBrightness: Boolean? = null
         var lastUsbProtection: Boolean? = null
         var lastBatteryLimit: Boolean? = null
+        var lastDisable2g: Boolean? = null
+        var failDisable2gWrite = false
         var lastAutoReboot: AutoRebootInterval? = null
 
         override fun readSnapshot(): DevicePrivacySnapshot = snapshot
@@ -49,6 +56,14 @@ class DevicePrivacyControllerTest {
             if (snapshot.batteryLimitCapability != HardwareControlCapability.ENFORCED) return false
             lastBatteryLimit = enabled
             snapshot = snapshot.copy(batteryLimitEnabled = enabled)
+            return true
+        }
+
+        override fun setDisable2g(disabled: Boolean): Boolean {
+            if (snapshot.disable2gCapability != HardwareControlCapability.ENFORCED) return false
+            if (failDisable2gWrite) return false
+            lastDisable2g = disabled
+            snapshot = snapshot.copy(disable2gEnabled = disabled)
             return true
         }
 
@@ -85,6 +100,21 @@ class DevicePrivacyControllerTest {
 
         override fun openBatterySettings(): Boolean {
             openedBatteryCount += 1
+            return true
+        }
+
+        override fun openMobileNetworkSettings(): Boolean {
+            openedMobileNetworkCount += 1
+            return true
+        }
+
+        override fun openCellularNetworkSecuritySettings(): Boolean {
+            openedCellularSecurityCount += 1
+            return true
+        }
+
+        override fun openSimLockSettings(): Boolean {
+            openedSimLockCount += 1
             return true
         }
 
@@ -215,5 +245,98 @@ class DevicePrivacyControllerTest {
         controller.onScreenLockChanged(false)
         assertNull(controller.state.value.lockedSinceEpochMs)
         assertFalse(controller.state.value.isAutoRebootDue(nowMs + 24 * 3_600_000L))
+    }
+
+    @Test
+    fun cellular2gControlFailsClosedWhenSystemManagedAndTogglesWhenEnforced() {
+        val adapter = FakeDevicePrivacyAdapter(
+            DevicePrivacySnapshot(
+                hasTelephonyHardware = true,
+                disable2gCapability = HardwareControlCapability.SYSTEM_MANAGED,
+                disable2gEnabled = false,
+                cellularSecuritySupported = true,
+                simStatus = CellularSimStatus.READY,
+                isDeviceSecure = true,
+            ),
+        )
+        val controller = DevicePrivacyController(adapter)
+        controller.refresh()
+
+        assertFalse(controller.setDisable2g(true))
+        assertEquals(1, adapter.openedMobileNetworkCount)
+        assertNull(adapter.lastDisable2g)
+        assertFalse(controller.state.value.disable2gEnabled)
+        assertNull(controller.state.value.hubStatusPill)
+
+        adapter.snapshot = adapter.snapshot.copy(
+            disable2gCapability = HardwareControlCapability.ENFORCED,
+        )
+        controller.refresh()
+
+        assertTrue(controller.setDisable2g(true))
+        assertEquals(true, adapter.lastDisable2g)
+        assertTrue(controller.state.value.disable2gEnabled)
+        assertEquals("Protected", controller.state.value.hubStatusPill)
+        assertTrue(controller.state.value.hubSummaryLine.contains("2G blocked"))
+        assertNull(controller.state.value.statusNote)
+
+        adapter.failDisable2gWrite = true
+        assertFalse(controller.setDisable2g(false))
+        assertNotNull(controller.state.value.statusNote)
+        assertTrue(controller.state.value.disable2gEnabled)
+
+        adapter.failDisable2gWrite = false
+        assertTrue(controller.setDisable2g(false))
+        assertFalse(controller.state.value.disable2gEnabled)
+        assertNull(controller.state.value.hubStatusPill)
+        assertNull(controller.state.value.statusNote)
+    }
+
+    @Test
+    fun cellularSecurityBitmaskAndSimStateMappingMatchAospContract() {
+        val lteAndNrMask = TelephonyManager.NETWORK_TYPE_BITMASK_LTE or
+            TelephonyManager.NETWORK_TYPE_BITMASK_NR
+        val fullMask = lteAndNrMask or CellularSecurityPolicy.NETWORK_TYPE_BITMASK_2G
+
+        assertFalse(CellularSecurityPolicy.is2gDisabledInBitmask(fullMask))
+        val stripped = CellularSecurityPolicy.applyDisable2gBitmask(fullMask, disable2g = true)
+        assertTrue(CellularSecurityPolicy.is2gDisabledInBitmask(stripped))
+        assertEquals(lteAndNrMask, stripped)
+
+        val restored = CellularSecurityPolicy.applyDisable2gBitmask(stripped, disable2g = false)
+        assertFalse(CellularSecurityPolicy.is2gDisabledInBitmask(restored))
+        assertEquals(fullMask, restored)
+
+        assertEquals(CellularSimStatus.READY, CellularSecurityPolicy.mapSimState(TelephonyManager.SIM_STATE_READY))
+        assertEquals(CellularSimStatus.PIN_LOCKED, CellularSecurityPolicy.mapSimState(TelephonyManager.SIM_STATE_PIN_REQUIRED))
+        assertEquals(CellularSimStatus.PUK_LOCKED, CellularSecurityPolicy.mapSimState(TelephonyManager.SIM_STATE_PUK_REQUIRED))
+        assertEquals(CellularSimStatus.ABSENT, CellularSecurityPolicy.mapSimState(TelephonyManager.SIM_STATE_ABSENT))
+        assertEquals(CellularSimStatus.UNKNOWN, CellularSecurityPolicy.mapSimState(TelephonyManager.SIM_STATE_UNKNOWN))
+    }
+
+    @Test
+    fun cellularSecurityAndSimSettingsDeepLinksDispatchCleanly() {
+        val adapter = FakeDevicePrivacyAdapter(
+            DevicePrivacySnapshot(
+                hasTelephonyHardware = true,
+                cellularSecuritySupported = true,
+                simStatus = CellularSimStatus.PIN_LOCKED,
+                isDeviceSecure = true,
+            ),
+        )
+        val controller = DevicePrivacyController(adapter)
+        controller.refresh()
+
+        assertTrue(controller.state.value.hasTelephonyHardware)
+        assertTrue(controller.state.value.cellularSecuritySupported)
+        assertEquals(CellularSimStatus.PIN_LOCKED, controller.state.value.simStatus)
+
+        controller.openMobileNetworkSettings()
+        controller.openCellularNetworkSecuritySettings()
+        controller.openSimLockSettings()
+
+        assertEquals(1, adapter.openedMobileNetworkCount)
+        assertEquals(1, adapter.openedCellularSecurityCount)
+        assertEquals(1, adapter.openedSimLockCount)
     }
 }

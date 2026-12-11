@@ -1,5 +1,7 @@
 package ai.alphacompute.alphaphone.browser;
 
+import ai.alphacompute.alphaphone.AlphaIntentUriGrants;
+
 import ai.eliza.plugins.browsersurface.BrowserDownloadPolicy;
 import ai.eliza.plugins.browsersurface.BrowserWebOrigin;
 
@@ -1014,7 +1016,8 @@ public final class AlphaBrowserDownloads {
       return;
     }
     Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, type == null || type.isEmpty() ? "*/*" : type)
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    AlphaIntentUriGrants.attachReadUri(view, uri, "");
     try {
       context.startActivity(view);
     } catch (ActivityNotFoundException missing) {

@@ -1,7 +1,6 @@
 package ai.alphacompute.alphaphone;
 
 import android.app.Activity;
-import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
 import com.getcapacitor.JSObject;
@@ -49,9 +48,8 @@ final class AlphaShareSheet {
     try {
       Intent send = new Intent(Intent.ACTION_SEND)
                         .setType(prepared.mime)
-                        .putExtra(Intent.EXTRA_STREAM, prepared.uri)
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-      send.setClipData(ClipData.newRawUri("Selected item", prepared.uri));
+                        .putExtra(Intent.EXTRA_STREAM, prepared.uri);
+      AlphaIntentUriGrants.attachReadUri(send, prepared.uri, "Selected item");
       activity.startActivity(Intent.createChooser(send, AlphaMediaCopy.SHARE_ONE));
       return result("opened", "Choose an app to share this item. Nothing has been sent yet.");
     } catch (SecurityException error) {

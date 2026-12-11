@@ -84,6 +84,7 @@ class AndroidClockAlertScheduler(context: Context) : ClockAlertScheduler {
             }
         }
         cancelNotification(appContext, alarmId)
+        ClockAlarmForegroundService.stopRinging(appContext, alarmId)
         ClockRingerController.stopAlertInProcess(alarmId, appContext)
     }
 
@@ -118,6 +119,7 @@ class AndroidClockAlertScheduler(context: Context) : ClockAlertScheduler {
             }
         }
         cancelNotification(appContext, timerId)
+        ClockAlarmForegroundService.stopRinging(appContext, timerId)
         ClockRingerController.stopAlertInProcess(timerId, appContext)
     }
 
@@ -400,17 +402,21 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                     val alarm = persistence.loadAlarms().firstOrNull { it.id == id } ?: return
                     if (!shouldFireAlarm(alarm)) {
                         AndroidClockAlertScheduler.cancelNotification(context, id)
+                        ClockAlarmForegroundService.stopRinging(context, id)
                         ClockRingerController.stopAlertInProcess(id, context)
                         return
                     }
                     persistence.upsertAlarm(alarm.copy(isRinging = true))
-                    postRingingNotification(
+                    startRingingOrNotify(
                         context = context,
-                        id = alarm.id,
-                        kind = RingingAlert.Kind.ALARM,
-                        title = alarm.label.ifBlank { "Alarm" },
-                        subtitle = AlarmScheduleCalculator.formatAlarmTime(alarm.hour, alarm.minute),
-                        vibrate = alarm.vibrate,
+                        request = ClockAlarmAudioRequest(
+                            id = alarm.id,
+                            kind = RingingAlert.Kind.ALARM,
+                            title = alarm.label.ifBlank { "Alarm" },
+                            subtitle = AlarmScheduleCalculator.formatAlarmTime(alarm.hour, alarm.minute),
+                            ringtoneUri = alarm.ringtoneUri,
+                            vibrate = alarm.vibrate,
+                        ),
                     )
                 }
 
@@ -419,6 +425,7 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                     val timer = persistence.loadTimers().firstOrNull { it.id == id } ?: return
                     if (!shouldFireTimer(timer)) {
                         AndroidClockAlertScheduler.cancelNotification(context, id)
+                        ClockAlarmForegroundService.stopRinging(context, id)
                         ClockRingerController.stopAlertInProcess(id, context)
                         return
                     }
@@ -429,13 +436,16 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                             status = TimerStatus.RINGING,
                         ),
                     )
-                    postRingingNotification(
+                    startRingingOrNotify(
                         context = context,
-                        id = timer.id,
-                        kind = RingingAlert.Kind.TIMER,
-                        title = timer.label.ifBlank { "Timer finished" },
-                        subtitle = AlarmScheduleCalculator.formatTimerDuration(timer.durationMs),
-                        vibrate = true,
+                        request = ClockAlarmAudioRequest(
+                            id = timer.id,
+                            kind = RingingAlert.Kind.TIMER,
+                            title = timer.label.ifBlank { "Timer finished" },
+                            subtitle = AlarmScheduleCalculator.formatTimerDuration(timer.durationMs),
+                            ringtoneUri = null,
+                            vibrate = true,
+                        ),
                     )
                 }
 
@@ -448,6 +458,7 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                     } else {
                         store.dismissAlarm(id)
                     }
+                    ClockAlarmForegroundService.stopRinging(context, id)
                     ClockRingerController.stopAlertInProcess(id, context)
                     AndroidClockAlertScheduler.cancelNotification(context, id)
                 }
@@ -456,6 +467,7 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                     val id = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID) ?: return
                     val store = ClockStore(persistence = persistence, scheduler = scheduler)
                     store.snoozeAlarm(id)
+                    ClockAlarmForegroundService.stopRinging(context, id)
                     ClockRingerController.stopAlertInProcess(id, context)
                     AndroidClockAlertScheduler.cancelNotification(context, id)
                 }
@@ -491,75 +503,12 @@ class ClockAlarmReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun postRingingNotification(
+    private fun startRingingOrNotify(
         context: Context,
-        id: String,
-        kind: RingingAlert.Kind,
-        title: String,
-        subtitle: String,
-        vibrate: Boolean,
+        request: ClockAlarmAudioRequest,
     ) {
-        AndroidClockAlertScheduler.ensureChannels(context)
-        val nm = context.getSystemService(NotificationManager::class.java) ?: return
-        val channelId = if (vibrate) {
-            ClockAlertContract.CHANNEL_ALARM_VIBRATE
-        } else {
-            ClockAlertContract.CHANNEL_ALARM
-        }
-        val openIntent = Intent(context, ClockActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            putExtra(ClockAlertContract.EXTRA_ALERT_ID, id)
-            putExtra(ClockAlertContract.EXTRA_ALERT_KIND, kind.name)
-        }
-        val fullScreenPending = PendingIntent.getActivity(
-            context,
-            AndroidClockAlertScheduler.requestCodeFor("fs:$id"),
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val dismissIntent = Intent(context, ClockAlarmReceiver::class.java).apply {
-            action = ClockAlertContract.ACTION_NOTIFICATION_DISMISS
-            putExtra(ClockAlertContract.EXTRA_ALERT_ID, id)
-            putExtra(ClockAlertContract.EXTRA_ALERT_KIND, kind.name)
-        }
-        val dismissPending = PendingIntent.getBroadcast(
-            context,
-            AndroidClockAlertScheduler.requestCodeFor("dismiss:$id"),
-            dismissIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        val builder = Notification.Builder(context, channelId)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle(title)
-            .setContentText(subtitle)
-            .setCategory(Notification.CATEGORY_ALARM)
-            .setOngoing(true)
-            .setAutoCancel(false)
-            .setFullScreenIntent(fullScreenPending, true)
-            .setContentIntent(fullScreenPending)
-            .addAction(
-                Notification.Action.Builder(null, "Dismiss", dismissPending).build(),
-            )
-
-        if (kind == RingingAlert.Kind.ALARM) {
-            val snoozeIntent = Intent(context, ClockAlarmReceiver::class.java).apply {
-                action = ClockAlertContract.ACTION_NOTIFICATION_SNOOZE
-                putExtra(ClockAlertContract.EXTRA_ALERT_ID, id)
-            }
-            val snoozePending = PendingIntent.getBroadcast(
-                context,
-                AndroidClockAlertScheduler.requestCodeFor("snooze:$id"),
-                snoozeIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            builder.addAction(
-                Notification.Action.Builder(null, "Snooze", snoozePending).build(),
-            )
-        }
-
-        runCatching {
-            nm.notify(AndroidClockAlertScheduler.notificationIdFor(id), builder.build())
+        if (!ClockAlarmForegroundService.startRinging(context, request)) {
+            ClockAlarmNotificationFactory.postFallbackNotification(context, request)
         }
     }
 
