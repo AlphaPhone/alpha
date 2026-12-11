@@ -105,11 +105,14 @@ data class BrowserUiState(
         }
 }
 
+internal const val MAX_BROWSER_TABS = 8
+
 class BrowserStore(
     private val transport: AlphaAgentTransport,
     private val persistence: BrowserPersistence = InMemoryBrowserPersistence(),
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val askAlphaDispatcher: BrowserAskAlphaDispatcher? = null,
+    private val privateBrowsingSupported: Boolean = true,
 ) {
     private val _uiState: MutableStateFlow<BrowserUiState>
     val uiState: StateFlow<BrowserUiState>
@@ -133,7 +136,7 @@ class BrowserStore(
                 updatedEpochMs = entry.updatedEpochMs,
             )
         }
-        val initialTabs = restoredTabs.ifEmpty {
+        val initialTabs = restoredTabs.filter { it.id.isNotBlank() }.distinctBy { it.id }.take(MAX_BROWSER_TABS).ifEmpty {
             listOf(createFreshTab(isPrivate = false))
         }
         val active = initialTabs.first()
@@ -173,7 +176,6 @@ class BrowserStore(
             }
             is OmniboxResolution.Navigate -> {
                 navigateActiveTab(resolution.url)
-                true
             }
         }
     }
@@ -184,7 +186,7 @@ class BrowserStore(
             _uiState.update { it.copy(statusBanner = "Blocked unsafe URL.") }
             return false
         }
-        val activeId = _uiState.value.activeTab?.id ?: openNewTab(isPrivate = false)
+        val activeId = _uiState.value.activeTab?.id ?: openNewTab(isPrivate = false) ?: return false
         val cmd = BrowserNavCommand(nextCommandSeq(), BrowserNavAction.LoadUrl(safeUrl))
         val stamp = nowMs()
         _uiState.update { state ->
@@ -221,12 +223,20 @@ class BrowserStore(
 
     fun openUrlInNewTab(rawUrl: String, isPrivate: Boolean = false): String? {
         val safeUrl = BrowserUrlEngine.sanitizeWebUrl(rawUrl) ?: return null
-        val tabId = openNewTab(isPrivate = isPrivate)
+        val tabId = openNewTab(isPrivate = isPrivate) ?: return null
         navigateActiveTab(safeUrl)
         return tabId
     }
 
-    fun openNewTab(isPrivate: Boolean = false): String {
+    fun openNewTab(isPrivate: Boolean = false): String? {
+        if (_uiState.value.tabs.size >= MAX_BROWSER_TABS) {
+            _uiState.update { it.copy(statusBanner = "Close a tab before opening another. You can have up to eight tabs.") }
+            return null
+        }
+        if (isPrivate && !privateBrowsingSupported) {
+            _uiState.update { it.copy(statusBanner = "Update Android System WebView to use private tabs.") }
+            return null
+        }
         val tab = createFreshTab(isPrivate = isPrivate)
         _uiState.update { state ->
             state.copy(
@@ -298,7 +308,7 @@ class BrowserStore(
                 tabSwitcherPrivateFilter = false,
                 findState = FindInPageState(),
                 privateDataClearNonce = state.privateDataClearNonce + 1,
-                statusBanner = "Private tabs closed and private cookies cleared.",
+                statusBanner = "Private tabs closed.",
             )
         }
         persistNormalTabs()
@@ -604,13 +614,25 @@ class BrowserStore(
 
     fun clearAllBrowsingData() {
         persistence.clearHistory()
+        val fresh = createFreshTab(isPrivate = false)
         _uiState.update { state ->
-            state.copy(
-                history = emptyList(),
+            BrowserUiState(
+                tabs = listOf(fresh),
+                activeTabId = fresh.id,
+                bookmarks = state.bookmarks,
+                searchEngine = state.searchEngine,
+                privateDataClearNonce = state.privateDataClearNonce + 1,
                 allDataClearNonce = state.allDataClearNonce + 1,
-                activeSheet = BrowserSheet.NONE,
-                statusBanner = "History, cache, and cookies cleared.",
+                statusBanner = "History cleared. Clearing site data…",
             )
+        }
+        persistNormalTabs()
+    }
+
+    fun finishClearingData(request: Long, success: Boolean) {
+        _uiState.update { state ->
+            if (state.allDataClearNonce != request) return@update state
+            state.copy(statusBanner = if (success) "Browsing data cleared." else "History cleared. Some site data may remain.")
         }
     }
 
@@ -736,7 +758,7 @@ class BrowserStore(
     private fun createFreshTab(isPrivate: Boolean): BrowserTab {
         val stamp = nowMs()
         return BrowserTab(
-            id = "tab-${stamp}-${++idSeq}",
+            id = "tab-${java.util.UUID.randomUUID()}",
             title = if (isPrivate) "Private Tab" else "New Tab",
             isPrivate = isPrivate,
             updatedEpochMs = stamp,
@@ -878,12 +900,18 @@ object BrowserAgentOpenHandler {
 
         when (segment) {
             "new" -> {
-                store.openNewTab(isPrivate = false)
+                if (store.openNewTab(isPrivate = false) == null) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                    return false
+                }
                 verified.reply(true, """{"view":"browser","action":"new"}""", null)
                 return true
             }
             "private", "incognito" -> {
-                store.openNewTab(isPrivate = true)
+                if (store.openNewTab(isPrivate = true) == null) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                    return false
+                }
                 verified.reply(true, """{"view":"browser","action":"private"}""", null)
                 return true
             }
@@ -910,6 +938,10 @@ object BrowserAgentOpenHandler {
                 }
                 if (active.isBlank) {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    return false
+                }
+                if ((segment == "back" && !active.canGoBack) || (segment == "forward" && !active.canGoForward)) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return false
                 }
                 store.setActiveSheet(BrowserSheet.NONE)
@@ -942,8 +974,7 @@ object BrowserAgentOpenHandler {
                     return ok
                 }
                 if (!rawQuery.isNullOrBlank()) {
-                    store.openNewTab(isPrivate = false)
-                    val ok = store.submitOmnibox(rawQuery)
+                    val ok = store.openNewTab(isPrivate = false) != null && store.submitOmnibox(rawQuery)
                     if (ok) {
                         verified.reply(true, """{"view":"browser","query":"${BinderJsonCodec.escape(rawQuery)}"}""", null)
                     } else {
@@ -959,8 +990,7 @@ object BrowserAgentOpenHandler {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return false
                 }
-                store.openNewTab(isPrivate = false)
-                val ok = store.submitOmnibox(rawQuery)
+                val ok = store.openNewTab(isPrivate = false) != null && store.submitOmnibox(rawQuery)
                 if (ok) {
                     verified.reply(true, """{"view":"browser","query":"${BinderJsonCodec.escape(rawQuery)}"}""", null)
                 } else {

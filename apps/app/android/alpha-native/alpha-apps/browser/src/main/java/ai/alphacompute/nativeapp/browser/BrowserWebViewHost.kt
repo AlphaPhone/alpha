@@ -18,6 +18,11 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebStorageCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -191,6 +196,17 @@ class BrowserWebViewPool(
     )
 
     private val entries = LinkedHashMap<String, ManagedWebView>()
+    private var privateProfile: String? = null
+
+    init {
+        if (supportsPrivateTabs()) {
+            runCatching {
+                val profiles = ProfileStore.getInstance()
+                profiles.allProfileNames.filter { it.startsWith(PRIVATE_PREFIX) && it !in activeProfiles }
+                    .forEach { name -> runCatching { profiles.deleteProfile(name) } }
+            }
+        }
+    }
     private val faviconCache = BrowserFaviconCache(context)
     private val _thumbnails = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
     val thumbnails: StateFlow<Map<String, Bitmap>> = _thumbnails.asStateFlow()
@@ -221,8 +237,13 @@ class BrowserWebViewPool(
     }
 
     fun attachTabToContainer(container: FrameLayout, tab: BrowserTab) {
-        val managed = entries.getOrPut(tab.id) { createManagedWebView(tab) }
-        applyCookiePolicy(tab.isPrivate)
+        val managed = entries.getOrPut(tab.id) {
+            createManagedWebView(tab) ?: run {
+                container.removeAllViews()
+                onNavigationError(tab.id, "Private browsing unavailable. Update Android System WebView and try again.")
+                return
+            }
+        }
         applyDesktopMode(managed, tab.isDesktopMode)
 
         if (managed.webView.parent !== container) {
@@ -254,35 +275,54 @@ class BrowserWebViewPool(
             }
         }
         _thumbnails.update { current -> current.filterKeys { it in liveTabIds } }
+        if (entries.values.none { it.isPrivate }) releasePrivateProfile()
     }
 
-    fun clearPrivateSessionData() {
-        entries.values.filter { it.isPrivate }.forEach { managed ->
-            managed.webView.clearCache(true)
-            managed.webView.clearHistory()
-            managed.webView.clearFormData()
-        }
-        runCatching {
-            val cm = CookieManager.getInstance()
-            cm.removeSessionCookies(null)
-            cm.flush()
-        }
+    private fun releasePrivateProfile(): Boolean {
+        val name = privateProfile ?: return true
+        privateProfile = null
+        activeProfiles.remove(name)
+        return runCatching {
+            ProfileStore.getInstance().deleteProfile(name)
+            true
+        }.getOrDefault(false)
     }
 
-    fun clearAllBrowsingData() {
-        entries.values.forEach { managed ->
-            managed.webView.clearCache(true)
-            managed.webView.clearHistory()
-            managed.webView.clearFormData()
-        }
+    fun clearAllBrowsingData(onComplete: (Boolean) -> Unit) {
+        val cacheCleared = runCatching {
+            entries.values.forEach {
+                it.webView.stopLoading()
+                it.webView.clearCache(true)
+                it.webView.clearHistory()
+                it.webView.clearFormData()
+            }
+            if (entries.values.none { !it.isPrivate }) {
+                val scratch = WebView(context)
+                try {
+                    scratch.clearCache(true)
+                } finally {
+                    scratch.destroy()
+                }
+            }
+        }.isSuccess
+        entries.values.forEach(::destroyManaged)
+        entries.clear()
+        _thumbnails.value = emptyMap()
+        val privateCleared = releasePrivateProfile()
+        val faviconsCleared = faviconCache.clear()
+        val ok = cacheCleared && privateCleared && faviconsCleared
         runCatching {
-            val cm = CookieManager.getInstance()
-            cm.removeAllCookies(null)
-            cm.flush()
-        }
-        runCatching {
-            WebStorage.getInstance().deleteAllData()
-        }
+            val storage = WebStorage.getInstance()
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
+                WebStorageCompat.deleteBrowsingData(storage) { onComplete(ok) }
+            } else {
+                storage.deleteAllData()
+                val cookies = CookieManager.getInstance()
+                cookies.removeAllCookies {
+                    onComplete(ok && runCatching { cookies.flush() }.isSuccess)
+                }
+            }
+        }.onFailure { onComplete(false) }
     }
 
     fun onPause() {
@@ -297,12 +337,24 @@ class BrowserWebViewPool(
         entries.values.forEach(::destroyManaged)
         entries.clear()
         _thumbnails.value = emptyMap()
+        releasePrivateProfile()
         faviconCache.close()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createManagedWebView(tab: BrowserTab): ManagedWebView {
+    private fun createManagedWebView(tab: BrowserTab): ManagedWebView? {
         val webView = WebView(context).apply {
+            if (tab.isPrivate) {
+                val name = privateProfile ?: (PRIVATE_PREFIX + UUID.randomUUID()).also {
+                    privateProfile = it
+                    activeProfiles.add(it)
+                }
+                if (!supportsPrivateTabs() || runCatching { WebViewCompat.setProfile(this, name) }.isFailure) {
+                    destroy()
+                    if (entries.values.none { it.isPrivate }) releasePrivateProfile()
+                    return null
+                }
+            }
             setBackgroundColor(Color.BLACK)
             settings.apply {
                 javaScriptEnabled = true
@@ -349,7 +401,7 @@ class BrowserWebViewPool(
                 }
 
                 override fun onReceivedIcon(view: WebView?, icon: Bitmap?) {
-                    if (!tab.isPrivate && icon != null) {
+                    if (!tab.isPrivate && icon != null && entries[tab.id]?.webView === view) {
                         val pageUrl = view?.url.orEmpty()
                         if (pageUrl.isNotBlank()) {
                             faviconCache.recordBitmap(pageUrl, icon)
@@ -452,12 +504,6 @@ class BrowserWebViewPool(
         }
     }
 
-    private fun applyCookiePolicy(isPrivate: Boolean) {
-        runCatching {
-            CookieManager.getInstance().setAcceptCookie(!isPrivate)
-        }
-    }
-
     private fun applyDesktopMode(managed: ManagedWebView, desktop: Boolean) {
         val targetUa = if (desktop) {
             BrowserUrlEngine.DESKTOP_USER_AGENT
@@ -545,7 +591,6 @@ class BrowserWebViewPool(
         (managed.webView.parent as? ViewGroup)?.removeView(managed.webView)
         managed.webView.stopLoading()
         if (managed.isPrivate) {
-            managed.webView.clearCache(true)
             managed.webView.clearHistory()
             managed.webView.clearFormData()
         }
@@ -553,6 +598,13 @@ class BrowserWebViewPool(
     }
 
     companion object {
+        private const val PRIVATE_PREFIX = "alpha_private_"
+        private val activeProfiles = mutableSetOf<String>()
+
+        fun supportsPrivateTabs(): Boolean = runCatching {
+            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+        }.getOrDefault(false)
+
         fun launchSafeExternalScheme(context: Context, uri: Uri): Boolean {
             val rawUrl = uri.toString()
             if (BrowserUrlEngine.classifyNavigationUrl(rawUrl) != WebNavigationPolicy.EXTERNAL_HANDOFF) {

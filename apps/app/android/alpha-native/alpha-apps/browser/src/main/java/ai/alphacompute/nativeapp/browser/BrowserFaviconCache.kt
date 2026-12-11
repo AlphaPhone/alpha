@@ -89,7 +89,22 @@ internal class BrowserFaviconCache(
     private val _faviconsByHost = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
     val faviconsByHost: StateFlow<Map<String, Bitmap>> = _faviconsByHost.asStateFlow()
 
-    fun recordBitmap(rawHostOrUrl: String, bitmap: Bitmap?) {
+    @Volatile private var generation = 0L
+
+    @Synchronized
+    fun clear(): Boolean {
+        generation++
+        inFlight.clear()
+        attempted.clear()
+        _faviconsByHost.value = emptyMap()
+        return runCatching {
+            cacheDir.listFiles()?.map { it.delete() }?.all { it } ?: !cacheDir.exists()
+        }.getOrDefault(false)
+    }
+
+    @Synchronized
+    fun recordBitmap(rawHostOrUrl: String, bitmap: Bitmap?, request: Long = generation) {
+        if (request != generation) return
         if (bitmap == null || bitmap.width <= 0 || bitmap.height <= 0) return
         val host = BrowserFaviconCodec.normalizeHost(rawHostOrUrl) ?: return
         val scaled = scaleFavicon(bitmap)
@@ -97,11 +112,13 @@ internal class BrowserFaviconCache(
         scope.launch {
             runCatching {
                 val target = cacheFileForHost(host)
-                val tmp = File(cacheDir, "${target.name}.tmp")
+                val tmp = File.createTempFile("favicon", ".tmp", cacheDir)
                 tmp.outputStream().use { out ->
                     scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
                 }
-                tmp.renameTo(target)
+                synchronized(this@BrowserFaviconCache) {
+                    if (request != generation || !tmp.renameTo(target)) tmp.delete()
+                }
             }
         }
     }
@@ -109,23 +126,26 @@ internal class BrowserFaviconCache(
     fun ensureFavicon(rawHostOrUrl: String, discoveredUrl: String? = null) {
         val host = BrowserFaviconCodec.normalizeHost(rawHostOrUrl) ?: return
         if (_faviconsByHost.value.containsKey(host)) return
-        val attemptKey = "$host|${discoveredUrl.orEmpty()}"
+        val request = generation
+        val attemptKey = "$request|$host|${discoveredUrl.orEmpty()}"
         if (discoveredUrl == null && attempted.contains(host)) return
         if (!inFlight.add(attemptKey)) return
 
         scope.launch {
             try {
                 loadFromDisk(host)?.let { cached ->
-                    _faviconsByHost.update { current -> current + (host to cached) }
+                    synchronized(this@BrowserFaviconCache) {
+                        if (request == generation) _faviconsByHost.update { current -> current + (host to cached) }
+                    }
                     return@launch
                 }
                 val candidates = BrowserFaviconCodec.candidateUrlsForHost(host, discoveredUrl)
                 for (candidate in candidates) {
                     val fetched = fetchBitmap(candidate) ?: continue
-                    recordBitmap(host, fetched)
+                    recordBitmap(host, fetched, request)
                     return@launch
                 }
-                attempted.add(host)
+                if (request == generation) attempted.add(host)
             } finally {
                 inFlight.remove(attemptKey)
             }

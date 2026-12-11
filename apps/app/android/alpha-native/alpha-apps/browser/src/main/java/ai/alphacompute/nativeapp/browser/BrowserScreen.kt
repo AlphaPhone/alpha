@@ -1649,7 +1649,7 @@ private fun BrowserLibraryOverlay(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Clear browsing history, cache, and cookies?",
+                    text = "Close all tabs and clear history, cache, and cookies?",
                     color = palette.foreground,
                     fontSize = 14.5.sp,
                     fontWeight = FontWeight.Medium,

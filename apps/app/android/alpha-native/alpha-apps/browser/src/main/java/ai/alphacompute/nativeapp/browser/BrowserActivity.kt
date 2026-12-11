@@ -53,6 +53,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             transport = transport,
             persistence = SqliteBrowserPersistence(database),
             askAlphaDispatcher = overlayBridge,
+            privateBrowsingSupported = BrowserWebViewPool.supportsPrivateTabs(),
         )
         webViewPool = BrowserWebViewPool(
             context = this,
@@ -82,20 +83,9 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     }
                 }
 
-                LaunchedEffect(uiState.tabs) {
-                    webViewPool.pruneClosedTabs(uiState.tabs.map { it.id }.toSet())
-                }
-
-                LaunchedEffect(uiState.privateDataClearNonce) {
-                    if (uiState.privateDataClearNonce > 0L) {
-                        webViewPool.clearPrivateSessionData()
-                    }
-                }
-
-                LaunchedEffect(uiState.allDataClearNonce) {
-                    if (uiState.allDataClearNonce > 0L) {
-                        webViewPool.clearAllBrowsingData()
-                    }
+                val tabIds = uiState.tabs.map { it.id }.toSet()
+                LaunchedEffect(tabIds) {
+                    webViewPool.pruneClosedTabs(tabIds)
                 }
 
                 BackHandler(
@@ -156,7 +146,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onOpenUrl = { url -> store.navigateActiveTab(url) },
                     onDeleteBookmark = store::deleteBookmark,
                     onDeleteHistory = store::deleteHistoryEntry,
-                    onClearAllData = store::clearAllBrowsingData,
+                    onClearAllData = {
+                        store.clearAllBrowsingData()
+                        val request = store.uiState.value.allDataClearNonce
+                        webViewPool.clearAllBrowsingData { ok -> store.finishClearingData(request, ok) }
+                    },
                     onLibrarySearchChange = store::updateLibrarySearch,
                     onToggleDesktopMode = store::toggleDesktopMode,
                     onSetSearchEngine = store::setSearchEngine,

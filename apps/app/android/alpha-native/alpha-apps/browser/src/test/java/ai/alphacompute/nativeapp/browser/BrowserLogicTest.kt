@@ -41,6 +41,39 @@ class BrowserLogicTest {
     }
 
     @Test
+    fun tabLimitRefusesAgentAndExternalPagesWithoutOverwritingCurrentTab() {
+        val db = InMemoryBrowserPersistence()
+        val store = createStore(db)
+        repeat(7) { assertNotNull(store.openUrlInNewTab("https://example.org/$it")) }
+        val before = store.uiState.value.activeTab
+        assertEquals(8, store.uiState.value.tabs.size)
+        assertNull(store.openUrlInNewTab("https://example.org/extra"))
+        assertNull(store.openNewTab(isPrivate = true))
+        val search = VerifiedAgentOpen("alpha://browser/search?q=late", "id", 1, "nonce", null)
+        assertFalse(BrowserAgentOpenHandler.apply(store, search))
+        assertEquals(before, store.uiState.value.activeTab)
+        assertEquals(8, createStore(db).uiState.value.tabs.size)
+        store.closeTab(requireNotNull(before).id)
+        assertNotNull(store.openNewTab(isPrivate = true))
+    }
+
+    @Test
+    fun clearClosesTabsAndDropsOldCallbacksAcrossRestartButRetainsBookmarks() {
+        val db = InMemoryBrowserPersistence()
+        val store = createStore(db)
+        val id = requireNotNull(store.openUrlInNewTab("https://example.org/page"))
+        assertTrue(store.toggleBookmarkForActiveTab())
+        store.openNewTab(isPrivate = true)
+        store.clearAllBrowsingData()
+        store.onWebPageFinished(id, "https://example.org/page", "Page", false, false)
+        val restored = createStore(db).uiState.value
+        assertTrue(restored.tabs.single().isBlank)
+        assertTrue(restored.history.isEmpty())
+        assertEquals("https://example.org/page", restored.bookmarks.single().url)
+        assertTrue(store.uiState.value.privateTabs.isEmpty())
+    }
+
+    @Test
     fun omniboxResolvesUrlsSearchQueriesAndBlocksUnsafeSchemes() {
         val explicitHttps = BrowserUrlEngine.resolveOmniboxInput("https://alphacompute.ai/docs")
         assertTrue(explicitHttps is OmniboxResolution.Navigate)
@@ -85,7 +118,7 @@ class BrowserLogicTest {
         val normalTabId = store.uiState.value.activeTabId
         store.onWebPageFinished(normalTabId, "https://developer.android.com/compose", "Compose Docs", true, false)
 
-        val privateId = store.openNewTab(isPrivate = true)
+        val privateId = requireNotNull(store.openNewTab(isPrivate = true))
         assertTrue(store.navigateActiveTab("https://private.example.org/account"))
         store.onWebPageFinished(privateId, "https://private.example.org/account", "Private Account", false, false)
 
@@ -273,7 +306,7 @@ class BrowserLogicTest {
     fun closingLastTabOpensFreshBlankTabAndClosingLastPrivateTriggersClear() {
         val store = createStore()
         val firstId = store.uiState.value.activeTabId
-        val secondId = store.openNewTab(isPrivate = false)
+        val secondId = requireNotNull(store.openNewTab(isPrivate = false))
         assertEquals(2, store.uiState.value.normalTabs.size)
 
         store.closeTab(secondId)
@@ -282,7 +315,7 @@ class BrowserLogicTest {
         assertEquals(1, store.uiState.value.tabs.size)
         assertTrue(store.uiState.value.activeTab!!.isBlank)
 
-        val privId = store.openNewTab(isPrivate = true)
+        val privId = requireNotNull(store.openNewTab(isPrivate = true))
         val beforeClear = store.uiState.value.privateDataClearNonce
         store.closeTab(privId)
         assertEquals(beforeClear + 1, store.uiState.value.privateDataClearNonce)
@@ -327,7 +360,7 @@ class BrowserLogicTest {
         assertFalse(withheld.toBoundedSnapshotJson().contains("browserPage"))
         assertFalse(withheld.toBoundedSnapshotJson().contains("illustrative examples"))
 
-        val privateId = store.openNewTab(isPrivate = true)
+        val privateId = requireNotNull(store.openNewTab(isPrivate = true))
         assertTrue(store.navigateActiveTab("https://secret-article.example.org/story"))
         store.onWebPageFinished(privateId, "https://secret-article.example.org/story", "Secret Story", false, false)
         store.onWebPageTextExtracted(
@@ -495,6 +528,11 @@ class BrowserLogicTest {
             payload = null,
             replySink = AgentOpenReplySink { _, _, res, _ -> backReply = res },
         )
+        val before = store.uiState.value.activeTab?.lastCommand
+        val unavailableBack = VerifiedAgentOpen("alpha://browser/back", "id", 2, "nonce", null)
+        assertFalse(BrowserAgentOpenHandler.apply(store, unavailableBack))
+        assertEquals(before, store.uiState.value.activeTab?.lastCommand)
+        store.onWebPageFinished(store.uiState.value.activeTabId, "https://example.org/docs", "Docs", true, true)
         assertTrue(BrowserAgentOpenHandler.apply(store, backOpen))
         assertEquals(BrowserNavAction.GoBack, store.uiState.value.activeTab?.lastCommand?.action)
         assertEquals(BrowserSheet.NONE, store.uiState.value.activeSheet)
