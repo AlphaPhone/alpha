@@ -1,4 +1,5 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease"; spec/app/control/index.md, "Story: Enforce formal safety guarantees over external app control"
+import { randomUUID } from "node:crypto";
 import { readTurnContext, turnNotes } from "@elizaos/agent-host";
 import {
   evaluateOwnerExclusiveDisclosure, OWNER_EXCLUSIVE_DISCLOSURE_GATE, OWNER_PRIVATE_DESTINATION_DISCLOSURE_BASIS,
@@ -340,6 +341,7 @@ export interface ControlCoordinatorState {
   readonly killed: boolean;
   readonly needsReconcile: boolean;
   readonly takeover: TakeoverReason;
+  readonly takeoverId: string | null;
   readonly lastReadbackSnapId: number;
   readonly appFunctions: readonly DiscoveredAppFunction[];
   readonly recentReceipts: readonly ControlReceiptRecord[];
@@ -915,7 +917,7 @@ export class AlphaControlCoordinator {
   private lastOpId = 0;
   private killed = false;
   private needsReconcile = false;
-  private takeover: TakeoverReason = "TakeoverNone";
+  private takeover: { reason: TakeoverReason; id: string } | null = null;
   private lastReadbackSnapId = 0;
   private readonly appFunctionsByPackage = new Map<string, readonly DiscoveredAppFunction[]>();
   private readonly recentReceipts: ControlReceiptRecord[] = [];
@@ -951,7 +953,8 @@ export class AlphaControlCoordinator {
       lastResult: this.lastResult,
       killed: this.killed,
       needsReconcile: this.needsReconcile,
-      takeover: this.takeover,
+      takeover: this.takeover?.reason ?? "TakeoverNone",
+      takeoverId: this.takeover?.id ?? null,
       lastReadbackSnapId: this.lastReadbackSnapId,
       appFunctions: activePkg === "" ? [] : [...(this.appFunctionsByPackage.get(activePkg) ?? [])],
       recentReceipts: [...this.recentReceipts],
@@ -1124,7 +1127,7 @@ export class AlphaControlCoordinator {
     this.namedControlBinding = undefined;
     this.leaseRequest = null;
     this.killed = false;
-    this.takeover = "TakeoverNone";
+    this.takeover = null;
     this.needsReconcile = false;
     return { ok: true, lease: this.lease };
   }
@@ -1150,7 +1153,9 @@ export class AlphaControlCoordinator {
       this.lastResult = "preempted";
     }
     this.needsReconcile = true;
-    this.takeover = reason;
+    this.namedControlBinding = undefined;
+    this.leaseRequest = null;
+    this.takeover = { reason, id: randomUUID().replaceAll("-", "") };
     const effects: CoordinatorEffect[] = [
       { tag: "PauseForTakeover", reason, surfaceToForeground: fromVirtual },
       ...(fromVirtual ? [{ tag: "ReleaseVirtualDisplay" as const, displayId: prevDisplayId }] : []),
@@ -1159,13 +1164,14 @@ export class AlphaControlCoordinator {
   }
 
   /** Owner resumes after completing human takeover once a fresh clear observation has reconciled state. */
-  resumeAfterTakeover():
+  resumeAfterTakeover(takeoverId: string | null):
     | { readonly ok: true; readonly state: ControlCoordinatorState }
     | { readonly ok: false; readonly code: string; readonly status: number } {
-    if (this.takeover === "TakeoverNone") return { ok: false, code: "NOT_PAUSED_FOR_TAKEOVER", status: 409 };
+    if (this.takeover === null || this.killed) return { ok: false, code: "NOT_PAUSED_FOR_TAKEOVER", status: 409 };
+    if (this.takeover.id !== takeoverId) return { ok: false, code: "TAKEOVER_CHANGED", status: 409 };
     const idleGuard = this.checkClearIdleForeground();
     if (idleGuard !== undefined) return idleGuard;
-    this.takeover = "TakeoverNone";
+    this.takeover = null;
     return { ok: true, state: this.readState() };
   }
 
@@ -1179,6 +1185,8 @@ export class AlphaControlCoordinator {
     if (this.pending !== null) {
       this.settlePreempted(reason || "kill_switch", nowMs, false);
     }
+    this.namedControlBinding = undefined;
+    this.takeover = null;
     this.leaseRequest = null;
     this.killed = true;
     return {
@@ -1314,7 +1322,7 @@ export class AlphaControlCoordinator {
     if (this.tier === "TierNone") return { ok: false, code: "CONTROL_TIER_UNAVAILABLE", status: 409 };
     const idle = this.checkClearIdleForeground();
     if (idle !== undefined) return idle;
-    if (this.takeover !== "TakeoverNone") return { ok: false, code: "TAKEOVER_PAUSED", status: 409 };
+    if (this.takeover !== null) return { ok: false, code: "TAKEOVER_PAUSED", status: 409 };
     if (isBlockedTarget(target.packageName) || target.packageName.startsWith("ai.alphacompute.")) {
       return { ok: false, code: "BLOCKED_PACKAGE", status: 403 };
     }
@@ -1388,7 +1396,7 @@ export class AlphaControlCoordinator {
     if (this.tier === "TierNone") return { ok: false, code: "CONTROL_TIER_UNAVAILABLE", status: 409 };
     if (this.pending !== null) return { ok: false, code: "OPERATION_IN_FLIGHT", status: 409 };
     if (this.needsReconcile) return { ok: false, code: "RECONCILIATION_REQUIRED", status: 409 };
-    if (this.takeover !== "TakeoverNone") return { ok: false, code: "TAKEOVER_PAUSED", status: 409 };
+    if (this.takeover !== null) return { ok: false, code: "TAKEOVER_PAUSED", status: 409 };
     if (this.foreground.protection !== "ScreenClear") return { ok: false, code: "PROTECTED_SCREEN", status: 409 };
     if (this.foreground.targetKind === "BlockedApp") return { ok: false, code: "BLOCKED_PACKAGE", status: 403 };
     if (overrides?.opId !== undefined && (!Number.isSafeInteger(overrides.opId) || overrides.opId <= this.lastOpId)) {
@@ -1580,6 +1588,7 @@ export class AlphaControlCoordinator {
     this.revokeLeaseAndPreempt(reason, nowMs, true);
     if (reason === "service_disabled") this.setTier("TierNone", nowMs);
     this.foreground = withoutScreenContent(this.foreground);
+    this.takeover = null;
     this.killed = true;
     if (packageName !== undefined && isValidPackageName(packageName) && isBlockedTarget(packageName)) {
       this.foreground = {
@@ -1953,8 +1962,11 @@ export function controlRoutes(
       handler: ({ body }) => {
         const rec = asRecord(body);
         coordinator.expireLease(now());
-        if (readBoolean(rec, "resumeTakeover") === true) {
-          const resumed = coordinator.resumeAfterTakeover();
+        if ("resumeTakeover" in rec || "takeoverId" in rec) {
+          if (rec.resumeTakeover !== true || typeof rec.takeoverId !== "string" || Object.keys(rec).length !== 2) {
+            return Promise.resolve({ status: 400, body: { error: "INVALID_TAKEOVER_RESUME" } });
+          }
+          const resumed = coordinator.resumeAfterTakeover(rec.takeoverId);
           if (!resumed.ok) return Promise.resolve({ status: resumed.status, body: { error: resumed.code } });
           return Promise.resolve({ status: 200, body: rendererControlState(resumed.state) });
         }

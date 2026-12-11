@@ -788,12 +788,34 @@ class CalendarStore(
         _uiState.update { it.copy(selectedEventId = null, pendingDeletion = null) }
     }
 
+    fun openInsertDraft(parsed: ParsedCalendarIntent): Long {
+        val zone = if (parsed.isAllDay) ZoneOffset.UTC else zoneProvider()
+        val start = parsed.epochMs?.let { Instant.ofEpochMilli(it).atZone(zone) }
+        val end = parsed.endEpochMs?.let { Instant.ofEpochMilli(it).atZone(zone) }
+        val date = start?.toLocalDate() ?: _uiState.value.selectedDate
+        val endDay = end?.toLocalDate() ?: date
+        val startTime = if (parsed.isAllDay) null else start?.toLocalTime()
+        val endTime = if (parsed.isAllDay) null else end?.toLocalTime()
+        return openNewEventDraft(
+            date = date,
+            startHour = startTime?.hour ?: 9,
+            startMinute = startTime?.minute ?: 0,
+            endDate = if (parsed.isAllDay && endDay.isAfter(date)) endDay.minusDays(1) else endDay,
+            endHour = endTime?.hour ?: ((startTime?.hour ?: 9) + 1),
+            endMinute = endTime?.minute ?: startTime?.minute ?: 0,
+            prefillTitle = parsed.title,
+            prefillLocation = parsed.location,
+            prefillDescription = parsed.description,
+            isAllDay = parsed.isAllDay,
+        )
+    }
+
     fun openNewEventDraft(
         date: LocalDate = _uiState.value.selectedDate,
         startHour: Int = 9,
         startMinute: Int = 0,
         endDate: LocalDate = date,
-        endHour: Int = (startHour + 1).coerceAtMost(23),
+        endHour: Int = startHour + 1,
         endMinute: Int = startMinute,
         prefillTitle: String = "",
         prefillLocation: String = "",
@@ -813,8 +835,8 @@ class CalendarStore(
                     startDate = date,
                     startHour = startHour.coerceIn(0, 23),
                     startMinute = startMinute.coerceIn(0, 59),
-                    endDate = if (endDate.isBefore(date)) date else endDate,
-                    endHour = endHour.coerceIn(0, 23),
+                    endDate = maxOf(endDate, date).let { if (!isAllDay && endHour == 24) it.plusDays(1) else it },
+                    endHour = if (endHour == 24) 0 else endHour.coerceIn(0, 23),
                     endMinute = endMinute.coerceIn(0, 59),
                     isAllDay = isAllDay,
                     targetCalendarId = preferredCal?.id,
@@ -1364,7 +1386,7 @@ object CalendarAgentOpenHandler {
                     startHour = startZoned?.hour ?: 9,
                     startMinute = startZoned?.minute ?: 0,
                     endDate = endZoned?.toLocalDate() ?: date,
-                    endHour = endZoned?.hour ?: ((startZoned?.hour ?: 9) + 1).coerceAtMost(23),
+                    endHour = endZoned?.hour ?: ((startZoned?.hour ?: 9) + 1),
                     endMinute = endZoned?.minute ?: (startZoned?.minute ?: 0),
                     prefillTitle = target.queryOrPayload("title").orEmpty(),
                     prefillLocation = target.queryOrPayload("location", "place").orEmpty(),

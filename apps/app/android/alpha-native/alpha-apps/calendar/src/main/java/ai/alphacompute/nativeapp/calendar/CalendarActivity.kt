@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.calendar
 
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
@@ -10,6 +11,7 @@ import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import android.Manifest
+import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -18,6 +20,7 @@ import android.provider.CalendarContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -25,17 +28,50 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.launch
 
+internal class CalendarTask(application: Application) : AndroidViewModel(application) {
+    val agentProbe = AndroidBinderBrokerProbe(application)
+    private val localStore = AndroidLocalCalendarEventStore(application)
+    val store = CalendarStore(
+        systemProvider = AndroidCalendarSystemProvider(application),
+        widgetBroadcaster = AndroidDayWidgetBroadcaster(application),
+        localEventStore = localStore,
+    )
+    private var owner: ResidentSession? = null
+    var cloudProbe: AndroidCloudBrokerProbe? = null
+        private set
+
+    fun setSession(session: ResidentSession?) {
+        if (owner === session) return
+        owner = session
+        cloudProbe?.disconnect()
+        if (session == null) {
+            cloudProbe = null
+            store.setRemoteClient(NoOpCalendarRemoteSyncClient)
+        } else {
+            val cloud = AndroidCloudBrokerProbe(getApplication<Application>()) { agentProbe.ownerSession.value === session }
+            cloudProbe = cloud
+            store.setRemoteClient(BinderCalendarRemoteSyncClient(agentProbe.forSession(session), cloud))
+        }
+    }
+
+    override fun onCleared() {
+        cloudProbe?.disconnect()
+        agentProbe.unbind()
+        localStore.close()
+    }
+}
+
 class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
-    private lateinit var agentProbe: AndroidBinderBrokerProbe
-    private var cloudProbe: AndroidCloudBrokerProbe? = null
-    private lateinit var localStore: AndroidLocalCalendarEventStore
+    private val task by viewModels<CalendarTask>()
+    private val store get() = task.store
+    private val cloudProbe get() = task.cloudProbe
     private lateinit var contextPublisher: AlphaContextPublisher
-    private lateinit var store: CalendarStore
     private var isActivityResumed by mutableStateOf(false)
 
     private val permissionLauncher = registerForActivityResult(
@@ -49,31 +85,17 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        agentProbe = AndroidBinderBrokerProbe(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "calendar")
-        localStore = AndroidLocalCalendarEventStore(applicationContext)
-        store = CalendarStore(
-            systemProvider = AndroidCalendarSystemProvider(applicationContext),
-            widgetBroadcaster = AndroidDayWidgetBroadcaster(applicationContext),
-            localEventStore = localStore,
-        )
+        task.setSession(task.agentProbe.ownerSession.value)
         lifecycleScope.launch {
-            agentProbe.ownerSession.collect { session ->
+            task.agentProbe.ownerSession.collect { session ->
                 contextPublisher.clear()
-                cloudProbe?.disconnect()
-                cloudProbe = null
-                if (session == null) {
-                    store.setRemoteClient(NoOpCalendarRemoteSyncClient)
-                } else {
-                    val cloud = AndroidCloudBrokerProbe(applicationContext) { agentProbe.ownerSession.value === session }
-                    cloudProbe = cloud
-                    store.setRemoteClient(BinderCalendarRemoteSyncClient(agentProbe.forSession(session), cloud))
-                    if (isActivityResumed) refreshRemote()
-                }
+                task.setSession(session)
+                if (session != null && isActivityResumed) refreshRemote()
             }
         }
         store.refreshLocalCalendar()
-        handleIntent(intent)
+        if (savedInstanceState == null) handleIntent(intent)
 
         setContent {
             val activeTheme = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
@@ -112,14 +134,7 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
                     onCloseEventDetail = store::closeEventDetail,
                     onNewEvent = { store.openNewEventDraft() },
                     onNewEventAtHour = { date, hour ->
-                        store.openNewEventDraft(
-                            date = date,
-                            startHour = hour,
-                            startMinute = 0,
-                            endDate = date,
-                            endHour = (hour + 1).coerceAtMost(23),
-                            endMinute = 0,
-                        )
+                        store.openNewEventDraft(date = date, startHour = hour)
                     },
                     onEditEvent = { id ->
                         if (canChangeEvent(uiState, id)) store.openEditEventDraft(id)
@@ -180,7 +195,7 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
 
     override fun onStart() {
         super.onStart()
-        agentProbe.tryBind(onConnected = {}, onDisconnected = {})
+        task.agentProbe.tryBind(onConnected = {}, onDisconnected = {})
         contextPublisher.connect()
     }
 
@@ -212,8 +227,6 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
     }
 
     override fun onDestroy() {
-        agentProbe.unbind()
-        localStore.close()
         contextPublisher.close()
         super.onDestroy()
     }
@@ -293,23 +306,7 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
                     store.selectViewMode(CalendarViewMode.DAY)
                 }
             }
-            ParsedCalendarIntent.Mode.INSERT_EVENT -> {
-                val startZoned = parsed.epochMs?.let { Instant.ofEpochMilli(it).atZone(zone) }
-                val endZoned = parsed.endEpochMs?.let { Instant.ofEpochMilli(it).atZone(zone) }
-                val date = startZoned?.toLocalDate() ?: store.uiState.value.selectedDate
-                store.openNewEventDraft(
-                    date = date,
-                    startHour = startZoned?.hour ?: 9,
-                    startMinute = startZoned?.minute ?: 0,
-                    endDate = endZoned?.toLocalDate() ?: date,
-                    endHour = endZoned?.hour ?: ((startZoned?.hour ?: 9) + 1).coerceAtMost(23),
-                    endMinute = endZoned?.minute ?: (startZoned?.minute ?: 0),
-                    prefillTitle = parsed.title,
-                    prefillLocation = parsed.location,
-                    prefillDescription = parsed.description,
-                    isAllDay = parsed.isAllDay,
-                )
-            }
+            ParsedCalendarIntent.Mode.INSERT_EVENT -> store.openInsertDraft(parsed)
         }
     }
 }

@@ -1,5 +1,6 @@
 package ai.alphacompute.os.overlay.ipc
 
+import ai.alphacompute.ipc.AlphaSuitePolicy
 import ai.alphacompute.notifications.NotificationPrivacyFilter
 import ai.alphacompute.os.overlay.model.ActiveAppContext
 import ai.alphacompute.os.overlay.model.AntiSlopPolicy
@@ -122,6 +123,7 @@ object AlphaOverlayBrokerProtocol {
         val needsReconcile: Boolean = false,
         val steps: List<PhoneUseStep> = emptyList(),
         val hasStepData: Boolean = false,
+        val takeoverId: String? = null,
     )
 
     /** Honest outcome for live control stop / takeover resume actions over Binder. */
@@ -802,13 +804,12 @@ object AlphaOverlayBrokerProtocol {
     )
 
     /** Builds a `POST /api/alpha/control/lease` owner resume-after-takeover Binder frame. */
-    fun buildControlResumeRequest(callId: String): BrokerRequestFrame {
-        val payload = JSONObject().put("resumeTakeover", true).toString()
+    fun buildControlResumeRequest(callId: String, takeoverId: String): BrokerRequestFrame {
         return BrokerRequestFrame(
             callId = callId,
             method = "POST",
             path = PATH_CONTROL_LEASE,
-            inlineBody = payload.toByteArray(StandardCharsets.UTF_8),
+            inlineBody = AlphaSuitePolicy.controlResumeBody(takeoverId),
             headersJson = defaultHeadersJson(),
         )
     }
@@ -847,17 +848,19 @@ object AlphaOverlayBrokerProtocol {
     /** Parses `/api/alpha/control/state` JSON safely (returns null on malformed payloads). */
     fun parseControlStateResponse(rawJson: String): BrokerControlSnapshot? = runCatching {
         val root = JSONObject(rawJson)
-        val lease = root.optJSONObject("lease")
-        val status = lease?.optString("status", "").orEmpty()
+        val lease = root.optJSONObject("lease") ?: return null
+        val status = lease.optString("status", "")
         val leaseActive = status == "LeaseActive"
         val leaseRevoked = status == "LeaseRevoked"
+        if (!leaseActive && !leaseRevoked && status != "LeaseInactive") return null
         val killed = root.optBoolean("killed", false)
-        val leaseId = (lease?.optInt("leaseId", 0) ?: 0).coerceAtLeast(0)
-        val packageName = lease?.optString("packageName", "").orEmpty().trim()
-        val rawMaxOps = (lease?.optInt("maxOps", 0) ?: 0).coerceAtLeast(0)
-        val rawUsedOps = (lease?.optInt("usedOps", 0) ?: 0).coerceAtLeast(0)
+        val leaseId = lease.optInt("leaseId", 0).coerceAtLeast(0)
+        val packageName = lease.optString("packageName", "").trim()
+        val rawMaxOps = lease.optInt("maxOps", 0).coerceAtLeast(0)
+        val rawUsedOps = lease.optInt("usedOps", 0).coerceAtLeast(0)
+        if (leaseActive && (leaseId == 0 || packageName.isBlank() || rawMaxOps == 0)) return null
         val usedOps = if (rawMaxOps > 0) rawUsedOps.coerceIn(0, rawMaxOps) else rawUsedOps
-        val rawMode = lease?.optString("mode", "").orEmpty()
+        val rawMode = lease.optString("mode", "")
         val surface = if (rawMode.equals("ModeVirtualDisplay", ignoreCase = true) ||
             rawMode.equals("virtual_display", ignoreCase = true)
         ) {
@@ -865,14 +868,14 @@ object AlphaOverlayBrokerProtocol {
         } else {
             ExecutionSurface.FOREGROUND
         }
-        val displayId = lease?.optInt(
+        val displayId = lease.optInt(
             "displayId",
             if (surface == ExecutionSurface.VIRTUAL_DISPLAY) {
                 PhoneUseHudState.DEFAULT_VIRTUAL_DISPLAY_ID
             } else {
                 PhoneUseHudState.FOREGROUND_DISPLAY_ID
             },
-        ) ?: PhoneUseHudState.FOREGROUND_DISPLAY_ID
+        )
 
         val rawTier = root.optString("tier", "")
         val tier = when (rawTier) {
@@ -897,6 +900,11 @@ object AlphaOverlayBrokerProtocol {
             val takeoverStr = (rawTakeover as? String).orEmpty().trim()
             takeoverPaused = takeoverStr.isNotEmpty() && !takeoverStr.equals("TakeoverNone", ignoreCase = true)
             takeoverTrigger = parseTakeoverTrigger(takeoverStr)
+        }
+        val takeoverId = (root.opt("takeoverId") as? String)?.takeIf {
+            !killed && takeoverPaused && takeoverTrigger != TakeoverTrigger.NONE &&
+                leaseId > 0 && packageName.isNotEmpty() && (leaseActive || leaseRevoked) &&
+                AlphaSuitePolicy.isTakeoverId(it)
         }
         val needsReconcile = root.optBoolean("needsReconcile", takeoverPaused)
 
@@ -924,6 +932,7 @@ object AlphaOverlayBrokerProtocol {
             needsReconcile = needsReconcile,
             steps = steps,
             hasStepData = hasStepData,
+            takeoverId = takeoverId,
         )
     }.getOrNull()
 
@@ -945,7 +954,7 @@ object AlphaOverlayBrokerProtocol {
             return null
         }
         val array = root.optJSONArray("notifications") ?: return null
-        val clearGroups = LinkedHashMap<String, MutableClearGroup>()
+        val clearGroups = LinkedHashMap<DigestGroupKey, MutableClearGroup>()
         val redactedEntries = mutableListOf<Pair<Long, NotificationDigestEntry>>()
 
         val scanCount = minOf(array.length(), MAX_SCAN_NOTIFICATIONS)
@@ -1043,8 +1052,10 @@ object AlphaOverlayBrokerProtocol {
                         MAX_DIGEST_SUMMARY_CHARS,
                     )
                     val groupKey = item.optString("groupKey", "").trim()
-                    val dedupKey = "${bundle.name}|${appName.lowercase(Locale.ROOT)}|" +
-                        (groupKey.ifEmpty { threadTitle }).lowercase(Locale.ROOT)
+                    val dedupKey = DigestGroupKey(
+                        bundle, packageName, appName.lowercase(Locale.ROOT),
+                        groupKey.ifEmpty { threadTitle.lowercase(Locale.ROOT) },
+                    )
                     val existing = clearGroups[dedupKey]
                     if (existing == null) {
                         clearGroups[dedupKey] = MutableClearGroup(
@@ -1060,6 +1071,7 @@ object AlphaOverlayBrokerProtocol {
                     } else {
                         existing.messageCount += 1
                         if (sortKey >= existing.latestSortKey) {
+                            existing.id = id
                             existing.latestSortKey = sortKey
                             existing.latestSummary = cleanSummary
                             existing.latestTimestampLabel = timestampLabel
@@ -1096,40 +1108,32 @@ object AlphaOverlayBrokerProtocol {
         resolvedAppLabel: String? = null,
     ): PhoneUseHudState {
         val lifecycle = when {
+            snapshot.killed -> HudLifecycleState.STOPPED
             snapshot.takeoverPaused -> HudLifecycleState.PAUSED_FOR_TAKEOVER
             snapshot.leaseActive -> HudLifecycleState.RUNNING
-            snapshot.killed || snapshot.leaseRevoked -> HudLifecycleState.STOPPED
+            snapshot.leaseRevoked -> HudLifecycleState.STOPPED
             else -> HudLifecycleState.IDLE
         }
-
-        val targetPackage = if (lifecycle == HudLifecycleState.IDLE && snapshot.packageName.isEmpty()) {
-            ""
-        } else {
-            snapshot.packageName.ifEmpty { current.targetPackage }
+        val idle = lifecycle == HudLifecycleState.IDLE
+        val paused = lifecycle == HudLifecycleState.PAUSED_FOR_TAKEOVER
+        val nextSessionId = if (idle) 0 else snapshot.leaseId
+        val targetPackage = if (idle) "" else snapshot.packageName
+        val targetAppName = if (targetPackage.isEmpty()) "" else {
+            resolvedAppLabel?.takeIf { it.isNotBlank() } ?: humanizePackageName(targetPackage)
         }
-        val targetAppName = if (targetPackage.isEmpty()) {
-            ""
-        } else {
-            resolvedAppLabel?.takeIf { it.isNotBlank() }
-                ?: humanizePackageName(snapshot.packageName).ifEmpty { current.targetAppName }
-        }
-
+        val sameLease = nextSessionId > 0 && nextSessionId == current.sessionId && targetPackage == current.targetPackage
+        val samePause = paused && sameLease && snapshot.takeoverId != null &&
+            snapshot.takeoverId == current.takeoverId && snapshot.takeoverTrigger == current.takeoverTrigger
         val nextSteps = when {
+            idle -> emptyList()
             snapshot.hasStepData -> snapshot.steps
-            lifecycle == HudLifecycleState.IDLE -> emptyList()
-            else -> current.steps
+            sameLease -> current.steps
+            else -> emptyList()
         }
-        val isNewLease = snapshot.leaseId > 0 && snapshot.leaseId != current.sessionId
         val nextSnapId = when {
-            lifecycle == HudLifecycleState.IDLE && snapshot.latestSnapId == 0 -> 0
-            isNewLease -> snapshot.latestSnapId
-            snapshot.latestSnapId > 0 -> maxOf(current.latestSnapId, snapshot.latestSnapId)
-            else -> current.latestSnapId
-        }
-        val nextSessionId = when {
-            snapshot.leaseId > 0 -> snapshot.leaseId
-            lifecycle == HudLifecycleState.IDLE -> 0
-            else -> current.sessionId
+            idle -> 0
+            sameLease -> maxOf(current.latestSnapId, snapshot.latestSnapId)
+            else -> snapshot.latestSnapId
         }
 
         return current.copy(
@@ -1143,10 +1147,11 @@ object AlphaOverlayBrokerProtocol {
             usedOps = snapshot.usedOps,
             maxOps = snapshot.maxOps,
             latestSnapId = nextSnapId,
-            reconciliationRequired = snapshot.needsReconcile,
-            takeoverTrigger = if (snapshot.takeoverPaused) snapshot.takeoverTrigger else TakeoverTrigger.NONE,
-            takeoverCardExpanded = snapshot.takeoverPaused,
-            ownerInControl = if (lifecycle == HudLifecycleState.PAUSED_FOR_TAKEOVER) current.ownerInControl else false,
+            reconciliationRequired = lifecycle != HudLifecycleState.STOPPED && snapshot.needsReconcile,
+            takeoverTrigger = if (paused) snapshot.takeoverTrigger else TakeoverTrigger.NONE,
+            takeoverId = if (paused) snapshot.takeoverId else null,
+            takeoverCardExpanded = paused && (!samePause || current.takeoverCardExpanded),
+            ownerInControl = samePause && current.ownerInControl,
             steps = nextSteps,
             brokerConnected = true,
             actionError = null,
@@ -1214,8 +1219,10 @@ object AlphaOverlayBrokerProtocol {
         )
     }
 
+    private data class DigestGroupKey(val bundle: DigestBundle, val source: String, val app: String, val thread: String)
+
     private data class MutableClearGroup(
-        val id: String,
+        var id: String,
         val appName: String,
         var threadTitle: String,
         val bundle: DigestBundle,
@@ -1362,10 +1369,10 @@ object AlphaOverlayBrokerProtocol {
         if (receipts != null) {
             for (index in 0 until receipts.length()) {
                 val item = receipts.optJSONObject(index) ?: continue
-                val itemLeaseId = item.optInt("leaseId", leaseId)
-                if (leaseId > 0 && itemLeaseId != leaseId) continue
-                val opId = item.optInt("opId", index + 1)
-                val boundSnapId = item.optInt("snapshotId", 0).coerceAtLeast(0)
+                if (leaseId <= 0 || item.optInt("leaseId", 0) != leaseId) continue
+                val opId = item.optInt("opId", 0)
+                val boundSnapId = item.optInt("snapshotId", -1)
+                if (opId <= 0 || boundSnapId < 0) continue
                 val postSnapId = if (item.has("postSnapshotId") && !item.isNull("postSnapshotId")) {
                     item.optInt("postSnapshotId", 0)
                 } else {
@@ -1411,8 +1418,9 @@ object AlphaOverlayBrokerProtocol {
         }
 
         val pending = root.optJSONObject("pending")
-        if (pending != null) {
-            val opId = pending.optInt("opId", (steps.maxOfOrNull { it.id } ?: 0) + 1)
+        if (pending != null && leaseId > 0 && pending.optInt("leaseId", 0) == leaseId) {
+            val opId = pending.optInt("opId", 0)
+            if (opId <= 0) return steps
             val boundSnapId = pending.optInt("boundSnapId", 0).coerceAtLeast(0)
             val opObj = pending.optJSONObject("op")
             val opType = opObj?.optString("type", "").orEmpty()

@@ -187,8 +187,8 @@ class AndroidCloudBrokerProbe(context: Context, private val isCurrent: () -> Boo
     }
 
     override fun disconnect() {
-        val conn = connection ?: return
-        if (bound) {
+        val conn = connection
+        if (bound && conn != null) {
             runCatching { appContext.unbindService(conn) }
         }
         remote = null

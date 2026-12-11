@@ -179,10 +179,11 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
       needsReconcile: true,
       lease: { status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 },
     });
-    expect(coordinator.resumeAfterTakeover()).toMatchObject({ ok: false, code: "RECONCILIATION_REQUIRED" });
+    const takeoverId = coordinator.readState().takeoverId;
+    expect(coordinator.resumeAfterTakeover(takeoverId)).toMatchObject({ ok: false, code: "RECONCILIATION_REQUIRED" });
 
     const reconciled = observeFirefox(coordinator, [autoplaySwitch("Autoplay: Off")], clock.now + 100);
-    expect(coordinator.resumeAfterTakeover().ok).toBe(true);
+    expect(coordinator.resumeAfterTakeover(takeoverId).ok).toBe(true);
     expect(await action.handler(fakeRuntime, emptyMessage("scroll"), emptyState, {
       parameters: { op: { type: "ui_scroll", snapshotId: reconciled, expectedPackage: FIREFOX, direction: "down" } },
     })).toMatchObject({ success: false, data: { code: "LEASE_REQUIRED" } });
@@ -364,8 +365,10 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
       lease: { status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 },
     });
 
+    const takeoverId = coordinator.readState().takeoverId;
+    expect(takeoverId).toMatch(/^[a-f0-9]{32}$/);
     const prematureResume = await callControlRoute(routes, "POST", "/api/alpha/control/lease", {
-      resumeTakeover: true,
+      resumeTakeover: true, takeoverId,
     });
     expect(prematureResume.status).toBe(409);
     expect(prematureResume.body).toEqual({ error: "RECONCILIATION_REQUIRED" });
@@ -380,13 +383,41 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
     expect(reconciled.status).toBe(200);
 
     const resumed = await callControlRoute(routes, "POST", "/api/alpha/control/lease", {
-      resumeTakeover: true,
+      resumeTakeover: true, takeoverId,
     });
     expect(resumed.status).toBe(200);
     expect(resumed.body).toMatchObject({
       takeover: "TakeoverNone",
       needsReconcile: false,
     });
+  });
+
+  it("binds owner Resume to the exact pause and invalidates it on Stop and interruption", async () => {
+    const { coordinator, routes, clock } = await startLeasedFirefoxSession(31_000);
+    const resume = (body: unknown) => callControlRoute(routes, "POST", "/api/alpha/control/lease", body);
+    const pause = () => {
+      expect(coordinator.pauseForTakeover("TakeoverAuth", clock.now)).toMatchObject({ ok: true });
+      const takeoverId = coordinator.readState().takeoverId;
+      observeFirefox(coordinator, [], clock.now);
+      return { resumeTakeover: true, takeoverId };
+    };
+    const first = pause();
+    const next = pause();
+    expect(first.takeoverId).not.toBe(next.takeoverId);
+    expect(await resume({ resumeTakeover: true })).toMatchObject({ status: 400 });
+    expect(await resume({ ...next, maxOps: 20 })).toMatchObject({ status: 400 });
+    expect(await resume(first)).toMatchObject({ status: 409, body: { error: "TAKEOVER_CHANGED" } });
+    expect(coordinator.readState().takeoverId).toBe(next.takeoverId);
+    expect(await resume(next)).toMatchObject({ status: 200, body: { takeoverId: null } });
+    expect(await resume(next)).toMatchObject({ status: 409 });
+    const interrupted = pause();
+    coordinator.interrupt("touch", FIREFOX, clock.now);
+    expect(await resume(interrupted)).toMatchObject({ status: 409 });
+    expect(coordinator.grantLease({ packageName: FIREFOX, maxOps: 3, durationMs: 30_000 }, clock.now).ok).toBe(true);
+    const stopped = pause();
+    expect(await callControlRoute(routes, "POST", "/api/alpha/control/stop", { reason: "owner" }))
+      .toMatchObject({ status: 200, body: { killed: true, takeover: "TakeoverNone", takeoverId: null } });
+    expect(await resume(stopped)).toMatchObject({ status: 409 });
   });
 
   it("retires a virtual operation on a privilege downgrade and clears all screen data when accessibility disconnects", async () => {

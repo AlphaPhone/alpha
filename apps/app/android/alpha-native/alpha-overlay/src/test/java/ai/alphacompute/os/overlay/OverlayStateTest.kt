@@ -54,6 +54,8 @@ import org.junit.Test
  */
 class OverlayStateTest {
 
+    private val pauseId = "0123456789abcdef0123456789abcdef"
+
     private fun runningVirtualDisplayFixture(
         targetAppName: String = "Browser",
         targetPackage: String = "org.example.browser",
@@ -217,7 +219,7 @@ class OverlayStateTest {
             override suspend fun fetchControlState(timeoutMs: Long): AlphaOverlayBrokerProtocol.BrokerControlSnapshot? = null
             override suspend fun sendControlStop(reason: String, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable("Alpha Core is not connected.")
-            override suspend fun sendControlResume(timeoutMs: Long) =
+            override suspend fun sendControlResume(takeoverId: String, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable("Alpha Core is not connected. Cannot resume session.")
             override suspend fun fetchNotificationsFeed(limit: Int, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Unavailable("Alpha Core is not connected.")
@@ -228,9 +230,9 @@ class OverlayStateTest {
         assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, current.lifecycle)
         assertEquals("Alpha Core is not connected.", current.actionError)
 
-        PhoneUseHudReducer.executeControlResume(offlineTransport) { reduce -> current = reduce(current) }
+        PhoneUseHudReducer.executeControlResume(offlineTransport, pauseId) { reduce -> current = reduce(current) }
         assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, current.lifecycle)
-        assertTrue(current.ownerInControl)
+        assertFalse(current.ownerInControl)
         assertEquals("Alpha Core is not connected. Cannot resume session.", current.actionError)
 
         val resumedSnapshot = AlphaOverlayBrokerProtocol.BrokerControlSnapshot(
@@ -259,18 +261,19 @@ class OverlayStateTest {
             override suspend fun fetchControlState(timeoutMs: Long) = resumedSnapshot
             override suspend fun sendControlStop(reason: String, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Accepted(stoppedSnapshot)
-            override suspend fun sendControlResume(timeoutMs: Long) =
+            override suspend fun sendControlResume(takeoverId: String, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Accepted(resumedSnapshot)
             override suspend fun fetchNotificationsFeed(limit: Int, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Loaded(listOf(liveEntry))
         }
 
-        PhoneUseHudReducer.executeControlResume(liveTransport, { "Browser" }) { reduce -> current = reduce(current) }
+        PhoneUseHudReducer.executeControlResume(liveTransport, pauseId, { "Browser" }) { reduce -> current = reduce(current) }
         assertEquals(HudLifecycleState.RUNNING, current.lifecycle)
         assertFalse(current.ownerInControl)
         assertNull(current.actionError)
         assertEquals(ExecutionSurface.VIRTUAL_DISPLAY, current.surface)
 
+        current = PhoneUseHudReducer.selectTab(current, HudSheetTab.NOTIFICATION_DIGEST)
         PhoneUseHudReducer.refreshNotificationsDigest(liveTransport) { reduce -> current = reduce(current) }
         assertTrue(current.digestLoaded)
         assertNull(current.digestError)
@@ -294,12 +297,12 @@ class OverlayStateTest {
             )
             override suspend fun sendControlStop(reason: String, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Rejected(500, "Stop rejected")
-            override suspend fun sendControlResume(timeoutMs: Long) =
+            override suspend fun sendControlResume(takeoverId: String, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Rejected(409, "Reconcile required")
             override suspend fun fetchNotificationsFeed(limit: Int, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(503, "Inbox starting")
         }
-        PhoneUseHudReducer.executeControlResume(rejectedTransport, { "Browser" }) { reduce -> rejectedState = reduce(rejectedState) }
+        PhoneUseHudReducer.executeControlResume(rejectedTransport, pauseId, { "Browser" }) { reduce -> rejectedState = reduce(rejectedState) }
         assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, rejectedState.lifecycle)
         assertEquals("Reconcile required", rejectedState.actionError)
 
@@ -313,7 +316,7 @@ class OverlayStateTest {
             override suspend fun fetchControlState(timeoutMs: Long) = controlGate.await()
             override suspend fun sendControlStop(reason: String, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable("unused")
-            override suspend fun sendControlResume(timeoutMs: Long) =
+            override suspend fun sendControlResume(takeoverId: String, timeoutMs: Long) =
                 AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable("unused")
             override suspend fun fetchNotificationsFeed(limit: Int, timeoutMs: Long) = digestGate.await()
         }
@@ -347,11 +350,11 @@ class OverlayStateTest {
         digestPoll.await()
 
         assertEquals(HudSheetTab.NOTIFICATION_DIGEST, concurrentState.activeTab)
-        assertTrue(concurrentState.ownerInControl)
+        assertFalse(concurrentState.ownerInControl)
         assertFalse(concurrentState.sheetExpanded)
         assertEquals(4, concurrentState.usedOps)
-        assertEquals(1, concurrentState.digestEntries.size)
-        assertTrue(concurrentState.digestLoaded)
+        assertTrue(concurrentState.digestEntries.isEmpty())
+        assertFalse(concurrentState.digestLoaded)
     }
 
     @Test
@@ -1089,10 +1092,10 @@ class OverlayStateTest {
         val stopJson = JSONObject(stopFrame.bodyUtf8)
         assertEquals("kill_switch", stopJson.getString("reason"))
 
-        val resumeFrame = AlphaOverlayBrokerProtocol.buildControlResumeRequest("call-resume-1")
+        val resumeFrame = AlphaOverlayBrokerProtocol.buildControlResumeRequest("call-resume-1", pauseId)
         assertEquals("POST", resumeFrame.method)
         assertEquals("/api/alpha/control/lease", resumeFrame.path)
-        assertEquals("{\"resumeTakeover\":true}", resumeFrame.bodyUtf8)
+        assertEquals("{\"resumeTakeover\":true,\"takeoverId\":\"$pauseId\"}", resumeFrame.bodyUtf8)
 
         val notifFrame = AlphaOverlayBrokerProtocol.buildNotificationsFeedRequest("call-notif-1")
         assertEquals("GET", notifFrame.method)
@@ -1195,7 +1198,7 @@ class OverlayStateTest {
         assertEquals("Firefox", updatedHud.targetAppName)
         assertEquals(3, updatedHud.usedOps)
         assertEquals(14, updatedHud.latestSnapId)
-        assertTrue(updatedHud.ownerInControl)
+        assertFalse(updatedHud.ownerInControl)
 
         val resumedPayload = """
             {

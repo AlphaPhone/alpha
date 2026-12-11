@@ -84,6 +84,34 @@ class CalendarLogicTest {
     }
 
     @Test
+    fun allDayInsertPreservesUtcDateAndExclusiveEndAcrossZones() {
+        val start = fixedToday.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val end = fixedToday.plusDays(2).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        for (zone in listOf(ZoneId.of("America/Los_Angeles"), ZoneId.of("Asia/Kolkata"))) {
+            val store = CalendarStore(zoneProvider = { zone })
+            store.openInsertDraft(ParsedCalendarIntent(
+                mode = ParsedCalendarIntent.Mode.INSERT_EVENT,
+                epochMs = start,
+                endEpochMs = end,
+                isAllDay = true,
+            ))
+            val draft = requireNotNull(store.uiState.value.draft)
+            assertEquals(fixedToday, draft.startDate)
+            assertEquals(fixedToday.plusDays(1), draft.endDate)
+            assertEquals(start to end, CalendarDateMath.computeDraftEpochRange(draft, zone))
+        }
+    }
+
+    @Test
+    fun dateAccessibilityIncludesCalendarContextAndEventPresence() {
+        val label = calendarDateLabel(fixedToday, fixedToday, true)
+        assertTrue(label.contains("today"))
+        assertTrue(label.contains("has events"))
+        assertFalse(calendarDateLabel(fixedToday, fixedToday.plusDays(1), false).contains("today"))
+        assertFalse(calendarDateLabel(fixedToday, fixedToday, false).contains("has events"))
+    }
+
+    @Test
     fun startsEmptyWithoutFakeEventsWhenPermissionMissingOrProviderEmpty() {
         val ungranted = CalendarStore(
             systemProvider = NoOpCalendarSystemProvider(),
@@ -979,6 +1007,9 @@ class CalendarLogicTest {
     fun adjustingLateNightDurationRollsIntoNextDate() {
         val store = CalendarStore(zoneProvider = { utc }, todayProvider = { fixedToday })
         val visit = store.openNewEventDraft(startHour = 23, startMinute = 45)
+        assertEquals(fixedToday.plusDays(1), store.uiState.value.draft?.endDate)
+        assertEquals(0, store.uiState.value.draft?.endHour)
+        assertEquals(45, store.uiState.value.draft?.endMinute)
         assertTrue(store.adjustDraftDuration(visit, 15))
         assertEquals(fixedToday.plusDays(1), store.uiState.value.draft?.endDate)
         assertEquals(1, store.uiState.value.draft?.endHour)

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -85,6 +86,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -98,6 +105,7 @@ import java.time.LocalTime
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -109,6 +117,33 @@ internal fun formatCalendarEventCount(count: Int): String = when (count) {
     1 -> "1 event"
     else -> "$count events"
 }
+
+internal fun calendarDateLabel(date: LocalDate, today: LocalDate, hasEvents: Boolean): String =
+    buildString {
+        append(date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL)))
+        if (date == today) append(", today")
+        if (hasEvents) append(", has events")
+    }
+
+private fun Modifier.calendarDay(
+    date: LocalDate,
+    today: LocalDate,
+    isSelected: Boolean,
+    onSelectDate: (LocalDate) -> Unit,
+    hasEvents: Boolean = false,
+    onShiftWeek: ((Int) -> Unit)? = null,
+): Modifier = heightIn(min = 48.dp)
+    .clickable(role = Role.Button) { onSelectDate(date) }
+    .semantics {
+        selected = isSelected
+        contentDescription = calendarDateLabel(date, today, hasEvents)
+        if (onShiftWeek != null) {
+            customActions = listOf(
+                CustomAccessibilityAction("Previous week") { onShiftWeek(-1); true },
+                CustomAccessibilityAction("Next week") { onShiftWeek(1); true },
+            )
+        }
+    }
 
 private val WeekdayLabelsMondayFirst = listOf("M", "T", "W", "T", "F", "S", "S")
 private val TimelineHourHeight = 68.dp
@@ -880,7 +915,7 @@ private fun OgCalendarMonthPanel(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { onSelectDate(date) }
+                                .calendarDay(date, today, isSelected, onSelectDate, hasEvents)
                                 .padding(vertical = 3.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
@@ -975,11 +1010,7 @@ private fun OgCalendarWeekStrip(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { onSelectDate(date) },
-                    ),
+                    .calendarDay(date, today, isSelected, onSelectDate, hasEvents, onShiftWeek),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
@@ -1941,7 +1972,7 @@ private fun CalendarFormPage(
                                 .defaultMinSize(minWidth = 58.dp)
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(if (isSelected) palette.alphaBlue else palette.surface)
-                                .clickable { onSelectDate(date) }
+                                .calendarDay(date, today, isSelected, onSelectDate)
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp),

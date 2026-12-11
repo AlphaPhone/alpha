@@ -69,6 +69,7 @@ interface OverlayHudTransport {
     ): AlphaOverlayBrokerProtocol.BrokerControlActionOutcome
 
     suspend fun sendControlResume(
+        takeoverId: String,
         timeoutMs: Long = AlphaOverlayBrokerProtocol.DEFAULT_TIMEOUT_MS,
     ): AlphaOverlayBrokerProtocol.BrokerControlActionOutcome
 
@@ -370,11 +371,8 @@ class AlphaOverlayAgentClient internal constructor(
         return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Accepted(snapshot)
     }
 
-    /**
-     * Dispatches owner resume-after-takeover over Binder (`POST /api/alpha/control/lease` with
-     * `{"resumeTakeover":true}`). Returns Accepted only when the resident agent accepted resume.
-     */
     override suspend fun sendControlResume(
+        takeoverId: String,
         timeoutMs: Long,
     ): AlphaOverlayBrokerProtocol.BrokerControlActionOutcome {
         val session = ownerSession.value
@@ -391,7 +389,7 @@ class AlphaOverlayAgentClient internal constructor(
                 "Alpha Core connection reset. Try Resume again.",
             )
         }
-        val frame = AlphaOverlayBrokerProtocol.buildControlResumeRequest(nextCallId("resume"))
+        val frame = AlphaOverlayBrokerProtocol.buildControlResumeRequest(nextCallId("resume"), takeoverId)
         val response = executeRequest(frame, timeoutMs, allowDeadRebindRetry = false, session = session)
             ?: return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable(
                 "Alpha Core did not respond to Resume before timing out.",

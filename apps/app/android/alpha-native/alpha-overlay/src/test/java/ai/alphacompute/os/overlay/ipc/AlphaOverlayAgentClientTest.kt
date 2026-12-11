@@ -188,7 +188,7 @@ class AlphaOverlayAgentClientTest {
         val cancelClient = AlphaOverlayAgentClient(appContext = null, binderTransport = cancelTransport)
         assertTrue(cancelClient.bind())
         val job = async(Dispatchers.Default) {
-            cancelClient.sendControlResume(timeoutMs = 5_000L)
+            cancelClient.sendControlResume("0123456789abcdef0123456789abcdef", timeoutMs = 5_000L)
         }
         assertTrue(cancelLatch.await(2, TimeUnit.SECONDS))
         job.cancelAndJoin()

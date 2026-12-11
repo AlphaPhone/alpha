@@ -4650,7 +4650,19 @@ public final class AlphaSuitePolicyTest {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         String overlay = "ai.alphacompute.os.overlay";
         String lease = "/api/alpha/control/lease";
-        byte[] resume = "{\"resumeTakeover\":true}".getBytes(StandardCharsets.UTF_8);
+        String id = "0123456789abcdef0123456789abcdef";
+        byte[] resume = AlphaSuitePolicy.controlResumeBody(id);
+        assertEquals("{\"resumeTakeover\":true,\"takeoverId\":\"" + id + "\"}", new String(resume, StandardCharsets.UTF_8));
+        for (String invalid : new String[] {
+            "{\"resumeTakeover\":true}",
+            "{\"resumeTakeover\":true,\"takeoverId\":\"\"}",
+            "{\"resumeTakeover\":true,\"takeoverId\":\"" + id + "\",\"maxOps\":5}",
+            "{\"resumeTakeover\":true,\"takeoverId\":\"" + id.replace('a', 'A') + "\"}",
+            "{\"resumeTakeover\":true,\"takeoverId\":\"" + id.substring(1) + "\"}",
+        }) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(overlay, "POST", lease, invalid.getBytes(StandardCharsets.UTF_8), false));
+        }
+        assertFalse(policy.isAgentUnaryRequestAllowed(overlay, "POST", lease, null, false));
         byte[] grant = "{\"packageName\":\"org.mozilla.firefox\",\"maxOps\":3,\"durationMs\":20000}".getBytes(StandardCharsets.UTF_8);
         byte[] denied = "{\"resumeTakeover\":false}".getBytes(StandardCharsets.UTF_8);
         assertTrue(policy.isAgentUnaryRequestAllowed(overlay, "POST", lease, resume, false));

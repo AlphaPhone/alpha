@@ -539,7 +539,8 @@ private fun PhoneUseSheetBody(
             trigger = state.takeoverTrigger,
             targetAppName = state.targetAppName.ifBlank { state.targetPackage.ifBlank { "Active app" } },
             ownerInControl = state.ownerInControl,
-            brokerConnected = state.brokerConnected,
+            canTakeOver = state.canTakeOver,
+            canResume = state.canResume,
             onTakeOver = onOwnerTakeOver,
             onReconcileAndResume = onReconcileAndResume,
             onStop = onInstantStop,
@@ -714,7 +715,8 @@ private fun HumanTakeoverCard(
     trigger: TakeoverTrigger,
     targetAppName: String,
     ownerInControl: Boolean,
-    brokerConnected: Boolean,
+    canTakeOver: Boolean,
+    canResume: Boolean,
     onTakeOver: () -> Unit,
     onReconcileAndResume: () -> Unit,
     onStop: () -> Unit,
@@ -722,7 +724,7 @@ private fun HumanTakeoverCard(
 ) {
     val statusColors = LocalAlphaOverlayStatusColors.current
     val tokens = LocalAlphaOverlayDockTokens.current
-    val resolvedTrigger = if (trigger == TakeoverTrigger.NONE) TakeoverTrigger.SIGN_IN else trigger
+    val resolvedTrigger = if (trigger == TakeoverTrigger.NONE) TakeoverTrigger.PROTECTED_SCREEN else trigger
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -790,10 +792,11 @@ private fun HumanTakeoverCard(
             }
 
             Text(
-                text = if (ownerInControl) {
-                    "Automation stays paused until you confirm a fresh screen readback."
-                } else {
-                    resolvedTrigger.defaultGuidance
+                text = when {
+                    !canTakeOver -> "Waiting for confirmation from Alpha Core. You can still stop Phone Use."
+                    canResume -> "The screen has been checked. Resume when you’re ready."
+                    ownerInControl -> "Waiting for a fresh screen check before you can resume."
+                    else -> resolvedTrigger.defaultGuidance
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = tokens.muted,
@@ -806,7 +809,7 @@ private fun HumanTakeoverCard(
                 if (ownerInControl) {
                     Button(
                         onClick = onReconcileAndResume,
-                        enabled = brokerConnected,
+                        enabled = canResume,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = tokens.alphaBlue,
                             contentColor = tokens.onAlphaBlue,
@@ -824,6 +827,7 @@ private fun HumanTakeoverCard(
                 } else {
                     Button(
                         onClick = onTakeOver,
+                        enabled = canTakeOver,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = tokens.alphaBlue,
                             contentColor = tokens.onAlphaBlue,
