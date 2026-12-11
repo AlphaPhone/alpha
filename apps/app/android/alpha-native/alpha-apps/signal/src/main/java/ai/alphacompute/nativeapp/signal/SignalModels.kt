@@ -238,6 +238,12 @@ data class ParsedSignalIntent(
 )
 
 object SignalIntentParser {
+    fun isPairingLink(action: String?, raw: String?): Boolean {
+        if (action != "android.intent.action.VIEW") return false
+        val uri = runCatching { URI(raw?.trim().orEmpty()) }.getOrNull() ?: return false
+        return "sgnl".equals(uri.scheme, ignoreCase = true) && "linkdevice".equals(uri.host, ignoreCase = true)
+    }
+
     fun parse(action: String?, dataUri: String?): ParsedSignalIntent? {
         if (action != "android.intent.action.VIEW") return null
         val raw = dataUri?.trim().orEmpty()
@@ -245,8 +251,8 @@ object SignalIntentParser {
         val uri = runCatching { URI(raw) }.getOrNull() ?: return null
         if (!"sgnl".equals(uri.scheme, ignoreCase = true)) return null
         val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
-        val query = UrlQueryCodec.parseQueryParams(uri.rawQuery)
         if (host == "linkdevice") return null
+        val query = UrlQueryCodec.parseQueryParams(uri.rawQuery)
         val target = query["p"] ?: query["phone"] ?: query["u"] ?: query["chat"] ?: query["id"]
         val text = query["text"]?.trim().orEmpty()
         return if (target.isNullOrBlank() && text.isEmpty()) {

@@ -97,6 +97,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
         lifecycleScope.launch {
             agentClient.ownerSession.collect { session ->
                 if (activeSession === session) return@collect
+                if (activeSession != null) pendingIntent = null
                 renderedState = null
                 contactPhotoLoader.clearAll()
                 contextPublisher.clear()
@@ -110,10 +111,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                 currentScreen()
             }
         }
-        pendingIntent = intent
-        if (intent != null) {
-            pendingIntentVersion += 1
-        }
+        intent?.let(::acceptIntent)
 
         setContent {
             val session = activeSession
@@ -249,8 +247,21 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
-        pendingIntent = intent
+        acceptIntent(intent)
+    }
+
+    private fun acceptIntent(incoming: Intent) {
+        setIntent(Intent(Intent.ACTION_MAIN))
+        pendingIntent = null
+        if (SignalIntentParser.isPairingLink(incoming.action, incoming.dataString)) {
+            android.widget.Toast.makeText(
+                this,
+                "To link a device, scan this code in Signal on your primary phone.",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        pendingIntent = incoming
         pendingIntentVersion += 1
     }
 

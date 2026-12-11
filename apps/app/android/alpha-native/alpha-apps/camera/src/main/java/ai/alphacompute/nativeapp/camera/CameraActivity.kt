@@ -575,6 +575,7 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
                 intentFactory = { Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue)) },
             )
             DetectedCodeKind.SIGNAL_LINK -> {
+                if (code.isSignalPairing) return true
                 val opened = runCatching {
                     check(packageManager.checkSignatures(packageName, NATIVE_SIGNAL_PACKAGE) == PackageManager.SIGNATURE_MATCH)
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue)).setPackage(NATIVE_SIGNAL_PACKAGE))
@@ -625,7 +626,7 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
     }
 
     private fun copyCodeToClipboard(code: DetectedCode): Boolean {
-        if (!isActivityResumed) return false
+        if (!isActivityResumed || code.isSignalPairing) return false
         val text = code.wifi?.password?.takeIf { it.isNotEmpty() } ?: code.rawValue
         val copied = runCatching {
             val clip = ClipData.newPlainText(code.kind.badgeLabel, text)

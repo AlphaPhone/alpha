@@ -63,7 +63,7 @@ class CameraQrAndDocScanTest {
         assertEquals(DetectedCodeKind.TEXT, unsafe!!.kind)
         assertEquals("Copy text", unsafe.primaryActionLabel)
 
-        val signal = QrPayloadParser.parse("sgnl://linkdevice?uuid=abc&pub_key=xyz")
+        val signal = QrPayloadParser.parse("sgnl://chat?phone=%2B14155550142")
         assertNotNull(signal)
         assertEquals(DetectedCodeKind.SIGNAL_LINK, signal!!.kind)
         assertEquals("Open in Signal", signal.primaryActionLabel)
@@ -184,6 +184,16 @@ class CameraQrAndDocScanTest {
         val ctx = CameraContextBuilder.fromState(standalone.uiState.value)
         assertEquals("scan", ctx.screen)
         assertEquals("0", ctx.metadata["scannedPages"])
+    }
+
+    @Test
+    fun pairingInstructionsKeepSignalTokensOutOfTheScannedValueAndCopyAction() {
+        val code = requireNotNull(QrPayloadParser.parse("SGNL://LinkDevice/?uuid=abc&pub_key=xyz"))
+        assertTrue(code.isSignalPairing)
+        assertTrue(code.requiresOwner)
+        assertEquals("sgnl://linkdevice", code.rawValue)
+        assertEquals("Got it", code.primaryActionLabel)
+        assertTrue(code.subtitle.contains("primary phone"))
     }
 
     @Test

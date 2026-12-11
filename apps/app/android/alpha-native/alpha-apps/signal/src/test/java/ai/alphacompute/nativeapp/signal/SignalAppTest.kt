@@ -529,6 +529,8 @@ class SignalAppTest {
         assertTrue(actions.perform(assistant, frameCache.frame(store.uiState.value), searchId, ScreenInput.Fill("Maya")) == true)
         assertEquals("Maya", store.uiState.value.searchQuery)
 
+        assertTrue(SignalIntentParser.isPairingLink("android.intent.action.VIEW", "SGNL://LinkDevice?uuid=abc&pub_key=xyz"))
+        assertFalse(SignalIntentParser.isPairingLink("android.intent.action.VIEW", "sgnl://chat?text=linkdevice"))
         assertNull(SignalIntentParser.parse("android.intent.action.VIEW", "sgnl://linkdevice?uuid=abc&pub_key=xyz"))
         val deepLink = requireNotNull(SignalIntentParser.parse("android.intent.action.VIEW", "sgnl://chat?phone=%2B14155550142&text=Hi+Maya"))
         store.handleDeepLink(deepLink)

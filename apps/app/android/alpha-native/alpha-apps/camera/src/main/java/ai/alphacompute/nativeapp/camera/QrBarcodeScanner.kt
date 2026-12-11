@@ -43,6 +43,9 @@ data class DetectedCode(
     val wifi: WifiQrConfig? = null,
     val detectedAtMs: Long = 0L,
 ) {
+    val isSignalPairing: Boolean
+        get() = kind == DetectedCodeKind.SIGNAL_LINK && rawValue == "sgnl://linkdevice"
+
     val requiresOwner: Boolean
         get() = when (kind) {
             DetectedCodeKind.WIFI, DetectedCodeKind.SIGNAL_LINK, DetectedCodeKind.TEXT, DetectedCodeKind.BARCODE -> true
@@ -94,13 +97,15 @@ object QrPayloadParser {
         }
 
         if (trimmed.startsWith("sgnl://", ignoreCase = true)) {
+            val deviceLink = trimmed.substringBefore('?').substringBefore('#').trimEnd('/')
+                .equals("sgnl://linkdevice", ignoreCase = true)
             return DetectedCode(
-                rawValue = trimmed,
+                rawValue = if (deviceLink) "sgnl://linkdevice" else trimmed,
                 format = cleanFormat,
                 kind = DetectedCodeKind.SIGNAL_LINK,
-                title = "Signal link",
-                subtitle = "Review in Signal",
-                primaryActionLabel = "Open in Signal",
+                title = if (deviceLink) "Link a Signal device" else "Signal link",
+                subtitle = if (deviceLink) "Scan in Signal on your primary phone" else "Review in Signal",
+                primaryActionLabel = if (deviceLink) "Got it" else "Open in Signal",
                 detectedAtMs = detectedAtMs,
             )
         }
