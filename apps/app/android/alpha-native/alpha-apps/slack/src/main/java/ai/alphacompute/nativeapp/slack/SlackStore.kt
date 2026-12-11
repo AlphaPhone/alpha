@@ -8,10 +8,34 @@ import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+
+data class SlackPendingOAuthSession(
+    val state: String,
+    val expiresAtMs: Long,
+)
+
+interface SlackOAuthStateStore {
+    fun load(): SlackPendingOAuthSession?
+    fun save(session: SlackPendingOAuthSession)
+    fun clear()
+}
+
+class InMemorySlackOAuthStateStore(
+    private var session: SlackPendingOAuthSession? = null,
+) : SlackOAuthStateStore {
+    override fun load(): SlackPendingOAuthSession? = session
+    override fun save(session: SlackPendingOAuthSession) {
+        this.session = session
+    }
+    override fun clear() {
+        this.session = null
+    }
+}
 
 data class SlackUiState(
     val accounts: List<SlackAccount> = emptyList(),
@@ -19,7 +43,10 @@ data class SlackUiState(
     val activeAccountId: String? = null,
     val unreachable: Boolean = false,
     val loadingAccounts: Boolean = false,
+    val startingOAuth: Boolean = false,
+    val completingOAuth: Boolean = false,
     val oauthPendingState: String? = null,
+    val oauthExpiresAtMs: Long = 0L,
     val oauthAuthorizeUrlToOpen: String? = null,
     val section: SlackSection = SlackSection.ALL,
     val searchQuery: String = "",
@@ -27,11 +54,17 @@ data class SlackUiState(
     val loadingConversations: Boolean = false,
     val searchMatches: List<SlackSearchMatch> = emptyList(),
     val activeChannelId: String? = null,
+    val openedFromConversation: SlackConversation? = null,
     val activeThreadTs: String? = null,
     val messages: List<SlackMessage> = emptyList(),
     val threadReplies: List<SlackMessage> = emptyList(),
     val loadingMessages: Boolean = false,
     val composerText: String = "",
+    val editingMessage: SlackMessage? = null,
+    val pendingDeleteMessage: SlackMessage? = null,
+    val mutatingMessageTs: String? = null,
+    val pendingUpload: SlackPendingUpload? = null,
+    val uploadingFile: Boolean = false,
     val sendingMessage: Boolean = false,
     val draftingReply: Boolean = false,
     val directory: Map<String, SlackUser> = emptyMap(),
@@ -55,46 +88,77 @@ data class SlackUiState(
         get() = activeAccount != null
 
     val isOAuthInProgress: Boolean
-        get() = oauthPendingState != null
+        get() = startingOAuth || completingOAuth || oauthPendingState != null
 
     val activeConversation: SlackConversation?
-        get() = activeChannelId?.let { id -> conversations.firstOrNull { it.id == id } }
+        get() = activeChannelId?.let { id ->
+            conversations.firstOrNull { it.id == id }
+                ?: openedFromConversation?.takeIf { it.id == id }
+        }
 
     val openDrafts: List<SlackDraft>
         get() = drafts.filter { it.isOpen }
+
+    val canSendMessage: Boolean
+        get() = when {
+            editingMessage != null -> composerText.isNotBlank() && !sendingMessage && mutatingMessageTs == null
+            else -> (composerText.isNotBlank() || pendingUpload != null) && !sendingMessage && !uploadingFile
+        }
 }
 
 class SlackStore(
     private val api: SlackApiClient,
+    private val oauthStateStore: SlackOAuthStateStore = InMemorySlackOAuthStateStore(),
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
-    private val _uiState = MutableStateFlow(SlackUiState())
+    private val _uiState = MutableStateFlow(initialStateFromPersistedOAuth())
     val uiState: StateFlow<SlackUiState> = _uiState.asStateFlow()
 
-    suspend fun refreshAll() {
-        _uiState.update { it.copy(loadingAccounts = true) }
+    private fun initialStateFromPersistedOAuth(): SlackUiState {
+        val persisted = oauthStateStore.load() ?: return SlackUiState()
+        if (persisted.expiresAtMs > 0L && nowMs() >= persisted.expiresAtMs) {
+            oauthStateStore.clear()
+            return SlackUiState()
+        }
+        return SlackUiState(
+            oauthPendingState = persisted.state,
+            oauthExpiresAtMs = persisted.expiresAtMs,
+        )
+    }
+
+    suspend fun refreshAll(isBackgroundPoll: Boolean = false) {
+        val expiredOAuthMessage = expirePendingOAuthIfNeeded()
+        if (!isBackgroundPoll) {
+            _uiState.update { it.copy(loadingAccounts = true) }
+        }
         when (val res = api.listAccounts()) {
             is SlackApiResult.Ok -> {
                 val accounts = res.value.accounts
                 val nextAccountId = _uiState.value.activeAccountId
                     ?.takeIf { id -> accounts.any { it.accountId == id } }
                     ?: accounts.firstOrNull()?.accountId
-                _uiState.update {
-                    it.copy(
+                _uiState.update { current ->
+                    val nextError = when {
+                        expiredOAuthMessage != null -> expiredOAuthMessage
+                        isBackgroundPoll && !current.unreachable -> current.errorBanner
+                        else -> null
+                    }
+                    current.copy(
                         accounts = accounts,
                         signInState = res.value.signInState,
                         activeAccountId = nextAccountId,
                         unreachable = false,
                         loadingAccounts = false,
-                        errorBanner = null,
+                        errorBanner = nextError,
                     )
                 }
                 if (nextAccountId != null) {
-                    refreshConversations()
+                    refreshConversations(isBackgroundPoll = isBackgroundPoll)
                     refreshDrafts()
                     refreshDirectory(nextAccountId)
                     val ch = _uiState.value.activeChannelId
                     if (ch != null) {
-                        loadChannelMessages(nextAccountId, ch, markRead = false)
+                        loadChannelMessages(nextAccountId, ch, markRead = false, isBackgroundPoll = isBackgroundPoll)
                         val threadTs = _uiState.value.activeThreadTs
                         if (threadTs != null) {
                             loadThreadReplies(nextAccountId, ch, threadTs)
@@ -105,10 +169,14 @@ class SlackStore(
                         it.copy(
                             conversations = emptyList(),
                             activeChannelId = null,
+                            openedFromConversation = null,
                             activeThreadTs = null,
                             messages = emptyList(),
                             threadReplies = emptyList(),
                             drafts = emptyList(),
+                            editingMessage = null,
+                            pendingDeleteMessage = null,
+                            pendingUpload = null,
                         )
                     }
                 }
@@ -123,29 +191,39 @@ class SlackStore(
     }
 
     suspend fun startWorkspaceConnect(): String? {
+        expirePendingOAuthIfNeeded()
         if (_uiState.value.isOAuthInProgress) return null
-        _uiState.update { it.copy(errorBanner = null, statusMessage = null) }
+        _uiState.update { it.copy(startingOAuth = true, errorBanner = null, statusMessage = null) }
         return when (val res = api.startOAuth("standalone")) {
             is SlackApiResult.Ok -> {
                 val started = res.value
                 if (!SlackOAuthValidator.isValidAuthorizeUrl(started.authorizeUrl)) {
-                    _uiState.update { it.copy(errorBanner = "Invalid Slack OAuth authorization URL returned by agent.") }
+                    _uiState.update {
+                        it.copy(
+                            startingOAuth = false,
+                            errorBanner = "Invalid Slack OAuth authorization URL returned by agent.",
+                        )
+                    }
                     return null
                 }
+                val deadlineMs = resolveOAuthDeadlineMs(started.expiresAt, nowMs())
+                oauthStateStore.save(SlackPendingOAuthSession(started.state, deadlineMs))
                 _uiState.update {
                     it.copy(
+                        startingOAuth = false,
                         oauthPendingState = started.state,
+                        oauthExpiresAtMs = deadlineMs,
                         oauthAuthorizeUrlToOpen = started.authorizeUrl,
                     )
                 }
                 started.authorizeUrl
             }
             is SlackApiResult.Error -> {
-                _uiState.update { it.copy(errorBanner = res.message) }
+                _uiState.update { it.copy(startingOAuth = false, errorBanner = res.message) }
                 null
             }
             is SlackApiResult.Unreachable -> {
-                _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+                _uiState.update { it.copy(startingOAuth = false, unreachable = true, errorBanner = res.message) }
                 null
             }
         }
@@ -156,32 +234,79 @@ class SlackStore(
     }
 
     fun cancelWorkspaceConnect() {
+        oauthStateStore.clear()
         _uiState.update {
             it.copy(
+                startingOAuth = false,
+                completingOAuth = false,
                 oauthPendingState = null,
+                oauthExpiresAtMs = 0L,
                 oauthAuthorizeUrlToOpen = null,
                 statusMessage = null,
             )
         }
     }
 
+    fun failWorkspaceConnect(message: String) {
+        oauthStateStore.clear()
+        _uiState.update {
+            it.copy(
+                startingOAuth = false,
+                completingOAuth = false,
+                oauthPendingState = null,
+                oauthExpiresAtMs = 0L,
+                oauthAuthorizeUrlToOpen = null,
+                statusMessage = null,
+                errorBanner = message,
+            )
+        }
+    }
+
     suspend fun handleOAuthCallback(callback: ParsedSlackIntent.OAuthCallback): Boolean {
-        val pendingState = _uiState.value.oauthPendingState
+        val persisted = oauthStateStore.load()
+        val pendingState = _uiState.value.oauthPendingState ?: persisted?.state
+        val expiresAtMs = _uiState.value.oauthExpiresAtMs.takeIf { it > 0L } ?: persisted?.expiresAtMs ?: 0L
         if (pendingState == null || callback.state != pendingState) {
             return false
         }
-        _uiState.update { it.copy(oauthPendingState = null, oauthAuthorizeUrlToOpen = null) }
-        if (!callback.error.isNullOrBlank() || callback.code.isNullOrBlank()) {
+        oauthStateStore.clear()
+        if (expiresAtMs > 0L && nowMs() >= expiresAtMs) {
             _uiState.update {
-                it.copy(errorBanner = "Slack authorization was canceled or denied.")
+                it.copy(
+                    startingOAuth = false,
+                    completingOAuth = false,
+                    oauthPendingState = null,
+                    oauthExpiresAtMs = 0L,
+                    oauthAuthorizeUrlToOpen = null,
+                    errorBanner = OAUTH_EXPIRED_MESSAGE,
+                )
             }
             return false
         }
+        _uiState.update {
+            it.copy(
+                startingOAuth = false,
+                oauthPendingState = null,
+                oauthExpiresAtMs = 0L,
+                oauthAuthorizeUrlToOpen = null,
+            )
+        }
+        if (!callback.error.isNullOrBlank() || callback.code.isNullOrBlank()) {
+            _uiState.update {
+                it.copy(
+                    completingOAuth = false,
+                    errorBanner = "Slack authorization was canceled or denied.",
+                )
+            }
+            return false
+        }
+        _uiState.update { it.copy(completingOAuth = true, errorBanner = null, statusMessage = null) }
         return when (val res = api.completeOAuth(callback.code, pendingState)) {
             is SlackApiResult.Ok -> {
                 val connected = res.value
                 _uiState.update {
                     it.copy(
+                        completingOAuth = false,
                         activeAccountId = connected.accountId,
                         statusMessage = "Connected ${connected.teamName}.",
                         errorBanner = null,
@@ -191,14 +316,34 @@ class SlackStore(
                 true
             }
             is SlackApiResult.Error -> {
-                _uiState.update { it.copy(errorBanner = res.message) }
+                _uiState.update { it.copy(completingOAuth = false, errorBanner = res.message) }
                 false
             }
             is SlackApiResult.Unreachable -> {
-                _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+                _uiState.update { it.copy(completingOAuth = false, unreachable = true, errorBanner = res.message) }
                 false
             }
         }
+    }
+
+    private fun expirePendingOAuthIfNeeded(): String? {
+        val state = _uiState.value
+        val pending = state.oauthPendingState ?: return null
+        val expiresAt = state.oauthExpiresAtMs
+        if (pending.isNotBlank() && expiresAt > 0L && nowMs() >= expiresAt) {
+            oauthStateStore.clear()
+            _uiState.update {
+                it.copy(
+                    startingOAuth = false,
+                    oauthPendingState = null,
+                    oauthExpiresAtMs = 0L,
+                    oauthAuthorizeUrlToOpen = null,
+                    errorBanner = OAUTH_EXPIRED_MESSAGE,
+                )
+            }
+            return OAUTH_EXPIRED_MESSAGE
+        }
+        return null
     }
 
     suspend fun selectWorkspace(accountId: String) {
@@ -210,12 +355,16 @@ class SlackStore(
             it.copy(
                 activeAccountId = accountId,
                 activeChannelId = null,
+                openedFromConversation = null,
                 activeThreadTs = null,
                 conversations = emptyList(),
                 messages = emptyList(),
                 threadReplies = emptyList(),
                 searchMatches = emptyList(),
                 composerText = "",
+                editingMessage = null,
+                pendingDeleteMessage = null,
+                pendingUpload = null,
                 workspaceSwitcherOpen = false,
                 errorBanner = null,
             )
@@ -259,25 +408,38 @@ class SlackStore(
             return
         }
         when (val res = api.search(accountId, query)) {
-            is SlackApiResult.Ok -> _uiState.update { it.copy(searchMatches = res.value, errorBanner = null) }
-            is SlackApiResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            is SlackApiResult.Unreachable -> _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+            is SlackApiResult.Ok -> {
+                if (_uiState.value.searchQuery.trim() != query) return
+                _uiState.update { it.copy(searchMatches = res.value, errorBanner = null) }
+            }
+            is SlackApiResult.Error -> {
+                if (_uiState.value.searchQuery.trim() == query) {
+                    _uiState.update { it.copy(errorBanner = res.message) }
+                }
+            }
+            is SlackApiResult.Unreachable -> {
+                if (_uiState.value.searchQuery.trim() == query) {
+                    _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+                }
+            }
         }
     }
 
-    suspend fun refreshConversations() {
+    suspend fun refreshConversations(isBackgroundPoll: Boolean = false) {
         val state = _uiState.value
         val accountId = state.activeAccount?.accountId ?: return
-        _uiState.update { it.copy(loadingConversations = true) }
+        if (!isBackgroundPoll) {
+            _uiState.update { it.copy(loadingConversations = true) }
+        }
         when (val res = api.listConversations(accountId, state.section, state.searchQuery)) {
             is SlackApiResult.Ok -> {
                 val sorted = sortConversations(res.value)
-                _uiState.update {
-                    it.copy(
+                _uiState.update { current ->
+                    current.copy(
                         conversations = sorted,
                         loadingConversations = false,
                         unreachable = false,
-                        errorBanner = null,
+                        errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,
                     )
                 }
             }
@@ -287,14 +449,35 @@ class SlackStore(
     }
 
     suspend fun openConversation(channelId: String, prefillDraft: String? = null) {
-        val accountId = _uiState.value.activeAccount?.accountId ?: return
+        val state = _uiState.value
+        val accountId = state.activeAccount?.accountId ?: return
+        val existing = state.conversations.firstOrNull { it.id == channelId }
+            ?: state.searchMatches.firstOrNull { it.channel == channelId }?.let { match ->
+                SlackConversation(
+                    id = match.channel,
+                    kind = if (match.channel.startsWith("D")) "direct" else "channel",
+                    name = match.channelName,
+                    title = match.channelName,
+                )
+            }
+            ?: state.openedFromConversation?.takeIf { it.id == channelId }
+            ?: SlackConversation(
+                id = channelId,
+                kind = if (channelId.startsWith("D")) "direct" else "channel",
+                name = channelId,
+                title = channelId,
+            )
         _uiState.update {
             it.copy(
                 activeChannelId = channelId,
+                openedFromConversation = existing,
                 activeThreadTs = null,
                 messages = emptyList(),
                 threadReplies = emptyList(),
                 composerText = prefillDraft?.trim() ?: "",
+                editingMessage = null,
+                pendingDeleteMessage = null,
+                pendingUpload = null,
                 statusMessage = null,
                 errorBanner = null,
             )
@@ -307,10 +490,14 @@ class SlackStore(
         _uiState.update {
             it.copy(
                 activeChannelId = null,
+                openedFromConversation = null,
                 activeThreadTs = null,
                 messages = emptyList(),
                 threadReplies = emptyList(),
                 composerText = "",
+                editingMessage = null,
+                pendingDeleteMessage = null,
+                pendingUpload = null,
                 statusMessage = null,
             )
         }
@@ -325,6 +512,9 @@ class SlackStore(
                 activeThreadTs = threadTs,
                 threadReplies = emptyList(),
                 composerText = "",
+                editingMessage = null,
+                pendingDeleteMessage = null,
+                pendingUpload = null,
                 statusMessage = null,
             )
         }
@@ -337,6 +527,9 @@ class SlackStore(
                 activeThreadTs = null,
                 threadReplies = emptyList(),
                 composerText = "",
+                editingMessage = null,
+                pendingDeleteMessage = null,
+                pendingUpload = null,
                 statusMessage = null,
             )
         }
@@ -346,32 +539,246 @@ class SlackStore(
         _uiState.update { it.copy(composerText = text, errorBanner = null) }
     }
 
+    fun beginEditMessage(message: SlackMessage) {
+        if (!message.own) return
+        _uiState.update {
+            it.copy(
+                editingMessage = message,
+                pendingUpload = null,
+                composerText = message.text,
+                errorBanner = null,
+                statusMessage = null,
+            )
+        }
+    }
+
+    fun cancelEditMessage() {
+        _uiState.update {
+            it.copy(
+                editingMessage = null,
+                composerText = "",
+                errorBanner = null,
+            )
+        }
+    }
+
+    fun requestDeleteMessage(message: SlackMessage) {
+        if (!message.own) return
+        _uiState.update { it.copy(pendingDeleteMessage = message, errorBanner = null) }
+    }
+
+    fun dismissDeleteMessage() {
+        _uiState.update { it.copy(pendingDeleteMessage = null) }
+    }
+
+    fun stageUpload(upload: SlackPendingUpload): Boolean {
+        if (upload.bytes.isEmpty()) {
+            _uiState.update { it.copy(errorBanner = "That file is empty.") }
+            return false
+        }
+        if (upload.bytes.size > SlackUploadPolicy.MAX_UPLOAD_BYTES) {
+            _uiState.update { it.copy(errorBanner = "Attachments must be 4 MB or smaller.") }
+            return false
+        }
+        _uiState.update {
+            it.copy(
+                pendingUpload = upload,
+                editingMessage = null,
+                errorBanner = null,
+                statusMessage = null,
+            )
+        }
+        return true
+    }
+
+    fun clearPendingUpload() {
+        _uiState.update { it.copy(pendingUpload = null, errorBanner = null) }
+    }
+
+    fun reportError(message: String) {
+        _uiState.update { it.copy(errorBanner = message) }
+    }
+
     suspend fun sendMessage(userInitiatedTap: Boolean = true): Boolean {
         if (!userInitiatedTap) return false
         val state = _uiState.value
+        if (state.editingMessage != null) {
+            return saveEditedMessage()
+        }
+        if (state.pendingUpload != null) {
+            return uploadPendingFile(userInitiatedTap = true)
+        }
         val accountId = state.activeAccount?.accountId ?: return false
         val channelId = state.activeChannelId ?: return false
         val text = state.composerText.trim()
         if (text.isEmpty() || state.sendingMessage) return false
         val threadTs = state.activeThreadTs
         _uiState.update { it.copy(sendingMessage = true, errorBanner = null) }
-        return when (val res = api.sendMessage(accountId, channelId, text, threadTs)) {
-            is SlackApiResult.Ok -> {
-                _uiState.update { it.copy(composerText = "", sendingMessage = false, errorBanner = null) }
-                if (threadTs != null) {
-                    loadThreadReplies(accountId, channelId, threadTs)
+        return try {
+            when (val res = api.sendMessage(accountId, channelId, text, threadTs)) {
+                is SlackApiResult.Ok -> {
+                    _uiState.update { it.copy(composerText = "", sendingMessage = false, errorBanner = null) }
+                    if (threadTs != null) {
+                        loadThreadReplies(accountId, channelId, threadTs)
+                    }
+                    loadChannelMessages(accountId, channelId, markRead = false)
+                    true
                 }
-                loadChannelMessages(accountId, channelId, markRead = false)
-                true
+                is SlackApiResult.Error -> {
+                    _uiState.update { it.copy(sendingMessage = false, errorBanner = res.message) }
+                    false
+                }
+                is SlackApiResult.Unreachable -> {
+                    _uiState.update { it.copy(sendingMessage = false, unreachable = true, errorBanner = res.message) }
+                    false
+                }
             }
-            is SlackApiResult.Error -> {
-                _uiState.update { it.copy(sendingMessage = false, errorBanner = res.message) }
-                false
+        } catch (cancelled: CancellationException) {
+            _uiState.update { it.copy(sendingMessage = false) }
+            throw cancelled
+        }
+    }
+
+    suspend fun saveEditedMessage(): Boolean {
+        val state = _uiState.value
+        val target = state.editingMessage ?: return false
+        val accountId = state.activeAccount?.accountId ?: return false
+        val channelId = state.activeChannelId ?: return false
+        val newText = state.composerText.trim()
+        if (newText.isEmpty() || state.sendingMessage || state.mutatingMessageTs != null) return false
+        _uiState.update { it.copy(sendingMessage = true, mutatingMessageTs = target.ts, errorBanner = null) }
+        return try {
+            when (val res = api.editMessage(accountId, channelId, target.ts, newText)) {
+                is SlackApiResult.Ok -> {
+                    _uiState.update { current ->
+                        current.copy(
+                            messages = current.messages.map { msg ->
+                                if (msg.ts == target.ts) msg.copy(text = newText, edited = true) else msg
+                            },
+                            threadReplies = current.threadReplies.map { msg ->
+                                if (msg.ts == target.ts) msg.copy(text = newText, edited = true) else msg
+                            },
+                            editingMessage = null,
+                            composerText = "",
+                            sendingMessage = false,
+                            mutatingMessageTs = null,
+                            statusMessage = "Message updated.",
+                            errorBanner = null,
+                        )
+                    }
+                    val threadTs = _uiState.value.activeThreadTs
+                    if (threadTs != null) {
+                        loadThreadReplies(accountId, channelId, threadTs)
+                    }
+                    loadChannelMessages(accountId, channelId, markRead = false)
+                    true
+                }
+                is SlackApiResult.Error -> {
+                    _uiState.update { it.copy(sendingMessage = false, mutatingMessageTs = null, errorBanner = res.message) }
+                    false
+                }
+                is SlackApiResult.Unreachable -> {
+                    _uiState.update {
+                        it.copy(
+                            sendingMessage = false,
+                            mutatingMessageTs = null,
+                            unreachable = true,
+                            errorBanner = res.message,
+                        )
+                    }
+                    false
+                }
             }
-            is SlackApiResult.Unreachable -> {
-                _uiState.update { it.copy(sendingMessage = false, unreachable = true, errorBanner = res.message) }
-                false
+        } catch (cancelled: CancellationException) {
+            _uiState.update { it.copy(sendingMessage = false, mutatingMessageTs = null) }
+            throw cancelled
+        }
+    }
+
+    suspend fun confirmDeleteMessage(): Boolean {
+        val state = _uiState.value
+        val target = state.pendingDeleteMessage ?: return false
+        val accountId = state.activeAccount?.accountId ?: return false
+        val channelId = state.activeChannelId ?: return false
+        if (state.mutatingMessageTs != null) return false
+        _uiState.update { it.copy(pendingDeleteMessage = null, mutatingMessageTs = target.ts, errorBanner = null) }
+        return try {
+            when (val res = api.deleteMessage(accountId, channelId, target.ts)) {
+                is SlackApiResult.Ok -> {
+                    _uiState.update { current ->
+                        val wasEditing = current.editingMessage?.ts == target.ts
+                        current.copy(
+                            messages = current.messages.filterNot { it.ts == target.ts },
+                            threadReplies = current.threadReplies.filterNot { it.ts == target.ts },
+                            editingMessage = if (wasEditing) null else current.editingMessage,
+                            composerText = if (wasEditing) "" else current.composerText,
+                            mutatingMessageTs = null,
+                            statusMessage = "Message deleted.",
+                            errorBanner = null,
+                        )
+                    }
+                    val threadTs = _uiState.value.activeThreadTs
+                    if (threadTs != null) {
+                        loadThreadReplies(accountId, channelId, threadTs)
+                    }
+                    loadChannelMessages(accountId, channelId, markRead = false)
+                    true
+                }
+                is SlackApiResult.Error -> {
+                    _uiState.update { it.copy(mutatingMessageTs = null, errorBanner = res.message) }
+                    false
+                }
+                is SlackApiResult.Unreachable -> {
+                    _uiState.update { it.copy(mutatingMessageTs = null, unreachable = true, errorBanner = res.message) }
+                    false
+                }
             }
+        } catch (cancelled: CancellationException) {
+            _uiState.update { it.copy(mutatingMessageTs = null) }
+            throw cancelled
+        }
+    }
+
+    suspend fun uploadPendingFile(userInitiatedTap: Boolean = true): Boolean {
+        if (!userInitiatedTap) return false
+        val state = _uiState.value
+        val upload = state.pendingUpload ?: return false
+        val accountId = state.activeAccount?.accountId ?: return false
+        val channelId = state.activeChannelId ?: return false
+        if (state.uploadingFile || state.sendingMessage) return false
+        val comment = state.composerText.trim().takeIf { it.isNotEmpty() }
+        val threadTs = state.activeThreadTs
+        _uiState.update { it.copy(uploadingFile = true, errorBanner = null, statusMessage = null) }
+        return try {
+            when (val res = api.uploadFile(accountId, channelId, upload, comment = comment, threadTs = threadTs)) {
+                is SlackApiResult.Ok -> {
+                    _uiState.update {
+                        it.copy(
+                            pendingUpload = null,
+                            composerText = "",
+                            uploadingFile = false,
+                            statusMessage = "Uploaded ${res.value.fileName}.",
+                            errorBanner = null,
+                        )
+                    }
+                    if (threadTs != null) {
+                        loadThreadReplies(accountId, channelId, threadTs)
+                    }
+                    loadChannelMessages(accountId, channelId, markRead = false)
+                    true
+                }
+                is SlackApiResult.Error -> {
+                    _uiState.update { it.copy(uploadingFile = false, errorBanner = res.message) }
+                    false
+                }
+                is SlackApiResult.Unreachable -> {
+                    _uiState.update { it.copy(uploadingFile = false, unreachable = true, errorBanner = res.message) }
+                    false
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            _uiState.update { it.copy(uploadingFile = false) }
+            throw cancelled
         }
     }
 
@@ -422,6 +829,9 @@ class SlackStore(
                         conversations = state.conversations.map {
                             if (it.id == conv.id) it.copy(muted = nextMuted) else it
                         },
+                        openedFromConversation = state.openedFromConversation?.let {
+                            if (it.id == conv.id) it.copy(muted = nextMuted) else it
+                        },
                     )
                 }
             }
@@ -466,12 +876,28 @@ class SlackStore(
     }
 
     suspend fun openDirectWithUser(userId: String) {
-        val accountId = _uiState.value.activeAccount?.accountId ?: return
+        val state = _uiState.value
+        val accountId = state.activeAccount?.accountId ?: return
+        val person = state.newDmUsers.firstOrNull { it.id == userId } ?: state.directory[userId]
         when (val res = api.openDirect(accountId, userId)) {
             is SlackApiResult.Ok -> {
-                _uiState.update { it.copy(newDmDialogOpen = false, newDmQuery = "", newDmUsers = emptyList()) }
+                val channelId = res.value
+                val fallbackDm = SlackConversation(
+                    id = channelId,
+                    kind = "direct",
+                    name = person?.name?.ifBlank { channelId } ?: channelId,
+                    title = person?.displayName?.ifBlank { channelId } ?: channelId,
+                )
+                _uiState.update {
+                    it.copy(
+                        newDmDialogOpen = false,
+                        newDmQuery = "",
+                        newDmUsers = emptyList(),
+                        openedFromConversation = fallbackDm,
+                    )
+                }
                 refreshConversations()
-                openConversation(res.value)
+                openConversation(channelId)
             }
             is SlackApiResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
             is SlackApiResult.Unreachable -> _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
@@ -575,13 +1001,31 @@ class SlackStore(
         }
     }
 
-    private suspend fun loadChannelMessages(accountId: String, channelId: String, markRead: Boolean) {
-        _uiState.update { it.copy(loadingMessages = true) }
+    private suspend fun loadChannelMessages(
+        accountId: String,
+        channelId: String,
+        markRead: Boolean,
+        isBackgroundPoll: Boolean = false,
+    ) {
+        if (!isBackgroundPoll) {
+            _uiState.update { it.copy(loadingMessages = true) }
+        }
         when (val res = api.getHistory(accountId, channelId)) {
             is SlackApiResult.Ok -> {
-                if (_uiState.value.activeChannelId != channelId) return
+                if (_uiState.value.activeChannelId != channelId) {
+                    if (_uiState.value.activeChannelId == null) {
+                        _uiState.update { it.copy(loadingMessages = false) }
+                    }
+                    return
+                }
                 val msgs = res.value
-                _uiState.update { it.copy(messages = msgs, loadingMessages = false, errorBanner = null) }
+                _uiState.update { current ->
+                    current.copy(
+                        messages = msgs,
+                        loadingMessages = false,
+                        errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,
+                    )
+                }
                 val newestTs = msgs.lastOrNull()?.ts
                 if (markRead && !newestTs.isNullOrBlank()) {
                     api.markRead(accountId, channelId, newestTs)
@@ -612,6 +1056,15 @@ class SlackStore(
     }
 
     companion object {
+        const val DEFAULT_OAUTH_TTL_MS = 10 * 60_000L
+        const val OAUTH_EXPIRED_MESSAGE = "Slack sign-in expired. Tap Connect workspace to try again."
+
+        internal fun resolveOAuthDeadlineMs(serverExpiresAt: Long, startedAtMs: Long): Long = when {
+            serverExpiresAt >= 1_000_000_000_000L -> serverExpiresAt
+            serverExpiresAt in 1_000_000_000L..9_999_999_999L -> serverExpiresAt * 1_000L
+            else -> startedAtMs + DEFAULT_OAUTH_TTL_MS
+        }
+
         fun sortConversations(conversations: List<SlackConversation>): List<SlackConversation> =
             conversations.sortedWith(
                 compareByDescending<SlackConversation> { it.mentions > 0 }

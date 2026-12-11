@@ -693,4 +693,81 @@ class NotesAgentSyncTest {
         assertFalse(restarted.uiState.value.folders.any { it.id == "f-receipts" })
         assertNull(restarted.uiState.value.notes.first { it.id == "n-2" }.folderId)
     }
+
+    @Test
+    fun agentOpenMoveAndRestoreResolveRemoteNotesAndTrashByTitleOnColdStart() = runTest {
+        var revision = 1
+        var trashed = true
+        var stateFetches = 0
+        val probe = FakeNotesBrokerProbe(connected = true) { frame ->
+            val body = frame.bodyJson.orEmpty()
+            val activeNotes = buildList {
+                add("""{"id":"remote-42","title":"Trip Packing","body":"Charger","color":"yellow","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"}},"createdAt":"2026-12-09T10:00:00Z","updatedAt":"2026-12-09T10:00:00Z"}""")
+                if (!trashed) {
+                    add("""{"id":"trash-9","title":"Old Draft","body":"Keep","color":"yellow","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"}},"createdAt":"2026-12-09T09:00:00Z","updatedAt":"2026-12-09T09:00:00Z"}""")
+                }
+            }.joinToString(",")
+            val trashJson = if (trashed) {
+                """[{"note":{"id":"trash-9","title":"Old Draft","body":"Keep","color":"yellow","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"}},"createdAt":"2026-12-09T09:00:00Z","updatedAt":"2026-12-09T09:00:00Z"},"deletedAt":"2026-12-09T09:30:00Z"}]"""
+            } else {
+                "[]"
+            }
+            when {
+                frame.method == "GET" && frame.path == NotesApiRoutes.STATE -> {
+                    stateFetches += 1
+                    BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"success":true,"data":{"notes":[$activeNotes],"revision":$revision,"trash":$trashJson}}""",
+                    )
+                }
+                frame.method == "POST" && frame.path == NotesApiRoutes.INTERACT && body.contains("\"restore-note\"") -> {
+                    trashed = false
+                    revision += 1
+                    val restoredActive = """{"id":"remote-42","title":"Trip Packing","body":"Charger","color":"yellow","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"}},"createdAt":"2026-12-09T10:00:00Z","updatedAt":"2026-12-09T10:00:00Z"},{"id":"trash-9","title":"Old Draft","body":"Keep","color":"yellow","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"}},"createdAt":"2026-12-09T09:00:00Z","updatedAt":"2026-12-09T09:00:00Z"}"""
+                    BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"success":true,"result":{"success":true,"state":{"notes":[$restoredActive],"revision":$revision,"trash":[]}}}""",
+                    )
+                }
+                else -> BrokerResponseFrame(frame.callId, 404, "{}")
+            }
+        }
+        val store = buildStore(probe)
+        val travel = requireNotNull(store.createFolder("Travel"))
+
+        val coldMove = VerifiedAgentOpen(
+            uri = "alpha://notes/move?title=Trip%20Packing&folder=Travel",
+            claimId = "cold-mv-1",
+            ticket = 1,
+            nonce = "nmv-1",
+            payload = null,
+        )
+        assertTrue(NotesAgentOpenHandler.apply(store, coldMove))
+        assertEquals(travel.id, store.uiState.value.notes.first { it.id == "remote-42" }.folderId)
+
+        val fetchesBeforeLocalTitleOpen = stateFetches
+        val localTitleOpen = VerifiedAgentOpen(
+            uri = "alpha://notes/open?title=Trip%20Packing",
+            claimId = "local-open-1",
+            ticket = 2,
+            nonce = "nlo-1",
+            payload = null,
+        )
+        assertTrue(NotesAgentOpenHandler.apply(store, localTitleOpen))
+        assertEquals("remote-42", store.uiState.value.editingNoteId)
+        assertEquals(fetchesBeforeLocalTitleOpen, stateFetches)
+
+        val coldRestoreStore = buildStore(probe)
+        val coldRestore = VerifiedAgentOpen(
+            uri = "alpha://notes/restore?title=Old%20Draft",
+            claimId = "cold-rs-1",
+            ticket = 3,
+            nonce = "nrs-1",
+            payload = null,
+        )
+        assertTrue(NotesAgentOpenHandler.apply(coldRestoreStore, coldRestore))
+        assertTrue(coldRestoreStore.uiState.value.notes.any { it.id == "trash-9" })
+    }
 }

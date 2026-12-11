@@ -69,10 +69,24 @@ internal fun InboxStore.inboxScreenSurface(frame: InboxScreenFrame): ScreenSurfa
                     },
                 )
                 add(
-                    ScreenControl.Button("Archive") {
-                        archiveMessage(activeSummary.id)
+                    ScreenControl.Button("Forward") {
+                        openForward(activeSummary)
+                        uiState.value.composeDraft != null
                     },
                 )
+                if (state.folder == MailFolder.TRASH || state.folder == MailFolder.ARCHIVE || activeSummary.labels.contains("TRASH")) {
+                    add(
+                        ScreenControl.Button("Restore to Inbox") {
+                            restoreMessage(activeSummary.id)
+                        },
+                    )
+                } else {
+                    add(
+                        ScreenControl.Button("Archive") {
+                            archiveMessage(activeSummary.id)
+                        },
+                    )
+                }
                 add(
                     ScreenControl.Button(if (activeSummary.isStarred) "Unstar" else "Star") {
                         toggleStar(activeSummary.id)
@@ -113,6 +127,13 @@ internal fun InboxStore.inboxScreenSurface(frame: InboxScreenFrame): ScreenSurfa
                 true
             },
         )
+        if (state.pendingUndo != null) {
+            add(
+                ScreenControl.Button("Undo") {
+                    undoLastAction()
+                },
+            )
+        }
         for (folder in MailFolder.entries) {
             add(
                 ScreenControl.Button("Folder ${folder.label}") {

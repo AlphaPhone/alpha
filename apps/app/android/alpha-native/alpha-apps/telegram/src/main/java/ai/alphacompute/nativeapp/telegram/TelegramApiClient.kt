@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.telegram
 
 import ai.alphacompute.nativeapp.chatkit.AgentHttpResult
+import ai.alphacompute.nativeapp.chatkit.JsonNumber
 import ai.alphacompute.nativeapp.chatkit.JsonObject
 import ai.alphacompute.nativeapp.chatkit.JsonWriter
 import ai.alphacompute.nativeapp.chatkit.ReplyDraftResult
@@ -8,6 +9,7 @@ import ai.alphacompute.nativeapp.chatkit.ReplyDraftTurn
 import ai.alphacompute.nativeapp.chatkit.ResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.UrlQueryCodec
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import java.util.Base64
 import java.util.UUID
 
 sealed interface TelegramApiResult<out T> {
@@ -170,6 +172,128 @@ class TelegramApiClient(
         }
     }
 
+    suspend fun sendMedia(
+        chat: String,
+        media: TelegramPendingMedia,
+        caption: String? = null,
+        replyTo: Long? = null,
+        idempotencyKey: String = "native-tg-media-${UUID.randomUUID()}",
+    ): TelegramApiResult<TelegramMessage> {
+        val body = JsonWriter.obj {
+            put("chat", chat)
+            put("kind", media.kind.wireValue)
+            put("mime", media.mime)
+            put("base64", Base64.getEncoder().encodeToString(media.bytes))
+            put("fileName", media.fileName)
+            caption?.trim()?.takeIf { it.isNotEmpty() }?.let { put("caption", it) }
+            if (replyTo != null && replyTo > 0L) put("replyTo", replyTo)
+            media.durationSec?.takeIf { it >= 0 }?.let { put("duration", it) }
+            put("key", idempotencyKey)
+        }
+        return when (val res = agent.post("$ROOT/send-media", body, MEDIA_TIMEOUT_MS)) {
+            is AgentHttpResult.Success -> {
+                val json = res.json ?: return TelegramApiResult.Error("Malformed media send response.")
+                val outcome = json.stringOrNull("outcome")
+                if (outcome == "not-delivered") {
+                    val reason = json.nonBlankStringOrNull("reason") ?: "Attachment could not be sent."
+                    return TelegramApiResult.Error(reason)
+                }
+                if (outcome == "unknown") {
+                    return TelegramApiResult.Error("Telegram did not confirm sending this attachment.")
+                }
+                val message = json.objectOrNull("message")?.let(::parseMessage)
+                    ?: return TelegramApiResult.Error("Media send succeeded without a message receipt.")
+                TelegramApiResult.Ok(message)
+            }
+            is AgentHttpResult.HttpError -> TelegramApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> TelegramApiResult.Unreachable(res.reason)
+        }
+    }
+
+    suspend fun editMessage(
+        chat: String,
+        messageId: Long,
+        text: String,
+    ): TelegramApiResult<TelegramMessage?> {
+        val body = JsonWriter.obj {
+            put("chat", chat)
+            put("message", messageId)
+            put("text", text)
+        }
+        return when (val res = agent.post("$ROOT/edit", body)) {
+            is AgentHttpResult.Success -> {
+                val json = res.json ?: return TelegramApiResult.Error("Malformed edit response.")
+                val outcome = json.stringOrNull("outcome")
+                if (outcome == "not-delivered") {
+                    val reason = json.nonBlankStringOrNull("reason") ?: "Could not edit message."
+                    return TelegramApiResult.Error(reason)
+                }
+                if (outcome == "unknown") {
+                    return TelegramApiResult.Error("Telegram did not confirm editing this message.")
+                }
+                TelegramApiResult.Ok(json.objectOrNull("message")?.let(::parseMessage))
+            }
+            is AgentHttpResult.HttpError -> TelegramApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> TelegramApiResult.Unreachable(res.reason)
+        }
+    }
+
+    suspend fun deleteMessages(
+        chat: String,
+        messageIds: List<Long>,
+    ): TelegramApiResult<Unit> {
+        val body = JsonWriter.obj {
+            put("chat", chat)
+            putArray("messages") {
+                messageIds.forEach { id -> add(JsonNumber(id.toString(), id.toDouble())) }
+            }
+        }
+        return when (val res = agent.post("$ROOT/delete", body)) {
+            is AgentHttpResult.Success -> {
+                val json = res.json
+                val outcome = json?.stringOrNull("outcome")
+                if (outcome == "not-delivered") {
+                    val reason = json.nonBlankStringOrNull("reason") ?: "Could not delete message."
+                    return TelegramApiResult.Error(reason)
+                }
+                if (outcome == "unknown") {
+                    return TelegramApiResult.Error("Telegram did not confirm deleting this message.")
+                }
+                TelegramApiResult.Ok(Unit)
+            }
+            is AgentHttpResult.HttpError -> TelegramApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> TelegramApiResult.Unreachable(res.reason)
+        }
+    }
+
+    suspend fun reactToMessage(
+        chat: String,
+        messageId: Long,
+        emoji: String,
+    ): TelegramApiResult<TelegramMessage?> {
+        val body = JsonWriter.obj {
+            put("chat", chat)
+            put("message", messageId)
+            put("emoji", emoji)
+        }
+        return when (val res = agent.post("$ROOT/react", body)) {
+            is AgentHttpResult.Success -> {
+                val json = res.json ?: return TelegramApiResult.Error("Malformed reaction response.")
+                val outcome = json.stringOrNull("outcome")
+                if (outcome == "not-delivered") {
+                    val reason = json.nonBlankStringOrNull("reason") ?: "Could not update reaction."
+                    return TelegramApiResult.Error(reason)
+                }
+                if (outcome == "unknown") {
+                    return TelegramApiResult.Error("Telegram did not confirm this reaction.")
+                }
+                TelegramApiResult.Ok(json.objectOrNull("message")?.let(::parseMessage))
+            }
+            is AgentHttpResult.HttpError -> TelegramApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> TelegramApiResult.Unreachable(res.reason)
+        }
+    }
+
     suspend fun markRead(chat: String, upTo: Long): TelegramApiResult<Unit> {
         val body = JsonWriter.obj {
             put("chat", chat)
@@ -275,6 +399,7 @@ class TelegramApiClient(
     companion object {
         const val ROOT = "/api/telegram/account"
         const val SIGN_IN_TIMEOUT_MS = 20_000L
+        const val MEDIA_TIMEOUT_MS = 30_000L
 
         internal fun parseStatus(json: JsonObject): TelegramAccountStatus {
             val authObj = json.objectOrNull("auth")
@@ -282,6 +407,9 @@ class TelegramApiClient(
             val trouble = authObj?.stringOrNull("trouble").orEmpty().ifBlank { "Fine" }
             val work = authObj?.stringOrNull("work").orEmpty().ifBlank { "Idle" }
             val qrExpiresAt = authObj?.longOrNull("qrExpiresAt") ?: 0L
+            val serverNowMs = json.longOrNull("now") ?: 0L
+            val floodUntil = authObj?.longOrNull("floodUntil") ?: 0L
+            val resendAt = authObj?.longOrNull("resendAt") ?: 0L
             val codeObj = json.objectOrNull("code")
             val codeHint = codeObj?.let {
                 TelegramCodeHint(
@@ -300,6 +428,9 @@ class TelegramApiClient(
                 passwordHint = json.nonBlankStringOrNull("passwordHint"),
                 qrUrl = json.nonBlankStringOrNull("qrUrl"),
                 qrExpiresAt = qrExpiresAt,
+                serverNowMs = serverNowMs,
+                floodUntil = floodUntil,
+                resendAt = resendAt,
             )
         }
 

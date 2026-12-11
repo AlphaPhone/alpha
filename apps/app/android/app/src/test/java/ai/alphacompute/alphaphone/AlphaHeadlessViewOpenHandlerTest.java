@@ -1516,6 +1516,165 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertFalse(withoutAskJson.getJSONObject("metadata").has("askBeforeActing"));
     }
 
+    @Test public void performBackWithRootFallbackReturnsHomeOnlyWhenRootStateIsUnchanged() {
+        List<String> events = new ArrayList<>();
+        final String[] pkg = { "ai.alphacompute.native.notes" };
+        final String[] act = { "ai.alphacompute.nativeapp.notes.NotesActivity" };
+        final String[] ctx = { "{\"packageName\":\"ai.alphacompute.native.notes\",\"view\":\"notes\",\"route\":\"/notes\",\"snapshot\":{\"screen\":\"list\"},\"updatedAt\":100,\"expiresAt\":200}" };
+        final boolean[] dispatchOk = { true };
+        final int[] homeLaunches = { 0 };
+        final String[] windows = { "12:1:0;(FrameLayout#null(ComposeView#null))" };
+
+        AlphaHeadlessViewOpenHandler.BackNavigationProbe unchangedRootProbe =
+            new AlphaHeadlessViewOpenHandler.BackNavigationProbe() {
+                @Override public String foregroundPackage() { return pkg[0]; }
+                @Override public String foregroundActivity() { return act[0]; }
+                @Override public String activeContextSnapshot() { return ctx[0]; }
+                @Override public String windowSignature() { return windows[0]; }
+                @Override public boolean isLauncherPackage(String packageName) { return "com.google.android.apps.nexuslauncher".equals(packageName); }
+                @Override public void prepareTransitionWatch() { events.add("prepare"); }
+                @Override public boolean dispatchBack() {
+                    events.add("back");
+                    ctx[0] = "{\"packageName\":\"ai.alphacompute.native.notes\",\"view\":\"notes\",\"route\":\"/notes\",\"snapshot\":{\"screen\":\"list\"},\"updatedAt\":150,\"expiresAt\":250}";
+                    return dispatchOk[0];
+                }
+                @Override public boolean awaitTransition(long timeoutMs) { events.add("await:" + timeoutMs); return false; }
+                @Override public void finishTransitionWatch() { events.add("finish"); }
+                @Override public boolean launchHome() { events.add("home"); homeLaunches[0]++; return true; }
+            };
+
+        assertTrue(AlphaHeadlessViewOpenHandler.performBackWithRootFallback(unchangedRootProbe, 350L));
+        assertEquals(1, homeLaunches[0]);
+        assertEquals(List.of("prepare", "back", "await:350", "home", "finish"), events);
+
+        events.clear();
+        homeLaunches[0] = 0;
+        ctx[0] = "{\"packageName\":\"ai.alphacompute.native.notes\",\"view\":\"notes\",\"route\":\"/notes/editor\",\"snapshot\":{\"noteId\":\"n1\"},\"updatedAt\":100}";
+        AlphaHeadlessViewOpenHandler.BackNavigationProbe composeSubscreenProbe =
+            new AlphaHeadlessViewOpenHandler.BackNavigationProbe() {
+                @Override public String foregroundPackage() { return pkg[0]; }
+                @Override public String foregroundActivity() { return act[0]; }
+                @Override public String activeContextSnapshot() { return ctx[0]; }
+                @Override public String windowSignature() { return windows[0]; }
+                @Override public boolean isLauncherPackage(String packageName) { return false; }
+                @Override public void prepareTransitionWatch() { events.add("prepare"); }
+                @Override public boolean dispatchBack() {
+                    events.add("back");
+                    ctx[0] = "{\"packageName\":\"ai.alphacompute.native.notes\",\"view\":\"notes\",\"route\":\"/notes\",\"snapshot\":{\"screen\":\"list\"},\"updatedAt\":120}";
+                    return true;
+                }
+                @Override public boolean awaitTransition(long timeoutMs) { events.add("await"); return true; }
+                @Override public void finishTransitionWatch() { events.add("finish"); }
+                @Override public boolean launchHome() { homeLaunches[0]++; return true; }
+            };
+        assertTrue(AlphaHeadlessViewOpenHandler.performBackWithRootFallback(composeSubscreenProbe, 350L));
+        assertEquals(0, homeLaunches[0]);
+
+        homeLaunches[0] = 0;
+        AlphaHeadlessViewOpenHandler.BackNavigationProbe previousAppProbe =
+            new AlphaHeadlessViewOpenHandler.BackNavigationProbe() {
+                private String currentPkg = "ai.alphacompute.native.notes";
+                @Override public String foregroundPackage() { return currentPkg; }
+                @Override public String foregroundActivity() { return "Activity"; }
+                @Override public String activeContextSnapshot() { return ""; }
+                @Override public String windowSignature() { return "1:1:0;(FrameLayout#null)"; }
+                @Override public boolean isLauncherPackage(String packageName) { return false; }
+                @Override public void prepareTransitionWatch() {}
+                @Override public boolean dispatchBack() {
+                    currentPkg = "ai.alphacompute.native.browser";
+                    return true;
+                }
+                @Override public boolean awaitTransition(long timeoutMs) { return true; }
+                @Override public void finishTransitionWatch() {}
+                @Override public boolean launchHome() { homeLaunches[0]++; return true; }
+            };
+        assertTrue(AlphaHeadlessViewOpenHandler.performBackWithRootFallback(previousAppProbe, 350L));
+        assertEquals(0, homeLaunches[0]);
+
+        homeLaunches[0] = 0;
+        AlphaHeadlessViewOpenHandler.BackNavigationProbe launcherProbe =
+            new AlphaHeadlessViewOpenHandler.BackNavigationProbe() {
+                @Override public String foregroundPackage() { return "com.google.android.apps.nexuslauncher"; }
+                @Override public String foregroundActivity() { return "Launcher"; }
+                @Override public String activeContextSnapshot() { return ""; }
+                @Override public String windowSignature() { return "1:1:0;(FrameLayout#null)"; }
+                @Override public boolean isLauncherPackage(String packageName) { return true; }
+                @Override public void prepareTransitionWatch() {}
+                @Override public boolean dispatchBack() { return true; }
+                @Override public boolean awaitTransition(long timeoutMs) { return false; }
+                @Override public void finishTransitionWatch() {}
+                @Override public boolean launchHome() { homeLaunches[0]++; return true; }
+            };
+        assertTrue(AlphaHeadlessViewOpenHandler.performBackWithRootFallback(launcherProbe, 350L));
+        assertEquals(0, homeLaunches[0]);
+
+        events.clear();
+        homeLaunches[0] = 0;
+        windows[0] = "12:1:0;31:1:1;(FrameLayout#null(ComposeView#null))";
+        AlphaHeadlessViewOpenHandler.BackNavigationProbe dialogDismissProbe =
+            new AlphaHeadlessViewOpenHandler.BackNavigationProbe() {
+                @Override public String foregroundPackage() { return pkg[0]; }
+                @Override public String foregroundActivity() { return act[0]; }
+                @Override public String activeContextSnapshot() { return ctx[0]; }
+                @Override public String windowSignature() { return windows[0]; }
+                @Override public boolean isLauncherPackage(String packageName) { return false; }
+                @Override public void prepareTransitionWatch() {}
+                @Override public boolean dispatchBack() {
+                    windows[0] = "12:1:0;(FrameLayout#null(ComposeView#null))";
+                    return true;
+                }
+                @Override public boolean awaitTransition(long timeoutMs) { return false; }
+                @Override public void finishTransitionWatch() {}
+                @Override public boolean launchHome() { homeLaunches[0]++; return true; }
+            };
+        assertTrue(AlphaHeadlessViewOpenHandler.performBackWithRootFallback(dialogDismissProbe, 350L));
+        assertEquals(0, homeLaunches[0]);
+
+        windows[0] = "";
+        assertTrue(AlphaHeadlessViewOpenHandler.performBackWithRootFallback(unchangedRootProbe, 350L));
+        assertEquals(0, homeLaunches[0]);
+
+        windows[0] = "12:1:0;(FrameLayout#null(ComposeView#null))";
+        homeLaunches[0] = 0;
+        dispatchOk[0] = false;
+        assertTrue(AlphaHeadlessViewOpenHandler.performBackWithRootFallback(unchangedRootProbe, 350L));
+        assertEquals(1, homeLaunches[0]);
+    }
+
+    @Test public void launchViewFallsBackToPackageLaunchWhenNonSavedNoteCallbackRefusesAndPairsMapsSearch() throws Exception {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        RecordingExecutor contactsExec = new RecordingExecutor(Set.of("ai.alphacompute.native.contacts"));
+        contactsExec.callbackOutcome = Boolean.FALSE;
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, contactsExec, "contacts", "claim-contacts-1", false, null));
+        assertEquals(List.of("ai.alphacompute.native.contacts"), contactsExec.agentOpenPackages);
+        assertEquals(List.of("ai.alphacompute.native.contacts"), contactsExec.launchedPackages);
+
+        RecordingExecutor filesExec = new RecordingExecutor(Set.of("ai.alphacompute.native.files"));
+        filesExec.callbackOutcome = Boolean.FALSE;
+        assertFalse(AlphaHeadlessViewOpenHandler.launchView(policy, filesExec, "files-trash", "claim-trash-1", false, null));
+        assertEquals(List.of("ai.alphacompute.native.files"), filesExec.agentOpenPackages);
+        assertEquals(List.of(), filesExec.launchedPackages);
+
+        String clientId = AlphaHeadlessViewOpenHandler.newClientId();
+        JSONArray mapsSearchTurn = new JSONArray()
+            .put(new JSONObject()
+                .put("action", "MAPS_PLACE")
+                .put("data", new JSONObject().put("query", "coffee")))
+            .put(viewsResult("req-maps-coffee", clientId, "maps", null));
+        AlphaHeadlessViewOpenHandler.PreparedView paired =
+            AlphaHeadlessViewOpenHandler.extractPreparedView(mapsSearchTurn, clientId, "turn-coffee-1");
+        assertNotNull(paired);
+        assertEquals("maps", paired.viewId());
+
+        RecordingExecutor mapsExec = new RecordingExecutor(Set.of("ai.alphacompute.native.maps"));
+        AlphaHeadlessViewOpenHandler.AgentRpc rpc = (method, path, body) -> CompletableFuture.completedFuture(
+            new AgentChannel.Response(200, "{\"claimId\":\"claim-maps-coffee\"}".getBytes(StandardCharsets.UTF_8))
+        );
+        assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(paired, policy, mapsExec, rpc));
+        assertEquals(List.of("ai.alphacompute.native.maps"), mapsExec.agentOpenPackages);
+        assertEquals(List.of("alpha://maps/search?q=coffee"), mapsExec.agentOpenUris);
+    }
+
     private static JSONObject browserOpenResult(
         String clientId,
         String url,
