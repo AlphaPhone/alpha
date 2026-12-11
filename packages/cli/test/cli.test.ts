@@ -1046,13 +1046,22 @@ sys.exit(2)
       };
       expect(latestTag()).toBe("alpha-v1009");
       expect(readGithub().releases.find(r => r.tag_name === "os-stable")?.assets.map(a => a.name)).toEqual(["alpha-os-update.json"]);
+      const completedWrites = readGithub().writes;
+      first.enrollmentFor({ ...fleetReceipt, outcome: "EnrollmentPlanned" });
+      await stableRollout(dir, templateRoot, first.publication, first.localOta, { otaAssetName: first.assetName, runAppTool });
+      expect(readGithub().writes).toEqual(completedWrites);
+      first.enrollmentFor(fleetReceipt);
 
       expect((await harness.checkClaim(manifest1Out, "genesis")).code).toBe(1);
       const second = buildCandidate(1010, "78", 1796400002);
       const manifest2Out = path.join(dir, "pending-2.json");
       fs.writeFileSync(path.join(dir, "interrupt-alpha-os-78-1.zip"), "");
       await expect(stableRollout(dir, templateRoot, second.publication, second.localOta, { otaAssetName: second.assetName, manifestOut: manifest2Out, runAppTool })).rejects.toThrow();
-      expect((await harness.checkClaim(manifest2Out, harness.digest(fs.readFileSync(manifest1Out)))).code).toBe(0);
+      const predecessor = harness.digest(fs.readFileSync(manifest1Out));
+      second.enrollmentFor({ ...fleetReceipt, outcome: "EnrollmentPlanned" });
+      expect((await harness.checkClaim(manifest2Out, predecessor)).code).toBe(1);
+      second.enrollmentFor(fleetReceipt);
+      expect((await harness.checkClaim(manifest2Out, predecessor)).code).toBe(0);
       expect((await harness.checkClaim(manifest2Out, "f".repeat(64))).code).toBe(1);
       const pointerAfterInterrupt = readGithub().releases.find(r => r.tag_name === "os-stable")?.assets.find(a => a.name === "alpha-os-update.json");
       expect(pointerAfterInterrupt).toBeDefined();
