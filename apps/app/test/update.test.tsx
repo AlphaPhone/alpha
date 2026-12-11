@@ -451,8 +451,7 @@ describe("Updates", () => {
     await pressRow("Enable system updates");
     await vi.waitFor(() => expect(withUpdater.settings.opened.filter((page) => page === "field-system-update")).toHaveLength(2));
     withUpdater.settings.hostFacts.fieldUpdaterEligible = false;
-    await seen(false);
-    await seen(true);
+    await seen(false, true);
     await vi.waitFor(() => expect(rowButton("System update")).toBeDefined());
     expect(rowButton("Enable system updates")).toBeUndefined();
     await pressRow("System update");
