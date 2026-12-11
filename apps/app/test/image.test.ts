@@ -3242,6 +3242,10 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(releaseSignerSha256).toMatch(/^[0-9a-f]{64}$/);
 
     const output = join(directory, "staged-native-cf");
+    const wrongPixelKeyboard = await run("suite", "stage", "--target", "pixel10a", "--output", output, "--apks-dir", apksDir,
+      "--aosp-source", source, "--with-native-ui", "--with-heliboard");
+    expect(wrongPixelKeyboard).toMatchObject({ ok: false, tag: "UsageError", said: expect.stringContaining("compact dark LatinIME") });
+    expect(existsSync(output)).toBe(false);
     const staged = await run(
       "suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--native-apks-dir", nativeDir,
       "--aosp-source", source, "--aapt", fakeAapt, "--apksigner", fakeApksigner,

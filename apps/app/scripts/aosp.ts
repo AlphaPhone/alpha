@@ -3022,6 +3022,9 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         return yield* new UsageError({ message: "--target must be cuttlefish or pixel10a" });
       }
       const target: Target = targetName === "pixel10a" ? "Pixel10a" : "Cuttlefish";
+      if (target === "Pixel10a" && found.switches.has("with-heliboard")) {
+        return yield* new UsageError({ message: "Alpha Pixel images use the compact dark LatinIME. Remove --with-heliboard." });
+      }
       const checked = yield* attempt(() => validateSuiteFor(found.switches, found.values.registry));
       const withNativeUi = checked.modules.nativeSuite.enabled;
       if (existsSync(output)) {
