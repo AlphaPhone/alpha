@@ -339,3 +339,8 @@ jobs:
             apps/app/artifacts/sbom/*.json
             apps/app/android/app/build/reports/
           retention-days: 3
+      - name: Exercise the launcher's screen controls and the resident Core bridge
+        if: github.event_name == 'workflow_dispatch' && inputs.flavor == 'core'
+        run: |
+          node vibestack/spec.ts tasks //#gen @repo/agent#build @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/cloud#build --concurrency=4 --log-order=stream
+          pnpm --filter @repo/app exec vitest run --project node test/screen-control.test.tsx test/core-screen
