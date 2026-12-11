@@ -204,8 +204,15 @@ public final class AlphaLocalInferenceHost {
         final boolean cancellable;
         final AtomicBoolean cancelled = new AtomicBoolean(false);
 
+        final String requestId;
+
         TextTurn(boolean cancellable) {
+            this(cancellable, null);
+        }
+
+        TextTurn(boolean cancellable, String requestId) {
             this.cancellable = cancellable;
+            this.requestId = requestId;
         }
     }
 
@@ -364,14 +371,21 @@ public final class AlphaLocalInferenceHost {
 
     /** Signals cancellation to any in-flight or queued generation turn. */
     public void cancel() {
+        cancelTurns(null);
+    }
+
+    private boolean cancelTurns(String targetId) {
+        boolean matched = false;
         queueLock.lock();
         try {
             for (TextTurn turn : textQueue) {
-                if (turn.cancellable) {
+                if (turn.cancellable && (targetId == null || targetId.equals(turn.requestId))) {
+                    matched = true;
                     turn.cancelled.set(true);
                 }
             }
-            textTurnChanged.signalAll();
+            if (matched) textTurnChanged.signalAll();
+            return matched;
         } finally {
             queueLock.unlock();
         }
@@ -616,6 +630,18 @@ public final class AlphaLocalInferenceHost {
         float temperature,
         DeltaConsumer deltaConsumer
     ) throws IOException {
+        return generate(null, requestedModelId, messages, tools, maxTokens, temperature, deltaConsumer);
+    }
+
+    private AlphaLocalChatTemplate.ParsedCompletion generate(
+        String requestId,
+        String requestedModelId,
+        List<AlphaLocalChatTemplate.ChatMessage> messages,
+        List<AlphaLocalChatTemplate.ToolSpec> tools,
+        int maxTokens,
+        float temperature,
+        DeltaConsumer deltaConsumer
+    ) throws IOException {
         String modelId = requestedModelId == null || requestedModelId.isBlank()
             ? modelManager.activeModelId()
             : requestedModelId.trim();
@@ -626,7 +652,7 @@ public final class AlphaLocalInferenceHost {
         int tokenCap = maxTokens > 0 ? Math.min(maxTokens, MAX_EXPLICIT_TOKENS) : DEFAULT_MAX_TOKENS;
 
         cancelIdleUnload();
-        TextTurn turn = new TextTurn(true);
+        TextTurn turn = new TextTurn(true, requestId);
         if (!acquireTextTurn(turn)) {
             scheduleIdleUnloadIfIdle();
             return AlphaLocalChatTemplate.parseOutput(family, "", 0, 0);
@@ -1107,8 +1133,12 @@ public final class AlphaLocalInferenceHost {
                     writeLine(writer, new JSONObject().put("id", id).put("ok", true));
                 }
                 case "cancel" -> {
-                    cancel();
-                    writeLine(writer, new JSONObject().put("id", id).put("ok", true));
+                    if (req.has("targetId") && (!(req.opt("targetId") instanceof String target) || target.isBlank())) {
+                        writeLine(writer, errorJson("INVALID_TARGET", "Expected a generation id").put("id", id));
+                    } else {
+                        boolean matched = cancelTurns(req.optString("targetId", null));
+                        writeLine(writer, new JSONObject().put("id", id).put("ok", true).put("cancelled", matched));
+                    }
                 }
                 case "generate" -> handleGenerate(id, req, false, writer);
                 case "generate_stream" -> handleGenerate(id, req, true, writer);
@@ -1141,7 +1171,7 @@ public final class AlphaLocalInferenceHost {
                 } catch (JSONException ignored) {
                 }
             } : null;
-            AlphaLocalChatTemplate.ParsedCompletion completion = generate(modelId, messages, tools, maxTokens, temperature, consumer);
+            AlphaLocalChatTemplate.ParsedCompletion completion = generate(id, modelId, messages, tools, maxTokens, temperature, consumer);
             JSONObject reply = completion.toStructuredJson()
                 .put("id", id)
                 .put("ok", true)

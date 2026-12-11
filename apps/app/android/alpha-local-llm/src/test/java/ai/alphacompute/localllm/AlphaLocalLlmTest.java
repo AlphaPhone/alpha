@@ -223,12 +223,16 @@ public final class AlphaLocalLlmTest {
         assertTrue(releaseCalled.get());
         manager.setMode("local", entry.id());
         assertEquals("local", manager.mode());
-        manager.delete(entry.id());
-        assertFalse(manager.modelFile(entry).exists());
+        Path keep = Files.createDirectory(tempDir.resolve("other-model"));
+        Files.write(keep.resolve("weights"), "present".getBytes(StandardCharsets.UTF_8));
+        Files.createSymbolicLink(manager.modelBundleDir(entry.id()).toPath().resolve("external"), keep);
+        assertEquals(entry.id(), manager.delete(entry.id()).getString("deletedModelId"));
+        assertFalse(manager.modelBundleDir(entry.id()).exists());
+        assertEquals("present", new String(Files.readAllBytes(keep.resolve("weights")), StandardCharsets.UTF_8));
     }
 
     @Test public void inferenceHostStreamsOverPrivateUnixDomainSocketAndEvictsOnTrim() throws Exception {
-        Path tempDir = Files.createTempDirectory("alpha-local-llm-uds-");
+        Path tempDir = Files.createTempDirectory("llm-");
         Path socketPath = tempDir.resolve("ipc/local-llm.sock");
         AlphaLocalModelManager manager = new AlphaLocalModelManager(
             tempDir.resolve("models").toFile(),
@@ -320,7 +324,7 @@ public final class AlphaLocalLlmTest {
     }
 
     @Test public void inferenceHostSupportsMtpVisionAndIsolatedEmbeddingsWithoutEvictingTextContext() throws Exception {
-        Path tempDir = Files.createTempDirectory("alpha-local-llm-multimodal-");
+        Path tempDir = Files.createTempDirectory("llm-");
         Path modelsDir = tempDir.resolve("models");
         Path socketPath = tempDir.resolve("ipc/local-llm.sock");
         AlphaLocalLlmCatalog.ModelEntry gemma = AlphaLocalLlmCatalog.defaultChatModel();
@@ -584,7 +588,7 @@ public final class AlphaLocalLlmTest {
     }
 
     @Test public void inferenceHostBypassesMtpForLongPromptsAndReusesPlainStream() throws Exception {
-        Path tempDir = Files.createTempDirectory("alpha-local-llm-mtp-guard-");
+        Path tempDir = Files.createTempDirectory("llm-");
         Path modelsDir = tempDir.resolve("models");
         Path socketPath = tempDir.resolve("ipc/local-llm.sock");
         AlphaLocalLlmCatalog.ModelEntry gemma = AlphaLocalLlmCatalog.defaultChatModel();
@@ -739,7 +743,7 @@ public final class AlphaLocalLlmTest {
     }
 
     @Test public void inferenceHostServesStatusAndIdempotentLoadWithoutBlockingDuringGeneration() throws Exception {
-        Path tempDir = Files.createTempDirectory("alpha-llm-lock-");
+        Path tempDir = Files.createTempDirectory("llm-");
         Path modelsDir = tempDir.resolve("models");
         Path socketPath = tempDir.resolve("ipc/local-llm.sock");
         AlphaLocalLlmCatalog.ModelEntry gemma = AlphaLocalLlmCatalog.defaultChatModel();
@@ -831,6 +835,15 @@ public final class AlphaLocalLlmTest {
                 assertTrue(statusMid.getBoolean("generating"));
                 assertEquals(gemma.id(), statusMid.getString("loadedModelId"));
 
+                for (String target : List.of("previous-turn", "")) {
+                    out.write(new JSONObject().put("id", "late-cancel").put("op", "cancel").put("targetId", target).toString());
+                    out.newLine();
+                    out.flush();
+                    JSONObject reply = new JSONObject(in.readLine());
+                    assertEquals(!target.isEmpty(), reply.getBoolean("ok"));
+                    assertFalse(reply.optBoolean("cancelled"));
+                }
+
                 out.write(new JSONObject().put("id", "load-mid").put("op", "load").put("modelId", gemma.id()).toString());
                 out.write('\n');
                 out.flush();
@@ -866,7 +879,7 @@ public final class AlphaLocalLlmTest {
     }
 
     @Test public void queuedGenerateDoesNotClobberCancelAndAbortsWaitingTurnPromptly() throws Exception {
-        Path tempDir = Files.createTempDirectory("alpha-local-llm-cancel-queue-");
+        Path tempDir = Files.createTempDirectory("llm-");
         Path socketPath = tempDir.resolve("ipc/local-llm.sock");
         AlphaLocalModelManager manager = new AlphaLocalModelManager(
             tempDir.resolve("models").toFile(),
@@ -1074,7 +1087,7 @@ public final class AlphaLocalLlmTest {
     }
 
     @Test public void catalogRpcUsesLiveMetricsAndMemoryAdmissionGuardsColdLoads() throws Exception {
-        Path tempDir = Files.createTempDirectory("alpha-llm-mem-");
+        Path tempDir = Files.createTempDirectory("llm-");
         Path modelsDir = tempDir.resolve("models");
         Path socketPath = tempDir.resolve("ipc/local-llm.sock");
         java.util.concurrent.atomic.AtomicLong totalRam = new java.util.concurrent.atomic.AtomicLong(6_000L);
@@ -1279,7 +1292,7 @@ public final class AlphaLocalLlmTest {
     }
 
     @Test public void idleUnloadReleasesWeightsAfterInactivityWithoutInterruptingActiveTurn() throws Exception {
-        Path tempDir = Files.createTempDirectory("alpha-llm-idle-");
+        Path tempDir = Files.createTempDirectory("llm-");
         Path socketPath = tempDir.resolve("ipc/local-llm.sock");
         AlphaLocalModelManager manager = new AlphaLocalModelManager(
             tempDir.resolve("models").toFile(),
@@ -1417,7 +1430,7 @@ public final class AlphaLocalLlmTest {
     }
 
     @Test public void inferenceHostDynamicallyCapsKvContextWithHysteresisAndReportsActiveContextTokens() throws Exception {
-        Path tempDir = Files.createTempDirectory("alpha-local-llm-ctx-scale-");
+        Path tempDir = Files.createTempDirectory("llm-");
         Path socketPath = tempDir.resolve("ipc/local-llm.sock");
         java.util.concurrent.atomic.AtomicLong liveAvailableRamMb = new java.util.concurrent.atomic.AtomicLong(3600L);
         AlphaLocalModelManager manager = new AlphaLocalModelManager(
@@ -1513,7 +1526,7 @@ public final class AlphaLocalLlmTest {
     }
 
     @Test public void inferenceHostReleasesVisionMmprojAfterTurnUnderTightRamAndKeepsWarmWithHeadroom() throws Exception {
-        Path tempDir = Files.createTempDirectory("alpha-local-llm-vision-release-");
+        Path tempDir = Files.createTempDirectory("llm-");
         Path modelsDir = tempDir.resolve("models");
         Path socketPath = tempDir.resolve("ipc/local-llm.sock");
         AlphaLocalLlmCatalog.ModelEntry gemma = AlphaLocalLlmCatalog.defaultChatModel();
@@ -1621,7 +1634,7 @@ public final class AlphaLocalLlmTest {
         assertEquals(2, AlphaLocalInferenceHost.commonPrefixLength(new int[] { 1, 2, 3 }, new int[] { 1, 2, 3 }));
         assertEquals(3, AlphaLocalInferenceHost.commonPrefixLength(new int[] { 10, 20, 30, 40 }, new int[] { 10, 20, 30, 99, 100 }));
 
-        Path tempDir = Files.createTempDirectory("alpha-llm-kv-prefix-");
+        Path tempDir = Files.createTempDirectory("llm-");
         Path socketPath = tempDir.resolve("ipc/local-llm.sock");
         AlphaLocalModelManager manager = new AlphaLocalModelManager(
             tempDir.resolve("models").toFile(),
@@ -1770,7 +1783,7 @@ public final class AlphaLocalLlmTest {
     }
 
     @Test public void chunkedPrefillAbortsOnUdsCancelBetweenBatchesAndReusesPrefilledPrefix() throws Exception {
-        Path tempDir = Files.createTempDirectory("alpha-llm-prefill-cancel-");
+        Path tempDir = Files.createTempDirectory("llm-");
         Path socketPath = tempDir.resolve("ipc/local-llm.sock");
         AlphaLocalModelManager manager = new AlphaLocalModelManager(
             tempDir.resolve("models").toFile(),
@@ -1888,7 +1901,7 @@ public final class AlphaLocalLlmTest {
     }
 
     @Test public void mtpStreamsBypassPrefixKeepAndPrefillInOneBatch() throws Exception {
-        Path tempDir = Files.createTempDirectory("alpha-llm-mtp-no-keep-");
+        Path tempDir = Files.createTempDirectory("llm-");
         Path modelsDir = tempDir.resolve("models");
         Path socketPath = tempDir.resolve("ipc/local-llm.sock");
         AlphaLocalLlmCatalog.ModelEntry gemma = AlphaLocalLlmCatalog.defaultChatModel();
