@@ -825,7 +825,7 @@ spare only from a corrected release after its policy verification passes.
 [Factory investigation and affected releases](https://github.com/AlphaPhone/alpha/issues/673)
 
 **Existing pilot phones.** Test-key pilot phones continue to read `os-pilot`.
-Their explicit standalone workflow accepts a compatible signed pilot archive.
+A change to the pilot offer must come from a protected standalone signing attempt that checked the keyboard and gesture resources in the exact target files. An unchanged offer can still be read back.
 A production enrollment embeds the stable manifest plus GitHub and its two release-asset hosts. The compiler and signer check those values in the compiled updater APK.
 Production uses `os-stable` and requires a versioned main release with its green
 CI marker. A pre-versioned launcher publication such as v1294 needs a newer
@@ -987,9 +987,9 @@ keys of its input image. Use full-image signing to establish the production
 Production publication uses the protected Pixel build and signing receipts. A
 successful signing run queues publication automatically. To resume it, follow
 the Pixel run and attempt instructions above. A standalone archive can reach
-an existing compatible pilot through the OS publish workflow. Store it with
-a create-only write to `signed/os-ota/<sha256>/<32-hex-id>/ota.zip` in the
-private release bucket. Dispatch the workflow on `main` with `workflow_commit`,
+an existing compatible pilot through the OS publish workflow. Use the successful
+`release-os-ota-signing.yml` attempt’s `private-storage-receipt.json`. Dispatch on
+`main` with `pilot_signing=RUN/ATTEMPT`, `workflow_commit`, the exact
 `signed_ota_object`, `signed_ota_generation`, `signed_ota_sha256`, `asset_name`
 and `channel_tag=os-pilot`. Verify the anonymous archive and manifest. [OS publish workflow](../.github/workflows/release-os-ota-publish.yml)
 
