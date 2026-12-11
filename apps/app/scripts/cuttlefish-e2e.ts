@@ -2,11 +2,11 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { scheduler } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
+import { Effect } from "effect";
 
-const pauseMs = (ms: number): Promise<void> => scheduler.wait(ms);
+const pauseMs = (ms: number): Promise<void> => Effect.runPromise(Effect.sleep(ms));
 
 /** Parsed command-line options for the Cuttlefish Alpha NEXT E2E runner. */
 export interface CuttlefishE2eOptions {
