@@ -737,6 +737,17 @@ them in index order and checks the complete image. Each file is checked against 
     case "$name" in ''|.*|*/*) exit 1 ;; esac
     check_file "./$name" "$bytes" "$sha"
   done < "$rows"
+  if ! jq -e --slurpfile signed release-record.json '
+    .systemUpdater.packageName == "ai.eliza.systemupdater"
+    and (.systemUpdater.versionCode | type == "number" and . > 37)
+    and (.systemUpdater.certificateSha256 | strings | test("^[0-9a-f]{64}$"))
+    and .systemUpdater.certificateSha256 == $signed[0].certificates.platform
+    and (.pixel.inputDefaultsTargetFilesSha256 | strings | test("^[0-9a-f]{64}$"))
+    and .pixel.inputDefaultsTargetFilesSha256 == $signed[0].inputs.unsignedTargetFilesSha256
+  ' "$index" >/dev/null; then
+    echo "This archive lacks the system updater and input verification required for a new installation." >&2
+    exit 1
+  fi
   image=$(jq -er '.fastboot.name | select(test("^alpha-pixel10a-[A-Za-z0-9._-]+-fastboot[.]zip$"))' "$index")
   bytes=$(jq -er .fastboot.bytes "$index")
   digest=$(jq -er .fastboot.sha256 "$index")
