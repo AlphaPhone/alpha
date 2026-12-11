@@ -95,8 +95,10 @@ class WalletStore(
         WalletUiState(biometricAvailable = biometricAuthenticator.isDeviceBiometricAvailable()),
     )
     val uiState: StateFlow<WalletUiState> = _uiState.asStateFlow()
+    private var refreshGeneration: Long = 0L
 
     suspend fun refresh() {
+        val generation = ++refreshGeneration
         val bioAvailable = biometricAuthenticator.isDeviceBiometricAvailable()
         if (!apiClient.isAgentLinked) {
             _uiState.update {
@@ -112,65 +114,81 @@ class WalletStore(
 
         _uiState.update { it.copy(isLoading = true, biometricAvailable = bioAvailable, errorMessage = null) }
 
-        when (val statusResult = apiClient.getStatus()) {
-            is WalletApiResult.Unavailable -> {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        custody = if (!apiClient.isAgentLinked) WalletCustody.UNLINKED else it.custody,
-                        errorMessage = statusResult.message,
-                    )
+        try {
+            when (val statusResult = apiClient.getStatus()) {
+                is WalletApiResult.Unavailable -> {
+                    if (generation != refreshGeneration) return
+                    _uiState.update { state ->
+                        val nextCustody = if (!apiClient.isAgentLinked) WalletCustody.UNLINKED else state.custody
+                        val suppressUninitializedError =
+                            nextCustody == WalletCustody.UNLINKED || nextCustody == WalletCustody.NONE
+                        state.copy(
+                            isLoading = false,
+                            custody = nextCustody,
+                            errorMessage = if (suppressUninitializedError) null else statusResult.message,
+                        )
+                    }
+                    return
                 }
-                return
-            }
-            is WalletApiResult.Refused -> {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = statusResult.message,
-                    )
-                }
-                return
-            }
-            is WalletApiResult.Ok -> {
-                val status = statusResult.data
-                val defaultReceive = status.accounts.firstOrNull()?.family ?: WalletFamily.EVM
-                _uiState.update { state ->
-                    state.copy(
-                        custody = status.custody,
-                        canHold = status.canHold,
-                        accounts = status.accounts,
-                        selectedReceiveFamily = if (status.accounts.any { it.family == state.selectedReceiveFamily }) {
-                            state.selectedReceiveFamily
-                        } else {
-                            defaultReceive
-                        },
-                    )
-                }
-
-                if (status.custody == WalletCustody.READY || status.custody == WalletCustody.UNAVAILABLE) {
-                    loadWalletDetails()
-                } else {
+                is WalletApiResult.Refused -> {
+                    if (generation != refreshGeneration) return
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            holdings = emptyList(),
-                            unreadFamilies = emptyList(),
-                            pendingRequests = emptyList(),
-                            pendingAgentApprovals = emptyList(),
-                            operations = emptyList(),
+                            errorMessage = statusResult.message,
                         )
+                    }
+                    return
+                }
+                is WalletApiResult.Ok -> {
+                    if (generation != refreshGeneration) return
+                    val status = statusResult.data
+                    val defaultReceive = status.accounts.firstOrNull()?.family ?: WalletFamily.EVM
+                    _uiState.update { state ->
+                        state.copy(
+                            custody = status.custody,
+                            canHold = status.canHold,
+                            accounts = status.accounts,
+                            errorMessage = null,
+                            selectedReceiveFamily = if (status.accounts.any { it.family == state.selectedReceiveFamily }) {
+                                state.selectedReceiveFamily
+                            } else {
+                                defaultReceive
+                            },
+                        )
+                    }
+
+                    if (status.custody == WalletCustody.READY || status.custody == WalletCustody.UNAVAILABLE) {
+                        loadWalletDetails(generation)
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                holdings = emptyList(),
+                                unreadFamilies = emptyList(),
+                                pendingRequests = emptyList(),
+                                pendingAgentApprovals = emptyList(),
+                                operations = emptyList(),
+                                errorMessage = null,
+                            )
+                        }
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            if (generation == refreshGeneration) {
+                _uiState.update { it.copy(isLoading = false) }
+            }
+            throw e
         }
     }
 
-    private suspend fun loadWalletDetails() {
+    private suspend fun loadWalletDetails(expectedGeneration: Long? = null) {
         val holdingsRes = apiClient.getHoldings()
         val requestsRes = apiClient.getPendingRequests()
         val activityRes = apiClient.getActivity()
         val approvalsRes = apiClient.getPendingAgentApprovals()
+        if (expectedGeneration != null && expectedGeneration != refreshGeneration) return
 
         _uiState.update { state ->
             var nextError: String? = null

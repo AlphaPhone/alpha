@@ -82,10 +82,16 @@ private val WalletWarnAmber = Color(0xFFF59E0B)
 private val WalletErrorRed = Color(0xFFE5484D)
 private val WalletDockClearance = 104.dp
 
-private enum class WalletSectionTab(val label: String) {
+internal enum class WalletSectionTab(val label: String) {
     CRYPTO("Crypto"),
     PASSES("Passes & Cards"),
 }
+
+internal fun shouldShowWalletBanner(
+    activeTab: WalletSectionTab,
+    uiState: WalletUiState,
+): Boolean = activeTab == WalletSectionTab.CRYPTO &&
+    (uiState.noticeMessage != null || (uiState.errorMessage != null && uiState.custody != WalletCustody.UNLINKED))
 
 private data class WalletOgPalette(
     val bg: Color,
@@ -198,8 +204,7 @@ fun WalletScreen(
             }
         }
 
-        val showBanner = activeTab == WalletSectionTab.CRYPTO &&
-            (uiState.noticeMessage != null || (uiState.errorMessage != null && uiState.custody != WalletCustody.UNLINKED))
+        val showBanner = shouldShowWalletBanner(activeTab, uiState)
         if (showBanner) {
             val isError = uiState.errorMessage != null
             val message = uiState.errorMessage ?: uiState.noticeMessage.orEmpty()
