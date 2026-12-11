@@ -45,32 +45,53 @@ internal fun WalletStore.walletScreenSurface(frame: WalletScreenFrame): ScreenSu
     }
 
     val controls = buildList {
-        add(
-            ScreenControl.Button("Refresh wallet") {
-                refresh()
-                true
-            },
-        )
-        if (state.canReceive) {
+        if (state.activeTab == WalletSectionTab.PASSES) {
             add(
-                ScreenControl.Button("Receive") {
-                    openReceiveSheet()
-                    uiState.value.activeSheet == WalletSheet.RECEIVE
+                ScreenControl.Button("Add pass") {
+                    openAddPassSheet(AddPassMode.MANUAL)
+                    uiState.value.activeSheet == WalletSheet.ADD_PASS
                 },
             )
-        }
-        if (state.canSend) {
             add(
-                ScreenControl.Button("Send") {
-                    openSendSheet()
-                    uiState.value.activeSheet == WalletSheet.SEND
+                ScreenControl.Button("Crypto") {
+                    selectTab(WalletSectionTab.CRYPTO)
+                    uiState.value.activeTab == WalletSectionTab.CRYPTO
+                },
+            )
+        } else {
+            add(
+                ScreenControl.Button("Refresh wallet") {
+                    refresh()
+                    true
+                },
+            )
+            if (state.canReceive) {
+                add(
+                    ScreenControl.Button("Receive") {
+                        openReceiveSheet()
+                        uiState.value.activeSheet == WalletSheet.RECEIVE
+                    },
+                )
+            }
+            if (state.canSend) {
+                add(
+                    ScreenControl.Button("Send") {
+                        openSendSheet()
+                        uiState.value.activeSheet == WalletSheet.SEND
+                    },
+                )
+            }
+            add(
+                ScreenControl.Button("Passes & Cards") {
+                    selectTab(WalletSectionTab.PASSES)
+                    uiState.value.activeTab == WalletSectionTab.PASSES
                 },
             )
         }
     }
     return ScreenSurface(
         view = "wallet",
-        layer = "wallet-overview",
+        layer = if (state.activeTab == WalletSectionTab.PASSES) "wallet-passes" else "wallet-overview",
         controls = controls,
     )
 }
