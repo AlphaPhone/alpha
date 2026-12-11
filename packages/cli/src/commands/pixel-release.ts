@@ -516,8 +516,13 @@ export async function verifyPixelInputPackages(archive: string, out: string) {
 
 /** Reads the compiled updater resources in the exact target-files archive. */
 async function verifyUpdaterEnrollment(archive: string, work: string, guest: Guest, run: Run, signedCopy?: string) {
+  const props = capture("unzip", ["-p", "-UU", archive, "SYSTEM/build.prop"], work);
+  const dates = props.split(/\r?\n/).filter((line) => line.startsWith("ro.build.date.utc="));
+  const date = dates.length === 1 ? /^ro\.build\.date\.utc=([1-9][0-9]*)$/.exec(dates[0] ?? "")?.[1] : undefined;
+  const { systemUpdaterVersionCode } = await import("@elizaos/os");
+  const expectedVersionCode = date === undefined ? undefined : systemUpdaterVersionCode(Number(date));
+  if (expectedVersionCode === undefined) throw new Error("The Pixel build date cannot identify a strictly ordered Android updater version");
   if (guest.purpose === "qualification") {
-    const props = capture("unzip", ["-p", "-UU", archive, "SYSTEM/build.prop"], work);
     const incrementals = props.split(/\r?\n/).filter((line) => line.startsWith("ro.build.version.incremental="));
     if (incrementals.length !== 1 || incrementals[0] !== `ro.build.version.incremental=${buildNumber(run)}`) {
       throw new Error("Pixel qualification build number is missing or differs from this attempt");
@@ -533,7 +538,7 @@ async function verifyUpdaterEnrollment(archive: string, work: string, guest: Gue
   const bytes = execFileSync("unzip", ["-p", "-UU", archive, entry], { maxBuffer: 16 << 20, stdio: ["ignore", "pipe", "pipe"], env: environment() });
   await writeFile(apk, bytes, { flag: "wx", mode: 0o600 });
   try {
-    verifyCompiledUpdater(apk, work, approval);
+    verifyCompiledUpdater(apk, work, expectedVersionCode, approval);
     if (signedCopy !== undefined) {
       if (!approval) throw new Error("A disabled updater cannot be offered for installation");
       const identity = verifiedUpdaterPackage(apk, work, guest.platformCertificateSha256);
@@ -559,7 +564,13 @@ export function verifiedUpdaterPackage(apk: string, work: string, platformCertif
 }
 
 /** Reads the updater's actual APK resources on the build and signing hosts. */
-export function verifyCompiledUpdater(apk: string, work: string, approval?: Pick<UpdaterEnrollment, "manifestUrl" | "certificateSha256">) {
+export function verifyCompiledUpdater(apk: string, work: string, expectedVersionCode: number, approval?: Pick<UpdaterEnrollment, "manifestUrl" | "certificateSha256">) {
+  const tree = capture("aapt", ["dump", "xmltree", apk, "AndroidManifest.xml"], work);
+  const root = /(?:^|\n)  E: manifest [^\n]*\n((?:    A: [^\n]*(?:\n|$))+)/.exec(tree)?.[1] ?? "";
+  const code = /^    A: android:versionCode\(0x0101021b\)=\(type 0x1[01]\)(0x[0-9a-f]+)$/m.exec(root)?.[1];
+  if (!/^    A: package="ai\.eliza\.systemupdater"(?: |$)/m.test(root) || Number(code) !== expectedVersionCode || /^    A: android:versionCodeMajor\(/m.test(root)) {
+    throw new Error("The compiled Pixel updater package version differs from the OS build date");
+  }
   const table = capture("aapt", ["dump", "--values", "resources", apk], work);
   const values = [...table.matchAll(/^[ \t]*resource 0x[0-9a-f]+ ai\.eliza\.systemupdater:bool\/os_update_enabled: (.+)$/gm)];
   const enabled = approval !== undefined;
@@ -635,9 +646,10 @@ async function build(
   const descriptor = path.join(work, "launcher-descriptor.json");
   runCommand("pnpm", ["--filter", "@repo/app", "aosp", "descriptor", "--apk-sha256", delivery.sha256,
     "--certificate-sha256", guest.signerSha256, "--output", descriptor], guest.root);
+  const buildDateUtc = String(Math.floor(Date.now() / 1000));
   const staged = path.join(aospRoot, "vendor/alphaphone");
   runCommand("pnpm", ["--filter", "@repo/app", "aosp", "stage", "--target", "pixel10a", "--apk", apk, "--descriptor", descriptor,
-    "--aosp-source", aospRoot, "--factory-image", guest.factory, "--output", staged], guest.root);
+    "--aosp-source", aospRoot, "--factory-image", guest.factory, "--output", staged, "--updater-build-date-utc", buildDateUtc], guest.root);
   const productFile = path.join(staged, "physical-product.json");
   await assertProductionStage(productFile, guest, delivery.sha256);
   const applied = path.join(work, "enrollment.json");
@@ -664,7 +676,7 @@ async function build(
   await mkdir(dist);
   const number = buildNumber(run);
   runCommand("bash", ["-e", "-c", pixelBuildMakeCommand()],
-    aospRoot, { env: { BUILD_NUMBER: number, DIST_DIR: dist } });
+    aospRoot, { env: { BUILD_NUMBER: number, BUILD_DATETIME: buildDateUtc, DIST_DIR: dist } });
   const targets = (await readdir(dist)).filter((entry) => /^alpha_stallion_phone-target_files-.+\.zip$/.test(entry));
   if (targets.length !== 1 || targets[0] === undefined) throw new Error("Expected one Pixel production target-files archive");
   const targetFiles = path.join(dist, targets[0]);

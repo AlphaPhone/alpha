@@ -494,7 +494,7 @@ const patchReference = (name: string, manifest: string, file: string) =>
 /** The stage a command line asks for, read before any APK, descriptor or source. */
 export function stageRequest(argv: readonly string[]) {
   const found = flags(argv, {
-    valued: ["target", "apk", "aosp-source", "output", "descriptor", "factory-image", "listener-apk", "listener-descriptor", "listener-qualification", "listener-voice-host", "listener-voice-host-sha256", "listener-models", "listener-models-sha256", "aapt", "apksigner"],
+    valued: ["target", "apk", "aosp-source", "output", "updater-build-date-utc", "descriptor", "factory-image", "listener-apk", "listener-descriptor", "listener-qualification", "listener-voice-host", "listener-voice-host-sha256", "listener-models", "listener-models-sha256", "aapt", "apksigner"],
     switches: ["development"],
     repeated: ["patch"],
   });
@@ -640,6 +640,7 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
     const product = yield* composeProduct({
       output, descriptor: place(PRODUCTS[stage.target]), source: sourceOptions,
       purpose: production ? "Production" : "Development", provisioning, contribution, aapt,
+      ...(found.values["updater-build-date-utc"] === undefined ? {} : { updaterBuildDateUtc: Number(found.values["updater-build-date-utc"]) }),
     });
     const launcherPolicy = yield* refuseUnheldLauncher(output, launcherApk, source, aapt, launcher.packageName);
     return { staged: staged.evidence, product, launcherPolicy, claims: "staging only: not an image build, a boot, an update or acceptance" };
