@@ -120,6 +120,11 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     const gmailHits = searchAlphaAppGuide("connect gmail email google account", 2);
     expect(gmailHits.some((section) => section.id === "guide.connect_accounts")).toBe(true);
 
+    const [billing] = searchAlphaAppGuide("Alpha Cloud subscription", 1);
+    expect(billing?.id).toBe("guide.settings_account");
+    expect(billing?.content).toContain("Active subscriptions include unlimited cloud usage");
+    expect(billing?.content).toContain("automatically receives free lifetime Pro");
+
     const scanHits = searchAlphaAppGuide("scan document", 2);
     expect(scanHits[0]?.title).toBe("Files");
     expect(scanHits[0]?.content).toContain("Scan document");

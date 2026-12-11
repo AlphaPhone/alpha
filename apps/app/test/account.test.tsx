@@ -1963,6 +1963,58 @@ describe("Account", () => {
     expect([scene.sentEmails, (await runtime.runPromise(Session.Machine.use((m) => m.get()))).account]).toEqual([[], 0]);
   });
 
+  it.each(["lifetime Pro", "free"] as const)('waits for verified billing before offering a purchase after %s sign-in (spec/app/account/plan.md, "Story: Know my plan")', async (membership) => {
+    const now = 1_700_000_000_000;
+    const deferred = Promise.withResolvers<void>();
+    const lifetime = membership === "lifetime Pro";
+    const email = lifetime ? "fixture@alphacompute.ai" : "fixture@example.test";
+    const base = makeSnapshot({
+      nowMs: now, planKey: lifetime ? "pro_monthly" : "free", source: lifetime ? "grant" : "free", balanceUsdMicros: 0, available: 0,
+    });
+    const { alpha, scene, runtime } = await bootAccount({
+      now, signedIn: false, holdSnapshot: deferred.promise, snapshotStatus: 503,
+      snapshot: lifetime ? {
+        ...base, includedPlanUsage: true,
+        plan: { ...base.plan, effectiveUntil: null },
+        grant: base.grant && { ...base.grant, effectiveUntil: null },
+      } : base,
+    });
+    await waitFor(runtime, Session.Machine, (session) => session.known && session.account === 0);
+    await openAccountSheet(alpha);
+    await completeEmailOtpSignIn(runtime, email, scene.expectedCode);
+    await waitFor(runtime, Session.Machine, (session) => session.account > 0);
+    await vi.waitFor(() => expect(scene.holdSnapshot).toBeUndefined());
+    await openAccountTab(alpha, "Billing");
+    await waitFor(runtime, Billing.Machine, (billing) => billing.offers.status === "Loaded");
+
+    const expectPurchasesHidden = () => {
+      expect(document.querySelector("#account-funds-amount")).toBeNull();
+      expect(document.querySelector("#account-redeem-code")).toBeNull();
+      expect(button("Subscribe")).toBeUndefined();
+    };
+    expectPurchasesHidden();
+    await drawn(() => deferred.resolve());
+    await vi.waitFor(() => expect(button("Retry")).toBeDefined());
+    expectPurchasesHidden();
+
+    scene.snapshotStatus = 200;
+    await press("Retry");
+    await waitFor(runtime, Plan.Machine, (plan) => plan.standing === (lifetime ? "Member" : "Unfunded"));
+    await vi.waitFor(() => {
+      expect(document.querySelector("#account-referral-code")).not.toBeNull();
+      if (lifetime) {
+        expect(document.body.textContent).toContain("Unlimited cloud usage · Free for life");
+        expectPurchasesHidden();
+      } else {
+        expect(document.querySelector("#account-funds-amount")).not.toBeNull();
+        expect(document.querySelector("#account-redeem-code")).not.toBeNull();
+        expect(button("Subscribe")).toBeDefined();
+      }
+    });
+    expect(scene.sentEmails).toEqual([email]);
+    expect(scene.openedExternalUrls).toEqual([]);
+  });
+
   it.each([
     { source: "subscription", underlyingPlus: false },
     { source: "grant", underlyingPlus: false },

@@ -444,7 +444,7 @@ function renderReplyFailureAndDraftCard(A) {
     let variant = "warn";
 
     if (f.kind === "OutOfFunds") {
-      text = "Out of Alpha Cloud credits for replies.";
+      text = "Alpha Cloud couldn’t authorize this reply.";
       actionHtml = ui.button({ label: "Manage plan", variant: "primary", size: "sm", act: "asst-open-billing", id: "asst-failure-billing" });
     } else if (f.kind === "LimitReached") {
       text = `Rate limit reached. Try again in ${f.waitSec || 30}s.`;

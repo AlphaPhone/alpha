@@ -42,7 +42,7 @@ const sources = { Prompt: "Agent automation", Reminder: "Agent reminder", Schedu
 const schedules = [["Daily", "Every day"], ["Weekdays", "Weekdays"], ["Weekends", "Weekends"], ["Custom", "Custom"]] as const satisfies readonly (readonly [Preset, string])[];
 const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const failureText: Readonly<Record<TaskFailureReason, string>> = {
-  InsufficientCredits: "Out of credits",
+  InsufficientCredits: "The AI provider declined this run. Check your plan in Settings.",
   CredentialInvalid: "Sign in required",
   LimitReached: "Limit reached",
   ModelUnavailable: "Model unavailable",

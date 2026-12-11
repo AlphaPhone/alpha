@@ -722,6 +722,10 @@ final class AlphaUnifiedVoiceBridge {
   long retryAfterMs
  ) {
   try {
+   if (status == 402 || "insufficient_credits".equals(code) || "allowance_exhausted".equals(code)
+    || "out_of_funds".equals(code) || "credit_exhausted".equals(code)) {
+    message = "Alpha Cloud couldn’t authorize this voice session.";
+   }
    JSONObject event = new JSONObject()
     .put("sessionId", sessionId)
     .put("type", "error")
@@ -2351,7 +2355,7 @@ final class AlphaUnifiedVoiceBridge {
       interruptPlaybackImmediate();
       activeTurnId = "";
      }
-     emitError("insufficient_credits", "Insufficient cloud voice credits", 402, droppedTurn, 0L);
+     emitError("insufficient_credits", null, 402, droppedTurn, 0L);
      return;
     }
     if (httpStatus == 429 || closeCode == 4429) {

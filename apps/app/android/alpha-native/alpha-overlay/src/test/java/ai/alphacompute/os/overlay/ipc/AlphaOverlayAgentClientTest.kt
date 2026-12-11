@@ -706,7 +706,7 @@ class AlphaOverlayAgentClientTest {
             ),
         )
         assertEquals(
-            AlphaOverlayBrokerProtocol.INSUFFICIENT_CREDITS_MESSAGE,
+            "Cloud access is unavailable. Check your account in Alpha Settings.",
             AlphaOverlayBrokerProtocol.formatChatFailureMessage(
                 429,
                 """{"code":"insufficient_quota","message":"You exceeded your current quota"}""",
@@ -715,6 +715,13 @@ class AlphaOverlayAgentClientTest {
         assertEquals(
             AlphaOverlayBrokerProtocol.NO_AI_ENGINE_MESSAGE,
             AlphaOverlayBrokerProtocol.formatChatFailureMessage(403, "{}"),
+        )
+        val refusal = """{"error":{"code":"out_of_funds","message":"Add credits to continue"}}"""
+        val message = AlphaOverlayBrokerProtocol.formatChatFailureMessage(403, refusal)
+        assertEquals("Cloud access is unavailable. Check your account in Alpha Settings.", message)
+        assertEquals(
+            AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT,
+            AlphaOverlayBrokerProtocol.classifyChatFailureAction(403, refusal, message),
         )
         val sanitizedJson = AlphaOverlayBrokerProtocol.formatChatFailureMessage(
             500,

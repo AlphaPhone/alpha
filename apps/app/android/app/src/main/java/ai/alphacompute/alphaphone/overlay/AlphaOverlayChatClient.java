@@ -82,7 +82,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     static final String AUTH_REQUIRED_ERROR =
         "AI authentication required. Sign in to Alpha Cloud or check your API key in Alpha Settings.";
     static final String OUT_OF_CREDITS_ERROR =
-        "Out of Alpha Cloud credits or plan allowance. Manage your plan or switch AI engines in Alpha Settings.";
+        "Cloud access is unavailable. Check your account in Alpha Settings.";
     static final String PROVIDER_ISSUE_ERROR =
         "The AI provider could not reply right now. Try again, or check your AI engine in Alpha Settings.";
     static final String RATE_LIMIT_ERROR =
@@ -3811,13 +3811,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     static String formatHttpStatusError(int status, byte[] replyBody) {
+        if (status == 402) return OUT_OF_CREDITS_ERROR;
         String fromBody = extractFailureMessageFromJson(replyBody);
         if (fromBody != null && !TURN_FAILED.equals(fromBody)) {
             return fromBody;
         }
         return switch (status) {
             case 401 -> AUTH_REQUIRED_ERROR;
-            case 402 -> OUT_OF_CREDITS_ERROR;
             case 403 -> AUTH_REQUIRED_ERROR;
             case 429 -> RATE_LIMIT_ERROR;
             case 502, 503, 504 -> PROVIDER_ISSUE_ERROR;
