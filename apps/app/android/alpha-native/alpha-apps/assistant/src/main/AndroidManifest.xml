@@ -68,6 +68,12 @@
         </activity>
 
         <activity-alias
+            android:name="${applicationId}.AlphaTrustedAsk"
+            android:exported="true"
+            android:permission="ai.alphacompute.permission.AGENT_IPC"
+            android:targetActivity="ai.alphacompute.nativeapp.assistant.AssistantActivity" />
+
+        <activity-alias
             android:name=".AddScreenshotToChatAlias"
             android:enabled="true"
             android:exported="true"

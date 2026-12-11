@@ -3,6 +3,7 @@ package ai.alphacompute.os.overlay.ipc
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.os.overlay.model.ActiveAppContext
 import android.app.KeyguardManager
+import ai.alphacompute.nativeapp.common.ipc.ResidentSessions
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -107,6 +108,9 @@ class AlphaOverlayAgentClient internal constructor(
         fun sendAbort(broker: IBinder, callId: String)
     }
 
+    private val sessions = ResidentSessions()
+    val ownerSession = sessions.session
+    val conversationId: String? get() = cachedConversationId
     private val bindLock = Any()
     private val bound = AtomicBoolean(false)
     private val wantsBinding = AtomicBoolean(false)
@@ -125,6 +129,7 @@ class AlphaOverlayAgentClient internal constructor(
             synchronized(bindLock) {
                 if (bound.get() && service != null) {
                     remoteBroker = service
+                    if (appContext != null) sessions.bind(service)
                     _connected.value = true
                     if (!connectSignal.isCompleted) {
                         connectSignal.complete(service)
@@ -139,6 +144,7 @@ class AlphaOverlayAgentClient internal constructor(
         override fun onServiceDisconnected(name: ComponentName?) {
             synchronized(bindLock) {
                 remoteBroker = null
+                sessions.bind(null)
                 cachedConversationId = null
                 _connected.value = false
                 if (connectSignal.isCompleted) {
@@ -175,6 +181,7 @@ class AlphaOverlayAgentClient internal constructor(
     }
 
     private fun releaseDeadBindingLocked() {
+        sessions.bind(null)
         if (bound.compareAndSet(true, false)) {
             try {
                 binderTransport.unbindService(connection)
@@ -800,6 +807,7 @@ class AlphaOverlayAgentClient internal constructor(
         private val appContext: Context,
     ) : BinderTransport {
         override fun bindService(connection: ServiceConnection): Boolean {
+            if (!ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents.hasTrustedCore(appContext)) return false
             val intent = Intent(AlphaOverlayBrokerProtocol.ACTION_AGENT_BROKER).apply {
                 setPackage(AlphaOverlayBrokerProtocol.CORE_PACKAGE)
             }

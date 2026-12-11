@@ -64,6 +64,24 @@ class AssistantStateTest {
         override fun release() = Unit
     }
 
+    private class CalendarBroker : BinderBrokerProbe {
+        val capturedPaths = mutableListOf<String>()
+        override val isConnected: Boolean = true
+        override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+            onConnected("""{"model":"Gemma 4 E2B"}""")
+            return true
+        }
+        override fun unbind() = Unit
+        override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+            capturedPaths += "${frame.method} ${frame.path}"
+            return BrokerResponseFrame(
+                callId = frame.callId,
+                status = 200,
+                bodyJson = """{"reply":"Calendar clear after 5 PM.","toolTitle":"Calendar · Read","toolSummary":"0 evening events","executionTier":"AppFunctions"}""",
+            )
+        }
+    }
+
     private fun createStore(
         persistence: AssistantPersistence = InMemoryAssistantPersistence(),
         voiceBridge: AssistantVoiceBridge = NoOpVoiceBridge(),
@@ -357,7 +375,7 @@ class AssistantStateTest {
     @Test
     fun threadHistoryAndReceiptsPersistAcrossRestart() = runTest {
         val sharedDb = InMemoryAssistantPersistence()
-        val first = createStore(persistence = sharedDb)
+        val first = createStore(persistence = sharedDb, probe = CalendarBroker())
         first.startNewThread()
         first.updateComposer("Check my calendar for tomorrow")
         first.submitPrompt()
@@ -375,23 +393,7 @@ class AssistantStateTest {
 
     @Test
     fun speechRecognizerCallbacksStreamPartialsAndLiveBinderAnswersChat() = runTest {
-        val capturedPaths = mutableListOf<String>()
-        val liveProbe = object : BinderBrokerProbe {
-            override val isConnected: Boolean = true
-            override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
-                onConnected("""{"model":"Gemma 4 E2B"}""")
-                return true
-            }
-            override fun unbind() = Unit
-            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
-                capturedPaths += "${frame.method} ${frame.path}"
-                return BrokerResponseFrame(
-                    callId = frame.callId,
-                    status = 200,
-                    bodyJson = """{"reply":"Calendar clear after 5 PM.","toolTitle":"Calendar · Read","toolSummary":"0 evening events","executionTier":"AppFunctions"}""",
-                )
-            }
-        }
+        val liveProbe = CalendarBroker()
         val fakeVoice = FakeVoiceBridge()
         val store = createStore(voiceBridge = fakeVoice, probe = liveProbe)
 
@@ -406,7 +408,7 @@ class AssistantStateTest {
         assertEquals("Check my evening calendar", autoSubmitted)
 
         store.submitPrompt(explicitPrompt = autoSubmitted)
-        assertTrue(capturedPaths.contains("POST ${AlphaBinderContract.PATH_CHAT}"))
+        assertTrue(liveProbe.capturedPaths.contains("POST ${AlphaBinderContract.PATH_CHAT}"))
         val last = store.uiState.value.activeThread!!.turns.last()
         assertEquals("Calendar clear after 5 PM.", last.text)
         assertFalse(AntiSlopGuard.containsCannedAck(last.text))
@@ -436,7 +438,7 @@ class AssistantStateTest {
 
     @Test
     fun startsEmptyWithoutSeededDemoThreadsAndHandlesShareSheetIntents() = runTest {
-        val store = createStore()
+        val store = createStore(probe = CalendarBroker())
         assertTrue(store.uiState.value.threads.isEmpty())
         assertNull(store.uiState.value.activeThread)
 
@@ -621,6 +623,17 @@ class AssistantStateTest {
         assertEquals(AssistantVoiceHandoff("Remind me to call", false), store.handOffVoice { handedOver += 1 })
         assertEquals(1, handedOver)
         assertNull(store.handOffVoice { handedOver += 1 })
+
+        store.openVoiceSheet { _, _ -> }
+        voice.partialCallback?.invoke("Muted speech")
+        store.toggleVoiceMicMuted()
+        assertNull(store.handOffVoice { handedOver += 1 })
+        store.closeVoiceSheet()
+        val manual = AssistantStore(transport, InMemoryAssistantPersistence())
+        manual.openVoiceSheet()
+        manual.updateVoiceTranscript(manual.uiState.value.voiceVisit, "Private typed draft")
+        assertNull(manual.handOffVoice { handedOver += 1 })
+        assertEquals(1, handedOver)
     }
 
     @Test

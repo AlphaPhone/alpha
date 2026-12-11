@@ -20,7 +20,7 @@ enum class VoiceCapturePhase {
     LISTENING_SYSTEM,
     PAUSED,
     PROCESSING,
-    LISTENING_FALLBACK,
+    UNAVAILABLE,
 }
 
 /**
@@ -37,15 +37,17 @@ data class VoiceCaptureState(
 ) {
     val isActive: Boolean
         get() = phase == VoiceCapturePhase.LISTENING_SYSTEM ||
-            phase == VoiceCapturePhase.PROCESSING ||
-            phase == VoiceCapturePhase.LISTENING_FALLBACK
+            phase == VoiceCapturePhase.PROCESSING
+
+    val handoffTranscript: String?
+        get() = partialTranscript.trim().takeIf { isActive && usesSystemRecognizer }
 
     val isPaused: Boolean
         get() = phase == VoiceCapturePhase.PAUSED
 
     fun toUiPhase(): OverlayVoiceUiPhase = when (phase) {
-        VoiceCapturePhase.IDLE -> OverlayVoiceUiPhase.IDLE
-        VoiceCapturePhase.LISTENING_SYSTEM, VoiceCapturePhase.LISTENING_FALLBACK -> OverlayVoiceUiPhase.LISTENING
+        VoiceCapturePhase.IDLE, VoiceCapturePhase.UNAVAILABLE -> OverlayVoiceUiPhase.IDLE
+        VoiceCapturePhase.LISTENING_SYSTEM -> OverlayVoiceUiPhase.LISTENING
         VoiceCapturePhase.PAUSED -> OverlayVoiceUiPhase.PAUSED
         VoiceCapturePhase.PROCESSING -> OverlayVoiceUiPhase.TRANSCRIBING
     }
@@ -74,18 +76,14 @@ object VoiceCaptureReducer {
         }
         return if (speechAvailable && hasAudioPermission) {
             state.copy(
+                lastCompletedTranscript = "",
                 phase = VoiceCapturePhase.LISTENING_SYSTEM,
                 partialTranscript = "",
                 usesSystemRecognizer = true,
                 voiceLevel = 0.25f,
             )
         } else {
-            state.copy(
-                phase = VoiceCapturePhase.LISTENING_FALLBACK,
-                partialTranscript = "",
-                usesSystemRecognizer = false,
-                voiceLevel = 0.25f,
-            )
+            VoiceCaptureState(phase = VoiceCapturePhase.UNAVAILABLE)
         }
     }
 
@@ -106,16 +104,13 @@ object VoiceCaptureReducer {
         if (state.phase != VoiceCapturePhase.PAUSED) return state
         return if (speechAvailable && hasAudioPermission) {
             state.copy(
+                lastCompletedTranscript = "",
                 phase = VoiceCapturePhase.LISTENING_SYSTEM,
                 usesSystemRecognizer = true,
                 voiceLevel = 0.25f,
             )
         } else {
-            state.copy(
-                phase = VoiceCapturePhase.LISTENING_FALLBACK,
-                usesSystemRecognizer = false,
-                voiceLevel = 0.25f,
-            )
+            VoiceCaptureState(phase = VoiceCapturePhase.UNAVAILABLE)
         }
     }
 
@@ -143,6 +138,7 @@ object VoiceCaptureReducer {
     }
 
     fun onFinalTranscript(state: VoiceCaptureState, rawFinal: String): VoiceCaptureState {
+        if (!state.isActive || !state.usesSystemRecognizer) return state
         val cleaned = AntiSlopPolicy.stripCannedAckPrefix(rawFinal).trim()
         return state.copy(
             phase = VoiceCapturePhase.IDLE,
@@ -185,6 +181,9 @@ class OverlayVoiceController(
         alphaSpeaking = speaking
     }
 
+    fun handoffTranscript(): String? =
+        currentState.handoffTranscript?.takeIf { recognizer != null && hasRecordAudioPermission() }
+
     fun hasRecordAudioPermission(): Boolean =
         ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
@@ -212,7 +211,7 @@ class OverlayVoiceController(
                 noiseFloorGuard.reset()
                 stopSystemRecognition()
             }
-            VoiceCapturePhase.LISTENING_FALLBACK, VoiceCapturePhase.PROCESSING -> Unit
+            VoiceCapturePhase.UNAVAILABLE, VoiceCapturePhase.PROCESSING -> Unit
         }
         return currentState
     }
@@ -258,21 +257,16 @@ class OverlayVoiceController(
 
     /** Releases the underlying Android `SpeechRecognizer` cleanly on Activity destroy. */
     fun release() {
-        val active = recognizer
-        recognizer = null
-        if (active != null) {
-            runCatching { active.cancel() }
-            runCatching { active.destroy() }
-        }
-        currentState = VoiceCaptureReducer.onStopOrError(currentState)
+        stopSystemRecognition()
+        currentState = VoiceCaptureState()
     }
 
     private fun startSystemRecognition() {
+        stopSystemRecognition()
         try {
-            val speech = recognizer ?: SpeechRecognizer.createSpeechRecognizer(appContext).also {
-                it.setRecognitionListener(listener)
-                recognizer = it
-            }
+            val speech = SpeechRecognizer.createSpeechRecognizer(appContext)
+            recognizer = speech
+            speech.setRecognitionListener(listenerFor(speech))
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -284,33 +278,27 @@ class OverlayVoiceController(
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
             }
             speech.startListening(intent)
-        } catch (_: SecurityException) {
-            fallbackToQuietOrb()
         } catch (_: RuntimeException) {
-            fallbackToQuietOrb()
+            stopSystemRecognition()
+            currentState = VoiceCaptureState(phase = VoiceCapturePhase.UNAVAILABLE)
+            onStateChanged(currentState)
         }
     }
 
     private fun stopSystemRecognition() {
         val active = recognizer ?: return
-        runCatching { active.stopListening() }
+        recognizer = null
         runCatching { active.cancel() }
+        runCatching { active.destroy() }
     }
 
-    private fun fallbackToQuietOrb() {
-        currentState = currentState.copy(
-            phase = VoiceCapturePhase.LISTENING_FALLBACK,
-            usesSystemRecognizer = false,
-        )
-        onStateChanged(currentState)
-    }
-
-    private val listener = object : RecognitionListener {
+    private fun listenerFor(capture: SpeechRecognizer) = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) = Unit
 
         override fun onBeginningOfSpeech() = Unit
 
         override fun onRmsChanged(rmsdB: Float) {
+            if (recognizer !== capture) return
             val decision = noiseFloorGuard.onRmsSample(
                 rmsdB = rmsdB,
                 timestampMs = SystemClock.elapsedRealtime(),
@@ -326,16 +314,21 @@ class OverlayVoiceController(
         override fun onBufferReceived(buffer: ByteArray?) = Unit
 
         override fun onEndOfSpeech() {
+            if (recognizer !== capture) return
             currentState = VoiceCaptureReducer.onEndOfSpeech(currentState)
             onStateChanged(currentState)
         }
 
         override fun onError(error: Int) {
+            if (recognizer !== capture) return
+            stopSystemRecognition()
             currentState = VoiceCaptureReducer.onStopOrError(currentState)
             onStateChanged(currentState)
         }
 
         override fun onResults(results: Bundle?) {
+            if (recognizer !== capture) return
+            stopSystemRecognition()
             val transcript = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()
@@ -350,6 +343,7 @@ class OverlayVoiceController(
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
+            if (recognizer !== capture) return
             val partial = partialResults
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()

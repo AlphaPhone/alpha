@@ -656,10 +656,11 @@ class AssistantStore(
      */
     fun handOffVoice(onReplySpoken: () -> Unit): AssistantVoiceHandoff? {
         val state = _uiState.value
-        if (!state.isVoiceSheetOpen) return null
+        if (!state.isVoiceSheetOpen || state.isVoiceMicMuted) return null
         val replyPending = state.isSending || state.voicePhase == VoiceUiPhase.SPEAKING
+        if (!replyPending && state.voiceMode != VoiceCaptureMode.LISTENING_SPEECH_API) return null
         handedOffReply = if (replyPending) onReplySpoken else null
-        voiceAutoSubmitCallback = null
+        if (!replyPending) voiceAutoSubmitCallback = null
         voiceBridge.endCapture()
         _uiState.update {
             it.copy(voiceInput = null, voicePhase = VoiceUiPhase.IDLE, voiceRmsLevel = 0f, isVoiceMicMuted = false)
@@ -669,13 +670,25 @@ class AssistantStore(
 
     /** The owner came back before a handed-off reply was spoken: it is still spoken here, and nothing is handed over. */
     fun keepHandedOffReply() {
-        if (handedOffReply != null) handedOffReply = {}
+        if (handedOffReply == null) return
+        handedOffReply = null
+        _uiState.update { state ->
+            state.copy(
+                voiceInput = AssistantVoiceInput(VoiceCaptureMode.IDLE),
+                voicePhase = if (state.isSending) VoiceUiPhase.THINKING else VoiceUiPhase.SPEAKING,
+            )
+        }
     }
 
     private fun settleVoiceReply() {
         val handedOff = handedOffReply
         handedOffReply = null
-        if (handedOff != null) handedOff() else resumeVoiceListeningIfActive()
+        if (handedOff != null) {
+            voiceAutoSubmitCallback = null
+            handedOff()
+        } else {
+            resumeVoiceListeningIfActive()
+        }
     }
 
     fun updateVoiceTranscript(visit: Long, transcript: String, expectedManualVoice: AssistantUiState? = null): Boolean {

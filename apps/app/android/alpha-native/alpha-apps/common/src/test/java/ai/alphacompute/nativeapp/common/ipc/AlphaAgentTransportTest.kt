@@ -11,6 +11,26 @@ import org.junit.Test
 
 class AlphaAgentTransportTest {
 
+    @Test
+    fun onlyTheSameLiveOwnerAndEpochKeepTheSameSession() {
+        val owner = "a".repeat(64)
+        val next = "b".repeat(64)
+        fun status(scope: String, epoch: String, state: String = "running") =
+            """{"ownerScope":"$scope","epoch":$epoch,"state":"$state"}"""
+        val first = requireNotNull(ResidentSession.read(status(owner, "1"), null))
+        assertTrue(first === ResidentSession.read(status(owner, "1"), first))
+        assertTrue(first !== ResidentSession.read(status(owner, "1"), null))
+        assertEquals(next, ResidentSession.read(status(next, "1"), first)?.ownerScope)
+        assertEquals(2L, ResidentSession.read(status(owner, "2"), first)?.epoch)
+        assertNull(ResidentSession.read(status(owner, "1", "starting"), first))
+        assertNull(ResidentSession.read(status(owner, "0"), first))
+        assertNull(ResidentSession.read(status(owner, "1.5"), first))
+        assertNull(ResidentSession.read(status("../untrusted", "1"), first))
+        assertNull(ResidentSession.read("{}", first))
+        assertNull(ResidentSession.read(null, first))
+    }
+
+
     private class FakeBinderProbe(
         private val bindSucceeds: Boolean,
         private val statusJson: String? = null,
@@ -46,7 +66,7 @@ class AlphaAgentTransportTest {
     }
 
     @Test
-    fun fallsBackToLocalRuntimeWhenBinderServiceUnavailable() = runTest {
+    fun unavailableBinderCannotReportAnActionAsCompleted() = runTest {
         val probe = FakeBinderProbe(bindSucceeds = false)
         val transport = ResilientAlphaAgentTransport(probe)
 
@@ -54,11 +74,9 @@ class AlphaAgentTransportTest {
         assertEquals(TransportMode.LOCAL_FALLBACK, transport.connectionState.value.mode)
         assertEquals(AlphaBinderContract.DEFAULT_LOCAL_MODEL, transport.connectionState.value.modelLabel)
 
-        val reply = transport.sendAssistantPrompt("Move my 3pm design sync with Maya to 4:30")
-        assertFalse(AntiSlopGuard.containsCannedAck(reply.text))
-        assertEquals(1, reply.receipts.size)
-        assertEquals(ToolReceiptCategory.CALENDAR, reply.receipts.first().category)
-        assertTrue(reply.receipts.first().verified)
+        val failure = runCatching { transport.sendAssistantPrompt("Move my 3pm design sync with Maya to 4:30") }
+        assertTrue(failure.exceptionOrNull() is IllegalStateException)
+        assertTrue(probe.capturedRequests.isEmpty())
     }
 
     @Test
@@ -114,7 +132,7 @@ class AlphaAgentTransportTest {
     }
 
     @Test
-    fun binderRequestFallsBackGracefullyOnErrorOrCannedAck() = runTest {
+    fun binderRequestRejectsCannedAckWithoutInventingAToolReceipt() = runTest {
         val probe = FakeBinderProbe(
             bindSucceeds = true,
             statusJson = """{"model":"Gemma 4 E2B"}""",
@@ -129,9 +147,9 @@ class AlphaAgentTransportTest {
         val transport = ResilientAlphaAgentTransport(probe)
         transport.connect()
 
-        val reply = transport.sendAssistantPrompt("Check my calendar")
-        assertFalse("Canned ack from remote must fall back to grounded reply", AntiSlopGuard.containsCannedAck(reply.text))
-        assertEquals(ToolReceiptCategory.CALENDAR, reply.receipts.first().category)
+        val failure = runCatching { transport.sendAssistantPrompt("Check my calendar") }
+        assertTrue(failure.exceptionOrNull() is IllegalStateException)
+        assertEquals(1, probe.capturedRequests.count { it.path == AlphaBinderContract.PATH_CHAT })
     }
 
     @Test
@@ -197,7 +215,7 @@ class AlphaAgentTransportTest {
     }
 
     @Test
-    fun localBackendNeverProducesCannedAcksAcrossCategories() = runTest {
+    fun offlineRequestsFailWithoutEchoingPrivatePrompts() = runTest {
         val transport = ResilientAlphaAgentTransport(FakeBinderProbe(bindSucceeds = false))
         val prompts = listOf(
             "Check my calendar for tomorrow",
@@ -209,9 +227,9 @@ class AlphaAgentTransportTest {
         )
 
         for (prompt in prompts) {
-            val reply = transport.sendAssistantPrompt(prompt)
-            assertTrue("Reply should be non-blank for: $prompt", reply.text.isNotBlank())
-            assertFalse("Reply must not start with canned ack: ${reply.text}", AntiSlopGuard.containsCannedAck(reply.text))
+            val result = runCatching { transport.sendAssistantPrompt(prompt) }
+            assertTrue(result.exceptionOrNull() is IllegalStateException)
+            assertFalse(result.exceptionOrNull()?.message.orEmpty().contains(prompt))
         }
     }
 

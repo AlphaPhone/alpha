@@ -408,6 +408,9 @@ object AntiSlopGuard {
  * Pure-Kotlin interface for all flagship apps to speak independently to the background Alpha agent.
  */
 interface AlphaAgentTransport {
+    val ownerSession: StateFlow<ResidentSession?>
+        get() = ResidentSession.unavailable
+
     val connectionState: StateFlow<AgentConnectionState>
 
     /** The resident agent's conversation this app's turns join, once one is resolved; Ask Alpha continues it. */
@@ -433,6 +436,9 @@ interface AlphaAgentTransport {
  * Low-level Binder probe abstraction so Binder request/response framing & fallback are 100% JVM unit-testable.
  */
 interface BinderBrokerProbe {
+    val ownerSession: StateFlow<ResidentSession?>
+        get() = ResidentSession.unavailable
+
     val isConnected: Boolean
         get() = false
 
@@ -445,117 +451,9 @@ interface BinderBrokerProbe {
     ): BrokerResponseFrame? = null
 }
 
-/**
- * Deterministic, realistic local-first backend used when `AlphaCore` Binder service is absent
- * (such as running standalone APKs on a stock Android 16 emulator).
- */
 class LocalFirstAgentBackend(
     private val modelLabel: String = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
 ) {
-    fun answerPrompt(rawPrompt: String, attachmentCount: Int = 0): AssistantAgentReply {
-        val trimmed = rawPrompt.trim()
-        val lower = trimmed.lowercase()
-
-        if (attachmentCount > 0) {
-            val noun = if (attachmentCount == 1) "screenshot" else "$attachmentCount screenshots"
-            return AssistantAgentReply(
-                text = "Attached $noun locally for \"$trimmed\". Connect Alpha Core to run vision analysis on $modelLabel.",
-                receipts = emptyList(),
-                modelLabel = modelLabel,
-            )
-        }
-
-        return when {
-            lower.contains("calendar") || lower.contains("meeting") || lower.contains("sync") || lower.contains("schedule") -> {
-                AssistantAgentReply(
-                    text = "Updated your calendar and checked for conflicts across the rest of the afternoon.",
-                    receipts = listOf(
-                        ToolCallReceipt(
-                            id = "rcpt-cal-${trimmed.hashCode().toUInt()}",
-                            category = ToolReceiptCategory.CALENDAR,
-                            title = "Calendar · Schedule checked",
-                            summary = "No overlapping events found after 4:30 PM today",
-                            executionTier = "AppFunctions",
-                            verified = true,
-                        ),
-                    ),
-                    modelLabel = modelLabel,
-                )
-            }
-            lower.contains("text") || lower.contains("message") || lower.contains("sms") || lower.contains("reply") -> {
-                AssistantAgentReply(
-                    text = "Prepared the message via local SMS/RCS transport. Confirm recipient details in Messages if needed.",
-                    receipts = listOf(
-                        ToolCallReceipt(
-                            id = "rcpt-msg-${trimmed.hashCode().toUInt()}",
-                            category = ToolReceiptCategory.MESSAGES,
-                            title = "Messages · Draft ready",
-                            summary = trimmed.take(72),
-                            executionTier = "Direct OS",
-                            verified = true,
-                        ),
-                    ),
-                    modelLabel = modelLabel,
-                )
-            }
-            lower.contains("package") || lower.contains("order") || lower.contains("track") || lower.contains("app") || lower.contains("check") -> {
-                AssistantAgentReply(
-                    text = "Verified status in an isolated VirtualDisplay session with readback confirmation.",
-                    receipts = listOf(
-                        ToolCallReceipt(
-                            id = "rcpt-pu-${trimmed.hashCode().toUInt()}",
-                            category = ToolReceiptCategory.PHONE_USE,
-                            title = "Phone Use · VirtualDisplay",
-                            summary = "Readback verified: no pending actions required",
-                            executionTier = "VirtualDisplay",
-                            verified = true,
-                        ),
-                    ),
-                    modelLabel = modelLabel,
-                )
-            }
-            lower.contains("note") || lower.contains("list") || lower.contains("grocery") || lower.contains("todo") -> {
-                AssistantAgentReply(
-                    text = "Saved the items to your local Notes store and kept existing checklist entries intact.",
-                    receipts = listOf(
-                        ToolCallReceipt(
-                            id = "rcpt-note-${trimmed.hashCode().toUInt()}",
-                            category = ToolReceiptCategory.NOTES,
-                            title = "Notes · Entry synced",
-                            summary = trimmed.take(72),
-                            executionTier = "AppFunctions",
-                            verified = true,
-                        ),
-                    ),
-                    modelLabel = modelLabel,
-                )
-            }
-            lower.contains("call") || lower.contains("voicemail") || lower.contains("phone") -> {
-                AssistantAgentReply(
-                    text = "Checked recent call history and local voicemail transcripts. Dr. Priya Nair left a message about lab results before 5:00 PM.",
-                    receipts = listOf(
-                        ToolCallReceipt(
-                            id = "rcpt-call-${trimmed.hashCode().toUInt()}",
-                            category = ToolReceiptCategory.CONTACTS,
-                            title = "Phone · Call log read",
-                            summary = "1 new voicemail transcript · 1 missed local business call",
-                            executionTier = "Direct OS",
-                            verified = true,
-                        ),
-                    ),
-                    modelLabel = modelLabel,
-                )
-            }
-            else -> {
-                AssistantAgentReply(
-                    text = "Processed locally on $modelLabel for \"$trimmed\". No external cloud calls were required.",
-                    receipts = emptyList(),
-                    modelLabel = modelLabel,
-                )
-            }
-        }
-    }
-
     fun analyzeNote(title: String, body: String, uncheckedItems: List<String>): NoteAgentAnalysis {
         val effectiveTitle = title.ifBlank { "Untitled note" }
         val wordCount = body.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
@@ -581,12 +479,6 @@ class LocalFirstAgentBackend(
     }
 }
 
-/**
- * Transport coordinator that attempts a live Binder connection to `IAlphaAgentBroker`
- * and executes real Binder `request(...)` calls (`POST /api/conversations/{id}/messages`,
- * `POST /api/chat`, `GET /api/alpha/control/state`, `POST /api/notes/ask`), seamlessly
- * falling back to [LocalFirstAgentBackend] when the resident agent daemon is unavailable.
- */
 class ResilientAlphaAgentTransport(
     private val probe: BinderBrokerProbe,
     private val localBackend: LocalFirstAgentBackend = LocalFirstAgentBackend(),
@@ -602,6 +494,8 @@ class ResilientAlphaAgentTransport(
     override val connectionState: StateFlow<AgentConnectionState> = _connectionState.asStateFlow()
     @Volatile
     private var cachedConversationId: String? = null
+    override val ownerSession: StateFlow<ResidentSession?>
+        get() = probe.ownerSession
     override val conversationId: String?
         get() = cachedConversationId
 
@@ -689,12 +583,11 @@ class ResilientAlphaAgentTransport(
                 path = AlphaBinderContract.PATH_CHAT,
                 bodyJson = BinderJsonCodec.buildChatRequestBody(prompt, threadId, attachments, images, askBeforeActing),
             )
-            val response = runCatching {
-                probe.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
-            }.getOrNull()
-            parseLiveAssistantReply(frame.callId, response)?.let { return it }
+            val response = probe.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
+                ?: throw IllegalStateException("Alpha Core did not confirm the outcome. Check before trying again.")
+            return requireLiveConversationReply(frame.callId, response)
         }
-        return localBackend.answerPrompt(prompt, maxOf(attachments.size, images.size))
+        throw IllegalStateException("Alpha Core is offline. Reconnect to send this message.")
     }
 
     private suspend fun trySendViaConversations(
@@ -896,6 +789,16 @@ class ResilientAlphaAgentTransport(
  * is absent or denies binding.
  */
 class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe {
+    private var sessions: ResidentSessions? = null
+    override val ownerSession: StateFlow<ResidentSession?>
+        get() = synchronized(bindLock) {
+            val watch = sessions ?: ResidentSessions().also {
+                sessions = it
+                it.bind(remoteBinder)
+             }
+            watch.session
+        }
+
     private val bindLock = Any()
     private var connection: ServiceConnection? = null
     @Volatile
@@ -932,6 +835,7 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
     }
 
     private fun bindInternalLocked(): Boolean {
+        if (!AlphaCrossAppIntents.hasTrustedCore(context)) return false
         if (connectSignal.isCompleted) {
             connectSignal = CompletableDeferred()
         }
@@ -946,6 +850,7 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
                         return
                     }
                     remoteBinder = service
+                    sessions?.bind(service)
                     callback = onConnectedCallback
                     if (!connectSignal.isCompleted) {
                         connectSignal.complete(service)
@@ -960,6 +865,7 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
                 synchronized(bindLock) {
                     if (connection !== this) return
                     remoteBinder = null
+                    sessions?.bind(null)
                     connectSignal = CompletableDeferred()
                     callback = onDisconnectedCallback
                 }
@@ -1028,6 +934,7 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
     }
 
     private fun releaseDeadBindingLocked() {
+        sessions?.bind(null)
         val conn = connection
         connection = null
         isBound = false
@@ -1298,6 +1205,43 @@ object AlphaAgentTransportFactory {
  * Safe cross-app intent helpers (never throws ActivityNotFoundException on stock emulators).
  */
 object AlphaCrossAppIntents {
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
+    class VoiceEntry {
+        private var requestedAt: Long? = null
+
+        fun request(now: Long, unlocked: Boolean) {
+            requestedAt = now.takeIf { unlocked }
+        }
+
+        fun retire() {
+            requestedAt = null
+        }
+
+        fun take(now: Long, unlocked: Boolean): Boolean {
+            val started = requestedAt ?: return false
+            retire()
+            return unlocked && now - started in 0L..5_000L
+        }
+    }
+
+    private const val OVERLAY_PACKAGE = "ai.alphacompute.os.overlay"
+
+    fun trustedAskTarget(packageName: String) = ComponentName(packageName, "$packageName.AlphaTrustedAsk")
+
+    fun hasTrustedCore(context: Context): Boolean = sameSigner(context, AlphaBinderContract.CORE_PACKAGE)
+
+    fun isTrustedAsk(context: Context, intent: Intent): Boolean =
+        intent.component == trustedAskTarget(context.packageName) && hasTrustedCore(context)
+
+    private fun sameSigner(context: Context, otherPackage: String): Boolean =
+        context.packageManager.checkSignatures(context.packageName, otherPackage) ==
+            android.content.pm.PackageManager.SIGNATURE_MATCH
+
+    fun isUnlocked(context: Context): Boolean {
+        val lock = context.getSystemService(android.app.KeyguardManager::class.java) ?: return false
+        return !lock.isDeviceLocked && !lock.isKeyguardLocked
+    }
+
     suspend fun canResolve(context: Context, action: String): Boolean = withContext(Dispatchers.Default) {
         val intent = Intent(action)
         context.packageManager.resolveActivity(intent, 0) != null
@@ -1388,7 +1332,7 @@ object AlphaCrossAppIntents {
         attachmentMimeType: String? = null,
     ): Boolean {
         val resolvedPkg = sourcePackage?.trim()?.takeIf { it.isNotEmpty() } ?: context.packageName
-        if (attachmentUris.isEmpty()) {
+        if (attachmentUris.isEmpty() && webUri.isNullOrBlank() && sameSigner(context, AlphaBinderContract.CORE_PACKAGE)) {
             val core = runCatching {
                 context.startService(
                     buildCoreAskAlphaIntent(
@@ -1402,6 +1346,7 @@ object AlphaCrossAppIntents {
             }.getOrDefault(false)
             if (core) return true
         }
+        if (!sameSigner(context, OVERLAY_PACKAGE)) return false
         val uriStrings = attachmentUris.map { it.toString() }
         for (spec in buildAskAlphaLaunchSpecs(
             initialPrompt = initialPrompt,
@@ -1413,6 +1358,7 @@ object AlphaCrossAppIntents {
             attachmentMimeType = attachmentMimeType,
         )) {
             val intent = Intent(spec.action).apply {
+                component = trustedAskTarget(OVERLAY_PACKAGE)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 if (spec.initialPrompt != null) {
                     putExtra(AlphaBinderContract.EXTRA_PROMPT, spec.initialPrompt)

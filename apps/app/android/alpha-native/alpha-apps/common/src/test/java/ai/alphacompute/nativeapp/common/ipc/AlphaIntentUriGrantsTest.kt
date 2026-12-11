@@ -62,6 +62,31 @@ class AlphaIntentUriGrantsTest {
         assertEquals(listOf(uri), result.clipUris())
     }
 
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
+    @Test
+    fun aVoiceEntryIsFreshUnlockedAndTakenOnce() {
+        val entry = AlphaCrossAppIntents.VoiceEntry()
+        entry.request(100, unlocked = false)
+        assertEquals(false, entry.take(101, unlocked = true))
+        entry.request(100, unlocked = true)
+        assertEquals(false, entry.take(101, unlocked = false))
+        assertEquals(false, entry.take(102, unlocked = true))
+        entry.request(100, unlocked = true)
+        assertEquals(false, entry.take(5_101, unlocked = true))
+        entry.request(100, unlocked = true)
+        assertEquals(true, entry.take(5_100, unlocked = true))
+        assertEquals(false, entry.take(5_100, unlocked = true))
+        entry.request(100, unlocked = true)
+        entry.retire()
+        assertEquals(false, entry.take(101, unlocked = true))
+
+        val app = RuntimeEnvironment.getApplication()
+        val public = Intent(Intent.ACTION_MAIN).setClassName(app.packageName, "AssistantActivity")
+            .putExtra(AlphaBinderContract.EXTRA_START_VOICE, true)
+        assertEquals(false, AlphaCrossAppIntents.isTrustedAsk(app, public))
+        assertEquals(app.packageName, AlphaCrossAppIntents.trustedAskTarget(app.packageName).packageName)
+    }
+
     @Test
     fun takePictureGrantsReadWriteOnItsOutputUri() {
         val output = Uri.parse("content://ai.alphacompute.native.assistant.fileprovider/captures/photo.jpg")

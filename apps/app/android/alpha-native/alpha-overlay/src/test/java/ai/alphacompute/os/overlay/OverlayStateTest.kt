@@ -605,6 +605,7 @@ class OverlayStateTest {
         assertEquals(listOf("Describe the screen", "Describe the screen door in the story"), sentPrompts.takeLast(2))
         val localStore = OverlayReceiptStore(InMemoryOverlayStore())
         localStore.saveTurns(ordinary.turns)
+        assertEquals("Next", AssistSheetReducer.formatPromptWithHistory(ordinary.turns.filter { it.isLocal }, "Next"))
         assertEquals(listOf(turn.userPrompt, "Describe the screen door in the story"), localStore.loadTurns()?.map { it.userPrompt })
 
         val offlineTransport = object : OverlayChatTransport {
@@ -1365,9 +1366,18 @@ class OverlayStateTest {
             speechAvailable = false,
             hasAudioPermission = false,
         )
-        assertEquals(VoiceCapturePhase.LISTENING_FALLBACK, fallback.phase)
-        assertTrue(fallback.isActive)
+        assertEquals(VoiceCapturePhase.UNAVAILABLE, fallback.phase)
+        assertFalse(fallback.isActive)
         assertFalse(fallback.usesSystemRecognizer)
+        assertNull(fallback.handoffTranscript)
+        assertEquals("dim display to", processing.handoffTranscript)
+        assertNull(VoiceCaptureReducer.onPause(partial).handoffTranscript)
+        assertNull(completed.handoffTranscript)
+        val denied = VoiceCaptureReducer.onMicToggle(idle, speechAvailable = true, hasAudioPermission = false)
+        assertNull(denied.handoffTranscript)
+        assertFalse(denied.isActive)
+        assertEquals(idle, VoiceCaptureReducer.onFinalTranscript(idle, "after stop"))
+        assertEquals(completed, VoiceCaptureReducer.onFinalTranscript(completed, "duplicate"))
 
         val settled = VoiceCaptureReducer.onStopOrError(fallback)
         assertEquals(VoiceCapturePhase.IDLE, settled.phase)

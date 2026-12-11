@@ -9,6 +9,8 @@ import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
+import android.os.SystemClock
 import android.Manifest
 import android.content.Intent
 import android.graphics.Bitmap
@@ -29,9 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -57,14 +57,20 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     )
     private var screenshotDecodeJob: Job? = null
     private var activeSendJob: Job? = null
-    private var pendingCameraFile: File? = null
-    private var pendingCameraUri: Uri? = null
+    private val camera = AlphaIntentUriGrants.CameraCapture(this, "assistant_captures")
     private var isActivityResumed by mutableStateOf(false)
+
+    private val voiceEntry = AlphaCrossAppIntents.VoiceEntry()
 
     private val audioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) {
-        openInlineVoiceMode()
+    ) { granted ->
+        if (granted) {
+            voiceEntry.request(SystemClock.elapsedRealtime(), AlphaCrossAppIntents.isUnlocked(this))
+            takeVoiceEntry()
+        } else {
+            openInlineVoiceMode()
+        }
     }
 
     private val photoPickerLauncher = registerForActivityResult(
@@ -94,14 +100,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private val takePhotoLauncher = registerForActivityResult(
         AlphaIntentUriGrants.ExplicitGrantTakePicture(),
     ) { saved ->
-        val capturedUri = pendingCameraUri
-        val capturedFile = pendingCameraFile
-        pendingCameraUri = null
-        pendingCameraFile = null
-        if (!saved || capturedUri == null) {
-            capturedFile?.delete()
-            return@registerForActivityResult
-        }
+        val (capturedUri, capturedFile) = camera.finish(saved) ?: return@registerForActivityResult
         screenshotDecodeJob?.cancel()
         screenshotDecodeJob = lifecycleScope.launch {
             val decoded = withContext(Dispatchers.IO) {
@@ -110,10 +109,10 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                         context = applicationContext,
                         uri = capturedUri,
                         fallbackIndex = 1,
-                        suggestedDisplayName = capturedFile?.name ?: "Photo.jpg",
+                        suggestedDisplayName = capturedFile.name,
                     )
                 } finally {
-                    capturedFile?.delete()
+                    capturedFile.delete()
                 }
             }
             if (decoded != null) {
@@ -143,6 +142,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        camera.restore(savedInstanceState)
         enableAlphaEdgeToEdge()
 
         transport = AlphaAgentTransportFactory.create(applicationContext)
@@ -162,8 +162,8 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                 intent = intent,
                 hasExistingThreads = store.uiState.value.threads.isNotEmpty(),
             )
+            handleIncomingIntent(intent)
         }
-        handleIncomingIntent(intent)
 
         setContent {
             AlphaAppTheme {
@@ -238,6 +238,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        voiceEntry.retire()
         setIntent(intent)
         handleIncomingIntent(intent)
     }
@@ -261,11 +262,13 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     override fun onStop() {
+        voiceEntry.retire()
         screenshotDecodeJob?.cancel()
         screenshotDecodeJob = null
         store.stopReadAloud()
         val shouldHandoffVoice = shouldHandoffVoiceOnStop(
-            isVoiceSheetOpen = store.uiState.value.isVoiceSheetOpen,
+            isVoiceSheetOpen = store.uiState.value.isVoiceSheetOpen && voiceBridge.hasMicPermission() &&
+                AlphaCrossAppIntents.isUnlocked(this),
             isFinishing = isFinishing,
             isChangingConfigurations = isChangingConfigurations,
         )
@@ -307,12 +310,15 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             .onFailure { Log.w(TAG, "Voice hand-off to Core failed", it) }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        camera.save(outState)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onDestroy() {
+        if (isFinishing) camera.finish(false)
         activeSendJob?.cancel()
         activeSendJob = null
-        pendingCameraFile?.delete()
-        pendingCameraFile = null
-        pendingCameraUri = null
         contextPublisher.close()
         store.release()
         database.close()
@@ -356,7 +362,19 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         store.cancelSending()
     }
 
+    override fun onPostResume() {
+        super.onPostResume()
+        takeVoiceEntry()
+    }
+
+    private fun takeVoiceEntry() {
+        if (isActivityResumed && voiceEntry.take(SystemClock.elapsedRealtime(), AlphaCrossAppIntents.isUnlocked(this)) &&
+            !store.uiState.value.isVoiceSheetOpen && !store.uiState.value.isSending
+        ) handleVoiceMicTap()
+    }
+
     private fun handleVoiceMicTap() {
+        if (!AlphaCrossAppIntents.isUnlocked(this)) return
         if (!voiceBridge.hasMicPermission()) {
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         } else {
@@ -397,26 +415,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             store.setAttachmentNotice("Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files can be attached.")
             return
         }
-        val captureDir = File(cacheDir, "assistant_captures").apply { mkdirs() }
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val photoFile = File(captureDir, "Photo_$stamp.jpg")
-        val uri = runCatching {
-            FileProvider.getUriForFile(this, "${packageName}.fileprovider", photoFile)
-        }.getOrNull()
-        if (uri == null) {
-            store.setAttachmentNotice("Could not prepare camera capture.")
-            return
-        }
-        pendingCameraFile = photoFile
-        pendingCameraUri = uri
-        val launched = runCatching {
-            takePhotoLauncher.launch(uri)
-            true
-        }.getOrDefault(false)
-        if (!launched) {
-            pendingCameraFile = null
-            pendingCameraUri = null
-            photoFile.delete()
+        if (!camera.launch { takePhotoLauncher.launch(it) }) {
             store.setAttachmentNotice("Camera app is unavailable on this device.")
         }
     }
@@ -617,8 +616,9 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         }
         val startVoice = intent.getBooleanExtra(EXTRA_START_VOICE, false)
             || intent.getBooleanExtra(EXTRA_LEGACY_START_VOICE, false)
-        if (startVoice) {
-            handleVoiceMicTap()
+        if (startVoice && AlphaCrossAppIntents.isTrustedAsk(this, intent)) {
+            voiceEntry.request(SystemClock.elapsedRealtime(), AlphaCrossAppIntents.isUnlocked(this))
+            takeVoiceEntry()
         }
     }
 

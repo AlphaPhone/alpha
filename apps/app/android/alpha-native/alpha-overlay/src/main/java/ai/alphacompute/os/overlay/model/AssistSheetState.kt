@@ -265,7 +265,8 @@ object AssistSheetReducer {
         state.copy(pendingApproval = null)
 
     fun setSeeScreenEnabled(state: AssistSheetState, enabled: Boolean): AssistSheetState =
-        state.copy(seeScreenEnabled = enabled)
+        if (enabled) state.copy(seeScreenEnabled = true)
+        else state.copy(seeScreenEnabled = false, contexts = emptyList(), activeContextIndex = 0)
 
     fun setAttachSheetOpen(state: AssistSheetState, open: Boolean): AssistSheetState =
         state.copy(
@@ -351,7 +352,7 @@ object AssistSheetReducer {
     /** Prefixes the first turn of a fresh conversation with the turns still shown above it. */
     fun formatPromptWithHistory(history: List<AssistTurn>, prompt: String): String {
         val lines = history
-            .filter { !it.isPending && !it.isError }
+            .filter { !it.isPending && !it.isError && !it.isLocal }
             .flatMap { turn ->
                 listOfNotNull(
                     turn.userPrompt.trim().takeIf { it.isNotEmpty() }?.let { "User: ${it.take(HISTORY_TURN_CHARS)}" },
@@ -398,12 +399,9 @@ object AssistSheetReducer {
     }
 
     fun withForegroundContext(state: AssistSheetState, context: ActiveAppContext): AssistSheetState {
-        val existingIndex = state.contexts.indexOfFirst { it.pillLabel == context.pillLabel }
-        if (existingIndex >= 0) {
-            return state.copy(activeContextIndex = existingIndex)
-        }
+        if (!state.seeScreenEnabled) return state
         return state.copy(
-            contexts = listOf(context) + state.contexts,
+            contexts = listOf(context) + state.contexts.filterNot { it.pillLabel == context.pillLabel }.take(7),
             activeContextIndex = 0,
         )
     }

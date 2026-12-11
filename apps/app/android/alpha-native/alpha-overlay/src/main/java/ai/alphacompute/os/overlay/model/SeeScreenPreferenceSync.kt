@@ -10,12 +10,12 @@ import java.util.Locale
 
 /**
  * Live read-only synchronization for the Alpha OS Settings "See screen" privacy toggle exposed
- * via `content://ai.alphacompute.os.settings.theme/active` (`see_screen_enabled`, default true).
+ * via `content://ai.alphacompute.os.settings.theme/active` (`see_screen_enabled`, unavailable means withheld).
  */
 object SeeScreenPreferenceSync {
     const val URI_STRING: String = AlphaThemeContract.ACTIVE_THEME_URI_STRING
     const val COLUMN_SEE_SCREEN_ENABLED: String = "see_screen_enabled"
-    const val DEFAULT_ENABLED: Boolean = true
+    const val DEFAULT_ENABLED: Boolean = false
 
     val CONTENT_URI: Uri?
         get() = runCatching { Uri.parse(URI_STRING) }.getOrNull()
@@ -26,7 +26,7 @@ object SeeScreenPreferenceSync {
     ): Boolean = when (rawValue) {
         null -> fallback
         is Boolean -> rawValue
-        is Number -> rawValue.toInt() != 0
+        is Number -> rawValue.toDouble() == 1.0
         is String -> when (rawValue.trim().lowercase(Locale.ROOT)) {
             "0", "false", "off", "no" -> false
             "1", "true", "on", "yes" -> true

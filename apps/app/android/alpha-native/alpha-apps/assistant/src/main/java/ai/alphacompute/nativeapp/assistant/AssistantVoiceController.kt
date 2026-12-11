@@ -136,21 +136,30 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
         onEnded: () -> Unit,
         onRmsLevel: (Float) -> Unit,
     ): VoiceCaptureMode {
+        endCapture()
         if (!hasMicPermission() || !isRecognizerAvailable()) {
             return captureHistory.preflightRefusal()
         }
-        endCapture()
         captureHistory.recordAttempt()
         val active = runCatching {
-            val instance = recognizer ?: SpeechRecognizer.createSpeechRecognizer(appContext).also {
-                recognizer = it
-            }
+            val instance = SpeechRecognizer.createSpeechRecognizer(appContext)
+            recognizer = instance
             instance.setRecognitionListener(
                 SpeechResultAdapter(
-                    onPartial = onPartial,
-                    onFinal = onFinal,
-                    onEnded = onEnded,
-                    onRmsLevel = onRmsLevel,
+                    onPartial = { if (recognizer === instance) onPartial(it) },
+                    onFinal = {
+                        if (recognizer === instance) {
+                            endCapture()
+                            onFinal(it)
+                        }
+                    },
+                    onEnded = {
+                        if (recognizer === instance) {
+                            endCapture()
+                            onEnded()
+                        }
+                    },
+                    onRmsLevel = { if (recognizer === instance) onRmsLevel(it) },
                 ),
             )
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -161,7 +170,7 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
             instance.startListening(intent)
             true
         }.getOrElse {
-            destroyRecognizer()
+            endCapture()
             false
         }
 
@@ -170,19 +179,12 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
 
     override fun endCapture() {
         val current = recognizer ?: return
-        runCatching { current.stopListening() }
+        recognizer = null
         runCatching { current.cancel() }
+        runCatching { current.destroy() }
     }
 
-    override fun release() {
-        endCapture()
-        destroyRecognizer()
-    }
-
-    private fun destroyRecognizer() {
-        val current = recognizer ?: return
-        if (runCatching { current.destroy() }.isSuccess) recognizer = null
-    }
+    override fun release() = endCapture()
 }
 
 class AndroidTextToSpeechOutput(context: Context) : AssistantSpeechOutput {
