@@ -79,11 +79,12 @@ data class SignalUiState(
                 ?: openedFromChat?.takeIf { it.id == id }
         }
 
+    val reviewingAction: Boolean
+        get() = unlinkConfirmOpen || pendingDeleteMessage != null ||
+            (pendingProposal != null && (activeChatId == null || pendingProposal.chatId == activeChatId))
+
     val canSendMessage: Boolean
-        get() = when {
-            editingMessage != null -> composerText.isNotBlank() && !sendingMessage && mutatingMessageId == null
-            else -> (composerText.isNotBlank() || pendingAttachments.isNotEmpty()) && !sendingMessage
-        }
+        get() = composerText.isNotBlank() && !sendingMessage && (editingMessage == null || mutatingMessageId == null)
 }
 
 private fun SignalStatus.holdsLinkSession(): Boolean =
@@ -106,6 +107,7 @@ class SignalStore(
     val uiState: StateFlow<SignalUiState> = _uiState.asStateFlow()
     private var accountRevision = 0L
     private var statusRequest = 0L
+    private var proposalRequest = 0L
     private var listRequest = 0L
     private var historyRequest = 0L
     private var composerRevision = 0L
@@ -658,7 +660,7 @@ class SignalStore(
         val chatId = state.activeChatId ?: return false
         val text = state.composerText.trim()
         val attachments = state.pendingAttachments
-        if ((text.isEmpty() && attachments.isEmpty()) || state.sendingMessage) return false
+        if (text.isEmpty() || state.sendingMessage) return false
         val replyTarget = state.replyingToMessage
         val replyId = replyTarget?.numericId
         if (replyTarget != null && replyId == null) {
@@ -984,78 +986,77 @@ class SignalStore(
     }
 
     suspend fun refreshProposal() {
-        if (!_uiState.value.isLinked) return
+        val state = _uiState.value
+        if (!state.isLinked || state.proposalBusy) return
         val account = accountRevision
+        val request = ++proposalRequest
         val res = api.getPendingProposal()
-        if (account != accountRevision) return
-        when (res) {
-            is SignalApiResult.Ok -> _uiState.update { it.copy(pendingProposal = res.value) }
-            else -> {}
-        }
+        if (account != accountRevision || request != proposalRequest) return
+        if (res is SignalApiResult.Ok) _uiState.update { it.copy(pendingProposal = res.value) }
     }
 
-    suspend fun approvePendingProposal(): Boolean {
-        val proposal = _uiState.value.pendingProposal ?: return false
-        _uiState.update { it.copy(proposalBusy = true) }
-        return when (val res = api.approveProposal(proposal.id, proposal.revision)) {
+    suspend fun decideProposal(expected: SignalSendProposal?, approve: Boolean): Boolean {
+        val state = _uiState.value
+        val proposal = state.pendingProposal ?: return false
+        if (!state.isLinked || state.proposalBusy || proposal !== expected) return false
+        val account = accountRevision
+        val visit = chatVisit
+        if (!_uiState.compareAndSet(state, state.copy(proposalBusy = true))) return false
+        ++proposalRequest
+        val res = try {
+            api.decideProposal(proposal.id, proposal.revision, approve)
+        } finally {
+            if (account == accountRevision) {
+                _uiState.update { it.copy(proposalBusy = false, pendingProposal = null) }
+            }
+        }
+        if (account != accountRevision) return false
+        return when (res) {
             is SignalApiResult.Ok -> {
-                _uiState.update { it.copy(pendingProposal = null, proposalBusy = false) }
-                refreshChats()
-                if (_uiState.value.activeChatId == proposal.chatId) {
-                    loadHistory(proposal.chatId)
+                if (approve) {
+                    refreshChats()
+                    if (visit == chatVisit && _uiState.value.activeChatId == proposal.chatId) {
+                        loadHistory(proposal.chatId)
+                    }
                 }
                 true
             }
             is SignalApiResult.Error -> {
-                _uiState.update { it.copy(proposalBusy = false, errorBanner = res.message) }
+                _uiState.update { it.copy(errorBanner = res.message) }
                 false
             }
             is SignalApiResult.Unreachable -> {
-                _uiState.update { it.copy(proposalBusy = false, unreachable = true, errorBanner = res.message) }
+                _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
                 false
             }
             SignalApiResult.NotOffered -> {
-                _uiState.update { it.copy(proposalBusy = false, notOffered = true) }
-                false
-            }
-        }
-    }
-
-    suspend fun declinePendingProposal(): Boolean {
-        val proposal = _uiState.value.pendingProposal ?: return false
-        _uiState.update { it.copy(proposalBusy = true) }
-        return when (val res = api.declineProposal(proposal.id)) {
-            is SignalApiResult.Ok -> {
-                _uiState.update { it.copy(pendingProposal = null, proposalBusy = false) }
-                true
-            }
-            is SignalApiResult.Error -> {
-                _uiState.update { it.copy(proposalBusy = false, errorBanner = res.message) }
-                false
-            }
-            is SignalApiResult.Unreachable -> {
-                _uiState.update { it.copy(proposalBusy = false, unreachable = true, errorBanner = res.message) }
-                false
-            }
-            SignalApiResult.NotOffered -> {
-                _uiState.update { it.copy(proposalBusy = false, notOffered = true) }
+                _uiState.update { it.copy(notOffered = true) }
                 false
             }
         }
     }
 
     suspend fun handleDeepLink(parsed: ParsedSignalIntent) {
-        if (!_uiState.value.isLinked) return
-        val needle = parsed.chatQuery?.lowercase(Locale.ROOT) ?: return
-        val matched = _uiState.value.chats.firstOrNull { chat ->
-            chat.id.equals(needle, ignoreCase = true) ||
-                chat.aci?.equals(needle, ignoreCase = true) == true ||
-                chat.number?.filter(Char::isDigit)?.endsWith(needle.filter(Char::isDigit).takeLast(7)) == true ||
-                chat.title.lowercase(Locale.ROOT).contains(needle)
+        val state = _uiState.value
+        if (!state.isLinked) return
+        val needle = parsed.chatQuery?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val phone = needle.takeIf { input -> input.all { it.isDigit() || it in "+- ()." } }
+            ?.filter(Char::isDigit)?.takeIf { it.length >= 7 }
+        val byId = state.chats.filter { it.id == needle || it.aci?.equals(needle, ignoreCase = true) == true }
+        val matched = when {
+            byId.isNotEmpty() -> byId.singleOrNull()
+            phone != null -> state.chats.singleOrNull { it.number?.filter(Char::isDigit) == phone }
+            else -> state.chats.singleOrNull { it.title.equals(needle, ignoreCase = true) }
         }
-        if (matched != null) {
-            openChat(matched.id, prefillDraft = parsed.draftText)
+        if (matched == null) {
+            reportError("Could not identify a unique Signal conversation. Choose the contact in Signal.")
+            return
         }
+        if (state.composerText.isNotBlank() || state.pendingAttachments.isNotEmpty()) {
+            reportError("Finish or discard your current Signal draft before opening this link.")
+            return
+        }
+        openChat(matched.id, prefillDraft = parsed.draftText)
     }
 
     fun dismissBanner() {
@@ -1159,6 +1160,15 @@ class SignalStore(
 
 object SignalContextBuilder {
     fun fromState(state: SignalUiState): ForegroundContextSnapshot {
+        if (state.reviewingAction) {
+            return ForegroundContextSnapshot(
+                view = "signal",
+                route = "/signal/review",
+                screen = "review",
+                summary = "Signal review",
+                sensitive = true,
+            )
+        }
         if (!state.isLinked) {
             return ForegroundContextSnapshot(
                 view = "signal",

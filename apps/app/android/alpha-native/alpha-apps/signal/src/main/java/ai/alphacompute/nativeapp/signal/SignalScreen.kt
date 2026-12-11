@@ -977,7 +977,7 @@ private fun SignalConversationScreen(
                     value = uiState.composerText,
                     placeholder = when {
                         uiState.editingMessage != null -> "Edit message"
-                        uiState.pendingAttachments.isNotEmpty() -> "Add a caption (optional)"
+                        uiState.pendingAttachments.isNotEmpty() -> "Add a caption to send"
                         uiState.replyingToMessage != null -> "Reply"
                         else -> SIGNAL_MESSAGE_FIELD_LABEL
                     },

@@ -139,6 +139,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
         AlphaCommsTheme {
             val uiState by store.uiState.collectAsState()
             val connectionState by agentClient.connectionState.collectAsState()
+            val renderedProposal = uiState.pendingProposal
             val contextSnapshot = remember(uiState) { SignalContextBuilder.fromState(uiState) }
 
             var binderReadyForQueuedIntents by remember { mutableStateOf(false) }
@@ -228,8 +229,8 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                 onInChatSearchToggle = store::setInChatSearchOpen,
                 onInChatSearchQueryChange = store::updateInChatSearchQuery,
                 onRunInChatSearch = { lifecycleScope.launch { store.runInChatSearch() } },
-                onApproveProposal = { lifecycleScope.launch { store.approvePendingProposal() } },
-                onDeclineProposal = { lifecycleScope.launch { store.declinePendingProposal() } },
+                onApproveProposal = { lifecycleScope.launch { store.decideProposal(renderedProposal, approve = true) } },
+                onDeclineProposal = { lifecycleScope.launch { store.decideProposal(renderedProposal, approve = false) } },
                 onUnlinkConfirmChange = store::setUnlinkConfirmOpen,
                 onConfirmUnlink = { lifecycleScope.launch { store.unlinkDevice(wipe = true) } },
                 onDismissBanner = store::dismissBanner,

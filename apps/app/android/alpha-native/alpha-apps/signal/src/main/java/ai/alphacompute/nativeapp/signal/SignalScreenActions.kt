@@ -24,7 +24,7 @@ internal class SignalScreenFrameCache {
 
 internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame): ScreenSurface? {
     val state = frame.state
-    if (!state.isLinked || state.unlinkConfirmOpen) return null
+    if (!state.isLinked || state.reviewingAction) return null
     val active = state.activeChat
     if (active != null) {
         if (SignalStore.isSensitiveThread(active.id, state.messages)) return null

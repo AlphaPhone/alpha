@@ -217,14 +217,17 @@ data class SignalSendProposal(
 ) {
     val displayActionHeading: String
         get() = when (opKind) {
-            "ReplyMessage" -> "Agent Signal reply waiting for approval"
-            "ReactMessage" -> "Agent Signal reaction waiting for approval"
-            "EditMessage" -> "Agent Signal edit waiting for approval"
-            "DeleteMessage" -> "Agent Signal delete waiting for approval"
+            "SendText", "SendMessage" -> "Agent Signal send waiting for approval"
+            "SetTimer" -> "Agent Signal disappearing timer waiting for approval"
+            "ChangePolicy" -> "Agent Signal policy change waiting for approval"
+            "ReplyText", "ReplyMessage" -> "Agent Signal reply waiting for approval"
+            "React", "ReactMessage" -> "Agent Signal reaction waiting for approval"
+            "EditMsg", "EditMessage" -> "Agent Signal edit waiting for approval"
+            "DeleteMsg", "DeleteMessage" -> "Agent Signal delete waiting for approval"
             "ManageChat" -> "Agent Signal chat update waiting for approval"
             "ManageGroup" -> "Agent Signal group update waiting for approval"
-            "VerifySafetyNumber" -> "Agent Signal safety verification waiting for approval"
-            "ManageDevices" -> "Agent Signal device change waiting for approval"
+            "VerifySafety", "VerifySafetyNumber" -> "Agent Signal safety verification waiting for approval"
+            "LinkCompanion", "UnlinkDevice", "ManageDevices" -> "Agent Signal device change waiting for approval"
             else -> "Agent Signal proposal waiting for approval"
         }
 }

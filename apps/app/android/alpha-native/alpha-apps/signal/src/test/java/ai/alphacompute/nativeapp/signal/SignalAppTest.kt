@@ -49,6 +49,12 @@ class SignalAppTest {
         val uploadedNames = mutableMapOf<String, String>()
         var includeInboundAttachment = false
         var proposalPending = false
+        var proposalRevision = 1
+        var decisionReply = """{"id":4,"told":"Delivered"}"""
+        var proposalGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        var approvalGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        var approvalCount = 0
+        var messageOutcome: String? = null
         var proposalApproved = false
         var wipedOnSignOut = false
         val recordedTimeouts = mutableListOf<Pair<String, Long>>()
@@ -174,6 +180,7 @@ class SignalAppTest {
                 )
                 "/api/signal/account/send" -> {
                     sendGate?.await()
+                    val outcomeField = messageOutcome?.let { """"outcome":"$it",""" }.orEmpty()
                     val chat = body?.stringOrNull("chat").orEmpty()
                     val text = body?.stringOrNull("text").orEmpty()
                     val attachmentIds = body?.arrayOrNull("attachmentIds")?.strings().orEmpty()
@@ -182,7 +189,7 @@ class SignalAppTest {
                         BrokerResponseFrame(
                             frame.callId,
                             200,
-                            """{"sent":true,"message":{"id":"m3","chatId":"$chat","senderId":"aci-owner-1","senderName":"You","direction":"outbound","text":"$text","timestamp":1764750060000,"read":true}}""",
+                            """{${outcomeField}"sent":true,"message":{"id":"m3","chatId":"$chat","senderId":"aci-owner-1","senderName":"You","direction":"outbound","text":"$text","timestamp":1764750060000,"read":true}}""",
                         )
                     } else {
                         sentMediaPayloads.add(chat to attachmentIds.size)
@@ -200,20 +207,23 @@ class SignalAppTest {
                 "/api/signal/account/front" -> BrokerResponseFrame(frame.callId, 200, """{"chat":"${body?.stringOrNull("chat").orEmpty()}"}""")
                 "/api/signal/account/proposals" -> {
                     val json = if (proposalPending) {
-                        """{"pending":{"id":4,"revision":1,"chatId":"aci:maya","chatTitle":"Maya Lin","text":"On my way now","createdAt":1764750010000}}"""
+                        """{"pending":{"id":4,"revision":$proposalRevision,"chatId":"aci:maya","chatTitle":"Maya Lin","text":"On my way now","createdAt":1764750010000}}"""
                     } else {
                         "{}"
                     }
+                    proposalGate?.await()
                     BrokerResponseFrame(frame.callId, 200, json)
                 }
                 "/api/signal/account/proposals/approve" -> {
+                    approvalCount++
+                    approvalGate?.await()
                     proposalPending = false
                     proposalApproved = true
-                    BrokerResponseFrame(frame.callId, 200, """{"id":4,"outcome":"sent"}""")
+                    BrokerResponseFrame(frame.callId, 200, decisionReply)
                 }
                 "/api/signal/account/proposals/decline" -> {
                     proposalPending = false
-                    BrokerResponseFrame(frame.callId, 200, """{"id":4,"outcome":"declined"}""")
+                    BrokerResponseFrame(frame.callId, 200, """{"id":4,"told":"NotDelivered"}""")
                 }
                 "/api/messages/reply-draft" -> BrokerResponseFrame(
                     frame.callId,
@@ -237,6 +247,99 @@ class SignalAppTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun proposalDecisionsRequireTheDisplayedRevisionAndIgnoreStalePolls() = runTest {
+        val probe = FakeSignalProbe().apply {
+            state = "connected"
+            proposalPending = true
+        }
+        val client = BinderResidentAgentClient(probe, "proposal-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        val old = requireNotNull(store.uiState.value.pendingProposal)
+        assertTrue(SignalContextBuilder.fromState(store.uiState.value).sensitive)
+        assertNull(store.signalScreenSurface(SignalScreenFrame(store.uiState.value)))
+        probe.proposalRevision++
+        store.refreshProposal()
+        assertFalse(store.decideProposal(old, approve = true))
+        val latest = requireNotNull(store.uiState.value.pendingProposal)
+        probe.proposalGate = kotlinx.coroutines.CompletableDeferred()
+        val poll = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.refreshProposal() }
+        probe.approvalGate = kotlinx.coroutines.CompletableDeferred()
+        val deciding = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            store.decideProposal(latest, approve = true)
+        }
+        assertFalse(store.decideProposal(latest, approve = true))
+        assertFalse(store.decideProposal(latest, approve = false))
+        assertEquals(1, probe.approvalCount)
+        probe.approvalGate!!.complete(Unit)
+        assertTrue(deciding.await())
+        probe.proposalGate!!.complete(Unit)
+        poll.await()
+        assertNull(store.uiState.value.pendingProposal)
+    }
+
+    @Test
+    fun decisionRequiresConfirmedReceiptForTheRightIdAndOwner() = runTest {
+        val probe = FakeSignalProbe().apply { state = "connected" }
+        val client = BinderResidentAgentClient(probe, "decision-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        for (reply in listOf(
+            """{"id":4,"told":"Stale"}""",
+            """{"id":4,"told":"Unsure"}""",
+            """{"id":5,"told":"Delivered"}""",
+            """{}""",
+        )) {
+            probe.proposalPending = true
+            probe.decisionReply = reply
+            store.refreshProposal()
+            assertFalse(store.decideProposal(store.uiState.value.pendingProposal, approve = true))
+            assertNotNull(store.uiState.value.errorBanner)
+            assertFalse(store.uiState.value.proposalBusy)
+        }
+        probe.proposalPending = true
+        probe.approvalGate = kotlinx.coroutines.CompletableDeferred()
+        store.refreshProposal()
+        val deciding = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            store.decideProposal(store.uiState.value.pendingProposal, approve = true)
+        }
+        probe.state = "disconnected"
+        store.refreshStatusAndData()
+        probe.state = "connected"
+        probe.proposalRevision++
+        store.refreshStatusAndData()
+        val current = requireNotNull(store.uiState.value.pendingProposal)
+        probe.approvalGate!!.complete(Unit)
+        assertFalse(deciding.await())
+        assertTrue(current === store.uiState.value.pendingProposal)
+    }
+
+    @Test
+    fun deepLinksRequireAnExactTargetAndUnconfirmedDeliveryDoesNotClearDraft() = runTest {
+        val probe = FakeSignalProbe().apply { state = "connected" }
+        val client = BinderResidentAgentClient(probe, "deeplink-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        store.handleDeepLink(ParsedSignalIntent("other person", "private"))
+        assertNull(store.uiState.value.activeChatId)
+        store.handleDeepLink(ParsedSignalIntent("+1 718 555 0142", "private"))
+        assertNull(store.uiState.value.activeChatId)
+        store.handleDeepLink(ParsedSignalIntent("Alpha Core", "private"))
+        assertEquals("grp:alpha", store.uiState.value.activeChatId)
+        assertTrue(store.uiState.value.messages.isEmpty())
+        assertNotNull(store.uiState.value.errorBanner)
+        store.handleDeepLink(ParsedSignalIntent("Maya Lin", "new"))
+        assertEquals("grp:alpha", store.uiState.value.activeChatId)
+        probe.messageOutcome = "unknown"
+        assertFalse(store.sendMessage())
+        assertEquals("private", store.uiState.value.composerText)
+        assertNotNull(store.uiState.value.errorBanner)
     }
 
     @Test
@@ -350,7 +453,7 @@ class SignalAppTest {
         store.refreshStatusAndData()
 
         assertNotNull(store.uiState.value.pendingProposal)
-        assertTrue(store.approvePendingProposal())
+        assertTrue(store.decideProposal(store.uiState.value.pendingProposal, approve = true))
         assertTrue(probe.proposalApproved)
         assertNull(store.uiState.value.pendingProposal)
 
@@ -398,7 +501,7 @@ class SignalAppTest {
         val store = SignalStore(SignalApiClient(client))
         store.refreshStatusAndData()
 
-        assertTrue(store.declinePendingProposal())
+        assertTrue(store.decideProposal(store.uiState.value.pendingProposal, approve = false))
         assertNull(store.uiState.value.pendingProposal)
 
         store.openChat("aci:maya")
@@ -619,11 +722,15 @@ class SignalAppTest {
             bytes = pdfBytes,
         )
         assertTrue(store.addPendingAttachment(doc))
+        assertFalse(store.uiState.value.canSendMessage)
+        assertFalse(store.sendMessage(userInitiatedTap = true))
+        assertTrue(probe.uploadedNames.isEmpty())
+        store.updateComposer("Here is the brief")
         assertTrue(store.uiState.value.canSendMessage)
         assertTrue(store.sendMessage(userInitiatedTap = true))
         assertEquals(listOf("aci:maya" to 1), probe.sentMediaPayloads)
         assertTrue(store.uiState.value.pendingAttachments.isEmpty())
-        assertEquals("[File: brief.pdf]", store.uiState.value.chats.first { it.id == "aci:maya" }.lastMessage)
+        assertEquals("Here is the brief", store.uiState.value.chats.first { it.id == "aci:maya" }.lastMessage)
         assertTrue(store.uiState.value.attachmentPayloads["att_sent_1"]!!.bytes.contentEquals(pdfBytes))
         assertEquals(
             SignalApiClient.MEDIA_TIMEOUT_MS,
@@ -904,6 +1011,16 @@ class SignalAppTest {
         assertTrue(nonTextProposal.text.contains("#501"))
         assertEquals("Agent Signal delete waiting for approval", nonTextProposal.displayActionHeading)
 
+        assertNull(
+            SignalApiClient.parseProposal(
+                JsonParser.parseObjectOrNull("""{"id":13,"opKind":"SendText","chat":"aci:jordan","text":"","revision":1}""")!!,
+            ),
+        )
+        assertNull(
+            SignalApiClient.parseProposal(
+                JsonParser.parseObjectOrNull("""{"id":13,"opKind":"FutureOp","chat":"aci:jordan","text":"hello","revision":1}""")!!,
+            ),
+        )
         val invalidSend = SignalApiClient.parseProposal(
             JsonParser.parseObjectOrNull("""{"id":13,"opKind":"SendMessage","chat":"aci:jordan","title":"Jordan","text":"","revision":1}""")!!,
         )
