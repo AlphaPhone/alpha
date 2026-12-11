@@ -10,6 +10,9 @@
             <action android:name="android.speech.RecognitionService" />
         </intent>
         <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
             <action android:name="ai.alphacompute.os.settings.ACTION_WELCOME_SETUP" />
         </intent>
     </queries>

@@ -1541,7 +1541,8 @@ internal fun InlineVoiceStrip(
     onToggleMicMuted: () -> Unit,
     onStopVoice: () -> Unit,
 ) {
-    val effectivePhase = if (isMicMuted && voicePhase != VoiceUiPhase.THINKING && voicePhase != VoiceUiPhase.SPEAKING) {
+    val micHeld = voicePhase.microphoneHeld
+    val effectivePhase = if (isMicMuted && !micHeld) {
         VoiceUiPhase.MUTED
     } else {
         voicePhase
@@ -1602,12 +1603,17 @@ internal fun InlineVoiceStrip(
 
             IconButton(
                 onClick = onToggleMicMuted,
+                enabled = !micHeld,
                 modifier = Modifier.size(48.dp),
             ) {
                 Icon(
-                    imageVector = if (isMicMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                    contentDescription = if (isMicMuted) "Unmute microphone" else "Mute microphone",
-                    tint = if (isMicMuted) {
+                    imageVector = if (isMicMuted || micHeld) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                    contentDescription = when {
+                        micHeld -> "Microphone paused while Alpha responds"
+                        isMicMuted -> "Unmute microphone"
+                        else -> "Mute microphone"
+                    },
+                    tint = if (isMicMuted || micHeld) {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     } else {
                         MaterialTheme.colorScheme.onSurface

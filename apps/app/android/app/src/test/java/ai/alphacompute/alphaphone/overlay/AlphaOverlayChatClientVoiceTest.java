@@ -1182,7 +1182,7 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
-    public void pausedHandoffRestoresWordsExactlyOnceAndStopClearsThem() {
+    public void mutingDropsUnsentHandoffWordsAndStopCannotResume() {
         RecordingListener listener = new RecordingListener();
         var starts = new AtomicInteger();
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
@@ -1205,7 +1205,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertFalse(client.isVoiceActivityActive());
             client.continueHandedOffVoice("", "", listener.transcripts::add);
             assertTrue(client.finishAmbientRecording());
-            assertEquals(List.of("first second", "second"), listener.transcripts);
+            assertEquals(List.of("second", "second"), listener.transcripts);
+            assertTrue(listener.drafts.isEmpty());
         } finally {
             client.close();
         }

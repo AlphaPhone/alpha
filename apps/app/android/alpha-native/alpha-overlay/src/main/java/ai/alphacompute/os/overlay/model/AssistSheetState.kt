@@ -220,6 +220,7 @@ object AssistSheetReducer {
         return state.copy(
             isVoiceListening = false,
             voicePhase = OverlayVoiceUiPhase.PAUSED,
+            voicePartialTranscript = "",
             voiceLevel = 0f,
         )
     }

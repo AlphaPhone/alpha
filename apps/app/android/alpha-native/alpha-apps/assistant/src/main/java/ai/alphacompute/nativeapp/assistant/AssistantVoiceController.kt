@@ -41,7 +41,10 @@ enum class VoiceUiPhase {
     TRANSCRIBING,
     THINKING,
     SPEAKING,
-    MUTED,
+    MUTED;
+
+    internal val microphoneHeld: Boolean
+        get() = this == TRANSCRIBING || this == THINKING || this == SPEAKING
 }
 
 interface AssistantVoiceBridge {

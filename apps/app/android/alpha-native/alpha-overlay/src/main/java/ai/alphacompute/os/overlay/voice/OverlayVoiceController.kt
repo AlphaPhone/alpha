@@ -91,6 +91,7 @@ object VoiceCaptureReducer {
         if (!state.isActive) return state
         return state.copy(
             phase = VoiceCapturePhase.PAUSED,
+            partialTranscript = "",
             usesSystemRecognizer = false,
             voiceLevel = 0f,
         )

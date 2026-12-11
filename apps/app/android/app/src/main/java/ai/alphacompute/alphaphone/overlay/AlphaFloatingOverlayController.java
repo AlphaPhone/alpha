@@ -3798,15 +3798,7 @@ public final class AlphaFloatingOverlayController implements
             40
         );
         pauseBtn.setVisibility(View.GONE);
-        pauseBtn.setOnClickListener(view -> {
-            if (voiceSpeaking) {
-                chatClient.interruptSpeechAndListen();
-            } else if (voicePaused) {
-                chatClient.resumeVoiceCapture();
-            } else if (voiceListening) {
-                chatClient.pauseVoiceCapture();
-            }
-        });
+        pauseBtn.setOnClickListener(view -> toggleVoiceMic());
         LinearLayout.LayoutParams pauseLp = new LinearLayout.LayoutParams(dp(40), dp(40));
         pauseLp.setMarginEnd(dp(6));
         pill.addView(pauseBtn, pauseLp);
@@ -5481,15 +5473,7 @@ public final class AlphaFloatingOverlayController implements
             R.drawable.ic_alpha_lucide_mic,
             42
         );
-        pauseBtn.setOnClickListener(view -> {
-            if (voicePaused) {
-                chatClient.resumeVoiceCapture();
-            } else if (voiceListening) {
-                chatClient.pauseVoiceCapture();
-            } else if (voiceSpeaking) {
-                chatClient.interruptSpeechAndListen();
-            }
-        });
+        pauseBtn.setOnClickListener(view -> toggleVoiceMic());
         LinearLayout.LayoutParams pauseLp = new LinearLayout.LayoutParams(dp(42), dp(42));
         pauseLp.setMarginStart(dp(4));
         bar.addView(pauseBtn, pauseLp);
@@ -6467,6 +6451,22 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
+    private void toggleVoiceMic() {
+        if (voicePaused) chatClient.resumeVoiceCapture();
+        else if (voiceListening) chatClient.pauseVoiceCapture();
+        else if (voiceSpeaking) chatClient.interruptSpeechAndListen();
+    }
+
+    private void configureVoiceMic(ImageButton button) {
+        boolean enabled = voicePaused || voiceListening || voiceSpeaking;
+        button.setEnabled(enabled);
+        button.setImageResource(voicePaused || !enabled ? R.drawable.ic_alpha_lucide_mic_off : R.drawable.ic_alpha_lucide_mic);
+        button.setContentDescription(voicePaused ? "Unmute microphone" : voiceListening ? "Mute microphone"
+            : voiceSpeaking ? "Interrupt reply and listen" : "Microphone paused while Alpha responds");
+        button.setImageTintList(ColorStateList.valueOf(
+            voicePaused || !enabled ? activePalette.voicePaused() : activePalette.ink()));
+    }
+
     private void updateSheetComposerMode() {
         if (composerBar == null || sheetVoiceBar == null) return;
         boolean showVoice = mode == Mode.SHEET && isSheetTalkVoiceActive();
@@ -6505,15 +6505,7 @@ public final class AlphaFloatingOverlayController implements
             sheetVoiceMuteButton.setImageTintList(ColorStateList.valueOf(
                 speakerMuted ? activePalette.secondary() : activePalette.ink()));
         }
-        if (sheetVoicePauseButton != null) {
-            boolean micMutedOrPaused = voicePaused || voiceTranscribing;
-            sheetVoicePauseButton.setImageResource(micMutedOrPaused
-                ? R.drawable.ic_alpha_lucide_mic_off
-                : R.drawable.ic_alpha_lucide_mic);
-            sheetVoicePauseButton.setContentDescription(voicePaused ? "Unmute microphone" : "Mute microphone");
-            sheetVoicePauseButton.setImageTintList(ColorStateList.valueOf(
-                voicePaused ? activePalette.voicePaused() : activePalette.ink()));
-        }
+        if (sheetVoicePauseButton != null) configureVoiceMic(sheetVoicePauseButton);
         if (sheetVoiceBar != null && showVoice) {
             sheetVoiceBar.setBackground(roundedRect(
                 activePalette.subtle(),
@@ -8116,10 +8108,7 @@ public final class AlphaFloatingOverlayController implements
                 pillMuteButton.setVisibility(View.VISIBLE);
             }
             if (pillPauseButton != null) {
-                pillPauseButton.setImageResource(voicePaused ? R.drawable.ic_alpha_lucide_mic_off : R.drawable.ic_alpha_lucide_mic);
-                pillPauseButton.setContentDescription(voicePaused ? "Unmute microphone" : "Mute microphone");
-                pillPauseButton.setImageTintList(ColorStateList.valueOf(
-                    voicePaused ? activePalette.voicePaused() : activePalette.ink()));
+                configureVoiceMic(pillPauseButton);
                 pillPauseButton.setVisibility(View.VISIBLE);
             }
             pillMicButton.setVisibility(View.GONE);

@@ -376,7 +376,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final AtomicLong spokenTurn = new AtomicLong();
     private final AtomicBoolean voicePaused = new AtomicBoolean(false);
     private VoiceScope lastVoiceScope = VoiceScope.SHEET;
-    private String pausedWords = "";
     private Consumer<String> lastVoiceDeliver;
     private final AtomicBoolean speaking = new AtomicBoolean(false);
     private final AtomicBoolean speakerMuted = new AtomicBoolean(false);
@@ -1370,28 +1369,16 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (closed.get()) return;
         VoiceCapture capture = voiceCapture;
         if (capture == null || !capture.recording) return;
-        voiceCapture = null;
-        pausedWords = capture.heardBefore;
         voicePaused.set(true);
         listener.onVoicePausedChanged(true);
-        listener.onVoiceState(false, "");
-        SpeechDispatch dispatcher = existingSpeechDispatch();
-        if (dispatcher == null) return;
-        dispatcher.dispatch(
-            VOICE_CAPTURE_PLUGIN,
-            "cancelRecording",
-            "overlay-pause-" + UUID.randomUUID(),
-            new JSONObject(),
-            ignored -> {},
-            (code, message) -> {}
-        );
+        retireVoiceCapture();
     }
 
     /** Resumes voice capture directly from the OG voice-paused state. */
     public void resumeVoiceCapture() {
         if (closed.get() || !voicePaused.get()) return;
         Consumer<String> deliver = lastVoiceDeliver != null ? lastVoiceDeliver : listener::onVoiceTranscript;
-        startVoiceCapture(new VoiceCapture(lastVoiceScope, deliver, pausedWords));
+        startVoiceCapture(new VoiceCapture(lastVoiceScope, deliver));
     }
 
     /** Interrupts active speech playback (barge-in) and transitions straight to listening. */
@@ -1719,7 +1706,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     /** Explicitly stops any active voice capture, paused voice state, the spoken reply still to come, and spoken reply playback. */
     public void stopActiveVoiceSession() {
         spokenTurn.set(0L);
-        pausedWords = "";
         lastVoiceDeliver = null;
         boolean wasPaused = voicePaused.getAndSet(false);
         if (wasPaused) {
@@ -3385,7 +3371,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private void startVoiceCapture(VoiceCapture capture) {
-        pausedWords = "";
         if (voicePaused.getAndSet(false)) {
             listener.onVoicePausedChanged(false);
         }
