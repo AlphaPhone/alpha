@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.contacts
 
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
@@ -7,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -76,6 +78,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -87,6 +91,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -101,6 +106,9 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun ContactsScreen(
     uiState: ContactsUiState,
+    placements: ContactsPlacements,
+    onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
+    onScreenRendered: (Boolean) -> Unit,
     onFilterChange: (ContactsFilter) -> Unit,
     onSearchChange: (String) -> Unit,
     onSelectContact: (ContactRecord) -> Unit,
@@ -128,6 +136,10 @@ internal fun ContactsScreen(
     onDismissStatusBanner: () -> Unit,
 ) {
     val activeToast = uiState.statusBanner?.trim()?.takeIf { it.isNotEmpty() }
+    val toastVisibility = remember { MutableTransitionState(false) }
+    toastVisibility.targetState = activeToast != null
+    val screenClear = toastVisibility.isIdle && !toastVisibility.currentState && !toastVisibility.targetState
+    SideEffect { onScreenRendered(screenClear) }
     var renderedToast by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(activeToast) {
         if (activeToast != null) {
@@ -146,6 +158,7 @@ internal fun ContactsScreen(
         when {
             draft != null -> ContactEditorScreen(
                 draft = draft,
+                placements = placements,
                 onFieldChange = { field, value -> onDraftFieldChange(draft.visit, field, value) },
                 onPhoneKindChange = { onDraftPhoneKindChange(draft.visit, it) },
                 onEmailKindChange = { onDraftEmailKindChange(draft.visit, it) },
@@ -155,6 +168,7 @@ internal fun ContactsScreen(
             )
             selected != null -> ContactDetailScreen(
                 contact = selected,
+                placements = placements,
                 onBack = onCloseDetail,
                 onToggleFavorite = { onToggleFavorite(selected.id) },
                 onEdit = { onEditContact(selected.id) },
@@ -166,6 +180,8 @@ internal fun ContactsScreen(
             )
             else -> ContactsDirectoryScreen(
                 uiState = uiState,
+                placements = placements,
+                onSearchPillPlaced = onSearchPillPlaced,
                 onFilterChange = onFilterChange,
                 onSearchChange = onSearchChange,
                 onSelectContact = onSelectContact,
@@ -195,7 +211,7 @@ internal fun ContactsScreen(
 
         val darkTheme = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
         AnimatedVisibility(
-            visible = activeToast != null,
+            visibleState = toastVisibility,
             enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
             modifier = Modifier
@@ -224,6 +240,15 @@ internal fun ContactsScreen(
             }
         }
     }
+}
+
+@Composable
+private fun Modifier.trackContactPlacement(placements: ContactsPlacements, placement: ContactsPlacement): Modifier {
+    val mount = remember(placements, placement) { Any() }
+    DisposableEffect(placements, placement, mount) {
+        onDispose { placements.report(placement, mount, null) }
+    }
+    return onGloballyPositioned { placements.report(placement, mount, it) }
 }
 
 @Composable
@@ -444,6 +469,8 @@ internal val CONTACTS_ASK_ALPHA_DOCK_CLEARANCE = 96.dp
 @Composable
 private fun ContactsDirectoryScreen(
     uiState: ContactsUiState,
+    placements: ContactsPlacements,
+    onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onFilterChange: (ContactsFilter) -> Unit,
     onSearchChange: (String) -> Unit,
     onSelectContact: (ContactRecord) -> Unit,
@@ -457,6 +484,10 @@ private fun ContactsDirectoryScreen(
         ContactsOrganizer.filterContacts(uiState.contacts, uiState.filter, uiState.searchQuery)
     }
     val grouped = remember(filtered) { ContactsOrganizer.groupAlphabetically(filtered) }
+    val positions = remember(grouped) {
+        grouped.values.asSequence().flatten().take(LAST_CONTACT_POSITION)
+            .mapIndexed { index, contact -> contact.id to index + 1 }.toMap()
+    }
     val letters = remember(grouped) { ContactsOrganizer.availableIndexLetters(grouped) }
     val showFavoritesStrip = uiState.filter == ContactsFilter.ALL &&
         uiState.searchQuery.isBlank() &&
@@ -482,7 +513,10 @@ private fun ContactsDirectoryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .statusBarsPadding(),
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .trackContactPlacement(placements, ContactsPlacement.Viewport(ContactsRegion.DIRECTORY)),
         ) {
             val showSearchRow = uiState.dataSource != ContactsDataSource.PERMISSION_REQUIRED || uiState.contacts.isNotEmpty()
             if (uiState.isPickerMode || !showSearchRow) {
@@ -497,7 +531,10 @@ private fun ContactsDirectoryScreen(
                         modifier = Modifier.weight(1f),
                     )
                     if (!uiState.isPickerMode) {
-                        IconButton(onClick = onNewContact) {
+                        IconButton(
+                            onClick = onNewContact,
+                            modifier = Modifier.trackContactPlacement(placements, ContactsPlacement.Button.NEW),
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = NEW_CONTACT_LABEL,
@@ -527,9 +564,13 @@ private fun ContactsDirectoryScreen(
                         onQueryChange = onSearchChange,
                         placeholder = CONTACTS_SEARCH_LABEL,
                         modifier = Modifier.weight(1f),
+                        onPlaced = onSearchPillPlaced,
                     )
                     if (!uiState.isPickerMode) {
-                        IconButton(onClick = onNewContact) {
+                        IconButton(
+                            onClick = onNewContact,
+                            modifier = Modifier.trackContactPlacement(placements, ContactsPlacement.Button.NEW),
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = NEW_CONTACT_LABEL,
@@ -550,7 +591,8 @@ private fun ContactsDirectoryScreen(
                             if (f == ContactsFilter.FAVORITES) uiState.favoriteContacts.size else uiState.contacts.size
                         },
                         onSelect = onFilterChange,
-                        modifier = Modifier.padding(horizontal = 16.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                            .trackContactPlacement(placements, ContactsPlacement.Button.FILTERS),
                     )
                 }
 
@@ -581,7 +623,8 @@ private fun ContactsDirectoryScreen(
                                 end = if (letters.size > 1) 24.dp else 0.dp,
                                 bottom = 112.dp,
                             ),
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize()
+                                .trackContactPlacement(placements, ContactsPlacement.Viewport(ContactsRegion.ROWS)),
                         ) {
                             if (showFavoritesStrip) {
                                 item(key = "favorites-strip") {
@@ -608,8 +651,12 @@ private fun ContactsDirectoryScreen(
                                     )
                                 }
                                 items(sectionContacts, key = { it.id }) { contact ->
+                                    val position = positions[contact.id]
                                     ContactDirectoryRow(
                                         contact = contact,
+                                        rowModifier = if (position == null) Modifier else Modifier.trackContactPlacement(
+                                            placements, ContactsPlacement.Row(contact.id, position),
+                                        ),
                                         isPickerMode = uiState.isPickerMode,
                                         onClick = { onSelectContact(contact) },
                                         onCall = { contact.primaryPhone?.let(onCallNumber) },
@@ -688,6 +735,7 @@ private fun FavoritesQuickStrip(
 @Composable
 private fun ContactDirectoryRow(
     contact: ContactRecord,
+    rowModifier: Modifier,
     isPickerMode: Boolean,
     onClick: () -> Unit,
     onCall: () -> Unit,
@@ -696,7 +744,7 @@ private fun ContactDirectoryRow(
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier
+            modifier = rowModifier
                 .fillMaxWidth()
                 .clickable(onClick = onClick)
                 .padding(horizontal = 20.dp, vertical = 10.dp),
@@ -934,6 +982,7 @@ private fun ContactsEmptyState(
 @Composable
 private fun ContactDetailScreen(
     contact: ContactRecord,
+    placements: ContactsPlacements,
     onBack: () -> Unit,
     onToggleFavorite: () -> Unit,
     onEdit: () -> Unit,
@@ -953,6 +1002,7 @@ private fun ContactDetailScreen(
                 .padding(innerPadding)
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .trackContactPlacement(placements, ContactsPlacement.Viewport(ContactsRegion.DETAIL))
                 .verticalScroll(rememberScrollState()),
         ) {
             Row(
@@ -961,7 +1011,10 @@ private fun ContactDetailScreen(
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.trackContactPlacement(placements, ContactsPlacement.Button.BACK),
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = CLOSE_CONTACT_LABEL,
@@ -976,7 +1029,10 @@ private fun ContactDetailScreen(
                         tint = MaterialTheme.colorScheme.onBackground,
                     )
                 }
-                IconButton(onClick = onEdit) {
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.trackContactPlacement(placements, ContactsPlacement.Button.EDIT),
+                ) {
                     Icon(
                         imageVector = Icons.Outlined.Edit,
                         contentDescription = EDIT_CONTACT_LABEL,
@@ -1311,6 +1367,7 @@ private fun DetailInfoRow(
 @Composable
 private fun ContactEditorScreen(
     draft: ContactDraft,
+    placements: ContactsPlacements,
     onFieldChange: (ContactDraftField, String) -> Unit,
     onPhoneKindChange: (PhoneKind) -> Unit,
     onEmailKindChange: (EmailKind) -> Unit,
@@ -1345,10 +1402,14 @@ private fun ContactEditorScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .trackContactPlacement(placements, ContactsPlacement.Viewport(ContactsRegion.DRAFT_HEADER)),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onClose) {
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.trackContactPlacement(placements, ContactsPlacement.Button.CANCEL),
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = CANCEL_DRAFT_LABEL,
@@ -1388,6 +1449,7 @@ private fun ContactEditorScreen(
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .trackContactPlacement(placements, ContactsPlacement.Viewport(ContactsRegion.DRAFT_FIELDS))
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1415,7 +1477,8 @@ private fun ContactEditorScreen(
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                     colors = fieldColors,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth()
+                        .trackContactPlacement(placements, ContactsPlacement.Field(ContactDraftField.NAME)),
                 )
 
                 OutlinedTextField(
@@ -1426,7 +1489,8 @@ private fun ContactEditorScreen(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     colors = fieldColors,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth()
+                        .trackContactPlacement(placements, ContactsPlacement.Field(ContactDraftField.PHONE)),
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1450,12 +1514,13 @@ private fun ContactEditorScreen(
                 OutlinedTextField(
                     value = draft.secondaryPhoneNumber,
                     onValueChange = { onFieldChange(ContactDraftField.SECONDARY_PHONE, it) },
-                    label = { Text("Second phone (optional)") },
+                    label = { Text(ContactDraftField.SECONDARY_PHONE.label) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     colors = fieldColors,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth()
+                        .trackContactPlacement(placements, ContactsPlacement.Field(ContactDraftField.SECONDARY_PHONE)),
                 )
 
                 OutlinedTextField(
@@ -1466,7 +1531,8 @@ private fun ContactEditorScreen(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                     colors = fieldColors,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth()
+                        .trackContactPlacement(placements, ContactsPlacement.Field(ContactDraftField.EMAIL)),
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1495,7 +1561,8 @@ private fun ContactEditorScreen(
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                     colors = fieldColors,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth()
+                        .trackContactPlacement(placements, ContactsPlacement.Field(ContactDraftField.COMPANY)),
                 )
 
                 OutlinedTextField(
@@ -1506,7 +1573,8 @@ private fun ContactEditorScreen(
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                     colors = fieldColors,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth()
+                        .trackContactPlacement(placements, ContactsPlacement.Field(ContactDraftField.JOB_TITLE)),
                 )
 
                 OutlinedTextField(
@@ -1516,7 +1584,8 @@ private fun ContactEditorScreen(
                     singleLine = true,
                     colors = fieldColors,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth()
+                        .trackContactPlacement(placements, ContactsPlacement.Field(ContactDraftField.ADDRESS)),
                 )
 
                 OutlinedTextField(
@@ -1527,7 +1596,8 @@ private fun ContactEditorScreen(
                     maxLines = 5,
                     colors = fieldColors,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth()
+                        .trackContactPlacement(placements, ContactsPlacement.Field(ContactDraftField.NOTES)),
                 )
 
                 Surface(

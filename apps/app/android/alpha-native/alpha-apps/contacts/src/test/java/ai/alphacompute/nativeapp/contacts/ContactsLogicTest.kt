@@ -2,8 +2,14 @@ package ai.alphacompute.nativeapp.contacts
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
+import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -228,7 +234,7 @@ class ContactsLogicTest {
                     id = "sys-7",
                     displayName = "Sam Patel",
                     phones = listOf(ContactPhone("(415) 555-0188")),
-                    isFavorite = false,
+                    isFavorite = true,
                 ),
             ),
         )
@@ -236,28 +242,91 @@ class ContactsLogicTest {
         store.refreshFromSystemProvider()
 
         val caller = Any()
-        val actions = ScreenActions<Any, ContactsUiState> { store.contactsScreenSurface(it) }
-        val listOffer = requireNotNull(actions.offer(caller, store.uiState.value))
+        val searchPills = SearchPillFrames<ContactsUiState> { it.searchQuery }
+        var drawnQuery = ""
+        val pill = MountedSearchPill {
+            SearchPillDrawing(drawnQuery, clearVisible = drawnQuery.isNotEmpty(), emptyHintVisible = drawnQuery.isEmpty())
+        }
+        searchPills.foregroundChanged(true)
+        searchPills.placed(pill, true)
+        var showName = true
+        fun draw(): ContactsScreenFrame {
+            val state = store.uiState.value
+            val targets = when {
+                state.draft != null -> buildSet {
+                    add(ContactsPlacement.Button.CANCEL)
+                    if (showName) add(ContactsPlacement.Field(ContactDraftField.NAME))
+                }
+                state.selectedContactId != null -> setOf(ContactsPlacement.Button.BACK, ContactsPlacement.Button.EDIT)
+                else -> setOf(
+                    ContactsPlacement.Button.NEW,
+                    ContactsPlacement.Button.FILTERS,
+                    ContactsPlacement.Row("sys-7", 1),
+                )
+            }
+            return ContactsScreenFrame(
+                state,
+                searchPills.capture(state.takeIf { it.draft == null && it.selectedContactId == null }),
+                targets,
+            )
+        }
+        var frame = draw()
+        val actions = ScreenActions<Any, ContactsScreenFrame> { before ->
+            store.contactsScreenSurface(before) { expected, matches ->
+                frame = draw()
+                true.takeIf { frame.state === expected && matches(frame) }
+            }
+        }
+        fun offer() = requireNotNull(actions.offer(caller, frame))
+        suspend fun press(label: String): Boolean? =
+            actions.perform(caller, frame, offer().targets.single { it.label == label }.id, ScreenInput.Press)
+
+        val listOffer = offer()
         assertEquals("contacts-list", listOffer.layer)
+        assertFalse(listOffer.targets.any { "Sam Patel" in it.label || "555-0188" in it.label })
         val searchId = listOffer.targets.single { it.label == CONTACTS_SEARCH_LABEL }.id
-        assertEquals(true, actions.perform(caller, store.uiState.value, searchId, ScreenInput.Fill("Sam")))
+        val fill = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(caller, frame, searchId, ScreenInput.Fill("Sam"))
+        }
+        assertFalse(fill.isCompleted)
+        drawnQuery = "Sam"
+        frame = draw()
+        assertEquals(true, fill.await())
         assertEquals("Sam", store.uiState.value.searchQuery)
 
-        val newOffer = requireNotNull(actions.offer(caller, store.uiState.value))
-        val newBtnId = newOffer.targets.single { it.label == NEW_CONTACT_LABEL }.id
-        assertEquals(true, actions.perform(caller, store.uiState.value, newBtnId, ScreenInput.Press))
+        assertEquals(true, press(ContactsFilter.FAVORITES.label))
+        assertEquals("contacts-favorites", offer().layer)
+        val clear = async(start = CoroutineStart.UNDISPATCHED) { press(CLEAR_SEARCH_LABEL) }
+        assertFalse(clear.isCompleted)
+        drawnQuery = ""
+        frame = draw()
+        assertEquals(true, clear.await())
+        assertTrue(store.uiState.value.searchQuery.isEmpty())
+        assertEquals(true, press(NEW_CONTACT_LABEL))
         assertNotNull(store.uiState.value.draft)
 
-        val draftOffer = requireNotNull(actions.offer(caller, store.uiState.value))
+        val draftOffer = offer()
         assertEquals("contacts-new", draftOffer.layer)
         val nameId = draftOffer.targets.single { it.label == ContactDraftField.NAME.label }.id
-        assertEquals(true, actions.perform(caller, store.uiState.value, nameId, ScreenInput.Fill("Kai")))
+        assertEquals(true, actions.perform(caller, frame, nameId, ScreenInput.Fill("Kai")))
         assertEquals("Kai", store.uiState.value.draft?.displayName)
 
-        val cancelOffer = requireNotNull(actions.offer(caller, store.uiState.value))
-        val cancelId = cancelOffer.targets.single { it.label == CANCEL_DRAFT_LABEL }.id
-        assertEquals(true, actions.perform(caller, store.uiState.value, cancelId, ScreenInput.Press))
+        assertEquals(true, press(CANCEL_DRAFT_LABEL))
         assertNull(store.uiState.value.draft)
+        assertEquals(true, press("Open contact in position 1"))
+        assertEquals("contacts-detail", offer().layer)
+        assertEquals(true, press(EDIT_CONTACT_LABEL))
+        assertEquals("contacts-edit", offer().layer)
+        val editNameId = offer().targets.single { it.label == ContactDraftField.NAME.label }.id
+        showName = false
+        assertNull(actions.perform(caller, frame, editNameId, ScreenInput.Fill("Kai Patel")))
+        assertEquals("Kai Patel", store.uiState.value.draft?.displayName)
+        assertTrue(offer().targets.none { it.label == ContactDraftField.NAME.label })
+        assertEquals(true, press(CANCEL_DRAFT_LABEL))
+        assertEquals("Sam Patel", store.uiState.value.selectedContact?.displayName)
+        assertEquals(true, press(CLOSE_CONTACT_LABEL))
+        assertEquals("contacts-favorites", offer().layer)
+        assertEquals("Sam Patel", provider.readContacts()?.single()?.displayName)
 
         val replies = mutableListOf<Pair<Boolean, String?>>()
         val openView = VerifiedAgentOpen(
@@ -294,7 +363,8 @@ class ContactsLogicTest {
         val store = ContactsStore(provider)
         store.refreshFromSystemProvider()
         val caller = Any()
-        val actions = ScreenActions<Any, ContactsUiState> { store.contactsScreenSurface(it) }
+        val actions = ScreenActions<Any, ContactsScreenFrame> { store.contactsScreenSurface(it) { _, _ -> null } }
+        fun detailFrame() = ContactsScreenFrame(store.uiState.value, null, setOf(ContactsPlacement.Button.BACK))
 
         val firstVisit = store.openNewContactDraft()
         assertTrue(store.closeDraft(firstVisit))
@@ -305,11 +375,11 @@ class ContactsLogicTest {
         assertTrue(store.closeDraft(secondVisit))
 
         assertTrue(store.openContact("sys-12"))
-        assertNotNull(actions.offer(caller, store.uiState.value))
+        assertNotNull(actions.offer(caller, detailFrame()))
         assertTrue(store.requestDeleteContact("sys-12"))
-        assertNull(actions.offer(caller, store.uiState.value))
+        assertNull(actions.offer(caller, detailFrame()))
         store.cancelDeleteContact()
-        assertNotNull(actions.offer(caller, store.uiState.value))
+        assertNotNull(actions.offer(caller, detailFrame()))
 
         val formatted = ContactsOrganizer.formatShareText(store.uiState.value.selectedContact!!)
         assertTrue(formatted.contains("Elena Vance"))
@@ -401,11 +471,10 @@ class ContactsLogicTest {
         assertFalse(disambigCtx.toBoundedSnapshotJson().contains("555-0199"))
 
         val caller = Any()
-        val actions = ScreenActions<Any, ContactsUiState> { multiStore.contactsScreenSurface(it) }
-        val offer = requireNotNull(actions.offer(caller, multiStore.uiState.value))
-        assertEquals("contacts-disambiguation", offer.layer)
-        val shawLinId = offer.targets.single { it.label == "Shaw Lin" }.id
-        assertEquals(true, actions.perform(caller, multiStore.uiState.value, shawLinId, ScreenInput.Press))
+        val actions = ScreenActions<Any, ContactsScreenFrame> { multiStore.contactsScreenSurface(it) { _, _ -> null } }
+        val covered = ContactsScreenFrame(multiStore.uiState.value, null, setOf(ContactsPlacement.Button.NEW))
+        assertNull(actions.offer(caller, covered))
+        assertTrue(multiStore.selectDisambiguatedContact("sys-45"))
         assertEquals("sys-45", multiStore.uiState.value.selectedContactId)
         assertNull(multiStore.uiState.value.pendingDisambiguation)
     }

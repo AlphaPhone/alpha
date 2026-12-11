@@ -123,7 +123,7 @@ data class ContactDraft(
 enum class ContactDraftField(val label: String) {
     NAME("Name"),
     PHONE("Phone"),
-    SECONDARY_PHONE("Second phone"),
+    SECONDARY_PHONE("Second phone (optional)"),
     EMAIL("Email"),
     COMPANY("Company"),
     JOB_TITLE("Job title"),
@@ -494,7 +494,19 @@ class ContactsStore(
     }
 
     fun updateSearch(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
+        replaceSearch(query)
+    }
+
+    internal fun replaceSearchOnScreen(before: ContactsUiState, query: String): ContactsUiState? =
+        replaceSearch(query, before)
+
+    private fun replaceSearch(query: String, expected: ContactsUiState? = null): ContactsUiState? {
+        while (true) {
+            val before = _uiState.value
+            if (expected != null && before !== expected) return null
+            val after = if (before.searchQuery == query) before else before.copy(searchQuery = query)
+            if (_uiState.compareAndSet(before, after)) return after
+        }
     }
 
     fun openContact(contactId: String): Boolean {

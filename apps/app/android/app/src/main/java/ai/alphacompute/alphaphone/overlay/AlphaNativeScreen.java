@@ -119,11 +119,35 @@ final class AlphaNativeScreen {
     private static final Set<Control> CLOCK_ALARM_DRAFT = Set.of(CLOCK_CANCEL, new Control("field", "Alarm label"),
         new Control("button", "Increase hour"), new Control("button", "Decrease hour"),
         new Control("button", "Increase minute"), new Control("button", "Decrease minute"));
+    private static final ComponentName NATIVE_CONTACTS = new ComponentName("ai.alphacompute.native.contacts",
+        "ai.alphacompute.nativeapp.contacts.ContactsActivity");
+    private static final Control CLEAR_SEARCH = new Control("button", "Clear search");
+    private static final String CONTACTS_LIST = "contacts-list";
+    private static final String CONTACTS_FAVORITES = "contacts-favorites";
+    private static final String CONTACTS_NEW = "contacts-new";
+    private static final String CONTACTS_EDIT = "contacts-edit";
+    private static final Set<Control> CONTACTS_DIRECTORY = Set.of(CLEAR_SEARCH, new Control("field", "Search contacts"),
+        new Control("button", "All"), new Control("button", "Favorites"), new Control("button", "New contact"));
+    private static final Control CONTACTS_CANCEL = new Control("button", "Cancel");
+    private static final Set<Control> CONTACTS_DRAFT = Set.of(CONTACTS_CANCEL, new Control("field", "Name"),
+        new Control("field", "Phone"), new Control("field", "Second phone (optional)"), new Control("field", "Email"),
+        new Control("field", "Company"), new Control("field", "Job title"), new Control("field", "Address"), new Control("field", "Notes"));
+    private static final Pattern CONTACTS_DIRECTORY_POSITION = Pattern.compile("Open contact in position (?:[1-9]|[1-5][0-9]|60)");
+    private static final ComponentName NATIVE_REMINDERS = new ComponentName("ai.alphacompute.native.reminders",
+        "ai.alphacompute.nativeapp.reminders.RemindersActivity");
+    private static final String REMINDERS_LIST = "reminders-list";
+    private static final String REMINDERS_EDITOR = "reminders-editor";
+    private static final String REMINDERS_EDIT_EDITOR = "reminders-edit-editor";
+    private static final Control REMINDERS_BACK = new Control("button", "Back");
+    private static final Control REMINDERS_NEW = new Control("button", "New reminder");
+    private static final Set<Control> REMINDERS_EDITOR_CONTROLS = Set.of(REMINDERS_BACK, new Control("field", "Title"),
+        new Control("field", "Notes"), new Control("button", "List"), new Control("button", "Priority"),
+        new Control("button", "Repeat"), new Control("button", "Alert"));
+    private static final Set<Control> REMINDERS_EDITOR_PAGE = Set.of(REMINDERS_BACK);
     private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
     private static final Pattern SAVED_NOTE_OPEN = Pattern.compile("Open note in position [1-9][0-9]{0,8}");
-    private static final Control CLEAR_SEARCH = new Control("button", "Clear search");
 
     private record App(ComponentName activity, String name, Map<String, Set<Control>> layers) {
         String view() { return PHONE_USE_HUD.equals(activity) ? HUD_VIEW : name.toLowerCase(Locale.ROOT); }
@@ -287,6 +311,27 @@ final class AlphaNativeScreen {
                 new Control("button", "Increase Minutes"), new Control("button", "Decrease Minutes"),
                 new Control("button", "Increase Seconds"), new Control("button", "Decrease Seconds")),
             "clock-add-city", Set.of(new Control("field", "Search cities"), CLEAR_SEARCH, new Control("button", "Close add city")))),
+        new App(NATIVE_CONTACTS, "Contacts", Map.of(
+            CONTACTS_LIST, CONTACTS_DIRECTORY,
+            CONTACTS_FAVORITES, CONTACTS_DIRECTORY,
+            "contacts-detail", Set.of(new Control("button", "Back to contacts"), new Control("button", "Edit contact")),
+            CONTACTS_NEW, CONTACTS_DRAFT,
+            CONTACTS_EDIT, CONTACTS_DRAFT)),
+        new App(NATIVE_REMINDERS, "Reminders", Map.of(
+            "reminders-overview", Set.of(REMINDERS_NEW, new Control("field", "Search reminders"),
+                new Control("button", "Today"), new Control("button", "Scheduled"), new Control("button", "All"),
+                new Control("button", "Overdue"), new Control("button", "Completed")),
+            "reminders-search", Set.of(REMINDERS_NEW, new Control("field", "Search reminders"), new Control("button", "Clear")),
+            REMINDERS_LIST, Set.of(REMINDERS_NEW, REMINDERS_BACK, new Control("button", "Sort and filter"), new Control("field", "New reminder...")),
+            "reminders-filters", Set.of(new Control("button", "Due date"), new Control("button", "Priority"),
+                new Control("button", "Title"), new Control("button", "Created"), new Control("button", "All priorities"),
+                new Control("button", "High priority"), new Control("button", "Medium priority"), new Control("button", "Low priority")),
+            REMINDERS_EDITOR, REMINDERS_EDITOR_CONTROLS,
+            REMINDERS_EDIT_EDITOR, REMINDERS_EDITOR_CONTROLS,
+            "reminders-editor-list", REMINDERS_EDITOR_PAGE,
+            "reminders-editor-priority", REMINDERS_EDITOR_PAGE,
+            "reminders-editor-repeat", REMINDERS_EDITOR_PAGE,
+            "reminders-editor-alert", REMINDERS_EDITOR_PAGE)),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
                 NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.RESIDENT_AGENT),
@@ -334,8 +379,13 @@ final class AlphaNativeScreen {
     }
 
     private static boolean opensNativeContactPosition(App app, String layer, Control control) {
+        if (control == null || !"button".equals(control.role())) return false;
+        if (NATIVE_CONTACTS.equals(app.activity())) {
+            return (CONTACTS_LIST.equals(layer) || CONTACTS_FAVORITES.equals(layer))
+                && CONTACTS_DIRECTORY_POSITION.matcher(control.label()).matches();
+        }
         return NATIVE_PHONE.equals(app.activity().getPackageName()) && NATIVE_PHONE_CONTACTS.equals(layer)
-            && control != null && "button".equals(control.role()) && NATIVE_CONTACT_POSITION.matcher(control.label()).matches();
+            && NATIVE_CONTACT_POSITION.matcher(control.label()).matches();
     }
 
     private static boolean opensNativeConversationPosition(App app, String layer, Control control) {
@@ -344,6 +394,12 @@ final class AlphaNativeScreen {
     }
 
     private static boolean reviewsNativeDraftChange(App app, String layer, Control control) {
+        if (NATIVE_CONTACTS.equals(app.activity())) {
+            return contactsDraft(layer) && CONTACTS_CANCEL.equals(control);
+        }
+        if (NATIVE_REMINDERS.equals(app.activity())) {
+            return (remindersDraft(layer) || REMINDERS_LIST.equals(layer)) && REMINDERS_BACK.equals(control);
+        }
         if (NATIVE_CLOCK.equals(app.activity())) {
             return clockAlarmDraft(layer) && CLOCK_CANCEL.equals(control);
         }
@@ -361,6 +417,14 @@ final class AlphaNativeScreen {
 
     private static boolean clockAlarmDraft(String layer) {
         return CLOCK_NEW_ALARM.equals(layer) || CLOCK_EDIT_ALARM.equals(layer);
+    }
+
+    private static boolean contactsDraft(String layer) {
+        return CONTACTS_NEW.equals(layer) || CONTACTS_EDIT.equals(layer);
+    }
+
+    private static boolean remindersDraft(String layer) {
+        return REMINDERS_EDITOR.equals(layer) || REMINDERS_EDIT_EDITOR.equals(layer);
     }
 
     private record OfferedAction(DirectAction action, String controlId, String reviewId, String consequence, boolean disabled, String value) {
@@ -469,6 +533,19 @@ final class AlphaNativeScreen {
                 case NATIVE_NEW_CONVERSATION -> "New conversation";
                 case SIGNAL_CHATS -> "Signal chats";
                 case SIGNAL_CONVERSATION -> "Signal conversation";
+                case CONTACTS_LIST, CONTACTS_FAVORITES -> "Contacts";
+                case "contacts-detail" -> "Contact details";
+                case CONTACTS_NEW -> "New contact";
+                case CONTACTS_EDIT -> "Edit contact";
+                case "reminders-overview", REMINDERS_LIST -> "Reminders";
+                case "reminders-search" -> "Search reminders";
+                case "reminders-filters" -> "Sort and filter";
+                case REMINDERS_EDITOR -> "New reminder";
+                case REMINDERS_EDIT_EDITOR -> "Edit reminder";
+                case "reminders-editor-list" -> "List";
+                case "reminders-editor-priority" -> "Priority";
+                case "reminders-editor-repeat" -> "Repeat";
+                case "reminders-editor-alert" -> "Alert";
                 case "phone-new-contact" -> "New contact";
                 case "phone-contact-details" -> "Contact details";
                 case HUD_COLLAPSED -> "Phone Use HUD";
@@ -631,6 +708,13 @@ final class AlphaNativeScreen {
 
         String draftReviewDetail(String app, String layer) {
             if (value == null) {
+                if ("contacts".equals(app) && contactsDraft(layer) && CONTACTS_CANCEL.equals(control)) {
+                    return "Contacts\n\nCancel can discard unsaved changes to the current contact.";
+                }
+                if ("reminders".equals(app) && REMINDERS_BACK.equals(control)) {
+                    if (remindersDraft(layer)) return "Reminders\n\nGoing back can discard unsaved changes to this reminder.";
+                    if (REMINDERS_LIST.equals(layer)) return "Reminders\n\nGoing back can discard the unsent quick reminder.";
+                }
                 if ("clock".equals(app) && clockAlarmDraft(layer) && CLOCK_CANCEL.equals(control)) {
                     return "Clock\n\nCancel can discard unsaved changes to the current alarm draft.";
                 }

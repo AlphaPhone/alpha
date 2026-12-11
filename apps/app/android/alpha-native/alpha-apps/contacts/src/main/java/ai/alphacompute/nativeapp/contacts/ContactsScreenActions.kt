@@ -1,123 +1,188 @@
 package ai.alphacompute.nativeapp.contacts
 
+import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
 
 internal const val CONTACTS_SEARCH_LABEL = "Search contacts"
 internal const val NEW_CONTACT_LABEL = "New contact"
-internal const val CLOSE_CONTACT_LABEL = "Close contact"
+internal const val CLOSE_CONTACT_LABEL = "Back to contacts"
 internal const val EDIT_CONTACT_LABEL = "Edit contact"
 internal const val CANCEL_DRAFT_LABEL = "Cancel"
+internal const val LAST_CONTACT_POSITION = 60
 
-internal fun ContactsStore.contactsScreenSurface(state: ContactsUiState): ScreenSurface? {
-    if (state.pendingDeleteContactId != null) return null
+internal enum class ContactsRegion { DIRECTORY, ROWS, DETAIL, DRAFT_HEADER, DRAFT_FIELDS }
 
-    state.pendingDisambiguation?.let { disambig ->
-        val nameCounts = disambig.choices.groupingBy { it.contact.displayName }.eachCount()
-        val controls = buildList {
-            for (choice in disambig.choices) {
-                val label = if ((nameCounts[choice.contact.displayName] ?: 0) > 1 && choice.phone != null) {
-                    "${choice.contact.displayName} (${choice.phone.number})"
-                } else {
-                    choice.contact.displayName
-                }
-                add(
-                    ScreenControl.Button(label) {
-                        selectDisambiguatedContact(choice.contact.id)
-                    },
-                )
-            }
-            add(
-                ScreenControl.Button(CANCEL_DRAFT_LABEL) {
-                    dismissDisambiguation()
-                    uiState.value.pendingDisambiguation == null
-                },
-            )
-        }
-        return ScreenSurface(
-            view = "contacts",
-            layer = "contacts-disambiguation",
-            controls = controls,
-        )
+internal sealed interface ContactsPlacement {
+    data class Viewport(val region: ContactsRegion) : ContactsPlacement
+
+    sealed interface Target : ContactsPlacement {
+        val region: ContactsRegion
     }
 
+    enum class Button(override val region: ContactsRegion) : Target {
+        FILTERS(ContactsRegion.DIRECTORY),
+        NEW(ContactsRegion.DIRECTORY),
+        BACK(ContactsRegion.DETAIL),
+        EDIT(ContactsRegion.DETAIL),
+        CANCEL(ContactsRegion.DRAFT_HEADER),
+    }
+
+    data class Field(val field: ContactDraftField) : Target {
+        override val region = ContactsRegion.DRAFT_FIELDS
+    }
+
+    data class Row(val contactId: String, val position: Int) : Target {
+        override val region = ContactsRegion.ROWS
+    }
+}
+
+internal class ContactsPlacements(private val changed: () -> Unit) {
+    private data class Placed(val mount: Any, val coordinates: LayoutCoordinates)
+    private val placed = mutableMapOf<ContactsPlacement, Placed>()
+
+    fun report(key: ContactsPlacement, mount: Any, coordinates: LayoutCoordinates?) {
+        if (coordinates != null) {
+            placed[key] = Placed(mount, coordinates)
+        } else if (placed[key]?.mount === mount) {
+            placed.remove(key)
+        } else {
+            return
+        }
+        changed()
+    }
+
+    fun visibleTargets(): Set<ContactsPlacement.Target> =
+        placed.keys.filterIsInstance<ContactsPlacement.Target>().filterTo(mutableSetOf()) { target ->
+            val coordinates = placed[target]?.coordinates?.takeIf { it.isAttached } ?: return@filterTo false
+            val viewport = placed[ContactsPlacement.Viewport(target.region)]?.coordinates?.takeIf { it.isAttached }
+                ?: return@filterTo false
+            val bounds = coordinates.boundsInWindow()
+            val visible = viewport.boundsInWindow()
+            !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width && bounds.height + 1 >= coordinates.size.height &&
+                bounds.left >= visible.left && bounds.top >= visible.top && bounds.right <= visible.right && bounds.bottom <= visible.bottom
+        }
+}
+
+class ContactsScreenFrame internal constructor(
+    internal val state: ContactsUiState,
+    internal val search: DrawnSearchPill<ContactsUiState>?,
+    internal val targets: Set<ContactsPlacement.Target>,
+)
+
+internal fun ContactsUiState.canOfferControls(): Boolean =
+    permissions.readContacts && !isPickerMode && pendingDeleteContactId == null && pendingDisambiguation == null
+
+internal fun ContactsStore.contactsScreenSurface(
+    frame: ContactsScreenFrame,
+    confirm: suspend (ContactsUiState, (ContactsScreenFrame) -> Boolean) -> Boolean?,
+): ScreenSurface? {
+    val state = frame.state
+    if (!state.canOfferControls()) return null
+
+    suspend fun confirmChange(matches: (ContactsScreenFrame) -> Boolean): Boolean? = confirm(uiState.value, matches)
+    fun ContactsScreenFrame.isDirectory() = this.state.draft == null && this.state.selectedContactId == null &&
+        this.state.canOfferControls()
+    fun ContactsScreenFrame.showsSameDirectory() = isDirectory() &&
+        this.state.filter == frame.state.filter && this.state.searchQuery == frame.state.searchQuery &&
+        (search != null || ContactsPlacement.Button.NEW in targets)
+
     state.draft?.let { draft ->
-        return ScreenSurface(
-            view = "contacts",
-            layer = if (draft.isEditing) "contacts-edit" else "contacts-new",
-            controls = listOf(
-                ScreenControl.Field(ContactDraftField.NAME.label) { value ->
-                    updateDraftField(draft.visit, ContactDraftField.NAME, value)
-                },
-                ScreenControl.Field(ContactDraftField.PHONE.label) { value ->
-                    updateDraftField(draft.visit, ContactDraftField.PHONE, value)
-                },
-                ScreenControl.Field(ContactDraftField.EMAIL.label) { value ->
-                    updateDraftField(draft.visit, ContactDraftField.EMAIL, value)
-                },
-                ScreenControl.Field(ContactDraftField.COMPANY.label) { value ->
-                    updateDraftField(draft.visit, ContactDraftField.COMPANY, value)
-                },
-                ScreenControl.Field(ContactDraftField.JOB_TITLE.label) { value ->
-                    updateDraftField(draft.visit, ContactDraftField.JOB_TITLE, value)
-                },
-                ScreenControl.Field(ContactDraftField.NOTES.label, multiline = true) { value ->
-                    updateDraftField(draft.visit, ContactDraftField.NOTES, value)
-                },
-                ScreenControl.Button(CANCEL_DRAFT_LABEL) {
-                    closeDraft(draft.visit)
-                },
-            ),
-        )
+        if (!state.permissions.writeContacts) return null
+        val controls = buildList {
+            for (field in ContactDraftField.entries) {
+                val target = ContactsPlacement.Field(field)
+                if (target !in frame.targets) continue
+                add(ScreenControl.Field(field.label, multiline = field == ContactDraftField.NOTES) { value ->
+                    if (!updateDraftField(draft.visit, field, value)) return@Field false
+                    confirmChange { after ->
+                        val same = after.state.draft
+                        same != null && same.visit == draft.visit && target in after.targets && field.read(same) == value
+                    }
+                })
+            }
+            if (ContactsPlacement.Button.CANCEL in frame.targets) {
+                add(ScreenControl.Button(CANCEL_DRAFT_LABEL) {
+                    if (!closeDraft(draft.visit)) return@Button false
+                    confirmChange { after ->
+                        after.state.draft == null && (if (state.selectedContactId == null) {
+                            after.showsSameDirectory()
+                        } else {
+                            after.state.selectedContact?.id == state.selectedContactId &&
+                                ContactsPlacement.Button.BACK in after.targets
+                        })
+                    }
+                })
+            }
+        }
+        return ScreenSurface("contacts", if (draft.isEditing) "contacts-edit" else "contacts-new", controls)
     }
 
     state.selectedContact?.let { selected ->
-        return ScreenSurface(
-            view = "contacts",
-            layer = "contacts-detail",
-            controls = listOf(
-                ScreenControl.Button(CLOSE_CONTACT_LABEL) {
+        val controls = buildList {
+            if (ContactsPlacement.Button.BACK in frame.targets) {
+                add(ScreenControl.Button(CLOSE_CONTACT_LABEL) {
                     closeDetail()
-                    uiState.value.selectedContactId == null
-                },
-                ScreenControl.Button(EDIT_CONTACT_LABEL) {
-                    openEditContactDraft(selected.id) != null
-                },
-                ScreenControl.Button(if (selected.isFavorite) "Remove favorite" else "Add favorite") {
-                    toggleFavorite(selected.id)
-                },
-            ),
-        )
+                    confirmChange { it.showsSameDirectory() }
+                })
+            }
+            if (state.permissions.writeContacts && ContactsPlacement.Button.EDIT in frame.targets) {
+                add(ScreenControl.Button(EDIT_CONTACT_LABEL) {
+                    val visit = openEditContactDraft(selected.id) ?: return@Button false
+                    confirmChange {
+                        it.state.draft?.let { draft -> draft.visit == visit && draft.editingContactId == selected.id } == true &&
+                            ContactsPlacement.Button.CANCEL in it.targets
+                    }
+                })
+            }
+        }
+        return ScreenSurface("contacts", "contacts-detail", controls)
     }
 
+    if (!frame.isDirectory()) return null
     val controls = buildList {
-        add(
-            ScreenControl.Field(CONTACTS_SEARCH_LABEL) { value ->
-                updateSearch(value)
-                uiState.value.searchQuery == value
-            },
-        )
-        for (filter in ContactsFilter.entries) {
-            add(
-                ScreenControl.Button(filter.label) {
+        frame.search?.let { search ->
+            add(search.fillField(CONTACTS_SEARCH_LABEL, uiState, ::replaceSearchOnScreen))
+            search.clearButton(uiState, ::replaceSearchOnScreen)?.let(::add)
+        }
+        if (ContactsPlacement.Button.FILTERS in frame.targets) {
+            for (filter in ContactsFilter.entries) {
+                add(ScreenControl.Button(filter.label) {
                     selectFilter(filter)
-                    uiState.value.filter == filter
-                },
-            )
+                    confirmChange {
+                        it.isDirectory() && it.state.filter == filter && it.state.searchQuery == state.searchQuery &&
+                            ContactsPlacement.Button.FILTERS in it.targets
+                    }
+                })
+            }
         }
-        if (!state.isPickerMode) {
-            add(
-                ScreenControl.Button(NEW_CONTACT_LABEL) {
-                    openNewContactDraft()
-                    uiState.value.draft != null
-                },
-            )
+        if (state.permissions.writeContacts && ContactsPlacement.Button.NEW in frame.targets) {
+            add(ScreenControl.Button(NEW_CONTACT_LABEL) {
+                val visit = openNewContactDraft()
+                confirmChange { it.state.draft?.visit == visit && ContactsPlacement.Button.CANCEL in it.targets }
+            })
+        }
+        val rows = frame.targets.filterIsInstance<ContactsPlacement.Row>()
+            .filter { it.position in 1..LAST_CONTACT_POSITION }.sortedBy { it.position }.take(11)
+        for (row in rows) {
+            add(ScreenControl.Button("Open contact in position ${row.position}") {
+                if (!openContact(row.contactId)) return@Button false
+                confirmChange { it.state.selectedContact?.id == row.contactId && ContactsPlacement.Button.BACK in it.targets }
+            })
         }
     }
-    val layer = when {
-        state.isPickerMode -> "contacts-picker"
-        state.filter == ContactsFilter.FAVORITES -> "contacts-favorites"
-        else -> "contacts-list"
-    }
-    return ScreenSurface("contacts", layer, controls)
+    return ScreenSurface("contacts", if (state.filter == ContactsFilter.FAVORITES) "contacts-favorites" else "contacts-list", controls)
+}
+
+private fun ContactDraftField.read(draft: ContactDraft): String = when (this) {
+    ContactDraftField.NAME -> draft.displayName
+    ContactDraftField.PHONE -> draft.phoneNumber
+    ContactDraftField.SECONDARY_PHONE -> draft.secondaryPhoneNumber
+    ContactDraftField.EMAIL -> draft.email
+    ContactDraftField.COMPANY -> draft.company
+    ContactDraftField.JOB_TITLE -> draft.jobTitle
+    ContactDraftField.ADDRESS -> draft.address
+    ContactDraftField.NOTES -> draft.notes
 }

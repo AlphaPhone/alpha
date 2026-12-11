@@ -378,6 +378,41 @@ public final class AlphaFloatingOverlayControllerTest {
         assertFalse(controls.getJSONObject(1).has("consequence"));
     }
 
+    // spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"
+    @Test public void keepsNativeContactAndReminderDraftActionsOnTheirMountedLayers() throws Exception {
+        var contacts = new ComponentName("ai.alphacompute.native.contacts", "ai.alphacompute.nativeapp.contacts.ContactsActivity");
+        var row = nativeAction("contacts", "contacts-list", "button", "Open contact in position 3");
+        assertNotNull(AlphaNativeScreen.Offer.parse(contacts, List.of(row), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(contacts, List.of(nativeAction("contacts", "contacts-list", "button", "Open contact in position 61")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(contacts, List.of(nativeAction("contacts", "contacts-detail", "button", "Open contact in position 3")), 1));
+        String contactDraft = "contacts-new";
+        var cancelContact = nativeAction("contacts", contactDraft, "button", "Cancel");
+        var phoneField = nativeAction("contacts", contactDraft, "field", "Second phone (optional)");
+        phoneField.getExtras().putString("value", "private phone value");
+        var draft = AlphaNativeScreen.Offer.parse(contacts, List.of(cancelContact, phoneField), 2);
+        assertNotNull(draft);
+        assertEquals("New contact", draft.text());
+        JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, draft));
+        assertEquals("destructive", metadata.getJSONObject("screen").getJSONArray("controls").getJSONObject(0).getString("consequence"));
+        assertFalse(metadata.toString().contains("private phone value"));
+        assertNull(AlphaNativeScreen.Offer.parse(contacts, List.of(phoneField, nativeAction("contacts", contactDraft, "button", "Save")), 2));
+
+        var reminders = new ComponentName("ai.alphacompute.native.reminders", "ai.alphacompute.nativeapp.reminders.RemindersActivity");
+        var overview = nativeAction("reminders", "reminders-overview", "field", "Search reminders");
+        assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(overview), 1));
+        var quick = nativeAction("reminders", "reminders-list", "field", "New reminder...");
+        assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(quick), 2));
+        assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(quick,
+            nativeAction("reminders", "reminders-list", "button", "Add")), 2));
+        for (String layer : List.of("reminders-list", "reminders-editor", "reminders-editor-alert")) {
+            var back = AlphaNativeScreen.Offer.parse(reminders, List.of(nativeAction("reminders", layer, "button", "Back")), 3);
+            assertNotNull(back);
+            JSONObject described = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, back));
+            assertEquals(!layer.equals("reminders-editor-alert"),
+                described.getJSONObject("screen").getJSONArray("controls").getJSONObject(0).has("consequence"));
+        }
+    }
+
     private static DirectAction nativeAction(String view, String layer, String role, String label) {
         Bundle extras = new Bundle();
         extras.putString("protocol", "ai.alphacompute.screen.v1");
