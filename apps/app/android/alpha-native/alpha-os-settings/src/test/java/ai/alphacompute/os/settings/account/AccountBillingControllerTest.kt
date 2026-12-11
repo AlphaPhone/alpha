@@ -152,7 +152,7 @@ class AccountBillingControllerTest {
                     )
                     "GET" to "/api/v1/subscriptions/plans" -> SettingsBrokerReply(
                         status = 200,
-                        body = """{"plans":[{"key":"pro_monthly","name":"Alpha Pro","amountCents":6000,"currency":"usd","interval":"month","allowance":{"amountUsd":"80"}},{"key":"plus_monthly","name":"Alpha Plus","amountCents":2000,"currency":"usd","interval":"month","allowance":{"amountUsd":"20"}}]}""",
+                        body = """{"plans":[{"key":"pro_monthly","name":"Alpha Pro","amountCents":6000,"currency":"usd","interval":"month","allowance":{"amountUsd":"80"},"includedPlanUsage":true},{"key":"plus_monthly","name":"Alpha Plus","amountCents":2000,"currency":"usd","interval":"month","allowance":{"amountUsd":"20"}}]}""",
                     )
                     "GET" to "/api/v1/billing/invoices" -> SettingsBrokerReply(
                         status = 200,
@@ -188,7 +188,10 @@ class AccountBillingControllerTest {
         assertEquals("Alpha Plus", state.plan?.planDisplayName)
         assertEquals("$12.50", state.plan?.formattedBalance)
         assertEquals(60, state.plan?.usagePercent)
+        assertEquals("$12.50 balance", state.plan?.usageLabel)
         assertEquals(listOf("plus_monthly", "pro_monthly"), state.offers.map { it.key })
+        assertEquals("$20.00 / month - $20 monthly compute allowance", state.offers.first().priceAndUsage)
+        assertEquals("$60.00 / month - Unlimited usage", state.offers.last().priceAndUsage)
         assertEquals(1, state.invoices.size)
         assertEquals("$20.00", state.invoices.first().formattedAmount)
         assertEquals("ALPHA-REF-7", state.referral?.code)
@@ -198,6 +201,38 @@ class AccountBillingControllerTest {
         assertTrue(state.googleAccounts.first().canSendMail)
         assertTrue(state.googleAccounts.first().canUseCalendar)
         controller.close()
+    }
+
+    @Test
+    fun includedPlanShowsUnlimitedUsageAtZeroAndKeepsSubscriptionControls() {
+        val snapshot = """{
+            "data": {
+                "account": {"status":"active"},
+                "balance": {"usdMicros":0},
+                "plan": {"key":"pro_monthly","source":"grant","effectiveUntil":null},
+                "grant": {"effectiveUntil":null},
+                "subscription": {"id":"sub-1","planKey":"plus_monthly","periodEnd":1800000000000,"cancelAtPeriodEnd":true},
+                "allowance": {"granted":20000000,"available":0},
+                "includedPlanUsage": true
+            }
+        }"""
+        val grant = requireNotNull(AccountBillingController.parseBillingSnapshot(snapshot))
+        assertEquals("Unlimited usage", grant.usageLabel)
+        assertNull(grant.usagePercent)
+        assertNull(grant.effectiveUntilMs)
+        assertTrue(grant.lifetimePro)
+        assertEquals("Alpha Pro", grant.planDisplayName)
+        assertEquals("sub-1", grant.subscriptionId)
+        assertEquals("Alpha Plus", grant.subscriptionPlanName)
+        assertTrue(grant.cancelAtPeriodEnd)
+
+        val paid = requireNotNull(AccountBillingController.parseBillingSnapshot(
+            snapshot.replace("\"source\":\"grant\"", "\"source\":\"subscription\""),
+        ))
+        assertEquals("Unlimited usage", paid.usageLabel)
+        assertNull(paid.usagePercent)
+        assertFalse(paid.lifetimePro)
+        assertEquals(1800000000000L, paid.effectiveUntilMs)
     }
 
     @Test
@@ -264,6 +299,7 @@ class AccountBillingControllerTest {
     fun checkoutPortalCancelKeepRedeemReferralGoogleConnectDisconnectAndConsentWork() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         var cancelAtPeriodEnd = false
+        var lifetimePro = false
         var googleConnected = true
         val bridge = FakeSettingsPlatformBridge().apply {
             signInHandler = { method, _ ->
@@ -290,7 +326,7 @@ class AccountBillingControllerTest {
                     )
                     "GET" to "/api/v1/billing/limits" -> SettingsBrokerReply(
                         status = 200,
-                        body = """{"data":{"account":{"status":"active"},"balance":{"usdMicros":0},"plan":{"key":"plus_monthly","source":"subscription"},"subscription":{"id":"sub-1","planKey":"plus_monthly","status":"active","cancelAtPeriodEnd":$cancelAtPeriodEnd,"revision":2}}}""",
+                        body = """{"data":{"account":{"status":"active"},"balance":{"usdMicros":0},"includedPlanUsage":$lifetimePro,"plan":{"key":"${if (lifetimePro) "pro_monthly" else "plus_monthly"}","source":"${if (lifetimePro) "grant" else "subscription"}"},"subscription":{"id":"sub-1","planKey":"plus_monthly","status":"active","cancelAtPeriodEnd":$cancelAtPeriodEnd,"revision":2}}}""",
                     )
                     "POST" to "/api/v1/subscriptions/checkout" -> {
                         val req = SettingsJson.parseObject(body)
@@ -306,6 +342,9 @@ class AccountBillingControllerTest {
                         body = """{"url":"https://billing.stripe.test/portal"}""",
                     )
                     "POST" to "/api/v1/subscriptions/cancel" -> {
+                        val req = SettingsJson.parseObject(body)
+                        assertEquals("sub-1", req?.str("subscriptionId"))
+                        assertEquals(2, req?.int("expectedSubscriptionRevision"))
                         cancelAtPeriodEnd = true
                         SettingsBrokerReply(status = 200, body = """{"status":"succeeded"}""")
                     }
@@ -364,6 +403,11 @@ class AccountBillingControllerTest {
 
         controller.startPlanCheckout("pro_monthly")
         advanceUntilIdle()
+        lifetimePro = true
+        controller.refresh()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.plan?.lifetimePro == true)
+        assertEquals("Alpha Plus", controller.state.value.plan?.subscriptionPlanName)
         controller.openBillingPortal()
         advanceUntilIdle()
         controller.cancelSubscription()

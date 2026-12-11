@@ -16,7 +16,10 @@ it as `signIn` from [Session](./session.md), which also resets the plan
 whenever the sign-in changes.
 
 The Account sheet reads a separate, authenticated Cloud snapshot while it is
-open to show the account's plan, credit balance and any current allowance.
+open to show the account's plan. When Cloud confirms usage is included, the
+sheet shows unlimited usage and hides allowance, credit balance and top-up
+controls. A lifetime membership grant shows free lifetime access. Accounts
+that pay by usage can see their credit balance and current allowance.
 When Cloud confirms a personal complimentary compute grant, the sheet also
 shows that chat and speech are unlimited and free for life.
 The same Cloud subject and organization must answer before and after the

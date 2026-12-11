@@ -1,9 +1,10 @@
 // spec/cloud/rollout.md, "Story: Render a deployment only when it is provisioned"; spec/cloud/rollout.md, "The API Worker's bindings repeat its profile's origins and database, and its registry is Alpha's registration of that environment"
 // spec/cloud/index.md, "Alpha's own cloud uses Cloudflare to mail sign-in codes from its own address"
 // spec/cloud/rollout.md, "The rendered Alpha Cloud profile includes Maps with every valid plan"
+// spec/cloud/rollout.md, "Verified AlphaCompute accounts receive lifetime Pro and valid plans include usage"
 import type { CloudEnvironment, CloudProfile, EnvironmentProfile } from "@elizaos/cloud"
 import type { Registration } from "../gen/cloud.effect.vibe"
-import { renderAccepted, renderedMapsFunding, renderProblems, type ResourceId } from "../gen/cloud__rollout.effect.vibe"
+import { alphaSubscriptionPolicy, renderAccepted, renderedMapsFunding, renderProblems, type ResourceId } from "../gen/cloud__rollout.effect.vibe"
 import { entryOf } from "./alpha.vibe"
 import { sha256Hex } from "./digest.ts"
 
@@ -108,13 +109,13 @@ export interface RenderedEnvironment {
   readonly profile: string
 }
 
-/** One environment's profile as it is bundled: its Maps provider, when configured, with the funding the spec renders for it. */
-function includeMaps(settings: EnvironmentProfile): EnvironmentProfile {
+/** Apply Alpha's subscription and Maps policies when bundling an operator's saved profile. */
+function includePlanServices(settings: EnvironmentProfile): EnvironmentProfile {
+  const covered = settings.billing === undefined ? settings : { ...settings, billing: { ...settings.billing, ...alphaSubscriptionPolicy } }
   const maps = settings.maps
-  if (maps === undefined || maps.provider === "none") return settings
+  if (maps === undefined || maps.provider === "none") return covered
   const funding = renderedMapsFunding(true, maps.funding === "included" ? "Included" : "Unfunded")
-  if (funding === "Unfunded") return settings
-  return { ...settings, maps: { ...maps, funding: "included" } }
+  return funding === "Included" ? { ...covered, maps: { ...maps, funding: "included" } } : covered
 }
 
 /** Renders both Workers of one environment from their templates, refused while a resource is unprovisioned or a host of the shipped Eliza Cloud leaks in. */
@@ -124,8 +125,8 @@ export effect function renderEnvironment(templates: { readonly api: unknown; rea
   const shared = { workerName: resources.workerName, accountId: resources.accountId, hyperdriveId: resources.hyperdriveId, apiHost: hostOf(settings.api), webHost: hostOf(settings.web) }
   const sendEmail = settings.mail.kind === "binding" ? [{ name: settings.mail.binding, allowed_sender_addresses: [settings.mailSender] }] : []
   const text = JSON.stringify({ ...profile, environments: {
-    production: includeMaps(profile.environments.production),
-    staging: includeMaps(profile.environments.staging),
+    production: includePlanServices(profile.environments.production),
+    staging: includePlanServices(profile.environments.staging),
   } })
   const rendered = {
     api: filled(templates.api, { ...shared, main: paths.apiMain, assetsDirectory: paths.assets, sendEmail, profileLiteral: JSON.stringify(text), vars: apiVars(profile, environment, registration, sha256Hex(text)) }),

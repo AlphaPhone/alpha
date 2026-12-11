@@ -1,4 +1,5 @@
 // spec/app/account/signIn.md, "The phone writes a typed number in international form, and leaves a number already in that form as it is"
+import type { PlanOffer } from "@elizaos/cloud";
 import { opaque } from "../../gen/app__account__signIn.effect.vibe";
 
 const formatting = /[\s().-]/g;
@@ -52,9 +53,11 @@ export function formatUsdMicros(micros: number): string {
   return formatUsdCents(Math.round(micros / 10_000));
 }
 
-/** Formats a Cloud decimal USD string (such as `"25.000000"`) as whole dollars when exact, else dollars and cents; undefined when it is not a decimal. */
-export function formatUsdAmount(raw: string): string | undefined {
-  return decimalUsd.test(raw) ? allowanceUsd.format(raw as Intl.StringNumericLiteral) : undefined;
+/** The usage terms returned with this subscription offer. */
+export function planUsageDescription(offer: PlanOffer): string | undefined {
+  if (offer.includedPlanUsage === true) return "Unlimited cloud usage";
+  const amount = offer.allowance.amountUsd;
+  return decimalUsd.test(amount) ? `${allowanceUsd.format(amount as Intl.StringNumericLiteral)}/mo allowance` : undefined;
 }
 
 /** Formats a Unix timestamp in seconds or milliseconds as a short locale date. */

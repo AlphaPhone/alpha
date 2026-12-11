@@ -62,6 +62,7 @@ module voiceWire {
     readonly sponsored?: boolean
     readonly sponsoredInference?: boolean
     readonly sponsoredSpeech?: boolean
+    readonly planUsageUntil?: number
     readonly inferenceRefused?: boolean
     readonly speechRefused?: boolean
     readonly creditsOnly?: boolean
@@ -234,7 +235,9 @@ module voiceWire {
         inference: Schema.String,
         speech: Schema.String,
       })),
-      complimentaryCompute: Schema.optional(Schema.Unknown),
+      plan: Schema.optional(Schema.Struct({ effectiveUntil: Schema.NullOr(Schema.Number) })),
+      includedPlanUsage: Schema.optional(Schema.Boolean),
+      complimentaryCompute: Schema.optional(Schema.Struct({ priceMicros: Schema.Literal(0), effectiveUntil: Schema.Null })),
       sponsoredInference: Schema.optional(Schema.Boolean),
     }),
   })
@@ -420,16 +423,18 @@ module voiceWire {
     return parsed.value
   }
 
-  /** Parse `/api/v1/user` and `/api/v1/billing/limits` payloads into a cached voice principal. @throws {never} */
+  /** Resolve the account and its verified billing response before caching voice admission. */
   export function parseUserPrincipal(rawUser: unknown, rawLimits: unknown): VoicePrincipal | undefined {
     const parsedUser = Schema.decodeUnknownOption(userProfileSchema)(rawUser)
     if (Option.isNone(parsedUser)) return undefined
     const base = { userId: parsedUser.value.data.id, organizationId: parsedUser.value.data.organization_id ?? "" }
     const parsedLimits = Schema.decodeUnknownOption(billingLimitsSchema)(rawLimits)
-    if (Option.isNone(parsedLimits)) return { ...base, funded: false, remainingMicros: 0 }
+    if (Option.isNone(parsedLimits)) throw new VoiceRefusal(503, "billing_unavailable", 5)
     const limits = parsedLimits.value.data
     const active = limits.account.status === "active"
-    const sponsoredSpeech = limits.complimentaryCompute !== undefined
+    if (limits.includedPlanUsage === true && !limits.plan) throw new VoiceRefusal(503, "billing_unavailable", 5)
+    const included = limits.includedPlanUsage === true
+    const sponsoredSpeech = active && (limits.complimentaryCompute !== undefined || included)
     const sponsoredInference = sponsoredSpeech || limits.sponsoredInference === true
     const inferenceLane = limits.funding?.inference
     const speechLane = limits.funding?.speech
@@ -445,6 +450,7 @@ module voiceWire {
     return {
       ...base,
       funded,
+      ...(included && !limits.complimentaryCompute && limits.plan?.effectiveUntil != null ? { planUsageUntil: limits.plan.effectiveUntil } : {}),
       sponsored: sponsoredSpeech,
       sponsoredInference,
       sponsoredSpeech,
@@ -455,7 +461,8 @@ module voiceWire {
     }
   }
 
-  function assertPrincipalFunded(principal: VoicePrincipal, needsSpeech = true): void {
+  function assertPrincipalFunded(principal: VoicePrincipal, needsSpeech: boolean, now: number): void {
+    if (principal.planUsageUntil !== undefined && now >= principal.planUsageUntil) throw new VoiceRefusal(503, "billing_unavailable", 1)
     if (principal.inferenceRefused === true) throw new VoiceRefusal(402, "insufficient_credits")
     if (needsSpeech && principal.speechRefused === true) throw new VoiceRefusal(402, "insufficient_credits")
     if (principal.funded === false) throw new VoiceRefusal(402, "insufficient_credits")
@@ -985,7 +992,7 @@ module voiceWire {
     runtime.authCache.set(key, {
       principal,
       softExpiresAt: now + effectiveSoft,
-      hardExpiresAt: now + Math.max(effectiveSoft, effectiveHard),
+      hardExpiresAt: Math.min(now + Math.max(effectiveSoft, effectiveHard), principal.planUsageUntil ?? Number.POSITIVE_INFINITY),
       allowSwr: !depleted && effectiveHard > effectiveSoft,
     })
   }
@@ -1798,7 +1805,7 @@ module voiceWire {
     const ttsEnabled = body.tts !== false
     const textInput = body.text?.trim() ?? ""
     if (!audioPcm && textInput.length === 0 && messages.length === 0) throw new VoiceRefusal(400, "empty_turn")
-    assertPrincipalFunded(auth.principal, Boolean(audioPcm) || ttsEnabled)
+    assertPrincipalFunded(auth.principal, Boolean(audioPcm) || ttsEnabled, (runtime.deps.now ?? Date.now)())
 
     const turnId = body.turnId ?? generateTurnId()
     const ttsContextId = generateTurnId()
@@ -2279,7 +2286,7 @@ module voiceWire {
     abortSpeculativeWsTurn(ctx)
     const principal = currentWsPrincipal(ctx) ?? auth.principal
     try {
-      assertPrincipalFunded(principal, armed.ttsEnabled || ctx.sttStreamedBytes > 0)
+      assertPrincipalFunded(principal, armed.ttsEnabled || ctx.sttStreamedBytes > 0, ctx.now())
     } catch {
       return
     }
@@ -2372,7 +2379,7 @@ module voiceWire {
     }
     if (!principal || ctx.closed) return
     try {
-      assertPrincipalFunded(principal, ttsEnabled || ctx.sttStreamedBytes > 0)
+      assertPrincipalFunded(principal, ttsEnabled || ctx.sttStreamedBytes > 0, ctx.now())
     } catch (error) {
       abortSpeculativeWsTurn(ctx)
       sendWsJson(ctx.server, { t: "error", turnId, code: error instanceof VoiceRefusal ? error.code : "insufficient_credits" })
@@ -2621,7 +2628,7 @@ module voiceWire {
     }
     const principal = currentWsPrincipal(ctx) ?? ctx.auth.principal
     try {
-      assertPrincipalFunded(principal, true)
+      assertPrincipalFunded(principal, true, ctx.now())
     } catch (error) {
       const code = error instanceof VoiceRefusal ? error.code : "insufficient_credits"
       sendWsJson(ctx.server, { t: "error", code })
@@ -2724,7 +2731,7 @@ module voiceWire {
       const nextTts = frame.tts ?? ctx.ttsEnabled
       const principal = currentWsPrincipal(ctx) ?? ctx.auth.principal
       try {
-        assertPrincipalFunded(principal, nextTts)
+        assertPrincipalFunded(principal, nextTts, ctx.now())
       } catch (error) {
         const code = error instanceof VoiceRefusal ? error.code : "insufficient_credits"
         sendWsJson(ctx.server, { t: "error", code })
@@ -2944,7 +2951,7 @@ module voiceWire {
       : undefined
     let releaseSocketSlot: (() => void) | undefined
     if (initialAuth) {
-      assertPrincipalFunded(initialAuth.principal, false)
+      assertPrincipalFunded(initialAuth.principal, false, (runtime.deps.now ?? Date.now)())
       releaseSocketSlot = acquireSocketSlot(runtime, initialAuth.keyHash)
     }
     const headers = securityHeaders(origin)

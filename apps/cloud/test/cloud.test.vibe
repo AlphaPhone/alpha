@@ -168,7 +168,7 @@ error NotHosted { name: string }
 /** A gate's answer was not what Alpha needs. */
 error GateRefused { gate: Gate; answer: string }
 
-const owner = "owner@alpha.test"
+const owner = "owner@alphacompute.ai"
 const alpha = stagingSeed.clients[0]
 
 /**
@@ -258,6 +258,12 @@ effect function gatesOf(local: string, name: string) {
           catch: (cause) => refuse(String(cause)),
         })
         if (read.account.email !== owner || read.entitlement === "" || read.plans.map((plan) => plan.key).join() !== "plus_monthly,pro_monthly") throw refuse(read)
+        // spec/cloud/rollout.md, "Verified AlphaCompute accounts receive lifetime Pro and valid plans include usage"
+        const snapshot = try tryPromise({ try: () => client.snapshot(), catch: (cause) => refuse(String(cause)) })
+        try Effect.try(() => assert.deepStrictEqual(
+          [snapshot.plan, snapshot.grant?.family, snapshot.subscription, snapshot.balance.usdMicros, snapshot.includedPlanUsage],
+          [{ key: "pro_monthly", source: "grant", effectiveUntil: null }, "domain-lifetime-pro", null, 0, true],
+        ))
         return
       }
       case "BillingRefused": {
@@ -409,6 +415,13 @@ describe(`Alpha's own cloud is rendered only when provisioned (spec/cloud/rollou
     try holds(() => assert.deepStrictEqual(
       [bundled.environments.production.maps, bundled.environments.staging.maps],
       [{ ...settings.maps, funding: "included" }, { ...profile.environments.staging.maps, funding: "included" }]))
+    // spec/cloud/rollout.md, "Verified AlphaCompute accounts receive lifetime Pro and valid plans include usage"
+    for (const environment of ["production", "staging"] as const) {
+      const expectedBilling = {
+        ...profile.environments[environment].billing!, lifetimeProEmailDomain: "alphacompute.ai", planIncludesUsage: true,
+      }
+      try holds(() => assert.deepStrictEqual(bundled.environments[environment].billing, expectedBilling))
+    }
     try holds(() => assert.deepStrictEqual(edge.vars, { CLOUD_ENVIRONMENT: "production", PUBLIC_API_ORIGIN: settings.api, WEB_ORIGIN: settings.web }))
     // spec/cloud/index.md, "Alpha's own cloud uses Cloudflare to mail sign-in codes from its own address"
     try holds(() => assert.deepStrictEqual([api.send_email, api.vars.EMAIL_FROM, "send_email" in edge], [

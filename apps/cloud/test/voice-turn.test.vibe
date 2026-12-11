@@ -888,6 +888,8 @@ module node {
   export async function testRealBillingPrincipalAnd503Retry(): Promise<void> {
     const rawUser = { success: true, data: { id: "usr-real", organization_id: "org-real" } }
 
+    assert.throws(() => parseUserPrincipal(rawUser, { data: {} }), /billing_unavailable/)
+
     const subscriber = parseUserPrincipal(rawUser, {
       data: {
         account: { status: "active" },
@@ -899,6 +901,19 @@ module node {
     assert.strictEqual(subscriber?.funded, true)
     assert.strictEqual(subscriber?.remainingMicros, 5_000_000)
     assert.strictEqual(subscriber?.sponsoredSpeech, false)
+
+    const planLimits = {
+      account: { status: "active" }, balance: { usdMicros: 0 }, allowance: null,
+      plan: { effectiveUntil: 123456 }, includedPlanUsage: true,
+    }
+    const included = parseUserPrincipal(rawUser, { data: planLimits })
+    assert.strictEqual(included?.funded, true)
+    assert.strictEqual(included?.sponsoredSpeech, true)
+    assert.strictEqual(included?.remainingMicros, Number.POSITIVE_INFINITY)
+    assert.strictEqual(included?.planUsageUntil, 123456)
+    const suspended = parseUserPrincipal(rawUser, { data: { ...planLimits, account: { status: "suspended" } } })
+    assert.strictEqual(suspended?.funded, false)
+    assert.strictEqual(suspended?.sponsoredSpeech, false)
 
     const expiredAllowance = parseUserPrincipal(rawUser, {
       data: {
@@ -951,7 +966,8 @@ module node {
     try {
       const { profileText, env, transport } = buildProfileAndEnv(cerebras.baseUrl, cartesia)
       const bound = { ...env, CLOUD_PROFILE: profileText } as unknown as CloudBindings
-      const runtime = createAlphaVoiceRuntime(transport)
+      let observedAt = 123_455
+      const runtime = createAlphaVoiceRuntime({ ...transport, now: () => observedAt })
       let failLimits = true
       const upstreamFetch = async (request: Request): Promise<Response> => {
         const path = new URL(request.url).pathname
@@ -960,16 +976,17 @@ module node {
         }
         if (path === "/api/v1/billing/limits") {
           if (failLimits) return new Response(JSON.stringify({ error: "service_unavailable" }), { status: 503 })
-          return new Response(JSON.stringify(inferenceOnlyPayload), { status: 200, headers: { "Content-Type": "application/json" } })
+          const stillIncluded = request.headers.get("Authorization") === "Bearer plan-token" && observedAt < planLimits.plan.effectiveUntil
+          return new Response(JSON.stringify(stillIncluded ? { data: planLimits } : inferenceOnlyPayload), { status: 200, headers: { "Content-Type": "application/json" } })
         }
         return new Response(null, { status: 404 })
       }
 
-      const sendLiveTurn = (text: string, tts: boolean) =>
+      const sendLiveTurn = (text: string, tts: boolean, token = "live-token") =>
         serveAlphaVoice(
           new Request(`https://api.alphaphone.dev${ALPHA_VOICE_TURN_PATH}`, {
             method: "POST",
-            headers: { Authorization: "Bearer live-token", "Content-Type": "application/json" },
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
             body: JSON.stringify({ text, tts }),
           }),
           bound,
@@ -987,6 +1004,14 @@ module node {
       const inferenceAllowed = await sendLiveTurn("Text only", false)
       assert.strictEqual(inferenceAllowed.status, 200)
       await readNdjson(inferenceAllowed)
+
+      const spoken = await sendLiveTurn("Speak with my plan", true, "plan-token")
+      assert.strictEqual(spoken.status, 200)
+      const events = await readNdjson(spoken)
+      assert.ok(events.some((event) => event.t === "audio_chunk"))
+      observedAt = planLimits.plan.effectiveUntil
+      const afterPlan = await sendLiveTurn("My plan just expired", true, "plan-token")
+      assert.strictEqual(afterPlan.status, 402)
     } finally {
       await cerebras.close()
       await cartesia.stop()

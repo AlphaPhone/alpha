@@ -651,7 +651,7 @@
     },
     "spec/app/account/plan.md": {
       "@document": [
-        "cf45060740f0"
+        "ae7212e6c82a"
       ],
       "## Story: Know my plan": [
         "3badae9b0fce"
@@ -877,7 +877,7 @@
         "80e0de1a3ad7"
       ],
       "Story: Pay in the browser / The plans and their prices are read from Cloud, and only the newest reading is taken": [
-        "0f919337bc83",
+        "181c01bb6eb8",
         "d18012b7fa67",
         "ffde6101be79"
       ],
@@ -25804,6 +25804,10 @@
         "f5f3cbb50ec1",
         "5ee86ce341b5"
       ],
+      "Story: Render a deployment only when it is provisioned / Verified AlphaCompute accounts receive lifetime Pro and valid plans include usage": [
+        "73e987a90fa8",
+        "38b9dc6376cf"
+      ],
       "## Story: Serve one reviewed profile from the API Worker": [
         "4b2851c38414"
       ],
@@ -25835,7 +25839,7 @@
         "05ffb5d096c2"
       ],
       "Story: Tell whether a deployed environment is ready / Alpha's own cloud is ready only when each public gate passes: the provisioning smoke reads, then the entitlement keys, Alpha's sign-in configuration, the plans and the sign-in return page on the App Link host": [
-        "5b084e723fc5",
+        "dcfb5daba8da",
         "2456d12a37a9"
       ]
     },
