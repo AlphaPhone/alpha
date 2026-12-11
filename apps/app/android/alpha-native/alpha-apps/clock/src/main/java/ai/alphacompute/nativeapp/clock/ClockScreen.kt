@@ -123,21 +123,23 @@ internal class ClockScreenMounts(private val changed: () -> Unit) {
 
     val covered: Boolean get() = covers.isNotEmpty()
 
-    fun visibleLabels(page: ClockScreenPage?): Set<String> = buildSet {
-        for ((label, placement) in controls.values) {
+    fun visibleControls(page: ClockScreenPage): Map<String, Any> = buildMap {
+        for ((token, control) in controls) {
+            val (label, placement) = control
             if (!placement.isAttached) continue
             val bounds = placement.boundsInWindow()
             val inWindow = placement.size.width > 0 && placement.size.height > 0 &&
                 bounds.width + 1 >= placement.size.width && bounds.height + 1 >= placement.size.height
             if (!inWindow) continue
             when (label) {
-                ALARM_LABEL_FIELD -> if (page is ClockScreenPage.Alarm && fieldText[label] == page.draft.label) add(label)
-                TIMER_LABEL_FIELD -> if (page is ClockScreenPage.TimerDraft && fieldText[label] == page.label) add(label)
-                SEARCH_CITY_LABEL -> if (page is ClockScreenPage.CityPicker && searchFrames.capture(page) != null) {
-                    add(label)
-                    if (page.query.isNotEmpty()) add(CLEAR_SEARCH_LABEL)
+                ALARM_LABEL_FIELD -> if (page is ClockScreenPage.Alarm && fieldText[label] == page.draft.label) put(label, token)
+                TIMER_LABEL_FIELD -> if (page is ClockScreenPage.TimerDraft && fieldText[label] == page.label) put(label, token)
+                SEARCH_CITY_LABEL -> if (page is ClockScreenPage.CityPicker) {
+                    val search = searchFrames.capture(page) ?: continue
+                    put(label, token)
+                    if (search.clearVisible) put(CLEAR_SEARCH_LABEL, token)
                 }
-                else -> add(label)
+                else -> put(label, token)
             }
         }
     }
@@ -265,13 +267,6 @@ private val OgTabOrder: List<ClockTab> = listOf(
     ClockTab.ALARMS,
     ClockTab.TIMER,
     ClockTab.STOPWATCH,
-)
-
-private val RepeatPresets: List<Pair<String, Int>> = listOf(
-    "Weekdays" to AlarmScheduleCalculator.MASK_WEEKDAYS,
-    "Weekends" to AlarmScheduleCalculator.MASK_WEEKENDS,
-    "Every day" to AlarmScheduleCalculator.MASK_EVERY_DAY,
-    "One-time" to 0,
 )
 
 private val SnoozeChoices: List<Int> = listOf(5, 10, 15, 20, 30)
@@ -936,7 +931,7 @@ private fun AlarmsTabContent(
                 OgEmptyState(
                     icon = Icons.Outlined.Alarm,
                     title = "No alarms",
-                    actionLabel = "Add alarm",
+                    actionLabel = NEW_ALARM_LABEL,
                     palette = palette,
                     onAction = onNewAlarm,
                 )
@@ -1680,7 +1675,8 @@ private fun StopwatchTabContent(
     onReset: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isPaused = !stopwatch.isRunning && stopwatch.currentElapsedMs > 0L
+    val toggleLabel = stopwatch.toggleLabel
+    val isPaused = toggleLabel == RESUME_STOPWATCH_LABEL
     val lastLapTotal = stopwatch.laps.firstOrNull()?.totalElapsedMs ?: 0L
     val currentSplitMs = (stopwatch.currentElapsedMs - lastLapTotal).coerceAtLeast(0L)
 
@@ -1764,7 +1760,7 @@ private fun StopwatchTabContent(
                 } else {
                     Button(
                         onClick = onLap,
-                        enabled = stopwatch.isRunning,
+                        enabled = stopwatch.canLap,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = palette.secondary,
@@ -1774,7 +1770,8 @@ private fun StopwatchTabContent(
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp),
+                            .height(48.dp)
+                            .then(if (stopwatch.canLap) Modifier.clockControl(LAP_STOPWATCH_LABEL) else Modifier),
                     ) {
                         Text(
                             text = LAP_STOPWATCH_LABEL,
@@ -1793,7 +1790,8 @@ private fun StopwatchTabContent(
                     ),
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp),
+                        .height(48.dp)
+                        .clockControl(toggleLabel),
                 ) {
                     Icon(
                         imageVector = if (stopwatch.isRunning) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
@@ -1802,11 +1800,7 @@ private fun StopwatchTabContent(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = when {
-                            stopwatch.isRunning -> PAUSE_STOPWATCH_LABEL
-                            isPaused -> "Resume"
-                            else -> START_STOPWATCH_LABEL
-                        },
+                        text = toggleLabel,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -1871,6 +1865,7 @@ private fun StopwatchTabContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(if (lap === stopwatch.laps.first()) Modifier.clockControl(lap.rowLabel) else Modifier)
                                     .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -2121,7 +2116,7 @@ private fun AlarmEditorSheetOverlay(
                                     contentColor = palette.foreground,
                                 ),
                                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 0.dp),
-                                modifier = Modifier.height(44.dp),
+                                modifier = Modifier.height(44.dp).clockControl(timePeriod),
                             ) {
                                 Text(
                                     text = timePeriod,
@@ -2165,6 +2160,7 @@ private fun AlarmEditorSheetOverlay(
                                 val selected = draft.daysMask == presetMask
                                 Surface(
                                     onClick = { onSetDaysMask(presetMask) },
+                                    modifier = Modifier.clockControl(presetLabel),
                                     shape = CircleShape,
                                     color = if (selected) palette.foreground else palette.secondary,
                                 ) {
@@ -2326,7 +2322,7 @@ private fun AlarmEditorSheetOverlay(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "Vibrate",
+                                    text = VIBRATE_LABEL,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.foreground,
@@ -2334,6 +2330,7 @@ private fun AlarmEditorSheetOverlay(
                                 Switch(
                                     checked = draft.vibrate,
                                     onCheckedChange = onVibrateChange,
+                                    modifier = Modifier.clockControl(VIBRATE_LABEL).semantics { contentDescription = VIBRATE_LABEL },
                                     colors = ogSwitchColors(palette),
                                 )
                             }

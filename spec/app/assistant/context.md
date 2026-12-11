@@ -933,7 +933,11 @@ private page retires that context. Native controls never fall back to
 reading the underlying window.
 
 In the native apps, the current rendered view decides which of these
-controls are present. Maps can edit Search, zoom, change map style,
+controls are present. The Browser, Calendar and Clock descriptions identify
+the active tab, panel or editor by its public purpose, without the address,
+event or draft values. A Calendar refresh that returns to the same view
+needs a fresh rendering before its controls work again, including when the
+owner has declined calendar access. Maps can edit Search, zoom, change map style,
 open a visible result by position and close results, directions, saved
 places or place details. The offer omits queries, places and coordinates.
 Camera can switch lenses or zoom on the live preview without publishing
@@ -971,16 +975,21 @@ view and revision in both the observation and the description. Opening the
 native sheet can start WebView engine preparation asynchronously on an owned
 view. The hidden screen worker opens when a live request needs it after the
 engine is ready. A request retired during startup cannot reach that worker.
-Closing
-the sheet or turning See screen off ends that permission. The complete
-owner request **Hide Ask Alpha** or **Press Hide Ask Alpha** uses the
-visible Hide control of the current floating sheet when it is idle and
-unlocked. It closes that sheet through the same handler as tapping Hide.
-**What controls are on the Ask Alpha sheet?** uses the current sheet's
-drawn header and composer to name their visible controls and the screen
-sharing setting. Typing and submitting **Press See screen** uses that sheet's
-visible sharing toggle and confirms the changed setting when the control can
-be used. Typing and submitting **Press Voice dictation** removes that command
+Closing the sheet or turning See screen off ends that permission.
+**What controls are on the Ask Alpha sheet?** names the controls on the
+current header, open panels and composer after the request clears. It reports
+the See screen setting. The owner changes that preference in Settings.
+**Press Minimize chat**, **Hide Ask Alpha** and **Press Hide Ask Alpha**
+use the same visible minimize control on the unlocked, idle sheet.
+The owner can expand or shrink chat, open and close history, start a new
+chat and open the attachment panel to search chat. Appending **on the Ask
+Alpha sheet** to a named press distinguishes it from the same label in the
+app behind the sheet. **Fill Search messages on the Ask Alpha sheet with**
+and a value updates only the mounted search field.
+The owner can move between matches and close search. The sheet never
+lists message contents, search terms or past conversation titles. Local
+navigation cannot send a message, select a file or start recording.
+Typing and submitting **Press Voice dictation** removes that command
 from the current composer and uses the sheet's visible microphone control,
 with the normal microphone permission and capture status. A recording
 started by the sheet's dictation control keeps going when the sheet collapses
@@ -1009,6 +1018,8 @@ composer with the literal value. It confirms only after reading that value
 back from the mounted composer. Turning off See screen, covering or retiring
 the sheet, or starting a review withholds the fill. The value remains a
 draft in the owner's field and the local confirmation does not repeat it.
+A spoken, suggested or attachment-bearing local fill cannot send that value
+as a chat request.
 An ordinary Core sheet can fill its own field even when the app behind it
 cannot supply an Assist description. A retired Assist visit cannot carry a
 fill into a newly opened sheet.

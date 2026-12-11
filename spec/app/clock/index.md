@@ -24,12 +24,18 @@ screen.
 > World Clock, Alarms, Timers and Stopwatch, open one editor at a time, and
 > have Back close it before leaving Clock.
 
-On the signed native Clock, Ask Alpha can open the mounted alarm or timer
-draft and fill its labeled field, adjust the draft time, or open and search
-the World Clock city picker. Each action confirms on the composed Clock
-view. The owner reviews **Cancel** before Ask Alpha discards an alarm
-draft. Starting a timer, scheduling an alarm and choosing a city stay
-with the owner's Clock controls.
+On the signed native Clock, Ask Alpha names the current tab or editor.
+**New alarm** opens the draft even when the list is empty. Ask Alpha can
+fill the alarm and timer labels, adjust draft times, toggle vibration and
+choose a visible repeat preset in a new or existing alarm draft. It can open and search the
+World Clock city picker and clear a search while the clear control is drawn.
+On Stopwatch it can start, pause, resume and record a lap. It confirms
+the change on the mounted view, including the new lap row. Elapsed time
+alone does not end the visit. Changing the stopwatch session, replacing
+the saved alarm being edited or opening another layer ends the offer.
+The owner reviews **Cancel** before Ask Alpha discards an alarm draft.
+Starting a timer, scheduling an alarm, resetting the stopwatch and choosing
+a city stay with the owner's Clock controls.
 
 ### Clock holds its active tab, starting on World, the sheet showing over it, any ringing alarm or timer, and whether alert audio is active
 

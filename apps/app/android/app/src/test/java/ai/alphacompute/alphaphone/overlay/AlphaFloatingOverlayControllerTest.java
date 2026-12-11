@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone.overlay;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -370,6 +371,18 @@ public final class AlphaFloatingOverlayControllerTest {
     // spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"
     @Test public void keepsNativeClockTimerAndAlarmFieldsOnTheirOwnDrafts() throws Exception {
         var clock = new ComponentName("ai.alphacompute.native.clock", "ai.alphacompute.nativeapp.clock.ClockActivity");
+        var alarms = AlphaNativeScreen.Offer.parse(clock, List.of(
+            nativeAction("clock", "clock-alarms", "button", "New alarm")), 1);
+        assertNotNull(alarms);
+        assertTrue(alarms.summary().contains("New alarm"));
+        var running = AlphaNativeScreen.Offer.parse(clock, List.of(
+            nativeAction("clock", "clock-stopwatch", "button", "Pause"),
+            nativeAction("clock", "clock-stopwatch", "button", "Lap")), 2);
+        assertNotNull(running);
+        assertNotEquals(alarms.text(), running.text());
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(
+            nativeAction("clock", "clock-stopwatch", "button", "Reset")), 2));
+
         var timer = nativeAction("clock", "clock-new-timer", "field", "Timer label");
         var timerDraft = AlphaNativeScreen.Offer.parse(clock, List.of(timer,
             nativeAction("clock", "clock-new-timer", "button", "Increase Seconds")), 1);
@@ -381,7 +394,10 @@ public final class AlphaFloatingOverlayControllerTest {
 
         var cancel = nativeAction("clock", "clock-new-alarm", "button", "Cancel");
         var alarmDraft = AlphaNativeScreen.Offer.parse(clock, List.of(cancel,
-            nativeAction("clock", "clock-new-alarm", "field", "Alarm label")), 2);
+            nativeAction("clock", "clock-new-alarm", "field", "Alarm label"),
+            nativeAction("clock", "clock-new-alarm", "button", "Weekdays"),
+            nativeAction("clock", "clock-new-alarm", "button", "Vibrate"),
+            nativeAction("clock", "clock-new-alarm", "button", "AM")), 2);
         assertNotNull(alarmDraft);
         JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, alarmDraft));
         var controls = metadata.getJSONObject("screen").getJSONArray("controls");
@@ -940,6 +956,99 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertEquals(afterRecognition, voiceCalls.size());
                 assertEquals(8, messages.getChildCount());
                 assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+
+                Consumer<String> submit = request -> {
+                    composer.setText(request);
+                    assertTrue(send.performClick());
+                    assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+                };
+                String readSheet = "What controls are on the Ask Alpha sheet?";
+                String onSheet = " on the Ask Alpha sheet";
+                submit.accept(readSheet);
+                String resting = messageText(messages.getChildAt(messages.getChildCount() - 1));
+                assertTrue(resting.contains("New chat, Chat history"));
+                assertTrue(resting.contains("Minimize chat"));
+                assertTrue(resting.contains("Add attachment, Message Alpha, Talk."));
+                assertFalse(resting.contains("Search chat"));
+                assertFalse(resting.contains("Typed draft"));
+                assertFalse(resting.contains("Send"));
+                assertTrue(resting.contains("See screen is on."));
+                submit.accept("Press Talk" + onSheet);
+                submit.accept("Press Send" + onSheet);
+                assertEquals(afterRecognition, voiceCalls.size());
+
+                View expand = root.findViewById(R.id.alpha_overlay_expand);
+                String originalDetent = expand.getContentDescription().toString();
+                submit.accept("Press " + originalDetent);
+                assertFalse(originalDetent.contentEquals(expand.getContentDescription()));
+                submit.accept("Press " + expand.getContentDescription());
+                assertEquals(originalDetent, expand.getContentDescription().toString());
+
+                View panel = root.findViewById(R.id.alpha_overlay_attach_sheet);
+                submit.accept("Press Add attachment");
+                assertTrue(panel.isShown());
+                submit.accept(readSheet);
+                String expanded = messageText(messages.getChildAt(messages.getChildCount() - 1));
+                assertTrue(expanded.contains("Search chat"));
+                assertTrue(expanded.contains("Close attachments"));
+                assertFalse(expanded.contains("Add attachment"));
+                submit.accept("Press Close attachments" + onSheet);
+                assertFalse(panel.isShown());
+
+                submit.accept("Press Add attachment");
+                submit.accept("Press Search chat");
+                assertTrue(overlay.isSheetSearchOpen());
+                assertFalse(panel.isShown());
+                EditText search = root.findViewById(R.id.alpha_overlay_search_input);
+                submit.accept("Fill Search messages" + onSheet + " with Message Alpha");
+                assertEquals("Message Alpha", search.getText().toString());
+                assertEquals("", composer.getText().toString());
+                assertTrue(overlay.sheetSearchMatchCount() > 1);
+                int firstMatch = overlay.sheetSearchCurrentIndex();
+                submit.accept("Press Next match");
+                assertTrue(firstMatch != overlay.sheetSearchCurrentIndex());
+                submit.accept("Press Previous match");
+                assertEquals(firstMatch, overlay.sheetSearchCurrentIndex());
+                submit.accept("Press Close search" + onSheet);
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1));
+                assertFalse(overlay.isSheetSearchOpen());
+                assertEquals("", search.getText().toString());
+
+                submit.accept("Press Chat history");
+                View history = getField(overlay, "sheetHistoryPanel");
+                assertTrue(history.isShown());
+                submit.accept(readSheet);
+                assertTrue(messageText(messages.getChildAt(messages.getChildCount() - 1)).contains("Close chat history"));
+                submit.accept("Press Close chat history");
+                assertFalse(history.isShown());
+
+                List<AlphaOverlayAttachments.AttachmentItem> staged = getField(overlay, "pendingAttachments");
+                var attachment = new AlphaOverlayAttachments.AttachmentItem("fixture", "fixture.txt", "text/plain", "eA==", false);
+                staged.add(attachment);
+                int beforeNew = messages.getChildCount();
+                submit.accept("Press New chat" + onSheet);
+                submit.accept("Fill Message Alpha with draft alongside attachment");
+                submit.accept(dictation);
+                assertEquals(List.of(attachment), staged);
+                assertEquals(beforeNew, messages.getChildCount());
+                assertEquals(afterRecognition, voiceCalls.size());
+                staged.clear();
+
+                var ownerEdit = new TextWatcher() {
+                    @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+                    @Override public void onTextChanged(CharSequence text, int start, int before, int count) {}
+                    @Override public void afterTextChanged(Editable text) {
+                        if (text.length() == 0) composer.setText("Newer edit");
+                    }
+                };
+                composer.addTextChangedListener(ownerEdit);
+                submit.accept("Press New chat" + onSheet);
+                composer.removeTextChangedListener(ownerEdit);
+                assertEquals("Newer edit", composer.getText().toString());
+                assertEquals(beforeNew, messages.getChildCount());
+                submit.accept("Press New chat" + onSheet);
+                assertEquals(0, messages.getChildCount());
+                assertEquals("", composer.getText().toString());
 
                 composer.setText("Owner's unsent draft");
                 shadowOf(Looper.getMainLooper()).idle();

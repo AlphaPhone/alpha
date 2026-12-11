@@ -116,9 +116,9 @@ final class AlphaNativeScreen {
     private static final Control CLOCK_CANCEL = new Control("button", "Cancel");
     private static final Set<Control> CLOCK_TABS = Set.of(new Control("button", "Alarms"), new Control("button", "Timers"),
         new Control("button", "Stopwatch"), new Control("button", "World"));
-    private static final Set<Control> CLOCK_ALARM_DRAFT = Set.of(CLOCK_CANCEL, new Control("field", "Alarm label"),
-        new Control("button", "Increase hour"), new Control("button", "Decrease hour"),
-        new Control("button", "Increase minute"), new Control("button", "Decrease minute"));
+    private static final Set<Control> CLOCK_ALARM_DRAFT = withButtons(Set.of(CLOCK_CANCEL, new Control("field", "Alarm label")),
+        "Increase hour", "Decrease hour", "Increase minute", "Decrease minute", "AM", "PM", "Vibrate",
+        "Weekdays", "Weekends", "Every day", "One-time");
     private static final ComponentName NATIVE_CONTACTS = new ComponentName("ai.alphacompute.native.contacts",
         "ai.alphacompute.nativeapp.contacts.ContactsActivity");
     private static final Control CLEAR_SEARCH = new Control("button", "Clear search");
@@ -345,7 +345,7 @@ final class AlphaNativeScreen {
         new App(NATIVE_CLOCK, "Clock", Map.of(
             "clock-alarms", withButtons(CLOCK_TABS, "New alarm"),
             "clock-timer", withButtons(CLOCK_TABS, "New timer"),
-            "clock-stopwatch", CLOCK_TABS,
+            "clock-stopwatch", withButtons(CLOCK_TABS, "Start", "Pause", "Resume", "Lap"),
             "clock-world", withButtons(CLOCK_TABS, "Add city"),
             CLOCK_NEW_ALARM, CLOCK_ALARM_DRAFT,
             CLOCK_EDIT_ALARM, CLOCK_ALARM_DRAFT,
@@ -689,6 +689,29 @@ final class AlphaNativeScreen {
                 case "telegram-menu" -> "Telegram options";
                 case "telegram-new-chat" -> "New Telegram chat";
                 case TELEGRAM_CONVERSATION -> "Telegram conversation";
+                case "clock-world" -> "World Clock";
+                case "clock-alarms" -> "Alarms";
+                case "clock-timer" -> "Timers";
+                case "clock-stopwatch" -> "Stopwatch";
+                case CLOCK_NEW_ALARM -> "New alarm";
+                case CLOCK_EDIT_ALARM -> "Edit alarm";
+                case "clock-new-timer" -> "New timer";
+                case "clock-add-city" -> "Add city";
+                case "calendar-day" -> "Calendar day";
+                case "calendar-agenda" -> "Calendar schedule";
+                case "calendar-month" -> "Month picker";
+                case "calendar-search" -> "Search events";
+                case CALENDAR_NEW_EVENT -> "New event";
+                case CALENDAR_EDIT_EVENT -> "Edit event";
+                case "calendar-event-detail" -> "Event details";
+                case "browser-home" -> "Browser home";
+                case "browser-page" -> "Browser page";
+                case "browser-address" -> "Edit address";
+                case "browser-menu" -> "Browser menu";
+                case "browser-tabs" -> "Browser tabs";
+                case "browser-bookmarks" -> "Bookmarks";
+                case "browser-history" -> "History";
+                case "browser-find" -> "Find in page";
                 case "maps-main" -> "Maps";
                 case MAPS_RESULTS -> "Map search results";
                 case "maps-place-detail" -> "Place details";

@@ -51,8 +51,8 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     private var pendingRingtoneDraftVisit: Long? = null
     private var hasRequestedNotificationPermission = false
     private var ownsNotificationPrompt = false
-    private val screenFrames = ClockScreenFrames()
     private val screenMounts = ClockScreenMounts(::captureScreen)
+    private val screenFrames = ClockScreenFrames(screenMounts::visibleControls)
     private var renderedClock: ClockUiState? = null
     private var screenForeground = false
 
@@ -337,7 +337,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
             screenFrames.clear()
             screenRendered(null)
         } else {
-            screenFrames.rendered(rendered, screenMounts.visibleLabels(rendered.screenPage()))
+            screenFrames.rendered(rendered)
             screenRendered(currentScreen())
         }
     }

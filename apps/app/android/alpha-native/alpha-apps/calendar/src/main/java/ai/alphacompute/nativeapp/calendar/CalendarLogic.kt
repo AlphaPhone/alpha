@@ -140,6 +140,7 @@ data class CalendarUiState(
     val dataSource: CalendarDataSource = CalendarDataSource.PERMISSION_REQUIRED,
     val syncStatus: CalendarSyncStatus = CalendarSyncStatus(),
     val statusBanner: String? = null,
+    val screenRevision: Long = 0L,
 ) {
     val selectedEvent: CalendarEvent?
         get() = selectedEventId?.let { id -> events.firstOrNull { it.id == id } }
@@ -516,6 +517,13 @@ class CalendarStore(
     private var remoteCalendarsCache: List<CalendarAccount> = emptyList()
     private var nextDraftVisit = 1L
 
+    private inline fun updateScreen(change: (CalendarUiState) -> CalendarUiState) {
+        _uiState.update { current ->
+            val next = change(current)
+            if (next == current) current else next.copy(screenRevision = current.screenRevision + 1)
+        }
+    }
+
     fun refreshLocalCalendar() {
         val zone = zoneProvider()
         val perms = systemProvider.permissionsSnapshot()
@@ -524,7 +532,7 @@ class CalendarStore(
         if (!perms.readCalendar) {
             deviceEventsCache = localStoredEvents
             val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
-            _uiState.update { state ->
+            updateScreen { state ->
                 state.copy(
                     permissions = perms,
                     dataSource = if (combinedEvents.isNotEmpty()) CalendarDataSource.READY else CalendarDataSource.PERMISSION_REQUIRED,
@@ -539,7 +547,7 @@ class CalendarStore(
         deviceEventsCache = CalendarDateMath.mergeEvents(providerEvents, localStoredEvents)
         val combinedCalendars = deviceCalendarsCache + remoteCalendarsCache
         val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
-        _uiState.update { state ->
+        updateScreen { state ->
             val keepSelected = state.selectedEventId?.takeIf { id -> combinedEvents.any { it.id == id } }
             state.copy(
                 permissions = perms,
@@ -554,17 +562,17 @@ class CalendarStore(
     suspend fun syncRemoteSources() {
         val zone = zoneProvider()
         val (windowStart, windowEnd) = CalendarDateMath.queryWindowForMonth(_uiState.value.visibleMonth, zone)
-        _uiState.update { it.copy(syncStatus = it.syncStatus.copy(isSyncing = true)) }
+        updateScreen { it.copy(syncStatus = it.syncStatus.copy(isSyncing = true)) }
         val result = try {
             remoteSyncClient.fetchRemoteSnapshot(windowStart, windowEnd, zone)
         } catch (e: CancellationException) {
-            _uiState.update { it.copy(syncStatus = it.syncStatus.copy(isSyncing = false)) }
+            updateScreen { it.copy(syncStatus = it.syncStatus.copy(isSyncing = false)) }
             throw e
         } catch (_: Throwable) {
             null
         }
         if (result == null) {
-            _uiState.update { it.copy(syncStatus = it.syncStatus.copy(isSyncing = false)) }
+            updateScreen { it.copy(syncStatus = it.syncStatus.copy(isSyncing = false)) }
             return
         }
         remoteCalendarsCache = result.calendars
@@ -572,7 +580,7 @@ class CalendarStore(
         val combinedCalendars = deviceCalendarsCache + remoteCalendarsCache
         val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
         val perms = systemProvider.permissionsSnapshot()
-        _uiState.update { state ->
+        updateScreen { state ->
             val keepSelected = state.selectedEventId?.takeIf { id -> combinedEvents.any { it.id == id } }
             state.copy(
                 calendars = combinedCalendars,
@@ -598,7 +606,7 @@ class CalendarStore(
     }
 
     fun selectViewMode(mode: CalendarViewMode) {
-        _uiState.update {
+        updateScreen {
             it.copy(
                 viewMode = mode,
                 panel = if (mode == CalendarViewMode.MONTH) CalendarPanel.Month else CalendarPanel.Closed,
@@ -610,7 +618,7 @@ class CalendarStore(
     fun selectDate(date: LocalDate) {
         val targetMonth = YearMonth.from(date)
         val monthChanged = targetMonth != _uiState.value.visibleMonth
-        _uiState.update {
+        updateScreen {
             it.copy(
                 selectedDate = date,
                 visibleMonth = targetMonth,
@@ -630,22 +638,22 @@ class CalendarStore(
     internal fun today(): LocalDate = todayProvider()
 
     fun openMonthPicker() {
-        _uiState.update { it.copy(panel = CalendarPanel.Month) }
+        updateScreen { it.copy(panel = CalendarPanel.Month) }
     }
 
     fun closeCalendarPanel() {
-        _uiState.update {
+        updateScreen {
             val mode = if (it.viewMode == CalendarViewMode.MONTH) CalendarViewMode.DAY else it.viewMode
             it.copy(viewMode = mode, panel = CalendarPanel.Closed)
         }
     }
 
     fun openCalendarSearch() {
-        _uiState.update { it.copy(panel = CalendarPanel.Search()) }
+        updateScreen { it.copy(panel = CalendarPanel.Search()) }
     }
 
     fun updateCalendarSearch(query: String) {
-        _uiState.update { if (it.panel is CalendarPanel.Search) it.copy(panel = CalendarPanel.Search(query)) else it }
+        updateScreen { if (it.panel is CalendarPanel.Search) it.copy(panel = CalendarPanel.Search(query)) else it }
     }
 
     fun chooseMonthDay(date: LocalDate) {
@@ -665,7 +673,7 @@ class CalendarStore(
         } else {
             Instant.ofEpochMilli(target.startEpochMs).atZone(zoneProvider()).toLocalDate()
         }
-        _uiState.update {
+        updateScreen {
             it.copy(
                 selectedDate = eventDate,
                 visibleMonth = YearMonth.from(eventDate),
@@ -678,7 +686,7 @@ class CalendarStore(
     }
 
     fun closeEventDetail() {
-        _uiState.update { it.copy(selectedEventId = null, pendingDeleteEventId = null) }
+        updateScreen { it.copy(selectedEventId = null, pendingDeleteEventId = null) }
     }
 
     fun openNewEventDraft(
@@ -696,7 +704,7 @@ class CalendarStore(
         val visit = nextDraftVisit++
         val preferredCal = _uiState.value.writableCalendars.firstOrNull { it.isPrimary }
             ?: _uiState.value.writableCalendars.firstOrNull()
-        _uiState.update {
+        updateScreen {
             it.copy(
                 draft = CalendarDraft(
                     visit = visit,
@@ -748,7 +756,7 @@ class CalendarStore(
             endHour = e.hour
             endMinute = e.minute
         }
-        _uiState.update {
+        updateScreen {
             it.copy(
                 draft = CalendarDraft(
                     visit = visit,
@@ -781,14 +789,14 @@ class CalendarStore(
             CalendarDraftField.LOCATION -> current.copy(location = value, errorMessage = null)
             CalendarDraftField.NOTES -> current.copy(description = value, errorMessage = null)
         }
-        _uiState.update { it.copy(draft = updated) }
+        updateScreen { it.copy(draft = updated) }
         return true
     }
 
     fun setDraftAllDay(visit: Long, allDay: Boolean): Boolean {
         val current = _uiState.value.draft ?: return false
         if (current.visit != visit) return false
-        _uiState.update { it.copy(draft = current.copy(isAllDay = allDay)) }
+        updateScreen { it.copy(draft = current.copy(isAllDay = allDay)) }
         return true
     }
 
@@ -797,7 +805,7 @@ class CalendarStore(
         if (current.visit != visit) return false
         val newStart = current.startDate.plusDays(deltaDays)
         val newEnd = current.endDate.plusDays(deltaDays)
-        _uiState.update { it.copy(draft = current.copy(startDate = newStart, endDate = newEnd)) }
+        updateScreen { it.copy(draft = current.copy(startDate = newStart, endDate = newEnd)) }
         return true
     }
 
@@ -808,7 +816,7 @@ class CalendarStore(
         val duration = ((current.endHour * 60 + current.endMinute) - (current.startHour * 60 + current.startMinute))
             .let { if (it in 15..720) it else 60 }
         val endTotal = (startTotal + duration).coerceAtMost(23 * 60 + 45)
-        _uiState.update {
+        updateScreen {
             it.copy(
                 draft = current.copy(
                     startHour = startTotal / 60,
@@ -827,7 +835,7 @@ class CalendarStore(
         val startTotal = current.startHour * 60 + current.startMinute
         val currentEnd = current.endHour * 60 + current.endMinute
         val nextEnd = (currentEnd + deltaMinutes).coerceIn(startTotal + 15, 23 * 60 + 45)
-        _uiState.update {
+        updateScreen {
             it.copy(
                 draft = current.copy(
                     endHour = nextEnd / 60,
@@ -841,7 +849,7 @@ class CalendarStore(
     fun selectDraftCalendar(visit: Long, calendar: CalendarAccount): Boolean {
         val current = _uiState.value.draft ?: return false
         if (current.visit != visit || !calendar.writable) return false
-        _uiState.update {
+        updateScreen {
             it.copy(
                 draft = current.copy(
                     targetCalendarId = calendar.id,
@@ -855,7 +863,7 @@ class CalendarStore(
     fun closeDraft(visit: Long? = null): Boolean {
         val current = _uiState.value.draft ?: return false
         if (visit != null && current.visit != visit) return false
-        _uiState.update { it.copy(draft = null) }
+        updateScreen { it.copy(draft = null) }
         return true
     }
 
@@ -863,7 +871,7 @@ class CalendarStore(
         val current = _uiState.value.draft ?: return null
         if (current.visit != visit) return null
         if (!current.canSave) {
-            _uiState.update {
+            updateScreen {
                 it.copy(draft = current.copy(errorMessage = "Enter an event title."))
             }
             return null
@@ -907,7 +915,7 @@ class CalendarStore(
                 remoteSyncClient.createAgentEvent(candidate, zone)
             }
             if (remoteSaved == null) {
-                _uiState.update {
+                updateScreen {
                     it.copy(
                         draft = current.copy(
                             errorMessage = if (editing != null) {
@@ -963,7 +971,7 @@ class CalendarStore(
         }
 
         val merged = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
-        _uiState.update { state ->
+        updateScreen { state ->
             state.copy(
                 events = merged,
                 selectedDate = current.startDate,
@@ -980,12 +988,12 @@ class CalendarStore(
 
     fun requestDeleteEvent(eventId: String): Boolean {
         if (_uiState.value.events.none { it.id == eventId }) return false
-        _uiState.update { it.copy(pendingDeleteEventId = eventId) }
+        updateScreen { it.copy(pendingDeleteEventId = eventId) }
         return true
     }
 
     fun cancelDeleteEvent() {
-        _uiState.update { it.copy(pendingDeleteEventId = null) }
+        updateScreen { it.copy(pendingDeleteEventId = null) }
     }
 
     suspend fun confirmDeleteEvent(eventId: String): Boolean {
@@ -994,7 +1002,7 @@ class CalendarStore(
             target.backedByLifeOps || target.source == CalendarSource.AGENT || target.source == CalendarSource.GOOGLE_CLOUD -> {
                 val deleted = remoteSyncClient.deleteAgentEvent(target)
                 if (!deleted) {
-                    _uiState.update { state ->
+                    updateScreen { state ->
                         state.copy(
                             pendingDeleteEventId = null,
                             statusBanner = "Could not delete ${target.title}",
@@ -1014,7 +1022,7 @@ class CalendarStore(
             }
         }
         val merged = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
-        _uiState.update { state ->
+        updateScreen { state ->
             state.copy(
                 events = merged,
                 selectedEventId = if (state.selectedEventId == eventId) null else state.selectedEventId,
@@ -1027,7 +1035,7 @@ class CalendarStore(
     }
 
     fun clearStatusBanner() {
-        _uiState.update { it.copy(statusBanner = null) }
+        updateScreen { it.copy(statusBanner = null) }
     }
 
     private fun replaceOrAppend(

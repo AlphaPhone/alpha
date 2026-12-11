@@ -11,7 +11,10 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZoneOffset
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -77,8 +80,9 @@ class CalendarLogicTest {
         }
     }
 
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
     @Test
-    fun startsEmptyWithoutFakeEventsWhenPermissionMissingOrProviderEmpty() {
+    fun startsEmptyWithoutFakeEventsWhenPermissionMissingOrProviderEmpty() = runTest {
         val ungranted = CalendarStore(
             systemProvider = NoOpCalendarSystemProvider(),
             zoneProvider = { utc },
@@ -87,6 +91,28 @@ class CalendarLogicTest {
         ungranted.refreshLocalCalendar()
         assertTrue(ungranted.uiState.value.events.isEmpty())
         assertEquals(CalendarDataSource.PERMISSION_REQUIRED, ungranted.uiState.value.dataSource)
+
+        var drawn: CalendarScreenFrame? = null
+        backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            ungranted.uiState.collect { drawn = CalendarScreenFrame(it, fixedToday, emptySet()) }
+        }
+        fun current() = drawn?.takeIf { it.state === ungranted.uiState.value }
+        val caller = Any()
+        val actions = ScreenActions<Any, CalendarScreenFrame> { frame ->
+            ungranted.calendarScreenSurface(frame) { matches ->
+                yield()
+                current()?.let(matches)
+            }
+        }
+        fun newEvent() = requireNotNull(actions.offer(caller, current())).targets.single { it.label == NEW_EVENT_LABEL }
+        val stale = newEvent()
+        ungranted.syncRemoteSources()
+        assertNull(current())
+        yield()
+        assertEquals(false, actions.perform(caller, current(), stale.id, ScreenInput.Press))
+        val fresh = newEvent()
+        assertEquals(true, actions.perform(caller, current(), fresh.id, ScreenInput.Press))
+        assertNotNull(ungranted.uiState.value.draft)
 
         val grantedEmpty = CalendarStore(
             systemProvider = FakeCalendarSystemProvider(),

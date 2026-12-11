@@ -75,6 +75,7 @@ data class AlarmDraft(
     val ringtoneTitle: String = "Default alarm",
     val vibrate: Boolean = true,
     val snoozeMinutes: Int = 10,
+    internal val original: AlarmRecord? = null,
 ) {
     val isEditing: Boolean
         get() = editingAlarmId != null
@@ -154,6 +155,7 @@ data class ClockUiState(
     val statusBanner: String? = null,
     val agentLive: Boolean = false,
     val isSyncing: Boolean = false,
+    internal val screenRevision: Long = 0,
 ) {
     val showAddCitySheet: Boolean get() = cityPickerVisit != null
 
@@ -840,9 +842,13 @@ class ClockStore(
         }
     }
 
+    private inline fun changeScreen(change: (ClockUiState) -> ClockUiState) {
+        _uiState.update { before -> change(before).copy(screenRevision = before.screenRevision + 1) }
+    }
+
     fun selectTab(tab: ClockTab) {
         persistSelectedTab(tab)
-        _uiState.update {
+        changeScreen {
             it.copy(selectedTab = tab, statusBanner = null, timerCreatorVisit = it.timerCreatorVisit.takeIf { tab == ClockTab.TIMER })
         }
     }
@@ -922,7 +928,7 @@ class ClockStore(
 
     fun openNewAlarmDraft(hour: Int = 7, minute: Int = 0): Long {
         val visit = nextDraftVisit++
-        _uiState.update {
+        changeScreen {
             it.copy(
                 alarmDraft = AlarmDraft(
                     visit = visit,
@@ -937,11 +943,12 @@ class ClockStore(
     fun openEditAlarmDraft(alarmId: String): Long? {
         val alarm = _uiState.value.alarms.firstOrNull { it.id == alarmId } ?: return null
         val visit = nextDraftVisit++
-        _uiState.update {
+        changeScreen {
             it.copy(
                 alarmDraft = AlarmDraft(
                     visit = visit,
                     editingAlarmId = alarm.id,
+                    original = alarm,
                     hour = alarm.hour,
                     minute = alarm.minute,
                     daysMask = alarm.daysMask,
@@ -959,7 +966,7 @@ class ClockStore(
     fun updateAlarmDraftTime(visit: Long, hour: Int, minute: Int): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
         if (draft.visit != visit) return false
-        _uiState.update {
+        changeScreen {
             it.copy(
                 alarmDraft = draft.copy(
                     hour = hour.mod(24),
@@ -973,7 +980,7 @@ class ClockStore(
     fun toggleAlarmDraftDay(visit: Long, dayBit: Int): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
         if (draft.visit != visit) return false
-        _uiState.update {
+        changeScreen {
             it.copy(alarmDraft = draft.copy(daysMask = draft.daysMask xor dayBit))
         }
         return true
@@ -983,7 +990,7 @@ class ClockStore(
         val draft = _uiState.value.alarmDraft ?: return false
         if (draft.visit != visit) return false
         val normalized = daysMask and AlarmScheduleCalculator.MASK_EVERY_DAY
-        _uiState.update {
+        changeScreen {
             it.copy(alarmDraft = draft.copy(daysMask = normalized))
         }
         return true
@@ -992,21 +999,21 @@ class ClockStore(
     fun updateAlarmDraftLabel(visit: Long, label: String): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
         if (draft.visit != visit) return false
-        _uiState.update { it.copy(alarmDraft = draft.copy(label = label)) }
+        changeScreen { it.copy(alarmDraft = draft.copy(label = label)) }
         return true
     }
 
     fun updateAlarmDraftVibrate(visit: Long, vibrate: Boolean): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
         if (draft.visit != visit) return false
-        _uiState.update { it.copy(alarmDraft = draft.copy(vibrate = vibrate)) }
+        changeScreen { it.copy(alarmDraft = draft.copy(vibrate = vibrate)) }
         return true
     }
 
     fun updateAlarmDraftRingtone(visit: Long, uri: String?, title: String): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
         if (draft.visit != visit) return false
-        _uiState.update {
+        changeScreen {
             it.copy(alarmDraft = draft.copy(ringtoneUri = uri, ringtoneTitle = title))
         }
         return true
@@ -1015,7 +1022,7 @@ class ClockStore(
     fun updateAlarmDraftSnooze(visit: Long, minutes: Int): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
         if (draft.visit != visit) return false
-        _uiState.update {
+        changeScreen {
             it.copy(alarmDraft = draft.copy(snoozeMinutes = minutes.coerceIn(1, 30)))
         }
         return true
@@ -1024,7 +1031,7 @@ class ClockStore(
     fun closeAlarmDraft(visit: Long? = null): Boolean {
         val draft = _uiState.value.alarmDraft ?: return false
         if (visit != null && draft.visit != visit) return false
-        _uiState.update { it.copy(alarmDraft = null) }
+        changeScreen { it.copy(alarmDraft = null) }
         return true
     }
 
@@ -1220,16 +1227,16 @@ class ClockStore(
 
     fun openTimerCreator(): Long {
         val visit = nextDraftVisit++
-        _uiState.update { it.copy(timerCreatorVisit = visit) }
+        changeScreen { it.copy(timerCreatorVisit = visit) }
         return visit
     }
 
     fun closeTimerCreator() {
-        _uiState.update { it.copy(timerCreatorVisit = null) }
+        changeScreen { it.copy(timerCreatorVisit = null) }
     }
 
     fun updateTimerCreator(hours: Int? = null, minutes: Int? = null, seconds: Int? = null, label: String? = null) {
-        _uiState.update { state ->
+        changeScreen { state ->
             state.copy(
                 timerCreatorHours = (hours ?: state.timerCreatorHours).coerceIn(0, 23),
                 timerCreatorMinutes = (minutes ?: state.timerCreatorMinutes).coerceIn(0, 59),
@@ -1420,7 +1427,7 @@ class ClockStore(
             isRunning = true,
             startedMonotonicMs = mono,
         )
-        _uiState.update { state ->
+        changeScreen { state ->
             state.copy(stopwatch = updated)
         }
         markStopwatchMutated(updated, now, startedWall = now)
@@ -1440,7 +1447,7 @@ class ClockStore(
             currentElapsedMs = elapsed,
             startedMonotonicMs = 0L,
         )
-        _uiState.update { state ->
+        changeScreen { state ->
             state.copy(stopwatch = updated)
         }
         markStopwatchMutated(updated, now, startedWall = null)
@@ -1475,7 +1482,7 @@ class ClockStore(
             currentElapsedMs = total,
             laps = listOf(lap) + sw.laps,
         )
-        _uiState.update { state ->
+        changeScreen { state ->
             state.copy(stopwatch = updated)
         }
         val startedWall = if (sw.isRunning) {
@@ -1495,7 +1502,7 @@ class ClockStore(
         if (!sw.isRunning && sw.accumulatedMs == 0L && sw.currentElapsedMs == 0L && sw.laps.isEmpty()) return
         val now = wallClockMs()
         val reset = StopwatchState()
-        _uiState.update { state ->
+        changeScreen { state ->
             state.copy(stopwatch = reset)
         }
         markStopwatchMutated(reset, now, startedWall = null)
@@ -1504,16 +1511,16 @@ class ClockStore(
 
     fun openAddCitySheet(): Long {
         val visit = nextDraftVisit++
-        _uiState.update { it.copy(cityPickerVisit = visit, citySearchQuery = "") }
+        changeScreen { it.copy(cityPickerVisit = visit, citySearchQuery = "") }
         return visit
     }
 
     fun closeAddCitySheet() {
-        _uiState.update { it.copy(cityPickerVisit = null, citySearchQuery = "") }
+        changeScreen { it.copy(cityPickerVisit = null, citySearchQuery = "") }
     }
 
     fun updateCitySearch(query: String) {
-        _uiState.update { it.copy(citySearchQuery = query) }
+        changeScreen { it.copy(citySearchQuery = query) }
     }
 
     fun addWorldCity(city: String, region: String, timeZoneId: String): WorldCityRecord? {
