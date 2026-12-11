@@ -9,7 +9,10 @@ internal const val CLOSE_CONTACT_LABEL = "Close contact"
 internal const val EDIT_CONTACT_LABEL = "Edit contact"
 internal const val CANCEL_DRAFT_LABEL = "Cancel"
 
-internal fun ContactsStore.contactsScreenSurface(state: ContactsUiState): ScreenSurface? {
+internal fun ContactsStore.contactsScreenSurface(
+    state: ContactsUiState,
+    changeFavorite: suspend (String) -> Boolean = { toggleFavorite(it) },
+): ScreenSurface? {
     if (state.pendingDeleteContactId != null) return null
 
     state.pendingDisambiguation?.let { disambig ->
@@ -84,7 +87,7 @@ internal fun ContactsStore.contactsScreenSurface(state: ContactsUiState): Screen
                     openEditContactDraft(selected.id) != null
                 },
                 ScreenControl.Button(if (selected.isFavorite) "Remove favorite" else "Add favorite") {
-                    toggleFavorite(selected.id)
+                    changeFavorite(selected.id)
                 },
             ),
         )

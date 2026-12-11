@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.common.ui
 
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.Manifest
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
@@ -36,7 +37,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -62,8 +62,8 @@ object ContactPhotoLookupKeys {
         val digits = trimmed.filter(Char::isDigit)
         if (digits.length < 3) return null
         return when {
-            digits.length >= 10 -> digits.takeLast(10)
-            digits.length >= 7 -> digits.takeLast(7)
+            trimmed.startsWith("+1") && digits.length == 11 -> digits.drop(1)
+            trimmed.startsWith("+") -> "+$digits"
             else -> digits
         }
     }
@@ -155,25 +155,38 @@ class ContactPhotoResolver<T : Any>(
     private val fetcher: ContactPhotoFetcher<T>,
     private val hasReadContactsPermission: () -> Boolean = { true },
     private val maxEntries: Int = DEFAULT_CACHE_ENTRIES,
+    private val maxWeight: Int = Int.MAX_VALUE,
+    private val weightOf: (T) -> Int = { 1 },
 ) {
     private sealed interface CacheEntry<out T : Any> {
-        data class Hit<T : Any>(val value: T) : CacheEntry<T>
+        data class Hit<T : Any>(val value: T, val weight: Int) : CacheEntry<T>
         data object Miss : CacheEntry<Nothing>
     }
 
     private val lock = Any()
-    private val generation = AtomicInteger()
+    private var weight = 0L
     private val _cacheEpoch = MutableStateFlow(0)
     val cacheEpoch: StateFlow<Int> = _cacheEpoch.asStateFlow()
 
-    private val cache = object : LinkedHashMap<String, CacheEntry<T>>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry<T>>?): Boolean =
-            size > maxEntries
-    }
-
+    private val cache = LinkedHashMap<String, CacheEntry<T>>(64, 0.75f, true)
     private val inFlight = HashMap<String, CompletableDeferred<T?>>()
 
+    private fun store(key: String, value: T?) {
+        val entry = if (value == null) CacheEntry.Miss else CacheEntry.Hit(value, weightOf(value))
+        if (entry is CacheEntry.Hit && entry.weight !in 0..maxWeight) return
+        val replaced = cache.put(key, entry)
+        if (replaced is CacheEntry.Hit) weight -= replaced.weight
+        if (entry is CacheEntry.Hit) weight += entry.weight
+        val oldest = cache.values.iterator()
+        while ((cache.size > maxEntries || weight > maxWeight) && oldest.hasNext()) {
+            val evicted = oldest.next()
+            oldest.remove()
+            if (evicted is CacheEntry.Hit) weight -= evicted.weight
+        }
+    }
+
     fun peek(query: ContactPhotoQuery): T? {
+        if (!hasReadContactsPermission()) return null
         val key = ContactPhotoLookupKeys.canonicalCacheKey(query) ?: return null
         synchronized(lock) {
             return (cache[key] as? CacheEntry.Hit)?.value
@@ -182,13 +195,13 @@ class ContactPhotoResolver<T : Any>(
 
     suspend fun resolve(query: ContactPhotoQuery): T? {
         val key = ContactPhotoLookupKeys.canonicalCacheKey(query) ?: return null
-        if (!hasReadContactsPermission()) return null
-
+        val startedGeneration = cacheEpoch.value
         while (true) {
-            val startedGeneration: Int
+            if (!hasReadContactsPermission()) return null
             val deferred: CompletableDeferred<T?>
             var owner = false
             synchronized(lock) {
+                if (cacheEpoch.value != startedGeneration) return null
                 when (val cached = cache[key]) {
                     is CacheEntry.Hit -> return cached.value
                     is CacheEntry.Miss -> return null
@@ -197,17 +210,15 @@ class ContactPhotoResolver<T : Any>(
                 val existing = inFlight[key]
                 if (existing != null) {
                     deferred = existing
-                    startedGeneration = generation.get()
                 } else {
                     deferred = CompletableDeferred()
                     inFlight[key] = deferred
-                    startedGeneration = generation.get()
                     owner = true
                 }
             }
             if (!owner) {
                 try {
-                    return deferred.await()
+                    return deferred.await()?.takeIf { cacheEpoch.value == startedGeneration && hasReadContactsPermission() }
                 } catch (_: CancellationException) {
                     currentCoroutineContext().ensureActive()
                     continue
@@ -220,7 +231,7 @@ class ContactPhotoResolver<T : Any>(
             try {
                 if (hasReadContactsPermission()) {
                     result = fetcher.fetch(query)
-                    canCacheResult = result != null || hasReadContactsPermission()
+                    canCacheResult = hasReadContactsPermission()
                 }
                 completedNormally = true
             } catch (ce: CancellationException) {
@@ -237,11 +248,9 @@ class ContactPhotoResolver<T : Any>(
                 if (completedNormally) {
                     val emitted = synchronized(lock) {
                         inFlight.remove(key, deferred)
-                        val stillValid = generation.get() == startedGeneration
-                        if (stillValid && canCacheResult) {
-                            cache[key] = if (result != null) CacheEntry.Hit(result) else CacheEntry.Miss
-                        }
-                        if (stillValid) result else null
+                        if (cacheEpoch.value != startedGeneration || !canCacheResult) return@synchronized null
+                        store(key, result)
+                        result
                     }
                     deferred.complete(emitted)
                 } else {
@@ -251,24 +260,25 @@ class ContactPhotoResolver<T : Any>(
                     deferred.cancel()
                 }
             }
-            return if (generation.get() == startedGeneration) result else null
+            return result?.takeIf { canCacheResult && cacheEpoch.value == startedGeneration && hasReadContactsPermission() }
         }
     }
 
-    fun clearMisses() {
-        synchronized(lock) {
-            cache.entries.removeAll { it.value is CacheEntry.Miss }
-            generation.incrementAndGet()
-        }
-        _cacheEpoch.value = _cacheEpoch.value + 1
-    }
+    fun clearMisses() = invalidate(keepHits = hasReadContactsPermission())
 
-    fun clearAll() {
+    fun clearAll() = invalidate(keepHits = false)
+
+    private fun invalidate(keepHits: Boolean) {
         synchronized(lock) {
-            generation.incrementAndGet()
-            cache.clear()
+            if (keepHits) {
+                cache.entries.removeAll { it.value is CacheEntry.Miss }
+            } else {
+                cache.clear()
+                weight = 0L
+            }
+            inFlight.clear()
+            _cacheEpoch.value += 1
         }
-        _cacheEpoch.value = _cacheEpoch.value + 1
     }
 
     companion object {
@@ -281,7 +291,10 @@ class AlphaContactPhotoLoader(
 ) {
     private val appContext = context.applicationContext
 
+    private val decodeDispatcher = Dispatchers.IO.limitedParallelism(3)
     private val resolver = ContactPhotoResolver<Bitmap>(
+        maxWeight = 12 * 1024 * 1024,
+        weightOf = { it.allocationByteCount },
         fetcher = ContactPhotoFetcher { query -> loadFromContactsProvider(query) },
         hasReadContactsPermission = ::hasReadContactsPermission,
     )
@@ -314,7 +327,7 @@ class AlphaContactPhotoLoader(
 
     private suspend fun loadFromContactsProvider(query: ContactPhotoQuery): Bitmap? {
         if (!hasReadContactsPermission()) return null
-        return withContext(Dispatchers.IO) {
+        return withContext(decodeDispatcher) {
             if (!hasReadContactsPermission()) return@withContext null
             val maxDim = if (query.preferHighRes) {
                 ContactPhotoBitmapDecoder.DEFAULT_DETAIL_MAX_PX
@@ -327,7 +340,7 @@ class AlphaContactPhotoLoader(
                 }
                 val directId = query.contactId?.takeIf { it > 0L }
                 if (directId != null) {
-                    decodeFromContactId(directId, query.preferHighRes, maxDim)?.let { return@withContext it }
+                    return@withContext decodeFromContactId(directId, query.preferHighRes, maxDim)
                 }
                 val rawPhone = query.phoneNumber?.trim().orEmpty()
                 if (ContactPhotoLookupKeys.canonicalPhoneKey(rawPhone) != null) {
@@ -359,7 +372,7 @@ class AlphaContactPhotoLoader(
             ContactsContract.PhoneLookup.CONTACT_ID,
         )
         return appContext.contentResolver.query(lookupUri, projection, null, null, null)?.use { cursor ->
-            if (!cursor.moveToFirst()) return@use null
+            if (cursor.count != 1 || !cursor.moveToFirst()) return@use null
             val thumbIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI)
             val photoIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.PHOTO_URI)
             val idIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.CONTACT_ID)
@@ -384,8 +397,10 @@ class AlphaContactPhotoLoader(
     }
 
     private fun decodeFromContentUri(uriText: String, maxDim: Int): Bitmap? {
+        val uri = Uri.parse(uriText)
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.authority != ContactsContract.AUTHORITY) return null
         val bytes = try {
-            appContext.contentResolver.openInputStream(Uri.parse(uriText))?.use { stream ->
+            appContext.contentResolver.openInputStream(uri)?.use { stream ->
                 ContactPhotoBitmapDecoder.readBoundedStream(stream)
             }
         } catch (_: SecurityException) {
@@ -459,15 +474,12 @@ fun ContactPhotoAvatar(
             }
         }
     }
-    var loadedBitmap by remember(photoLoader, query) { mutableStateOf(cachedNow) }
+    var loadedBitmap by remember(photoLoader, query, epoch) { mutableStateOf(cachedNow) }
 
     LaunchedEffect(photoLoader, query, epoch) {
         if (photoLoader == null) {
             loadedBitmap = null
             return@LaunchedEffect
-        }
-        if (cachedNow != null && loadedBitmap == null) {
-            loadedBitmap = cachedNow
         }
         val resolved = photoLoader.load(query)
         if (photoLoader.cacheEpoch.value != epoch) return@LaunchedEffect

@@ -22,6 +22,14 @@ class AlphaContactPhotoLoaderTest {
         assertEquals("4155550142", ContactPhotoLookupKeys.canonicalPhoneKey("+1 (415) 555-0142"))
         assertEquals("4155550142", ContactPhotoLookupKeys.canonicalPhoneKey("415-555-0142"))
         assertEquals("88421", ContactPhotoLookupKeys.canonicalPhoneKey("88421"))
+        assertNotEquals(
+            ContactPhotoLookupKeys.canonicalPhoneKey("+44 4155550142"),
+            ContactPhotoLookupKeys.canonicalPhoneKey("+1 4155550142"),
+        )
+        assertNotEquals(
+            ContactPhotoLookupKeys.canonicalPhoneKey("114155555"),
+            ContactPhotoLookupKeys.canonicalPhoneKey("224155555"),
+        )
         assertNull(ContactPhotoLookupKeys.canonicalPhoneKey("12"))
         assertNull(ContactPhotoLookupKeys.canonicalPhoneKey("   "))
 
@@ -145,6 +153,75 @@ class AlphaContactPhotoLoaderTest {
         assertNull(resolver.peek(ContactPhotoQuery(phoneNumber = "4155550101")))
         assertEquals("photo-sam", resolver.peek(ContactPhotoQuery(phoneNumber = "4155550102")))
         assertEquals("photo-elena", resolver.peek(ContactPhotoQuery(phoneNumber = "4155550103")))
+    }
+
+    @Test
+    fun resolverEvictsByDecodedWeightAndSkipsOutsizedEntries() = runTest {
+        val resolver = ContactPhotoResolver<String>(
+            fetcher = { "x".repeat(it.contactId!!.toInt()) },
+            maxWeight = 5,
+            weightOf = { it.length },
+        )
+        val three = ContactPhotoQuery(contactId = 3L)
+        val four = ContactPhotoQuery(contactId = 4L)
+        val six = ContactPhotoQuery(contactId = 6L)
+        resolver.resolve(three)
+        resolver.resolve(four)
+        assertNull(resolver.peek(three))
+        assertEquals("xxxx", resolver.peek(four))
+        assertEquals("xxxxxx", resolver.resolve(six))
+        assertNull(resolver.peek(six))
+        assertEquals("xxxx", resolver.peek(four))
+    }
+
+    @Test
+    fun permissionLossRejectsCachedHitsAndDelayedResultsForEveryWaiter() = runTest {
+        val permission = AtomicBoolean(true)
+        val gate = CompletableDeferred<Unit>()
+        val resolver = ContactPhotoResolver<String>(
+            fetcher = {
+                if (it.contactId == 2L) gate.await()
+                "private"
+            },
+            hasReadContactsPermission = { permission.get() },
+        )
+        val cached = ContactPhotoQuery(contactId = 1L)
+        val slow = ContactPhotoQuery(contactId = 2L)
+        assertEquals("private", resolver.resolve(cached))
+        val owner = async { resolver.resolve(slow) }
+        val waiter = async { resolver.resolve(slow) }
+        testScheduler.runCurrent()
+        permission.set(false)
+        gate.complete(Unit)
+        assertNull(owner.await())
+        assertNull(waiter.await())
+        assertNull(resolver.peek(cached))
+        resolver.clearMisses()
+        permission.set(true)
+        assertNull(resolver.peek(cached))
+        assertNull(resolver.peek(slow))
+    }
+
+    @Test
+    fun invalidationDoesNotAttachNewReadersToOldGenerationFetches() = runTest {
+        val oldRequest = CompletableDeferred<Unit>()
+        var requests = 0
+        val resolver = ContactPhotoResolver<String>(
+            fetcher = {
+                if (++requests == 1) {
+                    oldRequest.await()
+                    "old"
+                } else "fresh"
+            },
+        )
+        val query = ContactPhotoQuery(contactId = 12L)
+        val old = async { resolver.resolve(query) }
+        testScheduler.runCurrent()
+        resolver.clearAll()
+        assertEquals("fresh", resolver.resolve(query))
+        oldRequest.complete(Unit)
+        assertNull(old.await())
+        assertEquals("fresh", resolver.peek(query))
     }
 
     @Test

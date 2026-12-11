@@ -78,6 +78,7 @@ data class ContactRecord(
     val isFavorite: Boolean = false,
     val photoUri: String? = null,
     val photoThumbnailUri: String? = null,
+    val modifiedAtMs: Long? = null,
 ) {
     val primaryPhone: String?
         get() = phones.firstOrNull { it.number.isNotBlank() }?.number
@@ -465,28 +466,54 @@ class ContactsStore(
     private var nextDraftVisit = 1L
     private var nextLocalId = 1
 
+    fun discardRevokedRows(perms: ContactsPermissionsSnapshot = systemProvider.permissionsSnapshot()): Boolean {
+        if (perms.readContacts) return false
+        _uiState.update { state ->
+            state.copy(
+                permissions = perms,
+                dataSource = ContactsDataSource.PERMISSION_REQUIRED,
+                contacts = emptyList(),
+                selectedContactId = null,
+                pendingDeleteContactId = null,
+                pendingDisambiguation = null,
+                draft = state.draft?.takeUnless { it.isEditing },
+                searchQuery = "",
+                statusBanner = null,
+            )
+        }
+        return true
+    }
+
     fun refreshFromSystemProvider() {
+        if (discardRevokedRows()) return
+        val loaded = systemProvider.readContacts()
         val perms = systemProvider.permissionsSnapshot()
-        if (!perms.readContacts) {
-            _uiState.update { state ->
-                state.copy(
+        if (discardRevokedRows(perms)) return
+        _uiState.update { state ->
+            if (loaded == null) {
+                return@update state.copy(
                     permissions = perms,
-                    dataSource = ContactsDataSource.PERMISSION_REQUIRED,
-                    contacts = emptyList(),
-                    selectedContactId = null,
                     pendingDeleteContactId = null,
                     pendingDisambiguation = null,
-                    draft = state.draft?.takeUnless { it.isEditing },
+                    statusBanner = "Could not refresh Contacts. Try again.",
                 )
             }
-            return
-        }
-        val loaded = systemProvider.readContacts() ?: emptyList()
-        _uiState.update { state ->
-            val keepSelected = state.selectedContactId?.takeIf { id -> loaded.any { it.id == id } }
+            val selected = state.selectedContact?.takeIf { previous ->
+                loaded.any { it.id == previous.id && it.lookupKey == previous.lookupKey }
+            }
+            val pending = state.pendingDisambiguation?.takeIf { dialog ->
+                val records = loaded.associateBy { it.id }
+                dialog.choices.all { records[it.contact.id] == it.contact }
+            }
+            val draft = state.draft
             state.copy(
                 contacts = loaded,
-                selectedContactId = keepSelected,
+                selectedContactId = selected?.id,
+                pendingDeleteContactId = state.pendingDeleteContact?.takeIf { it in loaded }?.id,
+                pendingDisambiguation = pending,
+                draft = if (draft?.original != null && draft.original !in loaded) {
+                    draft.copy(errorMessage = "The original contact changed. Reopen it before saving.")
+                } else draft,
                 permissions = perms,
                 dataSource = ContactsDataSource.SYSTEM_PROVIDER,
             )
@@ -685,7 +712,10 @@ class ContactsStore(
         val original = current.original
         val perms = systemProvider.permissionsSnapshot()
         fun failed(message: String): ContactRecord? {
-            _uiState.update { it.copy(permissions = perms, draft = current.copy(errorMessage = message)) }
+            _uiState.update {
+                if (it.draft != current) it else it.copy(permissions = perms, draft = current.copy(errorMessage = message))
+            }
+            if (!perms.readContacts) discardRevokedRows()
             return null
         }
         if (!perms.writeContacts || !perms.readContacts) {
@@ -722,6 +752,9 @@ class ContactsStore(
             id = current.editingContactId ?: "local-${nextLocalId++}",
             displayName = cleanName,
             lookupKey = original?.lookupKey,
+            photoUri = original?.photoUri,
+            photoThumbnailUri = original?.photoThumbnailUri,
+            modifiedAtMs = original?.modifiedAtMs,
             phones = phones,
             emails = emails,
             company = current.company.trim(),
@@ -740,8 +773,13 @@ class ContactsStore(
             systemProvider.insertContact(candidate) ?: return failed("Could not save this contact. Try again.")
         }
         val refreshed = systemProvider.readContacts()
+        if (discardRevokedRows()) {
+            _uiState.update { state -> if (state.draft == current) state.copy(draft = null) else state }
+            return null
+        }
         val matched = refreshed?.firstOrNull { it.id == id }
         _uiState.update {
+            if (it.draft != current) return@update it
             it.copy(
                 contacts = refreshed ?: it.contacts,
                 selectedContactId = matched?.id,
@@ -760,14 +798,15 @@ class ContactsStore(
     fun toggleFavorite(contactId: String): Boolean {
         val current = _uiState.value.contacts.firstOrNull { it.id == contactId } ?: return false
         val targetStarred = !current.isFavorite
-        if (!systemProvider.permissionsSnapshot().writeContacts || !systemProvider.setFavorite(contactId, targetStarred)) {
+        if (discardRevokedRows()) return false
+        if (!systemProvider.permissionsSnapshot().writeContacts || !systemProvider.setFavorite(current, targetStarred)) {
             _uiState.update { it.copy(statusBanner = "Could not update favorites. Check Contacts access.") }
             return false
         }
         _uiState.update { state ->
             state.copy(
                 contacts = state.contacts.map {
-                    if (it.id == contactId) it.copy(isFavorite = targetStarred) else it
+                    if (it == current) it.copy(isFavorite = targetStarred) else it
                 },
             )
         }
@@ -785,14 +824,15 @@ class ContactsStore(
     }
 
     fun confirmDeleteContact(contactId: String): Boolean {
-        val existing = _uiState.value.contacts.firstOrNull { it.id == contactId } ?: return false
-        if (_uiState.value.pendingDeleteContactId != contactId) return false
-        if (!systemProvider.permissionsSnapshot().writeContacts || !systemProvider.deleteContact(contactId)) {
+        val existing = _uiState.value.pendingDeleteContact?.takeIf { it.id == contactId } ?: return false
+        if (discardRevokedRows()) return false
+        if (!systemProvider.permissionsSnapshot().writeContacts || !systemProvider.deleteContact(existing)) {
             _uiState.update { it.copy(pendingDeleteContactId = null, statusBanner = "Could not delete this contact. Check Contacts access.") }
             return false
         }
         _uiState.update { state ->
-            val remaining = state.contacts.filterNot { it.id == contactId }
+            if (state.pendingDeleteContact != existing) return@update state
+            val remaining = state.contacts - existing
             state.copy(
                 contacts = remaining,
                 selectedContactId = if (state.selectedContactId == contactId) null else state.selectedContactId,

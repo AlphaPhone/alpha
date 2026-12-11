@@ -229,7 +229,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        contactPhotoLoader.clearMisses()
+        contactPhotoLoader.clearAll()
         store.refreshFromSystemProviders()
     }
 

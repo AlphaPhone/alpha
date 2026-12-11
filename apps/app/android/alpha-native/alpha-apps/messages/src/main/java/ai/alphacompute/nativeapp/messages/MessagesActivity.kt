@@ -233,7 +233,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        contactPhotoLoader.clearMisses()
+        contactPhotoLoader.clearAll()
         registerSmsObserver()
         requestRefresh()
     }

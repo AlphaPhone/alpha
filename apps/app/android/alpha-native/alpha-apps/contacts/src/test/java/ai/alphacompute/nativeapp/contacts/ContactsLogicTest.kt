@@ -25,13 +25,16 @@ class ContactsLogicTest {
         var nextId = 100
         var rejectWrites = false
         var refuseReadback = false
+        var afterRead: (() -> Unit)? = null
         val starredUpdates = mutableListOf<Pair<String, Boolean>>()
         val deletedIds = mutableListOf<String>()
 
         override fun permissionsSnapshot(): ContactsPermissionsSnapshot = perms
 
         override fun readContacts(): List<ContactRecord>? {
-            return if (perms.readContacts && !refuseReadback) records.sortedBy { it.displayName.lowercase() } else null
+            val result = if (perms.readContacts && !refuseReadback) records.sortedBy { it.displayName.lowercase() } else null
+            afterRead?.invoke()
+            return result
         }
 
         override fun insertContact(contact: ContactRecord): String? {
@@ -43,25 +46,25 @@ class ContactsLogicTest {
 
         override fun updateContact(contact: ContactRecord, original: ContactRecord): Boolean {
             if (!perms.writeContacts || rejectWrites) return false
-            val idx = records.indexOfFirst { it.id == contact.id }
+            val idx = records.indexOf(original)
             if (idx < 0) return false
             records[idx] = contact
             return true
         }
 
-        override fun deleteContact(contactId: String): Boolean {
+        override fun deleteContact(contact: ContactRecord): Boolean {
             if (!perms.writeContacts || rejectWrites) return false
-            val removed = records.removeAll { it.id == contactId }
-            if (removed) deletedIds += contactId
+            val removed = records.remove(contact)
+            if (removed) deletedIds += contact.id
             return removed
         }
 
-        override fun setFavorite(contactId: String, starred: Boolean): Boolean {
+        override fun setFavorite(contact: ContactRecord, starred: Boolean): Boolean {
             if (!perms.writeContacts || rejectWrites) return false
-            val idx = records.indexOfFirst { it.id == contactId }
+            val idx = records.indexOf(contact)
             if (idx < 0) return false
             records[idx] = records[idx].copy(isFavorite = starred)
-            starredUpdates += contactId to starred
+            starredUpdates += contact.id to starred
             return true
         }
     }
@@ -230,6 +233,79 @@ class ContactsLogicTest {
         provider.perms = ContactsPermissionsSnapshot()
         store.refreshFromSystemProvider()
         assertTrue(store.uiState.value.contacts.isEmpty())
+    }
+
+    @Test
+    fun brokenScanDoesNotEraseRowsAndReplacementInvalidatesSelectionAndDelete() {
+        val original = ContactRecord("sys-10", "old", "May", modifiedAtMs = 25L)
+        val rows = mutableListOf(original)
+        val provider = FakeContactsProvider(records = rows)
+        val store = ContactsStore(provider)
+        store.refreshFromSystemProvider()
+        assertTrue(store.openContact(original.id))
+        assertTrue(store.requestDeleteContact(original.id))
+        provider.refuseReadback = true
+        store.refreshFromSystemProvider()
+        assertEquals(original, store.uiState.value.selectedContact)
+        assertNotNull(store.uiState.value.statusBanner)
+        assertNull(store.uiState.value.pendingDeleteContact)
+        provider.refuseReadback = false
+        assertTrue(store.requestDeleteContact(original.id))
+        rows[0] = original.copy(lookupKey = "other", modifiedAtMs = 26L)
+        store.refreshFromSystemProvider()
+        assertNull(store.uiState.value.pendingDeleteContact)
+        assertNull(store.uiState.value.selectedContact)
+        assertFalse(store.confirmDeleteContact(original.id))
+        assertTrue(provider.deletedIds.isEmpty())
+    }
+
+    @Test
+    fun revokedReadAccessDiscardsInFlightScanAndPrivateFields() {
+        val original = ContactRecord("sys-10", "key", "Lee")
+        val provider = FakeContactsProvider(records = mutableListOf(original))
+        val store = ContactsStore(provider)
+        store.refreshFromSystemProvider()
+        store.openEditContactDraft(original.id)
+        store.updateSearch("Lee")
+        provider.afterRead = { provider.perms = ContactsPermissionsSnapshot() }
+        store.refreshFromSystemProvider()
+        val state = store.uiState.value
+        assertTrue(state.contacts.isEmpty())
+        assertNull(state.draft)
+        assertEquals("", state.searchQuery)
+        assertEquals(ContactsDataSource.PERMISSION_REQUIRED, state.dataSource)
+    }
+
+    @Test
+    fun revisionChangeBeforeObserverRejectsWritesAndKeepsEditedText() {
+        val original = ContactRecord("sys-10", "key", "May", modifiedAtMs = 25L)
+        val rows = mutableListOf(original)
+        val provider = FakeContactsProvider(records = rows)
+        val store = ContactsStore(provider)
+        store.refreshFromSystemProvider()
+        val visit = requireNotNull(store.openEditContactDraft(original.id))
+        store.updateDraftField(visit, ContactDraftField.NAME, "May Lee")
+        rows[0] = original.copy(modifiedAtMs = 26L)
+        assertNull(store.saveDraft(visit))
+        assertFalse(store.toggleFavorite(original.id))
+        assertTrue(store.requestDeleteContact(original.id))
+        assertFalse(store.confirmDeleteContact(original.id))
+        store.refreshFromSystemProvider()
+        assertNull(store.saveDraft(visit))
+        assertEquals("May Lee", store.uiState.value.draft?.displayName)
+        assertNotNull(store.uiState.value.draft?.errorMessage)
+        assertEquals(original.copy(modifiedAtMs = 26L), rows.single())
+    }
+
+    @Test
+    fun completedSaveCannotClearAnotherDraftStartedDuringReadback() {
+        val provider = FakeContactsProvider()
+        val store = ContactsStore(provider)
+        val visit = store.openNewContactDraft(prefillName = "First")
+        provider.afterRead = { store.openNewContactDraft(prefillName = "Second") }
+        val result = store.saveDraft(visit)
+        assertEquals("First", result?.displayName)
+        assertEquals("Second", store.uiState.value.draft?.displayName)
     }
 
     @Test

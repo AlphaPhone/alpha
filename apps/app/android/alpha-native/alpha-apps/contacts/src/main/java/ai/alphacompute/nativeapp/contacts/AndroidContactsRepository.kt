@@ -3,12 +3,14 @@ package ai.alphacompute.nativeapp.contacts
 import android.Manifest
 import android.content.ContentProviderOperation
 import android.content.ContentUris
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.ContactsContract
+import android.provider.ContactsContract.CommonDataKinds
+import android.provider.ContactsContract.Contacts
+import android.provider.ContactsContract.Data
 import androidx.core.content.ContextCompat
 import java.util.Locale
 
@@ -19,6 +21,7 @@ data class RawContactBaseRow(
     val starred: Boolean,
     val photoUri: String? = null,
     val photoThumbnailUri: String? = null,
+    val modifiedAtMs: Long? = null,
 )
 
 data class RawContactPhoneRow(
@@ -123,6 +126,7 @@ object ContactsProviderMappers {
                 isFavorite = base.starred,
                 photoUri = base.photoUri?.trim()?.takeIf { it.isNotEmpty() },
                 photoThumbnailUri = base.photoThumbnailUri?.trim()?.takeIf { it.isNotEmpty() },
+                modifiedAtMs = base.modifiedAtMs,
             )
         }
         return seen.values.sortedBy { it.displayName.lowercase(Locale.ROOT) }
@@ -134,9 +138,8 @@ interface ContactsSystemProvider {
     fun readContacts(): List<ContactRecord>?
     fun insertContact(contact: ContactRecord): String?
     fun updateContact(contact: ContactRecord, original: ContactRecord): Boolean
-    fun deleteContact(contactId: String): Boolean
-    fun setFavorite(contactId: String, starred: Boolean): Boolean
-    fun contactContentUri(contactId: String): Uri? = null
+    fun deleteContact(contact: ContactRecord): Boolean
+    fun setFavorite(contact: ContactRecord, starred: Boolean): Boolean
 }
 
 class NoOpContactsSystemProvider : ContactsSystemProvider {
@@ -144,8 +147,8 @@ class NoOpContactsSystemProvider : ContactsSystemProvider {
     override fun readContacts(): List<ContactRecord>? = null
     override fun insertContact(contact: ContactRecord): String? = null
     override fun updateContact(contact: ContactRecord, original: ContactRecord): Boolean = false
-    override fun deleteContact(contactId: String): Boolean = false
-    override fun setFavorite(contactId: String, starred: Boolean): Boolean = false
+    override fun deleteContact(contact: ContactRecord): Boolean = false
+    override fun setFavorite(contact: ContactRecord, starred: Boolean): Boolean = false
 }
 
 class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
@@ -158,20 +161,55 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
 
     override fun readContacts(): List<ContactRecord>? {
         if (!isGranted(Manifest.permission.READ_CONTACTS)) return null
-        val baseRows = readBaseContacts()
-        val phoneRows = readPhoneRows()
-        val emailRows = readEmailRows()
-        val orgRows = readOrgRows()
-        val notes = readNotesByContactId()
-        val addresses = readAddressesByContactId()
-        return ContactsProviderMappers.assembleContacts(
-            baseRows = baseRows,
-            phoneRows = phoneRows,
-            emailRows = emailRows,
-            orgRows = orgRows,
-            notesByContactId = notes,
-            addressesByContactId = addresses,
-        )
+        return runCatching {
+            val baseRows = readBaseContacts()
+            val phones = mutableListOf<RawContactPhoneRow>()
+            val emails = mutableListOf<RawContactEmailRow>()
+            val organizations = mutableListOf<RawContactOrgRow>()
+            val notes = mutableMapOf<String, String>()
+            val addresses = mutableMapOf<String, String>()
+            val kinds = arrayOf(
+                CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
+                CommonDataKinds.Email.CONTENT_ITEM_TYPE,
+                CommonDataKinds.Organization.CONTENT_ITEM_TYPE,
+                CommonDataKinds.Note.CONTENT_ITEM_TYPE,
+                CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE,
+            )
+            val cursor = appContext.contentResolver.query(
+                Data.CONTENT_URI,
+                arrayOf(Data.CONTACT_ID, Data.MIMETYPE, Data.DATA1, Data.DATA2, Data.DATA3, Data.DATA4),
+                "${Data.MIMETYPE} IN (${kinds.joinToString { "?" }})",
+                kinds,
+                "${Data.IS_SUPER_PRIMARY} DESC, ${Data.IS_PRIMARY} DESC, ${Data._ID} ASC",
+            )
+            requireNotNull(cursor).use {
+                while (it.moveToNext()) {
+                    val id = it.getString(0) ?: continue
+                    val primary = it.getString(2).orEmpty().trim()
+                    when (it.getString(1)) {
+                        CommonDataKinds.Phone.CONTENT_ITEM_TYPE -> phones += RawContactPhoneRow(
+                            id, primary, it.getInt(3), it.getString(4),
+                        )
+                        CommonDataKinds.Email.CONTENT_ITEM_TYPE -> emails += RawContactEmailRow(
+                            id, primary, it.getInt(3), it.getString(4),
+                        )
+                        CommonDataKinds.Organization.CONTENT_ITEM_TYPE -> {
+                            val title = it.getString(5)
+                            if (primary.isNotEmpty() || !title.isNullOrBlank()) {
+                                organizations += RawContactOrgRow(id, primary, title)
+                            }
+                        }
+                        CommonDataKinds.Note.CONTENT_ITEM_TYPE -> if (primary.isNotEmpty()) {
+                            notes.putIfAbsent(id, primary)
+                        }
+                        CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE -> if (primary.isNotEmpty()) {
+                            addresses.putIfAbsent(id, primary)
+                        }
+                    }
+                }
+            }
+            ContactsProviderMappers.assembleContacts(baseRows, phones, emails, organizations, notes, addresses)
+        }.getOrNull()
     }
 
     override fun insertContact(contact: ContactRecord): String? {
@@ -275,6 +313,7 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
 
     override fun updateContact(contact: ContactRecord, original: ContactRecord): Boolean {
         if (!isGranted(Manifest.permission.WRITE_CONTACTS)) return false
+        if (contact.id != original.id || contact.lookupKey != original.lookupKey) return false
         val numericContactId = contact.numericContactId ?: return false
         val rawContactId = lookupRawContactIdForContact(numericContactId) ?: return false
         val ops = ArrayList<ContentProviderOperation>()
@@ -391,40 +430,53 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
                     .build(),
             )
         }
-        if (ops.isEmpty()) return true
+        return applyToOriginal(original, ops)
+    }
+
+    override fun deleteContact(contact: ContactRecord): Boolean {
+        val numericId = contact.numericContactId ?: return false
+        val remove = ContentProviderOperation.newDelete(ContactsContract.RawContacts.CONTENT_URI)
+            .withSelection(
+                "${ContactsContract.RawContacts.CONTACT_ID} = ? AND ${ContactsContract.RawContacts.DELETED} = 0",
+                arrayOf(numericId.toString()),
+            )
+            .withExpectedCount(1)
+            .build()
+        return applyToOriginal(contact, arrayListOf(remove))
+    }
+
+    override fun setFavorite(contact: ContactRecord, starred: Boolean): Boolean {
+        val numericId = contact.numericContactId ?: return false
+        val update = ContentProviderOperation.newUpdate(ContentUris.withAppendedId(Contacts.CONTENT_URI, numericId))
+            .withValue(Contacts.STARRED, if (starred) 1 else 0)
+            .withExpectedCount(1)
+            .build()
+        return applyToOriginal(contact, arrayListOf(update))
+    }
+
+    private fun applyToOriginal(contact: ContactRecord, ops: ArrayList<ContentProviderOperation>): Boolean {
+        if (!isGranted(Manifest.permission.READ_CONTACTS) || !isGranted(Manifest.permission.WRITE_CONTACTS)) return false
+        val id = contact.numericContactId ?: return false
+        val key = contact.lookupKey ?: return false
+        val modified = contact.modifiedAtMs ?: return false
+        val expected = ContentProviderOperation.newAssertQuery(Contacts.CONTENT_URI)
+            .withSelection(
+                "${Contacts._ID} = ? AND ${Contacts.LOOKUP_KEY} = ? AND ${Contacts.CONTACT_LAST_UPDATED_TIMESTAMP} = ?",
+                arrayOf(id.toString(), key, modified.toString()),
+            )
+            .withExpectedCount(1)
+            .build()
+        ops.add(0, expected)
         return runCatching {
             appContext.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
             true
         }.getOrDefault(false)
     }
 
-    override fun deleteContact(contactId: String): Boolean {
-        if (!isGranted(Manifest.permission.WRITE_CONTACTS)) return false
-        val numericId = contactId.removePrefix("sys-").toLongOrNull() ?: return false
-        return runCatching {
-            appContext.contentResolver.delete(
-                ContactsContract.RawContacts.CONTENT_URI,
-                "${ContactsContract.RawContacts.CONTACT_ID} = ?",
-                arrayOf(numericId.toString()),
-            ) > 0
-        }.getOrDefault(false)
-    }
-
-    override fun setFavorite(contactId: String, starred: Boolean): Boolean {
-        if (!isGranted(Manifest.permission.WRITE_CONTACTS)) return false
-        val numericId = contactId.removePrefix("sys-").toLongOrNull() ?: return false
-        val uri = ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, numericId)
-        val values = ContentValues().apply {
-            put(ContactsContract.Contacts.STARRED, if (starred) 1 else 0)
-        }
-        return runCatching {
-            appContext.contentResolver.update(uri, values, null, null) > 0
-        }.getOrDefault(false)
-    }
-
-    override fun contactContentUri(contactId: String): Uri? {
-        val numericId = contactId.removePrefix("sys-").toLongOrNull() ?: return null
-        return ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, numericId)
+    fun contactContentUri(contact: ContactRecord): Uri? {
+        val numericId = contact.numericContactId ?: return null
+        val key = contact.lookupKey ?: return null
+        return Contacts.getLookupUri(numericId, key)
     }
 
     private fun lookupContactIdForRawContact(rawContactId: Long): Long? {
@@ -456,193 +508,29 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
     }
 
     private fun readBaseContacts(): List<RawContactBaseRow> {
-        val rows = mutableListOf<RawContactBaseRow>()
-        val projection = arrayOf(
-            ContactsContract.Contacts._ID,
-            ContactsContract.Contacts.LOOKUP_KEY,
-            ContactsContract.Contacts.DISPLAY_NAME_PRIMARY,
-            ContactsContract.Contacts.STARRED,
-            ContactsContract.Contacts.PHOTO_URI,
-            ContactsContract.Contacts.PHOTO_THUMBNAIL_URI,
+        val cursor = appContext.contentResolver.query(
+            Contacts.CONTENT_URI,
+            arrayOf(
+                Contacts._ID, Contacts.LOOKUP_KEY, Contacts.DISPLAY_NAME_PRIMARY,
+                Contacts.STARRED, Contacts.CONTACT_LAST_UPDATED_TIMESTAMP,
+                Contacts.PHOTO_URI, Contacts.PHOTO_THUMBNAIL_URI,
+            ),
+            null, null, null,
         )
-        runCatching {
-            appContext.contentResolver.query(
-                ContactsContract.Contacts.CONTENT_URI,
-                projection,
-                null,
-                null,
-                "${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} ASC",
-            )?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(ContactsContract.Contacts._ID)
-                val lookupIdx = cursor.getColumnIndex(ContactsContract.Contacts.LOOKUP_KEY)
-                val nameIdx = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)
-                val starredIdx = cursor.getColumnIndex(ContactsContract.Contacts.STARRED)
-                val photoIdx = cursor.getColumnIndex(ContactsContract.Contacts.PHOTO_URI)
-                val thumbIdx = cursor.getColumnIndex(ContactsContract.Contacts.PHOTO_THUMBNAIL_URI)
-                while (cursor.moveToNext()) {
-                    val id = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else ""
-                    val lookup = if (lookupIdx >= 0) cursor.getString(lookupIdx) else null
-                    val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
-                    val starred = starredIdx >= 0 && cursor.getInt(starredIdx) == 1
-                    val photoUri = if (photoIdx >= 0) cursor.getString(photoIdx) else null
-                    val thumbUri = if (thumbIdx >= 0) cursor.getString(thumbIdx) else null
-                    rows += RawContactBaseRow(id, lookup, name, starred, photoUri, thumbUri)
+        return requireNotNull(cursor).use {
+            buildList {
+                while (it.moveToNext()) {
+                    add(
+                        RawContactBaseRow(
+                            it.getString(0), it.getString(1), it.getString(2).orEmpty(), it.getInt(3) == 1,
+                            photoUri = it.getString(5),
+                            photoThumbnailUri = it.getString(6),
+                            modifiedAtMs = if (it.isNull(4)) null else it.getLong(4),
+                        ),
+                    )
                 }
             }
         }
-        return rows
-    }
-
-    private fun readPhoneRows(): List<RawContactPhoneRow> {
-        val rows = mutableListOf<RawContactPhoneRow>()
-        val projection = arrayOf(
-            ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
-            ContactsContract.CommonDataKinds.Phone.NUMBER,
-            ContactsContract.CommonDataKinds.Phone.TYPE,
-            ContactsContract.CommonDataKinds.Phone.LABEL,
-        )
-        runCatching {
-            appContext.contentResolver.query(
-                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                projection,
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
-                val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                val typeIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.TYPE)
-                val labelIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.LABEL)
-                while (cursor.moveToNext()) {
-                    val id = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else ""
-                    val number = if (numIdx >= 0) cursor.getString(numIdx).orEmpty() else ""
-                    val type = if (typeIdx >= 0) cursor.getInt(typeIdx) else ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
-                    val label = if (labelIdx >= 0) cursor.getString(labelIdx) else null
-                    if (id.isNotEmpty() && number.isNotBlank()) {
-                        rows += RawContactPhoneRow(id, number, type, label)
-                    }
-                }
-            }
-        }
-        return rows
-    }
-
-    private fun readEmailRows(): List<RawContactEmailRow> {
-        val rows = mutableListOf<RawContactEmailRow>()
-        val projection = arrayOf(
-            ContactsContract.CommonDataKinds.Email.CONTACT_ID,
-            ContactsContract.CommonDataKinds.Email.ADDRESS,
-            ContactsContract.CommonDataKinds.Email.TYPE,
-            ContactsContract.CommonDataKinds.Email.LABEL,
-        )
-        runCatching {
-            appContext.contentResolver.query(
-                ContactsContract.CommonDataKinds.Email.CONTENT_URI,
-                projection,
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.CONTACT_ID)
-                val addrIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.ADDRESS)
-                val typeIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.TYPE)
-                val labelIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.LABEL)
-                while (cursor.moveToNext()) {
-                    val id = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else ""
-                    val addr = if (addrIdx >= 0) cursor.getString(addrIdx).orEmpty() else ""
-                    val type = if (typeIdx >= 0) cursor.getInt(typeIdx) else ContactsContract.CommonDataKinds.Email.TYPE_HOME
-                    val label = if (labelIdx >= 0) cursor.getString(labelIdx) else null
-                    if (id.isNotEmpty() && addr.isNotBlank()) {
-                        rows += RawContactEmailRow(id, addr, type, label)
-                    }
-                }
-            }
-        }
-        return rows
-    }
-
-    private fun readOrgRows(): List<RawContactOrgRow> {
-        val rows = mutableListOf<RawContactOrgRow>()
-        runCatching {
-            appContext.contentResolver.query(
-                ContactsContract.Data.CONTENT_URI,
-                arrayOf(
-                    ContactsContract.Data.CONTACT_ID,
-                    ContactsContract.CommonDataKinds.Organization.COMPANY,
-                    ContactsContract.CommonDataKinds.Organization.TITLE,
-                ),
-                "${ContactsContract.Data.MIMETYPE} = ?",
-                arrayOf(ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE),
-                null,
-            )?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(ContactsContract.Data.CONTACT_ID)
-                val compIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Organization.COMPANY)
-                val titleIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Organization.TITLE)
-                while (cursor.moveToNext()) {
-                    val id = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else ""
-                    val comp = if (compIdx >= 0) cursor.getString(compIdx) else null
-                    val title = if (titleIdx >= 0) cursor.getString(titleIdx) else null
-                    if (id.isNotEmpty() && (!comp.isNullOrBlank() || !title.isNullOrBlank())) {
-                        rows += RawContactOrgRow(id, comp, title)
-                    }
-                }
-            }
-        }
-        return rows
-    }
-
-    private fun readNotesByContactId(): Map<String, String> {
-        val notes = HashMap<String, String>()
-        runCatching {
-            appContext.contentResolver.query(
-                ContactsContract.Data.CONTENT_URI,
-                arrayOf(
-                    ContactsContract.Data.CONTACT_ID,
-                    ContactsContract.CommonDataKinds.Note.NOTE,
-                ),
-                "${ContactsContract.Data.MIMETYPE} = ?",
-                arrayOf(ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE),
-                null,
-            )?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(ContactsContract.Data.CONTACT_ID)
-                val noteIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Note.NOTE)
-                while (cursor.moveToNext()) {
-                    val id = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else ""
-                    val text = if (noteIdx >= 0) cursor.getString(noteIdx)?.trim() else null
-                    if (id.isNotEmpty() && !text.isNullOrEmpty() && !notes.containsKey(id)) {
-                        notes[id] = text
-                    }
-                }
-            }
-        }
-        return notes
-    }
-
-    private fun readAddressesByContactId(): Map<String, String> {
-        val addresses = HashMap<String, String>()
-        runCatching {
-            appContext.contentResolver.query(
-                ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_URI,
-                arrayOf(
-                    ContactsContract.CommonDataKinds.StructuredPostal.CONTACT_ID,
-                    ContactsContract.CommonDataKinds.StructuredPostal.FORMATTED_ADDRESS,
-                ),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.StructuredPostal.CONTACT_ID)
-                val addrIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.StructuredPostal.FORMATTED_ADDRESS)
-                while (cursor.moveToNext()) {
-                    val id = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else ""
-                    val text = if (addrIdx >= 0) cursor.getString(addrIdx)?.trim() else null
-                    if (id.isNotEmpty() && !text.isNullOrEmpty() && !addresses.containsKey(id)) {
-                        addresses[id] = text
-                    }
-                }
-            }
-        }
-        return addresses
     }
 
     private fun isGranted(permission: String): Boolean {
