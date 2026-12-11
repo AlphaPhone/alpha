@@ -6,6 +6,7 @@ import java.util.Locale
 
 enum class TelegramAuthStage(val wireName: String) {
     SIGNED_OUT("SignedOut"),
+    SESSION_EXPIRED("SessionExpired"),
     PHONE_ENTRY("PhoneEntry"),
     CODE_PENDING("CodePending"),
     TWO_FACTOR_REQUIRED("TwoFactorRequired"),
@@ -82,6 +83,12 @@ object TelegramPhoneNormalizer {
         if (compact.length <= 1) return null
         return countriesByPrefix.firstOrNull { compact.startsWith(it.dial) }
     }
+
+    fun stripCountryPrefix(raw: String, dialCode: String): String {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith(dialCode)) return raw
+        return trimmed.removePrefix(dialCode).trimStart { it.isWhitespace() || it == '(' || it == ')' || it == '-' }
+    }
 }
 
 data class TelegramUser(
@@ -113,9 +120,25 @@ data class TelegramAccountStatus(
     val passwordHint: String? = null,
     val qrUrl: String? = null,
     val qrExpiresAt: Long = 0L,
+    val serverNowMs: Long = 0L,
+    val floodUntil: Long = 0L,
+    val resendAt: Long = 0L,
 ) {
     val isSignedIn: Boolean
         get() = stage.isSignedIn
+
+    val isQrExpired: Boolean
+        get() = stage == TelegramAuthStage.QR_PENDING &&
+            qrExpiresAt > 0L &&
+            serverNowMs > 0L &&
+            qrExpiresAt <= serverNowMs
+
+    val floodWaitSeconds: Long
+        get() = if (floodUntil > serverNowMs && serverNowMs > 0L) {
+            ((floodUntil - serverNowMs + 999L) / 1_000L).coerceAtLeast(1L)
+        } else {
+            0L
+        }
 
     fun troubleMessage(): String? = when (trouble) {
         "", "Fine" -> null
@@ -124,6 +147,9 @@ data class TelegramAccountStatus(
         "WrongPassword" -> "Two-step password did not match. Try again."
         "FloodWait" -> "Telegram temporarily rate-limited sign-in. Wait a moment and retry."
         "InvalidPhone" -> "Enter a valid phone number including country code."
+        "Unreachable" -> "Could not reach Telegram. Check your connection and try again."
+        "BotRefused" -> "Bot accounts cannot sign in here."
+        "SessionRevoked" -> "Telegram ended this sign-in session. Sign in again."
         else -> trouble
     }
 }

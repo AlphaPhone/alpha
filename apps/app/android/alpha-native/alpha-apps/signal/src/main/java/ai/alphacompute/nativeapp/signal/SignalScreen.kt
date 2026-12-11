@@ -97,6 +97,8 @@ internal fun SignalScreen(
     onRetryStatus: () -> Unit,
     onDeviceNameChange: (String) -> Unit,
     onStartLink: () -> Unit,
+    onCancelLink: () -> Unit = {},
+    onConfirmLink: () -> Unit = {},
     onPollLinkStatus: () -> Unit,
     onFilterChange: (SignalChatFilter) -> Unit,
     onSearchChange: (String) -> Unit,
@@ -148,6 +150,8 @@ internal fun SignalScreen(
                 uiState = uiState,
                 onDeviceNameChange = onDeviceNameChange,
                 onStartLink = onStartLink,
+                onCancelLink = onCancelLink,
+                onConfirmLink = onConfirmLink,
                 onPollLinkStatus = onPollLinkStatus,
                 onDismissBanner = onDismissBanner,
             )
@@ -278,6 +282,8 @@ private fun SignalLinkOnboardingScreen(
     uiState: SignalUiState,
     onDeviceNameChange: (String) -> Unit,
     onStartLink: () -> Unit,
+    onCancelLink: () -> Unit,
+    onConfirmLink: () -> Unit,
     onPollLinkStatus: () -> Unit,
     onDismissBanner: () -> Unit,
 ) {
@@ -335,36 +341,19 @@ private fun SignalLinkOnboardingScreen(
                 )
             }
 
-            if (uiState.isLinkingFlow && !provisioningUri.isNullOrBlank()) {
-                QrProvisioningCard(
-                    title = "Link with Signal",
-                    subtitle = "Scan this QR code from Signal on your primary phone to link end-to-end encrypted messaging.",
-                    uri = provisioningUri,
-                    steps = listOf(
-                        "1. Open Signal on your primary phone",
-                        "2. Tap Settings > Linked Devices > Link New Device",
-                        "3. Scan this QR code to approve ${uiState.activeLink?.deviceName ?: uiState.deviceNameInput}",
-                    ),
-                    statusLabel = "Polling encrypted link status...",
-                    isRefreshing = uiState.linkingBusy,
-                    onCopyLink = {
-                        ChatClipboardHelper.copyText(context, "Signal Link URI", provisioningUri)
-                    },
-                    onRefresh = onStartLink,
-                )
-            } else {
+            if (uiState.needsLinkNamingConfirmation) {
                 HairlineCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(22.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         Text(
-                            text = "Link Signal",
+                            text = "Finish linking Signal",
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "Link this phone to your Signal account for end-to-end encrypted messaging. Private keys stay on your device.",
+                            text = "Your primary phone approved linking. Confirm the device name to complete setup.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -378,11 +367,99 @@ private fun SignalLinkOnboardingScreen(
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(onClick = onCancelLink, enabled = !uiState.linkingBusy) {
+                                Text("Back")
+                            }
+                            Button(
+                                onClick = onConfirmLink,
+                                enabled = !uiState.linkingBusy && uiState.deviceNameInput.isNotBlank(),
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AlphaBrandBlue,
+                                    contentColor = Color.White,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                            ) {
+                                if (uiState.linkingBusy) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White,
+                                    )
+                                } else {
+                                    Text("Finish linking")
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (uiState.isLinkingFlow && !provisioningUri.isNullOrBlank()) {
+                QrProvisioningCard(
+                    title = "Link with Signal",
+                    subtitle = "Scan this QR code from Signal on your primary phone to link end-to-end encrypted messaging.",
+                    uri = provisioningUri,
+                    steps = listOf(
+                        "1. Open Signal on your primary phone",
+                        "2. Tap Settings > Linked Devices > Link New Device",
+                        "3. Scan this QR code to approve ${uiState.activeLink?.deviceName ?: uiState.deviceNameInput}",
+                    ),
+                    statusLabel = if (uiState.isQrExpired) {
+                        "QR code expired. Tap refresh to generate a new code."
+                    } else {
+                        "Polling encrypted link status..."
+                    },
+                    isRefreshing = uiState.linkingBusy,
+                    onCopyLink = {
+                        ChatClipboardHelper.copyText(context, "Signal Link URI", provisioningUri)
+                    },
+                    onRefresh = onStartLink,
+                )
+                TextButton(
+                    onClick = onCancelLink,
+                    enabled = !uiState.linkingBusy,
+                ) {
+                    Text("Change device name or cancel")
+                }
+            } else {
+                val configured = uiState.status?.configured != false
+                HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Text(
+                            text = "Link Signal",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = if (!configured) {
+                                "Signal is not set up on this phone."
+                            } else {
+                                "Link this phone to your Signal account for end-to-end encrypted messaging. Private keys stay on your device."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = uiState.deviceNameInput,
+                            onValueChange = onDeviceNameChange,
+                            label = { Text("Linked device name") },
+                            singleLine = true,
+                            enabled = configured && !uiState.linkingBusy,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End,
                         ) {
                             Button(
                                 onClick = onStartLink,
-                                enabled = !uiState.linkingBusy,
+                                enabled = configured && !uiState.linkingBusy,
                                 shape = RoundedCornerShape(999.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = AlphaBrandBlue,
@@ -576,7 +653,7 @@ private fun SignalChatsListScreen(
                 }
             }
 
-            if (visible.isEmpty() && !uiState.loadingChats) {
+            if (visible.isEmpty() && uiState.searchResults.isEmpty() && !uiState.loadingChats) {
                 item(key = "sig-empty") {
                     EmptyCenterMessage(
                         title = if (uiState.searchQuery.isBlank()) "No Signal chats yet" else "No matching chats",
