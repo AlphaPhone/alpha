@@ -2,95 +2,137 @@ package ai.alphacompute.nativeapp.calendar
 
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import java.time.LocalDate
 
 internal const val NEW_EVENT_LABEL = "New event"
 internal const val TODAY_LABEL = "Today"
 internal const val PREV_PERIOD_LABEL = "Previous"
 internal const val NEXT_PERIOD_LABEL = "Next"
+internal const val OPEN_MONTH_PICKER_LABEL = "Open month picker"
+internal const val CLOSE_MONTH_PICKER_LABEL = "Close month picker"
+internal const val SEARCH_EVENTS_LABEL = "Search events"
+internal const val CLOSE_SEARCH_LABEL = "Close search"
 internal const val CLOSE_EVENT_LABEL = "Close event"
 internal const val EDIT_EVENT_LABEL = "Edit event"
 internal const val CANCEL_EVENT_DRAFT_LABEL = "Cancel"
 
-internal fun CalendarStore.calendarScreenSurface(state: CalendarUiState): ScreenSurface? {
+class CalendarScreenFrame(
+    val state: CalendarUiState,
+    val today: LocalDate,
+    val visibleDraftFields: Set<CalendarDraftField>,
+)
+
+internal fun CalendarStore.calendarScreenSurface(
+    frame: CalendarScreenFrame,
+    confirm: suspend ((CalendarScreenFrame) -> Boolean) -> Boolean?,
+): ScreenSurface? {
+    val state = frame.state
     if (state.pendingDeleteEventId != null) return null
+    suspend fun confirmState(matches: (CalendarUiState) -> Boolean) = confirm { matches(it.state) }
 
     state.draft?.let { draft ->
+        val fields = frame.visibleDraftFields.map { field ->
+            ScreenControl.Field(field.label, multiline = field == CalendarDraftField.NOTES) { value ->
+                if (!updateDraftField(draft.visit, field, value)) return@Field false
+                confirm { rendered ->
+                    val current = rendered.state.draft
+                    current != null && current.visit == draft.visit && field in rendered.visibleDraftFields &&
+                        field.read(current) == value
+                }
+            }
+        }
+        val cancel = ScreenControl.Button(CANCEL_EVENT_DRAFT_LABEL) {
+            if (!closeDraft(draft.visit)) return@Button false
+            confirmState { it.draft == null && it.selectedEventId == state.selectedEventId && it.panel == state.panel }
+        }
         return ScreenSurface(
             view = "calendar",
             layer = if (draft.isEditing) "calendar-edit-event" else "calendar-new-event",
-            controls = listOf(
-                ScreenControl.Field(CalendarDraftField.TITLE.label) { value ->
-                    updateDraftField(draft.visit, CalendarDraftField.TITLE, value)
-                },
-                ScreenControl.Field(CalendarDraftField.LOCATION.label) { value ->
-                    updateDraftField(draft.visit, CalendarDraftField.LOCATION, value)
-                },
-                ScreenControl.Field(CalendarDraftField.NOTES.label, multiline = true) { value ->
-                    updateDraftField(draft.visit, CalendarDraftField.NOTES, value)
-                },
-                ScreenControl.Button(CANCEL_EVENT_DRAFT_LABEL) {
-                    closeDraft(draft.visit)
-                },
-            ),
+            controls = fields + cancel,
         )
     }
 
     state.selectedEvent?.let { selected ->
         val controls = buildList {
-            add(
-                ScreenControl.Button(CLOSE_EVENT_LABEL) {
-                    closeEventDetail()
-                    uiState.value.selectedEventId == null
-                },
-            )
+            add(ScreenControl.Button(CLOSE_EVENT_LABEL) {
+                closeEventDetail()
+                confirmState { it.selectedEventId == null && it.draft == null && it.panel == state.panel }
+            })
             if (selected.editable) {
-                add(
-                    ScreenControl.Button(EDIT_EVENT_LABEL) {
-                        openEditEventDraft(selected.id) != null
-                    },
-                )
+                add(ScreenControl.Button(EDIT_EVENT_LABEL) {
+                    val visit = openEditEventDraft(selected.id) ?: return@Button false
+                    confirmState { it.draft?.let { current -> current.visit == visit && current.editingEvent?.id == selected.id } == true }
+                })
             }
         }
         return ScreenSurface("calendar", "calendar-event-detail", controls)
     }
 
+    fun isLanding(current: CalendarUiState): Boolean = current.draft == null && current.selectedEvent == null
+    fun onPanel(expected: CalendarPanel): (CalendarUiState) -> Boolean = { isLanding(it) && it.panel == expected }
+
     val controls = buildList {
-        for (mode in CalendarViewMode.entries) {
-            add(
-                ScreenControl.Button(mode.label) {
+        if (state.panel == CalendarPanel.Month) {
+            add(ScreenControl.Button(CLOSE_MONTH_PICKER_LABEL) {
+                closeCalendarPanel()
+                confirmState(onPanel(CalendarPanel.Closed))
+            })
+            for (mode in listOf(CalendarViewMode.DAY, CalendarViewMode.AGENDA)) {
+                add(ScreenControl.Button(mode.label) {
                     selectViewMode(mode)
-                    uiState.value.viewMode == mode
-                },
-            )
+                    confirmState { isLanding(it) && it.panel == CalendarPanel.Closed && it.viewMode == mode }
+                })
+            }
+            for ((label, delta) in listOf(PREV_PERIOD_LABEL to -1, NEXT_PERIOD_LABEL to 1)) {
+                add(ScreenControl.Button(label) {
+                    val expected = state.selectedDate.plusMonths(delta.toLong())
+                    shiftMonthPicker(delta)
+                    confirmState { isLanding(it) && it.panel == CalendarPanel.Month && it.selectedDate == expected }
+                })
+            }
+            add(ScreenControl.Button(SEARCH_EVENTS_LABEL) {
+                openCalendarSearch()
+                confirmState(onPanel(CalendarPanel.Search()))
+            })
+        } else {
+            add(ScreenControl.Button(OPEN_MONTH_PICKER_LABEL) {
+                openMonthPicker()
+                confirmState(onPanel(CalendarPanel.Month))
+            })
+            add(ScreenControl.Button(NEW_EVENT_LABEL) {
+                val visit = openNewEventDraft()
+                confirmState { it.draft?.let { current -> current.visit == visit && !current.isEditing } == true }
+            })
         }
-        add(
-            ScreenControl.Button(TODAY_LABEL) {
+        if (state.panel == CalendarPanel.Month || state.selectedDate != frame.today) {
+            add(ScreenControl.Button(TODAY_LABEL) {
+                val expected = today()
+                val expectedPanel = if (state.panel == CalendarPanel.Month) CalendarPanel.Closed else state.panel
                 jumpToToday()
-                true
-            },
-        )
-        add(
-            ScreenControl.Button(PREV_PERIOD_LABEL) {
-                navigatePeriod(-1)
-                true
-            },
-        )
-        add(
-            ScreenControl.Button(NEXT_PERIOD_LABEL) {
-                navigatePeriod(1)
-                true
-            },
-        )
-        add(
-            ScreenControl.Button(NEW_EVENT_LABEL) {
-                openNewEventDraft()
-                uiState.value.draft != null
-            },
-        )
+                confirmState { isLanding(it) && it.panel == expectedPanel && it.selectedDate == expected }
+            })
+        }
+        if (state.panel is CalendarPanel.Search) {
+            add(ScreenControl.Field(SEARCH_EVENTS_LABEL) { value ->
+                updateCalendarSearch(value)
+                confirmState(onPanel(CalendarPanel.Search(value)))
+            })
+            add(ScreenControl.Button(CLOSE_SEARCH_LABEL) {
+                closeCalendarPanel()
+                confirmState(onPanel(CalendarPanel.Closed))
+            })
+        }
     }
-    return ScreenSurface(
-        view = "calendar",
-        layer = "calendar-${state.viewMode.name.lowercase()}",
-        controls = controls,
-    )
+    val layer = when (state.panel) {
+        CalendarPanel.Month -> "calendar-month"
+        is CalendarPanel.Search -> "calendar-search"
+        CalendarPanel.Closed -> if (state.viewMode == CalendarViewMode.AGENDA) "calendar-agenda" else "calendar-day"
+    }
+    return ScreenSurface("calendar", layer, controls)
+}
+
+private fun CalendarDraftField.read(draft: CalendarDraft): String = when (this) {
+    CalendarDraftField.TITLE -> draft.title
+    CalendarDraftField.LOCATION -> draft.location
+    CalendarDraftField.NOTES -> draft.description
 }

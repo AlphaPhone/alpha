@@ -28,6 +28,14 @@ title, dates, times, location or notes, toggle All day and return to the
 calendar. The app keeps draft values on the phone and the owner saves in
 Calendar.
 
+In the signed native Calendar, Ask Alpha can also move between the day,
+schedule, month picker and event search using their visible controls.
+It can open a new draft and fill **Title**, **Location** or **Notes** while
+the corresponding field is fully visible. Descriptions share labels
+without event details or field contents. **Cancel** discards the open
+native draft only after the owner reviews the exact request. The owner
+uses Calendar's own Save and Delete controls.
+
 For a new event on this phone's calendar, Ask Alpha can press a visible
 Repeat choice. Calendar confirms the choice only when the same draft shows
 and keeps it. The choice changes the draft, which the owner can leave and

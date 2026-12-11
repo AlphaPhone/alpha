@@ -303,6 +303,59 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void readsNativeBrowserControlsOnlyOnTheirMountedLayer() throws Exception {
+        var browser = new ComponentName("ai.alphacompute.native.browser", "ai.alphacompute.nativeapp.browser.BrowserActivity");
+        var menu = nativeAction("browser", "browser-page", "button", "Menu");
+        var page = AlphaNativeScreen.Offer.parse(browser, List.of(menu,
+            nativeAction("browser", "browser-page", "button", "Edit address")), 1);
+        assertNotNull(page);
+        assertTrue(page.summary().contains("Edit address"));
+        assertTrue(AlphaNativeScreen.isOwnedScreenPackage(browser.getPackageName()));
+        assertNull(AlphaNativeScreen.Offer.parse(new ComponentName(browser.getPackageName(), "OtherActivity"), List.of(menu), 1));
+
+        var address = nativeAction("browser", "browser-address", "field", "Address");
+        address.getExtras().putString("value", "https://example.test/private");
+        var editor = AlphaNativeScreen.Offer.parse(browser, List.of(address,
+            nativeAction("browser", "browser-address", "button", "Cancel editing")), 2);
+        assertNotNull(editor);
+        JSONObject observation = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, editor));
+        assertFalse(observation.toString().contains("example.test"));
+        assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(address, menu), 2));
+        assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(address,
+            nativeAction("browser", "browser-address", "button", "Go")), 2));
+
+        var find = nativeAction("browser", "browser-find", "field", "Find in page");
+        assertNotNull(AlphaNativeScreen.Offer.parse(browser, List.of(find,
+            nativeAction("browser", "browser-find", "button", "Close find in page")), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(find,
+            nativeAction("browser", "browser-find", "button", "Next match")), 3));
+    }
+
+    // spec/app/calendar/editor.md, "Story: Write an event"
+    @Test public void restrictsNativeCalendarToItsVisibleDraftAndNavigation() throws Exception {
+        var calendar = new ComponentName("ai.alphacompute.native.calendar", "ai.alphacompute.nativeapp.calendar.CalendarActivity");
+        var searchButton = nativeAction("calendar", "calendar-month", "button", "Search events");
+        assertNotNull(AlphaNativeScreen.Offer.parse(calendar, List.of(searchButton), 1));
+        var searchField = nativeAction("calendar", "calendar-search", "field", "Search events");
+        assertNotNull(AlphaNativeScreen.Offer.parse(calendar, List.of(searchField), 2));
+        assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(searchButton, searchField), 2));
+
+        var title = nativeAction("calendar", "calendar-new-event", "field", "Title");
+        title.getExtras().putString("value", "private event title");
+        var cancel = nativeAction("calendar", "calendar-new-event", "button", "Cancel");
+        var draft = AlphaNativeScreen.Offer.parse(calendar, List.of(title, cancel), 3);
+        assertNotNull(draft);
+        JSONObject description = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, draft));
+        var controls = description.getJSONObject("screen").getJSONArray("controls");
+        assertFalse(controls.getJSONObject(0).has("consequence"));
+        assertEquals("destructive", controls.getJSONObject(1).getString("consequence"));
+        assertFalse(description.toString().contains("private event title"));
+        for (String label : List.of("Save", "Delete event", "Allow")) {
+            assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(title, nativeAction("calendar", "calendar-new-event", "button", label)), 3));
+        }
+    }
+
     private static DirectAction nativeAction(String view, String layer, String role, String label) {
         Bundle extras = new Bundle();
         extras.putString("protocol", "ai.alphacompute.screen.v1");

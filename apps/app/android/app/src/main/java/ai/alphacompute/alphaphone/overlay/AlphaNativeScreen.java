@@ -92,6 +92,23 @@ final class AlphaNativeScreen {
     private static final Control SIGNAL_BACK = new Control("button", "Back to chats");
     private static final Control SIGNAL_MESSAGE = new Control("field", "Signal message");
     private static final Control SIGNAL_CAPTION = new Control("field", "Add a caption (optional)");
+    private static final ComponentName NATIVE_BROWSER = new ComponentName("ai.alphacompute.native.browser",
+        "ai.alphacompute.nativeapp.browser.BrowserActivity");
+    private static final Set<Control> BROWSER_CHROME = Set.of(new Control("button", "Edit address"),
+        new Control("button", "Menu"), new Control("button", "Tabs"));
+    private static final Set<Control> BROWSER_LIBRARY = Set.of(new Control("button", "Back to page"),
+        new Control("button", "Bookmarks"), new Control("button", "History"));
+    private static final ComponentName NATIVE_CALENDAR = new ComponentName("ai.alphacompute.native.calendar",
+        "ai.alphacompute.nativeapp.calendar.CalendarActivity");
+    private static final String CALENDAR_NEW_EVENT = "calendar-new-event";
+    private static final String CALENDAR_EDIT_EVENT = "calendar-edit-event";
+    private static final Control CALENDAR_MONTH_PICKER = new Control("button", "Open month picker");
+    private static final Control CALENDAR_TODAY = new Control("button", "Today");
+    private static final Control CALENDAR_ADD = new Control("button", "New event");
+    private static final Control CALENDAR_CANCEL = new Control("button", "Cancel");
+    private static final Set<Control> CALENDAR_OVERVIEW = Set.of(CALENDAR_MONTH_PICKER, CALENDAR_TODAY, CALENDAR_ADD);
+    private static final Set<Control> CALENDAR_DRAFT = Set.of(CALENDAR_CANCEL, new Control("field", "Title"),
+        new Control("field", "Location"), new Control("field", "Notes"));
     private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
@@ -226,6 +243,28 @@ final class AlphaNativeScreen {
             SIGNAL_CHATS, Set.of(new Control("field", "Search Signal"), new Control("button", "Refresh")),
             SIGNAL_CONVERSATION, Set.of(SIGNAL_BACK, SIGNAL_MESSAGE, SIGNAL_CAPTION,
                 new Control("button", "Search in chat"), new Control("field", "Search messages in chat")))),
+        new App(NATIVE_BROWSER, "Browser", Map.of(
+            "browser-home", BROWSER_CHROME,
+            "browser-page", BROWSER_CHROME,
+            "browser-address", Set.of(new Control("field", "Address"), new Control("button", "Clear address"),
+                new Control("button", "Cancel editing")),
+            "browser-menu", Set.of(new Control("button", "Close menu"), new Control("button", "Library"),
+                new Control("button", "New tab"), new Control("button", "Find in page")),
+            "browser-tabs", Set.of(new Control("button", "Back to page"), new Control("button", "New tab")),
+            "browser-bookmarks", BROWSER_LIBRARY,
+            "browser-history", BROWSER_LIBRARY,
+            "browser-find", Set.of(new Control("field", "Find in page"), new Control("button", "Close find in page")))),
+        new App(NATIVE_CALENDAR, "Calendar", Map.of(
+            "calendar-day", CALENDAR_OVERVIEW,
+            "calendar-agenda", CALENDAR_OVERVIEW,
+            "calendar-month", Set.of(new Control("button", "Close month picker"), CALENDAR_TODAY,
+                new Control("button", "Day"), new Control("button", "Schedule"), new Control("button", "Previous"),
+                new Control("button", "Next"), new Control("button", "Search events")),
+            "calendar-search", Set.of(CALENDAR_MONTH_PICKER, CALENDAR_ADD, CALENDAR_TODAY,
+                new Control("button", "Close search"), new Control("field", "Search events")),
+            CALENDAR_NEW_EVENT, CALENDAR_DRAFT,
+            CALENDAR_EDIT_EVENT, CALENDAR_DRAFT,
+            "calendar-event-detail", Set.of(new Control("button", "Close event"), new Control("button", "Edit event")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
                 NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.RESIDENT_AGENT),
@@ -276,7 +315,10 @@ final class AlphaNativeScreen {
             && control != null && "button".equals(control.role()) && NATIVE_CONVERSATION_POSITION.matcher(control.label()).matches();
     }
 
-    private static boolean reviewsNativeMessageDraft(App app, String layer, Control control) {
+    private static boolean reviewsNativeDraftChange(App app, String layer, Control control) {
+        if (NATIVE_CALENDAR.equals(app.activity())) {
+            return (CALENDAR_NEW_EVENT.equals(layer) || CALENDAR_EDIT_EVENT.equals(layer)) && CALENDAR_CANCEL.equals(control);
+        }
         if (NATIVE_SIGNAL.equals(app.activity())) {
             return SIGNAL_CONVERSATION.equals(layer)
                 && (SIGNAL_BACK.equals(control) || SIGNAL_MESSAGE.equals(control) || SIGNAL_CAPTION.equals(control));
@@ -440,7 +482,7 @@ final class AlphaNativeScreen {
 
         private static String consequence(App app, String layer, Control control) {
             String owner = app.activity().getPackageName();
-            if (reviewsNativeMessageDraft(app, layer, control)) return "destructive";
+            if (reviewsNativeDraftChange(app, layer, control)) return "destructive";
             if (!NATIVE_NOTES.equals(owner)) return null;
             if ("notes-editor".equals(layer)) {
                 if ("Back".equals(control.label()) || "Add checklist".equals(control.label())) return "destructive";
@@ -469,7 +511,7 @@ final class AlphaNativeScreen {
                     if (control.reviewId() != null) reviewable.put(index);
                     else if (control.action() != null) {
                         actionable.put(index);
-                        if (reviewsNativeMessageDraft(app, offer.layer(), target)
+                        if (reviewsNativeDraftChange(app, offer.layer(), target)
                             || ThinNotesObservation.ownerReviewConsequence(profile, offer.layer(), target.role(), target.label()) != null) {
                             requiresOwnerReview.put(index);
                         }
@@ -554,6 +596,10 @@ final class AlphaNativeScreen {
 
         String draftReviewDetail(String app, String layer) {
             if (value == null) {
+                if ("calendar".equals(app) && (CALENDAR_NEW_EVENT.equals(layer) || CALENDAR_EDIT_EVENT.equals(layer))
+                    && CALENDAR_CANCEL.equals(control)) {
+                    return "Calendar\n\nCancel discards unsaved changes to the current event draft.";
+                }
                 if ("signal".equals(app) && SIGNAL_CONVERSATION.equals(layer) && SIGNAL_BACK.equals(control)) {
                     return "Signal\n\nGoing back can discard the current unsent message and attachments.";
                 }
@@ -941,7 +987,7 @@ final class AlphaNativeScreen {
         if (selected == null) return null;
         var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
         Control control = selected.getKey();
-        if (reviewsNativeMessageDraft(offered.target().app(), offered.offer().layer(), control)) {
+        if (reviewsNativeDraftChange(offered.target().app(), offered.offer().layer(), control)) {
             return selected.getValue().disabled() ? null : operation.draftReviewDetail(offered.offer().view(), offered.offer().layer());
         }
         if (ThinNotesObservation.ownerReviewConsequence(profile, offered.offer().layer(), control.role(), control.label()) == null) {
@@ -974,7 +1020,7 @@ final class AlphaNativeScreen {
         var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
         boolean thinReview = ThinNotesObservation.ownerReviewConsequence(
             profile, offered.offer().layer(), control.role(), control.label()) != null;
-        boolean needsReview = thinReview || reviewsNativeMessageDraft(offered.target().app(), offered.offer().layer(), control);
+        boolean needsReview = thinReview || reviewsNativeDraftChange(offered.target().app(), offered.offer().layer(), control);
         if (needsReview && !consumeReview.test(operation)) {
             reply.accept(false);
             return;

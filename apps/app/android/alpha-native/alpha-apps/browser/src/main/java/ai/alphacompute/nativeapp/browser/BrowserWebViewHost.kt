@@ -177,7 +177,7 @@ class BrowserWebViewPool(
     private val onTitleChanged: (tabId: String, title: String) -> Unit,
     private val onPageFinished: (tabId: String, url: String, title: String?, canGoBack: Boolean, canGoForward: Boolean) -> Unit,
     private val onNavigationError: (tabId: String, description: String) -> Unit,
-    private val onFindMatches: (activeOrdinal: Int, totalMatches: Int) -> Unit,
+    private val onFindMatches: (tabId: String, activeOrdinal: Int, totalMatches: Int) -> Unit,
     private val onExternalScheme: (uri: Uri) -> Boolean,
     private val onPageTextExtracted: (tabId: String, url: String, text: String, truncated: Boolean, sensitiveWithheld: Boolean) -> Unit = { _, _, _, _, _ -> },
 ) {
@@ -240,7 +240,7 @@ class BrowserWebViewPool(
         val cmd = tab.lastCommand
         if (cmd != null && cmd.seq > managed.lastExecutedCommandSeq) {
             managed.lastExecutedCommandSeq = cmd.seq
-            executeCommand(managed.webView, cmd.action)
+            executeCommand(tab.id, managed.webView, cmd.action)
         }
     }
 
@@ -333,7 +333,7 @@ class BrowserWebViewPool(
             setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
                 if (isDoneCounting) {
                     val ordinal = if (numberOfMatches > 0) activeMatchOrdinal + 1 else 0
-                    onFindMatches(ordinal, numberOfMatches)
+                    onFindMatches(tab.id, ordinal, numberOfMatches)
                 }
             }
 
@@ -471,7 +471,7 @@ class BrowserWebViewPool(
         managed.webView.settings.userAgentString = targetUa
     }
 
-    private fun executeCommand(webView: WebView, action: BrowserNavAction) {
+    private fun executeCommand(tabId: String, webView: WebView, action: BrowserNavAction) {
         when (action) {
             is BrowserNavAction.LoadUrl -> {
                 val safe = BrowserUrlEngine.sanitizeWebUrl(action.url) ?: return
@@ -484,7 +484,7 @@ class BrowserWebViewPool(
             is BrowserNavAction.FindInPage -> {
                 if (action.query.isBlank()) {
                     webView.clearMatches()
-                    onFindMatches(0, 0)
+                    onFindMatches(tabId, 0, 0)
                 } else {
                     webView.findAllAsync(action.query)
                 }
@@ -492,7 +492,7 @@ class BrowserWebViewPool(
             is BrowserNavAction.FindNext -> webView.findNext(action.forward)
             BrowserNavAction.ClearFind -> {
                 webView.clearMatches()
-                onFindMatches(0, 0)
+                onFindMatches(tabId, 0, 0)
             }
         }
     }

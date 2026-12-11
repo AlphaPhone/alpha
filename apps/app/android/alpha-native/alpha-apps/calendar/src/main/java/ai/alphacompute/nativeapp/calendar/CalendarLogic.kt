@@ -119,8 +119,15 @@ data class CalendarSyncStatus(
     val lastSyncedLabel: String? = null,
 )
 
+sealed interface CalendarPanel {
+    data object Closed : CalendarPanel
+    data object Month : CalendarPanel
+    data class Search(val query: String = "") : CalendarPanel
+}
+
 data class CalendarUiState(
     val viewMode: CalendarViewMode = CalendarViewMode.DAY,
+    val panel: CalendarPanel = CalendarPanel.Closed,
     val selectedDate: LocalDate = LocalDate.now(),
     val visibleMonth: YearMonth = YearMonth.now(),
     val calendars: List<CalendarAccount> = emptyList(),
@@ -585,7 +592,13 @@ class CalendarStore(
     }
 
     fun selectViewMode(mode: CalendarViewMode) {
-        _uiState.update { it.copy(viewMode = mode, statusBanner = null) }
+        _uiState.update {
+            it.copy(
+                viewMode = mode,
+                panel = if (mode == CalendarViewMode.MONTH) CalendarPanel.Month else CalendarPanel.Closed,
+                statusBanner = null,
+            )
+        }
     }
 
     fun selectDate(date: LocalDate) {
@@ -604,17 +617,38 @@ class CalendarStore(
     }
 
     fun jumpToToday() {
-        selectDate(todayProvider())
+        selectDate(today())
+        if (_uiState.value.panel == CalendarPanel.Month) closeCalendarPanel()
     }
 
-    fun navigatePeriod(delta: Int) {
-        val current = _uiState.value
-        val nextDate = when (current.viewMode) {
-            CalendarViewMode.MONTH -> current.selectedDate.plusMonths(delta.toLong())
-            CalendarViewMode.AGENDA -> current.selectedDate.plusWeeks(delta.toLong())
-            CalendarViewMode.DAY -> current.selectedDate.plusDays(delta.toLong())
+    internal fun today(): LocalDate = todayProvider()
+
+    fun openMonthPicker() {
+        _uiState.update { it.copy(panel = CalendarPanel.Month) }
+    }
+
+    fun closeCalendarPanel() {
+        _uiState.update {
+            val mode = if (it.viewMode == CalendarViewMode.MONTH) CalendarViewMode.DAY else it.viewMode
+            it.copy(viewMode = mode, panel = CalendarPanel.Closed)
         }
-        selectDate(nextDate)
+    }
+
+    fun openCalendarSearch() {
+        _uiState.update { it.copy(panel = CalendarPanel.Search()) }
+    }
+
+    fun updateCalendarSearch(query: String) {
+        _uiState.update { if (it.panel is CalendarPanel.Search) it.copy(panel = CalendarPanel.Search(query)) else it }
+    }
+
+    fun chooseMonthDay(date: LocalDate) {
+        selectDate(date)
+        closeCalendarPanel()
+    }
+
+    fun shiftMonthPicker(delta: Int) {
+        selectDate(_uiState.value.selectedDate.plusMonths(delta.toLong()))
     }
 
     fun openEvent(eventId: String): Boolean {
@@ -1025,6 +1059,20 @@ object CalendarContextBuilder {
                     "allDay" to selected.isAllDay.toString(),
                     "date" to state.selectedDate.toString(),
                 ),
+            )
+            state.panel == CalendarPanel.Month -> ForegroundContextSnapshot(
+                view = "calendar",
+                route = "alpha://calendar/month",
+                screen = "month",
+                summary = "Calendar month picker",
+                sensitive = false,
+            )
+            state.panel is CalendarPanel.Search -> ForegroundContextSnapshot(
+                view = "calendar",
+                route = "alpha://calendar/search",
+                screen = "search",
+                summary = "Calendar search",
+                sensitive = false,
             )
             else -> ForegroundContextSnapshot(
                 view = "calendar",

@@ -73,6 +73,9 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -198,14 +201,6 @@ fun BrowserScreen(
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     val dockClearance = if (imeVisible) 0.dp else BROWSER_ASK_ALPHA_DOCK_CLEARANCE
-
-    if (uiState.activeSheet != BrowserSheet.NONE) {
-        val coverToken = remember { Any() }
-        DisposableEffect(coverToken) {
-            onCoverChanged(coverToken, true)
-            onDispose { onCoverChanged(coverToken, false) }
-        }
-    }
 
     Box(
         modifier = Modifier
@@ -411,6 +406,7 @@ fun BrowserScreen(
                 onDeleteBookmark = onDeleteBookmark,
                 onDeleteHistory = onDeleteHistory,
                 onClearAllHistory = onClearAllData,
+                onCoverChanged = onCoverChanged,
             )
         }
     }
@@ -448,7 +444,8 @@ private fun BrowserTopBar(
                 .height(42.dp)
                 .clip(CircleShape)
                 .background(palette.secondary)
-                .clickable(onClick = onEditAddress)
+                .semantics { contentDescription = BROWSER_EDIT_ADDRESS }
+                .clickable(role = Role.Button, onClick = onEditAddress)
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -548,7 +545,8 @@ private fun BrowserTopBar(
             modifier = Modifier
                 .size(width = 42.dp, height = 44.dp)
                 .clip(CircleShape)
-                .clickable(onClick = onOpenTabs),
+                .semantics { contentDescription = BROWSER_TABS }
+                .clickable(role = Role.Button, onClick = onOpenTabs),
             contentAlignment = Alignment.Center,
         ) {
             Box(
@@ -577,7 +575,7 @@ private fun BrowserTopBar(
         ) {
             Icon(
                 imageVector = BrowserOgIcons.Ellipsis,
-                contentDescription = "Browser menu",
+                contentDescription = BROWSER_MENU,
                 tint = palette.foreground,
                 modifier = Modifier.size(21.dp),
             )
@@ -660,6 +658,7 @@ private fun BrowserAddressEditBar(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics { contentDescription = BROWSER_ADDRESS_FIELD }
                         .focusRequester(focusRequester),
                 )
             }
@@ -670,7 +669,7 @@ private fun BrowserAddressEditBar(
                 ) {
                     Icon(
                         imageVector = BrowserOgIcons.Close,
-                        contentDescription = "Clear address",
+                        contentDescription = BROWSER_CLEAR_ADDRESS,
                         tint = palette.mutedForeground,
                         modifier = Modifier.size(17.dp),
                     )
@@ -687,7 +686,7 @@ private fun BrowserAddressEditBar(
         ) {
             Icon(
                 imageVector = BrowserOgIcons.Close,
-                contentDescription = "Cancel editing",
+                contentDescription = BROWSER_CANCEL_EDITING,
                 tint = palette.foreground,
                 modifier = Modifier.size(20.dp),
             )
@@ -829,7 +828,7 @@ private fun BrowserOverflowMenuOverlay(
                 onClick = onReloadOrStop,
             ),
         )
-        add(BrowserOverflowItem(label = "New tab", icon = BrowserOgIcons.Plus, onClick = onNewTab))
+        add(BrowserOverflowItem(label = BROWSER_NEW_TAB, icon = BrowserOgIcons.Plus, onClick = onNewTab))
         add(BrowserOverflowItem(label = "Private tab", icon = BrowserOgIcons.PrivateMask, onClick = onPrivateTab))
         add(
             BrowserOverflowItem(
@@ -839,9 +838,9 @@ private fun BrowserOverflowMenuOverlay(
                 onClick = onToggleBookmark,
             ),
         )
-        add(BrowserOverflowItem(label = "Library", icon = BrowserOgIcons.Clock, onClick = onOpenLibrary))
+        add(BrowserOverflowItem(label = BROWSER_LIBRARY, icon = BrowserOgIcons.Clock, onClick = onOpenLibrary))
         if (hasPage) {
-            add(BrowserOverflowItem(label = "Find in page", icon = BrowserOgIcons.Search, onClick = onOpenFindInPage))
+            add(BrowserOverflowItem(label = BROWSER_FIND, icon = BrowserOgIcons.Search, onClick = onOpenFindInPage))
         }
         add(
             BrowserOverflowItem(
@@ -872,9 +871,11 @@ private fun BrowserOverflowMenuOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .semantics { contentDescription = BROWSER_CLOSE_MENU }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
+                    role = Role.Button,
                     onClick = onDismiss,
                 ),
         )
@@ -901,7 +902,7 @@ private fun BrowserOverflowMenuOverlay(
                             .fillMaxWidth()
                             .height(50.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .clickable(enabled = item.enabled, onClick = item.onClick)
+                            .clickable(enabled = item.enabled, role = Role.Button, onClick = item.onClick)
                             .padding(horizontal = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -1278,7 +1279,7 @@ private fun BrowserTabsOverlay(
             ) {
                 Icon(
                     imageVector = BrowserOgIcons.ChevronLeft,
-                    contentDescription = "Back to page",
+                    contentDescription = BROWSER_BACK_TO_PAGE,
                     tint = palette.foreground,
                     modifier = Modifier.size(22.dp),
                 )
@@ -1319,7 +1320,7 @@ private fun BrowserTabsOverlay(
             ) {
                 Icon(
                     imageVector = BrowserOgIcons.Plus,
-                    contentDescription = "New tab",
+                    contentDescription = BROWSER_NEW_TAB,
                     tint = palette.foreground,
                     modifier = Modifier.size(22.dp),
                 )
@@ -1544,9 +1545,18 @@ private fun BrowserLibraryOverlay(
     onDeleteBookmark: (String) -> Unit,
     onDeleteHistory: (String) -> Unit,
     onClearAllHistory: () -> Unit,
+    onCoverChanged: (Any, Boolean) -> Unit,
 ) {
     var clearOpen by remember(section) { mutableStateOf(false) }
     val isHistory = section == BrowserSheet.HISTORY
+
+    if (isHistory && clearOpen) {
+        val coverToken = remember { Any() }
+        DisposableEffect(coverToken) {
+            onCoverChanged(coverToken, true)
+            onDispose { onCoverChanged(coverToken, false) }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -1569,7 +1579,7 @@ private fun BrowserLibraryOverlay(
             ) {
                 Icon(
                     imageVector = BrowserOgIcons.ChevronLeft,
-                    contentDescription = "Back to page",
+                    contentDescription = BROWSER_BACK_TO_PAGE,
                     tint = palette.foreground,
                     modifier = Modifier.size(22.dp),
                 )
@@ -1583,13 +1593,13 @@ private fun BrowserLibraryOverlay(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 LibrarySegmentTab(
-                    label = "Bookmarks",
+                    label = BROWSER_BOOKMARKS,
                     selected = !isHistory,
                     palette = palette,
                     onClick = { onSectionChange(BrowserSheet.BOOKMARKS) },
                 )
                 LibrarySegmentTab(
-                    label = "History",
+                    label = BROWSER_HISTORY,
                     selected = isHistory,
                     palette = palette,
                     onClick = { onSectionChange(BrowserSheet.HISTORY) },
@@ -1794,7 +1804,7 @@ private fun LibrarySegmentTab(
             .height(38.dp)
             .clip(RoundedCornerShape(11.dp))
             .background(if (selected) palette.alpha else Color.Transparent)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Tab, onClick = onClick)
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1839,7 +1849,7 @@ private fun FindInPageOverlayBar(
             ) {
                 if (findState.query.isEmpty()) {
                     Text(
-                        text = "Find in page",
+                        text = BROWSER_FIND,
                         color = palette.mutedForeground,
                         fontSize = 15.5.sp,
                     )
@@ -1853,7 +1863,7 @@ private fun FindInPageOverlayBar(
                         fontSize = 15.5.sp,
                     ),
                     cursorBrush = SolidColor(palette.alpha),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = BROWSER_FIND },
                 )
             }
             if (findState.query.isNotEmpty()) {
@@ -1883,7 +1893,7 @@ private fun FindInPageOverlayBar(
             IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
                 Icon(
                     imageVector = BrowserOgIcons.Close,
-                    contentDescription = "Close find",
+                    contentDescription = BROWSER_CLOSE_FIND,
                     tint = palette.foreground,
                     modifier = Modifier.size(18.dp),
                 )

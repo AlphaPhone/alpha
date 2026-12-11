@@ -38,7 +38,6 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     private lateinit var webViewPool: BrowserWebViewPool
     private var isActivityResumed by mutableStateOf(false)
     private var browserPageShared by mutableStateOf(false)
-    private var displayedState: BrowserUiState? = null
     private val screenFrames = BrowserScreenFrames()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -129,14 +128,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onSharePage = { shareActivePage() },
                     onOpenPasswords = { openPasswordsManager() },
                     onOpenDownloads = { openDownloadsManager() },
-                    onOpenSheet = { sheet ->
-                        if (sheet == BrowserSheet.TABS) {
-                            store.uiState.value.activeTab?.let { tab ->
-                                if (!tab.isBlank && !tab.isPrivate) webViewPool.captureThumbnail(tab.id)
-                            }
-                        }
-                        store.setActiveSheet(sheet)
-                    },
+                    onOpenSheet = ::openBrowserSheet,
                     onDismissSheet = { store.setActiveSheet(BrowserSheet.NONE) },
                     onSelectTab = { tabId ->
                         store.uiState.value.activeTab?.let { tab ->
@@ -145,12 +137,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                         store.selectTab(tabId)
                     },
                     onCloseTab = store::closeTab,
-                    onNewTab = { isPrivate ->
-                        store.uiState.value.activeTab?.let { tab ->
-                            if (!tab.isBlank && !tab.isPrivate) webViewPool.captureThumbnail(tab.id)
-                        }
-                        store.openNewTab(isPrivate)
-                    },
+                    onNewTab = { isPrivate -> openBrowserTab(isPrivate) },
                     onCloseAllPrivate = store::closeAllPrivateTabs,
                     onTabSwitcherFilterChange = store::setTabSwitcherPrivateFilter,
                     onOpenUrl = { url -> store.navigateActiveTab(url) },
@@ -169,7 +156,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 )
 
                 SideEffect {
-                    displayedState = uiState
+                    screenFrames.rendered(uiState)
                     currentScreen()
                 }
             }
@@ -220,13 +207,28 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         super.onDestroy()
     }
 
-    override fun currentScreen(): BrowserScreenFrame? {
-        val state = displayedState?.takeIf { it === store.uiState.value }
-        return screenFrames.capture(state).also(::screenRendered)
-    }
+    override fun currentScreen(): BrowserScreenFrame? =
+        screenFrames.current(store.uiState.value).also(::screenRendered)
 
     override fun describeScreen(state: BrowserScreenFrame) =
-        store.browserScreenSurface(state, onAskAlpha = ::triggerAskAlphaAboutActivePage)
+        store.browserScreenSurface(state, screenFrames, ::openBrowserSheet) {
+            openBrowserTab(isPrivate = false, editAddress = true)
+        }
+
+    private fun openBrowserSheet(sheet: BrowserSheet) {
+        if (sheet == BrowserSheet.TABS) captureActiveThumbnail()
+        store.setActiveSheet(sheet)
+    }
+
+    private fun openBrowserTab(isPrivate: Boolean, editAddress: Boolean = false): String {
+        captureActiveThumbnail()
+        return store.openNewTab(isPrivate, editAddress = editAddress)
+    }
+
+    private fun captureActiveThumbnail() {
+        val tab = store.uiState.value.activeTab ?: return
+        if (!tab.isBlank && !tab.isPrivate) webViewPool.captureThumbnail(tab.id)
+    }
 
     private fun coverChanged(token: Any, mounted: Boolean) {
         screenFrames.coverChanged(token, mounted)

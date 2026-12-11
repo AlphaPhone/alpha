@@ -912,6 +912,12 @@ It also offers Find in page, whose search field and Close find in page
 stay bound to that page. When the signed Browser offers both Previous match
 and Next match with action handles, Core can use those two buttons on that
 same Find in page view. The screen offer withholds the query and matches.
+The signed native Browser offers its mounted address editor, menu, tabs,
+library and Find controls through the elected Assistant. A normal page
+must report a current completed secure document and pass the page's
+sensitivity check before its controls are offered. The native offer
+confirms a change against the composed Browser view in that same tab, or
+the new blank tab when explicitly opened.
 Private and sensitive Browser views withhold their offers. Signed-in Telegram
 and Slack can switch their public filters without sharing account values,
 counts, or message contents.
