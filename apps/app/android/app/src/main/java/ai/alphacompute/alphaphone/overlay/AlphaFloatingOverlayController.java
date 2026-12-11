@@ -723,6 +723,8 @@ public final class AlphaFloatingOverlayController implements
     private final ArrayDeque<ReviewRequest> queuedReviews = new ArrayDeque<>();
     private static final int MAX_PREVIOUSLY_PRESENTED_REVIEWS = 128;
     private final Set<String> previouslyPresentedReviewIds = new java.util.LinkedHashSet<>();
+    private final java.util.Map<String, String> suppressedReviewOwnerConversations = new java.util.LinkedHashMap<>();
+    private volatile java.util.concurrent.CountDownLatch pendingBackCollapseLatch;
     private Object screenFocusYield;
     private Object externalScreenReveal;
     private Mode mode = Mode.HIDDEN;
@@ -1458,6 +1460,48 @@ public final class AlphaFloatingOverlayController implements
                 collapseSheet();
             }
         });
+    }
+
+    public boolean collapseToPillForBackSync(long timeoutMs) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (mode != Mode.SHEET) return false;
+            collapseSheet();
+            detachSheetWindowNow();
+            notifyBackCollapseSettledIfReady();
+            return true;
+        }
+        java.util.concurrent.atomic.AtomicBoolean wasSheet = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.CountDownLatch settledLatch = new java.util.concurrent.CountDownLatch(1);
+        mainHandler.post(() -> {
+            if (mode != Mode.SHEET) {
+                settledLatch.countDown();
+                return;
+            }
+            wasSheet.set(true);
+            pendingBackCollapseLatch = settledLatch;
+            collapseSheet();
+            detachSheetWindowNow();
+            notifyBackCollapseSettledIfReady();
+        });
+        try {
+            settledLatch.await(Math.max(10L, timeoutMs), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } finally {
+            if (pendingBackCollapseLatch == settledLatch) {
+                pendingBackCollapseLatch = null;
+            }
+        }
+        return wasSheet.get();
+    }
+
+    private void notifyBackCollapseSettledIfReady() {
+        java.util.concurrent.CountDownLatch latch = pendingBackCollapseLatch;
+        if (latch == null) return;
+        if (mode != Mode.SHEET && !sheetWindowAttached && imeBottomInsetPx <= 0) {
+            pendingBackCollapseLatch = null;
+            latch.countDown();
+        }
     }
 
     /** Returns the classified presentation mode for the current foreground app window. */
@@ -2485,6 +2529,7 @@ public final class AlphaFloatingOverlayController implements
         if (reviewId == null || reviewId.isBlank()) return;
         mainHandler.post(() -> {
             previouslyPresentedReviewIds.remove(reviewId);
+            suppressedReviewOwnerConversations.remove(reviewId);
             if (reviewId.equals(pendingReviewId)) {
                 clearReviewCard();
                 pendingScreenReviewRequiresCoreVisit = false;
@@ -2508,6 +2553,19 @@ public final class AlphaFloatingOverlayController implements
     ) {
         mainHandler.post(() -> {
             boolean isTracked = reviewId != null && !reviewId.isBlank();
+            if (isTracked && suppressedReviewOwnerConversations.containsKey(reviewId)) {
+                String ownerConversationId = suppressedReviewOwnerConversations.get(reviewId);
+                String activeConversationId = chatClient.activeConversationId();
+                if (ownerConversationId != null && !ownerConversationId.isEmpty()
+                    && ownerConversationId.equals(activeConversationId)) {
+                    suppressedReviewOwnerConversations.remove(reviewId);
+                } else {
+                    if (choose != null) {
+                        choose.accept(requireCoreVisit ? Boolean.FALSE : null);
+                    }
+                    return;
+                }
+            }
             boolean resurfaced = isTracked && previouslyPresentedReviewIds.contains(reviewId);
             ReviewRequest request = new ReviewRequest(
                 reviewId,
@@ -3184,6 +3242,7 @@ public final class AlphaFloatingOverlayController implements
             navBottomInsetPx = measuredNav;
             statusTopInsetPx = measuredStatus;
             imeBottomInsetPx = ime.bottom;
+            notifyBackCollapseSettledIfReady();
             if (sheetCard != null && !sheetDragging && !sheetDismissing) {
                 syncSettledSheetGeometry(computeSheetBounds());
             }
@@ -3269,6 +3328,11 @@ public final class AlphaFloatingOverlayController implements
         sheetWindowRoot = null;
         sheetLayoutParams = null;
         sheetWindowAttached = false;
+        java.util.concurrent.CountDownLatch pendingLatch = pendingBackCollapseLatch;
+        pendingBackCollapseLatch = null;
+        if (pendingLatch != null) {
+            pendingLatch.countDown();
+        }
         backCallbackHostView = null;
         pillRingFrame = null;
         pillContainer = null;
@@ -3386,6 +3450,7 @@ public final class AlphaFloatingOverlayController implements
             navBottomInsetPx = measuredNav;
             statusTopInsetPx = measuredStatus;
             imeBottomInsetPx = ime.bottom;
+            notifyBackCollapseSettledIfReady();
             if (sheetCard != null && !sheetDragging && !sheetDismissing) {
                 syncSettledSheetGeometry(computeSheetBounds());
             }
@@ -5064,10 +5129,55 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
+    private void recordSuppressedStaleReviewId(String reviewId, String ownerConversationId) {
+        if (reviewId == null || reviewId.isBlank()) return;
+        String cleanOwner = ownerConversationId == null ? "" : ownerConversationId.trim();
+        String existing = suppressedReviewOwnerConversations.get(reviewId);
+        if (existing != null && !existing.isEmpty()) {
+            return;
+        }
+        suppressedReviewOwnerConversations.remove(reviewId);
+        suppressedReviewOwnerConversations.put(reviewId, cleanOwner);
+        while (suppressedReviewOwnerConversations.size() > MAX_PREVIOUSLY_PRESENTED_REVIEWS) {
+            var it = suppressedReviewOwnerConversations.entrySet().iterator();
+            it.next();
+            it.remove();
+        }
+    }
+
+    private void clearSuppressedReviewsForConversation(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) return;
+        String clean = conversationId.trim();
+        suppressedReviewOwnerConversations.entrySet().removeIf(entry -> clean.equals(entry.getValue()));
+    }
+
+    private void suppressStaleReviewsForConversationSwitch(
+        String leavingConversationId,
+        boolean includeAllPreviouslyPresented
+    ) {
+        if (pendingReviewId != null) {
+            recordSuppressedStaleReviewId(pendingReviewId, leavingConversationId);
+        }
+        if (presentedReview != null && presentedReview.isTracked()) {
+            recordSuppressedStaleReviewId(presentedReview.reviewId(), leavingConversationId);
+        }
+        for (ReviewRequest queued : queuedReviews) {
+            if (queued != null && queued.isTracked()) {
+                recordSuppressedStaleReviewId(queued.reviewId(), leavingConversationId);
+            }
+        }
+        if (includeAllPreviouslyPresented) {
+            for (String prevId : previouslyPresentedReviewIds) {
+                recordSuppressedStaleReviewId(prevId, leavingConversationId);
+            }
+        }
+    }
+
     private void startNewChatFromOverlay() {
         closeAttachMediaSheet();
         closeSheetSearchBar(false);
         closeSheetHistoryPanel();
+        suppressStaleReviewsForConversationSwitch(chatClient.activeConversationId(), true);
         clearSheetMessagesForSwitch();
         chatClient.startNewConversation();
         updateComposerActionButton();
@@ -5077,6 +5187,7 @@ public final class AlphaFloatingOverlayController implements
     private void selectHistoryConversation(AlphaOverlayChatClient.ConversationSummary summary) {
         if (summary == null) return;
         long gen = ++sheetHistoryGeneration;
+        String leavingConversationId = chatClient.activeConversationId();
         if (sheetHistoryStatus != null) {
             sheetHistoryStatus.setText("Opening chat...");
             sheetHistoryStatus.setVisibility(View.VISIBLE);
@@ -5087,6 +5198,10 @@ public final class AlphaFloatingOverlayController implements
             messages -> mainHandler.post(() -> {
                 if (gen != sheetHistoryGeneration) return;
                 closeSheetHistoryPanel();
+                if (!summary.id().equals(leavingConversationId)) {
+                    suppressStaleReviewsForConversationSwitch(leavingConversationId, false);
+                }
+                clearSuppressedReviewsForConversation(summary.id());
                 clearSheetMessagesForSwitch();
                 if (messages != null) {
                     for (AlphaOverlayChatClient.StoredMessage msg : messages) {
@@ -5329,8 +5444,21 @@ public final class AlphaFloatingOverlayController implements
         sheetScrim.setBackgroundColor(Color.argb(scaledAlpha, Color.red(base), Color.green(base), Color.blue(base)));
     }
 
+    private int computeFullDisplayHeightPx() {
+        if (activeWindowManager != null && Build.VERSION.SDK_INT >= 30) {
+            try {
+                int windowH = activeWindowManager.getCurrentWindowMetrics().getBounds().height();
+                if (windowH > 0) {
+                    return windowH;
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return appContext.getResources().getDisplayMetrics().heightPixels;
+    }
+
     private boolean isSheetWindowFittedAboveIme() {
-        int displayH = appContext.getResources().getDisplayMetrics().heightPixels;
+        int displayH = computeFullDisplayHeightPx();
         return sheetWindowRoot != null
             && sheetWindowRoot.getHeight() > 0
             && imeBottomInsetPx > 0
@@ -8765,7 +8893,7 @@ public final class AlphaFloatingOverlayController implements
         if (screenFocusYield != null) {
             flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
         }
-        int softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        int softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
             | (screenFocusYield != null ? WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
                 : showKeyboard ? WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE : WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED);
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
@@ -8781,7 +8909,7 @@ public final class AlphaFloatingOverlayController implements
         params.softInputMode = softInputMode;
         params.windowAnimations = 0;
         if (Build.VERSION.SDK_INT >= 30) {
-            params.setFitInsetsTypes(WindowInsets.Type.ime());
+            params.setFitInsetsTypes(0);
         }
         params.setTitle("AskAlphaOverlaySheet");
         return params;
@@ -8881,6 +9009,7 @@ public final class AlphaFloatingOverlayController implements
             }
         }
         sheetWindowAttached = false;
+        notifyBackCollapseSettledIfReady();
     }
 
     private int computeTargetWindowY(AlphaDockLayoutPolicy.ResolvedPlacement placement) {
@@ -8989,7 +9118,7 @@ public final class AlphaFloatingOverlayController implements
                         sheetFlags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                             | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
                     }
-                    int softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    int softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
                         | (screenFocusYield != null ? WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
                             : showKeyboard ? WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE : WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED);
                     sheetLayoutParams.width = ViewGroup.LayoutParams.MATCH_PARENT;
@@ -9001,7 +9130,7 @@ public final class AlphaFloatingOverlayController implements
                     sheetLayoutParams.softInputMode = softInputMode;
                     sheetLayoutParams.windowAnimations = 0;
                     if (Build.VERSION.SDK_INT >= 30) {
-                        sheetLayoutParams.setFitInsetsTypes(WindowInsets.Type.ime());
+                        sheetLayoutParams.setFitInsetsTypes(0);
                     }
                 }
                 sheetWindowRoot.setVisibility(hiddenPassThrough ? View.INVISIBLE : View.VISIBLE);

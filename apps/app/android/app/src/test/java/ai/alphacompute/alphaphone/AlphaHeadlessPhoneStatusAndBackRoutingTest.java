@@ -245,6 +245,8 @@ public class AlphaHeadlessPhoneStatusAndBackRoutingTest {
         assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(backView, policy, executor, okRpc("claim-back-1")));
         assertEquals(1, executor.backCalls);
         assertEquals(0, executor.homeCalls);
+        assertEquals(0, executor.collapseCalls);
+        assertEquals(1, executor.browserCollapseCalls);
         assertTrue(AlphaContextRegistryService.currentForegroundRegisteredView().isEmpty());
         assertTrue(AlphaAgentBrokerService.currentRecentNativeCallerPackage().isEmpty());
     }

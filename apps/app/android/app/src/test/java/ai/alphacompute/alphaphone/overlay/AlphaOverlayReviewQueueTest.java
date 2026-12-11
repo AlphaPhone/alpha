@@ -424,6 +424,98 @@ public final class AlphaOverlayReviewQueueTest {
         }
     }
 
+    @Test
+    public void newChatClearsAndSuppressesStaleTrackedReviewsWithoutSilentlyApproving() {
+        var activity = Robolectric.buildActivity(Activity.class).setup();
+        AlphaFloatingOverlayController overlay = AlphaFloatingOverlayController.shared(activity.get());
+        reopenSheetOverlay(overlay, activity.get());
+        AlphaOverlayChatClient chatClient = getField(overlay, "chatClient");
+        org.robolectric.util.ReflectionHelpers.setField(chatClient, "conversationId", "conv-calendar-1");
+
+        List<Boolean> staleChoices = new ArrayList<>();
+        overlay.onTrackedProposalReview(
+            "rev-cal-stale",
+            "calendar",
+            "Share calendar events?",
+            "Read today's events",
+            "Allow",
+            "Cancel",
+            staleChoices::add
+        );
+        shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("rev-cal-stale", getField(overlay, "pendingReviewId"));
+        assertNotNull(getField(overlay, "screenReviewRow"));
+
+        View newChatBtn = overlay.debugRootView().findViewById(R.id.alpha_overlay_new_chat);
+        assertNotNull(newChatBtn);
+        newChatBtn.performClick();
+        shadowOf(Looper.getMainLooper()).idle();
+
+        assertNull(getField(overlay, "pendingReviewId"));
+        assertNull(getField(overlay, "screenReviewRow"));
+        assertEquals(1, staleChoices.size());
+        assertNull(staleChoices.get(0));
+
+        List<Boolean> repolledStaleChoices = new ArrayList<>();
+        overlay.onTrackedProposalReview(
+            "rev-cal-stale",
+            "calendar",
+            "Share calendar events?",
+            "Read today's events",
+            "Allow",
+            "Cancel",
+            repolledStaleChoices::add
+        );
+        shadowOf(Looper.getMainLooper()).idle();
+        assertNull(getField(overlay, "pendingReviewId"));
+        assertNull(getField(overlay, "screenReviewRow"));
+        assertEquals(1, repolledStaleChoices.size());
+        assertNull(repolledStaleChoices.get(0));
+
+        List<Boolean> freshNewChatChoices = new ArrayList<>();
+        overlay.onTrackedProposalReview(
+            "rev-fresh-new-chat",
+            "email",
+            "Send reply?",
+            "New chat draft",
+            "Send",
+            "Cancel",
+            freshNewChatChoices::add
+        );
+        shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("rev-fresh-new-chat", getField(overlay, "pendingReviewId"));
+        assertNotNull(getField(overlay, "screenReviewRow"));
+        assertTrue(freshNewChatChoices.isEmpty());
+
+        org.robolectric.util.ReflectionHelpers.setField(chatClient, "conversationId", "conv-calendar-1");
+        callInstanceMethod(overlay, "clearSuppressedReviewsForConversation",
+            org.robolectric.util.ReflectionHelpers.ClassParameter.from(String.class, "conv-calendar-1"));
+        callInstanceMethod(overlay, "clearSheetMessagesForSwitch");
+        shadowOf(Looper.getMainLooper()).idle();
+
+        List<Boolean> restoredOwnerChoices = new ArrayList<>();
+        overlay.onTrackedProposalReview(
+            "rev-cal-stale",
+            "calendar",
+            "Share calendar events?",
+            "Read today's events",
+            "Allow",
+            "Cancel",
+            restoredOwnerChoices::add
+        );
+        shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("rev-cal-stale", getField(overlay, "pendingReviewId"));
+        View restoredRow = getField(overlay, "screenReviewRow");
+        assertNotNull(restoredRow);
+        assertTrue(restoredOwnerChoices.isEmpty());
+        TextView allowBtn = findTextView(restoredRow, "Allow");
+        assertNotNull(allowBtn);
+        allowBtn.performClick();
+        shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(1, restoredOwnerChoices.size());
+        assertEquals(Boolean.TRUE, restoredOwnerChoices.get(0));
+    }
+
     private static AlphaHeadlessDeviceActionClient.Rpc deviceProposalsRpc(
         AtomicReference<JSONArray> proposalsRef,
         List<String> decisionPaths
