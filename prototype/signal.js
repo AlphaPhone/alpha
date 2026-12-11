@@ -364,7 +364,7 @@ function renderProposalCard(proposal, opts = {}) {
       ? "Apply timer"
       : proposal.kind === "link-device"
         ? "Open review"
-        : compact ? "Approve" : "Approve & Send";
+        : compact || proposal.kind === "screen-draft" ? "Approve" : "Approve & Send";
   return `<div class="sig-proposal-card" data-proto-id="${esc(opts.protoId || `signal-proposal-${proposal.id}`)}" style="${compact ? "margin:8px 0 0" : ""}">
     <div class="sig-proposal-eyebrow">
       <span style="display:inline-flex;align-items:center;gap:5px">${icon("sparkles", "ico-sm")} Alpha proposal · ${esc(proposal.title)}</span>
@@ -702,7 +702,7 @@ function renderChatsList(S) {
       </div>` : ""}
     </header>
 
-    ${sig.searchOpen ? `<div class="search-wrap" style="margin:8px 14px 4px"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search Signal chats & messages" value="${esc(sig.searchQuery)}" data-input="sig-search" data-proto-id="signal-search-input" /></div>` : ""}
+    ${sig.searchOpen ? `<div class="search-wrap" style="margin:8px 14px 4px"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search Signal" aria-label="Search Signal" value="${esc(sig.searchQuery)}" data-input="sig-search" data-proto-id="signal-search-input" /></div>` : ""}
 
     <div class="sig-filter-bar" role="tablist" aria-label="Filter Signal chats" data-proto-id="signal-filter-tabs">
       ${filterTabs.map(([k, label, count]) => `<button type="button" class="sig-filter-tab ${sig.filter === k ? "active" : ""}" role="tab" aria-selected="${sig.filter === k}" data-act="sig-filter" data-filter="${k}" data-proto-id="signal-filter-${k}">
@@ -796,7 +796,7 @@ function renderThread(S, chat) {
       <button type="button" class="icon-btn" data-act="sig-open-sheet" data-sheet="chat-info" aria-label="Chat info" data-proto-id="signal-thread-info-btn">${icon("info", "ico-sm")}</button>
     </header>
 
-    ${sig.inChatSearchOpen ? `<div class="search-wrap" style="margin:8px 12px 4px"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search in ${esc(chat.title)}" value="${esc(sig.inChatSearchQuery)}" data-input="sig-inchat-search" data-proto-id="signal-inchat-search-input" /></div>` : ""}
+    ${sig.inChatSearchOpen ? `<div class="search-wrap" style="margin:8px 12px 4px"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search messages in chat" aria-label="Search messages in chat" value="${esc(sig.inChatSearchQuery)}" data-input="sig-inchat-search" data-proto-id="signal-inchat-search-input" /></div>` : ""}
 
     ${chat.requestState === "pending" ? `<div class="sig-context-banner" data-proto-id="signal-request-banner">
       <div class="sig-context-banner-row">
@@ -1220,6 +1220,7 @@ function renderSignalAlphaPanel(S) {
       : "Signal · Chats";
 
   const quickChips = [
+    ["Describe screen", "Describe the screen"],
     ["Summarize unread", "Summarize unread Signal messages"],
     ["Draft reply", chat ? `Draft reply to ${chat.title}` : "Draft reply to Maya Chen"],
     ["Search messages", "Search Signal for Studio B"],
@@ -1351,6 +1352,56 @@ function renderSignalToolbarSlot(S) {
 }
 
 // ── Signal Agentic Prompt Helper ─────────────────────────────────────────────
+function signalScreenAvailable(sig, reviewId) {
+  return !isSignalSensitive(sig) && !sig.sheet && !sig.actionMsgId && !sig.deleteConfirm && !sig.signOutConfirm
+    && !sig.proposals.some((proposal) => proposal.id !== reviewId && proposal.status === "pending");
+}
+
+function retireSignalScreenReviews(sig) {
+  for (const proposal of sig.proposals) {
+    if (proposal.kind === "screen-draft" && proposal.status === "pending") proposal.status = "declined";
+  }
+}
+
+function signalScreenReply(sig, chat, prompt) {
+  const command = /^(describe the screen|press (.+)|fill (.+?) with ([\s\S]+))$/iu.exec(prompt);
+  if (!command) return null;
+  if (!signalScreenAvailable(sig)) return { text: "I couldn’t see the active Signal screen." };
+  const [, , button, field, value] = command;
+  const conversation = chat && chat.requestState === "accepted";
+  const canDraft = conversation && sig.composerMode === "chat" && !sig.editingMsgId;
+  const labels = conversation
+    ? ["Back to chats", "Search in chat", ...(sig.inChatSearchOpen ? ["Search messages in chat"] : []),
+      ...(canDraft ? ["Signal message"] : [])]
+    : chat ? [] : ["Search Signal"];
+  const name = (button ?? field)?.toLowerCase();
+  if (!name) return { text: labels.length ? `Visible controls include ${labels.join(", ")}.` : "I couldn’t see the active Signal screen." };
+  if (button && !chat && name === "search signal") {
+    sig.searchOpen = !sig.searchOpen;
+    if (!sig.searchOpen) sig.searchQuery = "";
+  } else if (button && conversation && name === "search in chat") {
+    sig.inChatSearchOpen = !sig.inChatSearchOpen;
+    if (!sig.inChatSearchOpen) sig.inChatSearchQuery = "";
+  } else if (field && !chat && sig.searchOpen && name === "search signal") {
+    sig.searchQuery = value;
+  } else if (field && conversation && sig.inChatSearchOpen && name === "search messages in chat") {
+    sig.inChatSearchQuery = value;
+  } else if ((field && canDraft && name === "signal message") || (button && conversation && name === "back to chats")) {
+    const id = `screen-${sig.alphaMessages.length}`;
+    const back = Boolean(button);
+    sig.proposals.unshift({
+      id, kind: "screen-draft", chatId: chat.id, originalDraft: sig.composerText, back,
+      title: back ? "Return to chats" : "Fill Signal message",
+      text: back ? "Going back can discard the current unsent draft." : value,
+      status: "pending",
+    });
+    return { text: "Review this screen action.", proposalId: id };
+  } else {
+    return { text: "I couldn’t find that available control on the current Signal screen." };
+  }
+  return { text: "Done." };
+}
+
 function runSignalAlphaPrompt(S, rawPrompt, ctx) {
   const sig = S.signal;
   const prompt = String(rawPrompt || "").trim();
@@ -1360,6 +1411,12 @@ function runSignalAlphaPrompt(S, rawPrompt, ctx) {
 
   sig.alphaMessages.push({ id: `sau-${Date.now()}`, role: "user", text: prompt });
   sig.alphaDraft = "";
+
+  const screenReply = signalScreenReply(sig, chat, prompt);
+  if (screenReply) {
+    sig.alphaMessages.push({ id: `saa-${sig.alphaMessages.length}`, role: "assistant", ...screenReply });
+    return;
+  }
 
   if (lower.includes("summarize") || lower.includes("unread")) {
     const unread = sig.chats.filter((c) => c.unread > 0 && c.requestState === "accepted");
@@ -1771,6 +1828,7 @@ P.registerDomain("signal", {
       if (!text || !chat) return;
       if (sig.composerMode === "alpha") {
         sig.composerText = "";
+        retireSignalScreenReviews(sig);
         sig.alphaPanelOpen = true;
         runSignalAlphaPrompt(S, text, ctx);
         return;
@@ -1880,6 +1938,27 @@ P.registerDomain("signal", {
       const sig = S.signal;
       const prop = sig.proposals.find((p) => p.id === el.dataset.id);
       if (!prop || prop.status !== "pending") return;
+      if (prop.kind === "screen-draft") {
+        const chat = getActiveChat(sig);
+        if (S.view !== "Signal" || !sig.alphaPanelOpen || !signalScreenAvailable(sig, prop.id)
+            || chat?.id !== prop.chatId || chat.requestState !== "accepted"
+            || sig.composerMode !== "chat" || sig.composerText !== prop.originalDraft || sig.editingMsgId) {
+          prop.status = "declined";
+          ctx.showToast("The Signal screen changed");
+          return;
+        }
+        if (prop.back) {
+          sig.activeChatId = null;
+          sig.inChatSearchOpen = false;
+          sig.inChatSearchQuery = "";
+          sig.replyToMsgId = null;
+          sig.composerText = "";
+        } else {
+          sig.composerText = prop.text;
+        }
+        prop.status = "approved";
+        return;
+      }
       prop.status = "approved";
       if (prop.kind === "send") {
         const tc = sig.chats.find((c) => c.id === prop.chatId);
@@ -2084,8 +2163,15 @@ P.registerDomain("signal", {
     },
 
     // Integrated Ask Alpha Panel
-    "sig-alpha-open": (S) => { S.signal.alphaPanelOpen = true; S.signal.overflowOpen = false; },
-    "sig-alpha-close": (S) => { S.signal.alphaPanelOpen = false; },
+    "sig-alpha-open": (S) => {
+      retireSignalScreenReviews(S.signal);
+      S.signal.alphaPanelOpen = true;
+      S.signal.overflowOpen = false;
+    },
+    "sig-alpha-close": (S) => {
+      retireSignalScreenReviews(S.signal);
+      S.signal.alphaPanelOpen = false;
+    },
     "sig-alpha-quick": (S, el, ctx) => { runSignalAlphaPrompt(S, el.dataset.prompt, ctx); },
     "sig-alpha-send": (S, _el, ctx) => { runSignalAlphaPrompt(S, S.signal.alphaDraft, ctx); },
   },
@@ -2112,6 +2198,7 @@ P.registerDomain("signal", {
   changes: {
     "jump-signal-flow": (S, el) => {
       const f = el.value;
+      retireSignalScreenReviews(S.signal);
       S.view = "Signal";
       S.signal.sheet = null;
       S.signal.alphaPanelOpen = false;
