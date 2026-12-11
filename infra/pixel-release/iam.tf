@@ -9,7 +9,7 @@ locals {
   ota_path           = "${local.object_path}/signed/os-ota/"
   guest_files = {
     build = ["receipt.json", "target-files.zip", "physical-product.json", "enrollment.json"]
-    sign  = ["receipt.json", "release-record.json", "signed-target-files.zip", "fastboot-image.zip", "avb_pkmd.bin"]
+    sign  = ["receipt.json", "release-record.json", "signed-target-files.zip", "fastboot-image.zip", "avb_pkmd.bin", "system-updater.apk"]
   }
   guest_objects = {
     for lane, files in local.guest_files : lane => format(
@@ -492,6 +492,18 @@ resource "google_storage_bucket_iam_member" "publisher_downloads" {
       "(resource.name.startsWith('${local.build_path}') &&",
       "(resource.name.endsWith('/sign/fastboot-image.zip') || resource.name.endsWith('/sign/avb_pkmd.bin') || resource.name.endsWith('/sign/release-record.json'))))",
     ])
+  }
+}
+
+resource "google_storage_bucket_iam_member" "publisher_enrollment_receipts" {
+  bucket = data.google_storage_bucket.artifacts.name
+  role   = google_project_iam_custom_role.read_object.name
+  member = google_service_account.publisher.member
+
+  condition {
+    title       = "read_production_pixel_enrollment_receipts"
+    description = "Verify the applied fleet enrollment receipt for the approved Pixel build."
+    expression  = "resource.type == 'storage.googleapis.com/Object' && resource.name.startsWith('${local.build_path}') && resource.name.endsWith('/build/enrollment.json')"
   }
 }
 
