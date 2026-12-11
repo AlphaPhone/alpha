@@ -198,8 +198,23 @@ export function pixelBundleInputs(input: { run: string; attempt: string; signAtt
   }
   const signedRecord = sign.record === undefined ? undefined : stored(sign.record, prefix + "release-record.json", "release-record.json");
   if (signedRecord && signedRecord.bytes > 1024 * 1024) throw new Error("Oversized signed Pixel release record");
-  return { signedRecord, id, attempt, buildAttempt, signAttempt: expectedSignAttempt, source, version, buildNumber, fingerprint, apk, image, avb,
+  const systemUpdater = sign.systemUpdater === undefined ? undefined : fieldUpdater(sign, build, prefix);
+  return { signedRecord, systemUpdater, id, attempt, buildAttempt, signAttempt: expectedSignAttempt, source, version, buildNumber, fingerprint, apk, image, avb,
     ota: { ...ota, tag: otaTag, url, assetName, hostedOnVersioned } };
+}
+
+function fieldUpdater(sign: Json, build: Json, prefix: string) {
+  const updater = record(sign.systemUpdater);
+  const apk = stored(updater.apk, prefix + "system-updater.apk", "system-updater.apk");
+  const targets = stored(sign.targetFiles, prefix + "signed-target-files.zip", "signed-target-files.zip");
+  const versionCode = number(updater.versionCode, "updater version");
+  if (!build.enrollment || !isDeepStrictEqual(build.enrollment, sign.enrollment) || updater.targetFilesSha256 !== targets.sha256 ||
+      updater.targetFilesSha256 !== record(sign.finalImagePolicy).targetFilesSha256 || updater.packageName !== "ai.eliza.systemupdater" ||
+      versionCode <= 37 || versionCode > 2147483647 || apk.bytes > (16 << 20)) {
+    throw new Error("The retained updater differs from the enrolled signed Pixel");
+  }
+  return { packageName: updater.packageName, certificateSha256: string(updater.signerSha256, sha, "updater certificate"),
+    versionCode, sha256: apk.sha256, bytes: apk.bytes };
 }
 
 async function transfer(from: AsyncIterable<Uint8Array>, size: number, dest?: string): Promise<string> {
@@ -381,6 +396,9 @@ async function stageVerifiedPolicyRecord(dir: string, root: string, { build, sig
       record(data.certificates).releasekey !== cert || !isDeepStrictEqual(written.hosts, stableOsHosts)) {
     throw new Error("Applied Pixel updater enrollment differs from the fleet channel");
   }
+  if (input.systemUpdater && input.systemUpdater.certificateSha256 !== record(data.certificates).platform) {
+    throw new Error("The retained updater has a different platform certificate than the public OS");
+  }
   const policies = record(data.macPermissions);
   const names = Object.keys(policies).sort();
   if (proof.policyCount !== names.length || !names.includes("SYSTEM/etc/selinux/plat_mac_permissions.xml") ||
@@ -459,6 +477,7 @@ async function finalize(dir: string, root: string, publication: PixelPublication
     pixel: { ...attempt, source, sdk: pins.sdk, sourceInventorySha256: pins.inventory, ci: osCI, buildNumber: input.buildNumber, fingerprint: input.fingerprint,
       ...(publication.build.inputDefaultsTargetFilesSha256 === undefined ? {} : { inputDefaultsTargetFilesSha256: publication.build.inputDefaultsTargetFilesSha256 }) },
     ...(input.signedRecord ? { signedRecord: publicFile(input.signedRecord) } : {}),
+    ...(input.systemUpdater && { systemUpdater: input.systemUpdater }),
     apk: publicFile(apk), fastboot: { ...publicFile(image), parts }, avb: publicFile(avb), ota: { url: ota.url, bytes: ota.bytes, sha256: ota.sha256 },
   };
   const out = Buffer.from(JSON.stringify(index, null, 2) + "\n");

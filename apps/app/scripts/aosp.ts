@@ -432,6 +432,7 @@ const USAGE = [
   "pnpm aosp verify --target pixel10a|cuttlefish --serial SERIAL --user N --expected FILE [--adb PATH] [--out NEW_FILE]",
   "pnpm aosp sign --request FILE [--dry-run]",
   "pnpm aosp record --request FILE",
+  "pnpm aosp field-offer",
   "pnpm aosp keys generate --output NEW_DIR --passphrase-file FILE [--organization NAME] [--only a,b] | keys decrypt --input DIR --output NEW_DIR --passphrase-file FILE [--only a,b]",
   "pnpm aosp enroll --checkout DIR --certificate PEM --product-makefile-sha256 HEX --receipt NEW_FILE [--purpose qualification] [--execute]",
   "pnpm aosp enrollment-check",
@@ -1287,6 +1288,12 @@ const reviewFile = Schema.Struct({
   file: Schema.String.check(Schema.isPattern(/^aosp\/release-evidence\/[A-Za-z0-9][A-Za-z0-9_.-]*\.json$/)),
   sha256: reviewDigest,
 });
+function reviewedEvidence(root: string, reference: typeof reviewFile.Type) {
+  const file = join(root, reference.file);
+  if (sha256File(file) !== reference.sha256) throw new UsageError({ message: `The reviewed enrollment file changed: ${reference.file}` });
+  return file;
+}
+
 const executionId = Schema.String.check(Schema.isPattern(/^[1-9][0-9]{0,24}$/));
 const sha1 = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/));
 const positiveBytes = Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0));
@@ -1728,11 +1735,7 @@ function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") 
     throw new UsageError({ message: qualification === undefined ? "The Pixel enrollment must link each gate and every physical drill to reviewed evidence"
       : "The private Pixel qualification must link all four physical drills to reviewed evidence" });
   }
-  const reviewed = (reference: typeof approval.ledger) => {
-    const file = join(root, reference.file);
-    if (sha256File(file) !== reference.sha256) throw new UsageError({ message: `The reviewed enrollment file changed: ${reference.file}` });
-    return file;
-  };
+  const reviewed = (reference: typeof approval.ledger) => reviewedEvidence(root, reference);
   const ledgerFile = reviewed(approval.ledger);
   const releaseFile = reviewed(approval.knownGood);
   const manifestFile = reviewed(approval.manifest);
@@ -1822,6 +1825,66 @@ function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") 
 export const reviewedPixelEnrollment = (root: string) => reviewedPixelRelease(root, "fleet");
 /** Replays the disabled-device drills and their reviewed private qualification approval. */
 export const reviewedPixelQualification = (root: string) => reviewedPixelRelease(root, "qualification");
+
+const fieldApproval = Schema.Struct({
+  schema: Schema.Literal(1), tag: Schema.String, publication: reviewFile, evidence: Schema.NonEmptyArray(reviewFile),
+});
+const fieldFingerprint = Schema.String.check(Schema.isPattern(/^Alpha\/alpha_stallion_phone\/stallion:17\/[A-Za-z0-9._-]+\/alpha\.[1-9][0-9]*\.[1-9][0-9]*:user\/release-keys$/));
+const fieldSource = Schema.Struct({ fingerprint: fieldFingerprint, versionCode: Schema.Literal(37), sha256: reviewDigest });
+const productionFieldBundle = Schema.Struct({
+  schema: Schema.Literal("alpha-release-bundle/v1"), version: Schema.Int, pixel: Schema.Struct({ fingerprint: Schema.String, buildNumber: Schema.String }),
+  ota: Schema.Struct({ sha256: reviewDigest }), signedRecord: Schema.Struct({ sha256: reviewDigest }),
+  systemUpdater: Schema.Struct({ packageName: Schema.Literal("ai.eliza.systemupdater"), versionCode: Schema.Int,
+    certificateSha256: reviewDigest, sha256: reviewDigest, bytes: Schema.Int }),
+});
+const fieldObservation = Schema.Struct({
+  schema: Schema.Literal(1), source: fieldSource, previousInput: Schema.Struct({
+    keyboard: Schema.Struct({ theme: Schema.Literal(3) }), navigation: Schema.Literal("0"),
+  }), installedUpdaterSha256: reviewDigest,
+  confirmation: Schema.Literal("OwnerConfirmed"), osInstall: Schema.Literal("NativeUnattended"),
+  targetFingerprint: Schema.String, appliedOtaSha256: reviewDigest, markerBefore: reviewDigest, markerAfter: reviewDigest,
+  input: Schema.Struct({ stage: Schema.Literal("public-launcher-ask-input"), ok: Schema.Literal(true), fingerprint: fieldFingerprint,
+    activeIme: Schema.String, keyboard: Schema.Struct({ theme: Schema.Literal(4) }),
+    navigation: Schema.Literal("2"), promptSubmitted: Schema.Literal(true), buttonAboveKeyboard: Schema.Literal(true) }),
+});
+
+/** Derives the field offer from the public production bundle and the reviewed physical result for each admitted source. */
+export function reviewedFieldUpdater(root: string) {
+  const approvalFile = join(root, "aosp/pixel10a-field-update.json");
+  if (!existsSync(approvalFile)) return undefined;
+  const approval = Schema.decodeUnknownSync(fieldApproval)(JSON.parse(readFileSync(approvalFile, "utf8")));
+  const load = (ref: typeof reviewFile.Type): unknown => JSON.parse(readFileSync(reviewedEvidence(root, ref), "utf8"));
+  const published = Schema.decodeUnknownSync(productionFieldBundle)(load(approval.publication));
+  const updater = published.systemUpdater;
+  const descriptor = Schema.decodeUnknownSync(Schema.Struct({ signer: Schema.Struct({ platformCertificateSha256: reviewDigest }) }))(
+    JSON.parse(readFileSync(join(root, RELEASE), "utf8")));
+  if (!publicProductionFingerprint(published.pixel.fingerprint) || !/^alpha\.[1-9][0-9]*\.[1-9][0-9]*$/.test(published.pixel.buildNumber) ||
+      !published.pixel.fingerprint.endsWith("/" + published.pixel.buildNumber + ":user/release-keys") || published.version <= 0 ||
+      (approval.tag !== "alpha-v" + published.version && approval.tag !== "alpha-os-" + published.pixel.buildNumber) || updater.versionCode <= 37 || updater.versionCode > 2147483647 ||
+      updater.bytes <= 0 || updater.bytes > (16 << 20) || updater.certificateSha256 !== descriptor.signer.platformCertificateSha256) {
+    throw new UsageError({ message: "The field offer requires an enrolled production Pixel updater" });
+  }
+  const sources = approval.evidence.map(ref => {
+    const result = Schema.decodeUnknownSync(fieldObservation)(load(ref));
+    if (result.source.fingerprint === result.targetFingerprint ||
+        result.installedUpdaterSha256 !== updater.sha256 || result.targetFingerprint !== published.pixel.fingerprint || result.input.fingerprint !== result.targetFingerprint ||
+        result.appliedOtaSha256 !== published.ota.sha256 || result.markerBefore !== result.markerAfter ||
+        !/^com\.android\.inputmethod\.latin\/(?:com\.android\.inputmethod\.latin)?\.LatinIME$/.test(result.input.activeIme)) {
+      throw new UsageError({ message: "Field evidence must show this confirmed updater, preserved data, and the published native OS on the same source" });
+    }
+    return result.source;
+  });
+  if (new Set(sources.map(row => row.fingerprint)).size !== sources.length) throw new UsageError({ message: "Duplicate field source fingerprint" });
+  reviewedPixelEnrollment(root);
+  return { tag: approval.tag, bundleSha256: approval.publication.sha256, offer: { schema: 1, ...updater, sources } };
+}
+
+const fieldOffer = (argv: readonly string[]) => attempt(() => {
+  flags(argv, { valued: [] });
+  const offer = reviewedFieldUpdater(app);
+  if (!offer) throw new UsageError({ message: "No production field updater has passed the source-device qualification" });
+  return offer.offer;
+});
 
 const enrollmentCheck = (argv: readonly string[]) => attempt(() => {
   flags(argv, { valued: [] });
@@ -3300,7 +3363,7 @@ const publicationCheck = (argv: readonly string[]) => Effect.gen(function* () {
   return { compatible: true };
 });
 
-const commands = { stage, "sign-input-check": signInputCheck, "pilot-input-check": pilotInputCheck, "publication-check": publicationCheck, "launcher-check": launcherCheck, "source-request": pixelSource, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, "review-ota-journal": reviewOtaJournal, os, suite } as const;
+const commands = { stage, "sign-input-check": signInputCheck, "pilot-input-check": pilotInputCheck, "publication-check": publicationCheck, "launcher-check": launcherCheck, "source-request": pixelSource, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, "review-ota-journal": reviewOtaJournal, "field-offer": fieldOffer, os, suite } as const;
 
 /** One `pnpm aosp` command, as an effect over Node's services. */
 export const aosp = (argv: readonly string[]) => dispatch(commands, argv, (message) => new UsageError({ message }));
