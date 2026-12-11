@@ -121,7 +121,9 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
                             endMinute = 0,
                         )
                     },
-                    onEditEvent = { store.openEditEventDraft(it) },
+                    onEditEvent = { id ->
+                        if (canChangeEvent(uiState, id)) store.openEditEventDraft(id)
+                    },
                     onDraftFieldChange = store::updateDraftField,
                     onDraftAllDayChange = store::setDraftAllDay,
                     onDraftShiftDate = store::shiftDraftStartDate,
@@ -130,12 +132,21 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
                     onDraftSelectCalendar = store::selectDraftCalendar,
                     onCloseDraft = { store.closeDraft(it) },
                     onSaveDraft = { visit ->
-                        lifecycleScope.launch { store.saveDraft(visit) }
+                        val draft = uiState.draft
+                        if (isActivityResumed && draft?.visit == visit && draft === store.uiState.value.draft &&
+                            (!draft.requiresProviderWrite || hasCalendarAccess())
+                        ) {
+                            lifecycleScope.launch { store.saveDraft(visit) }
+                        }
                     },
-                    onRequestDelete = { store.requestDeleteEvent(it) },
+                    onRequestDelete = { id ->
+                        if (canChangeEvent(uiState, id)) lifecycleScope.launch { store.requestDeleteEvent(id) }
+                    },
                     onCancelDelete = store::cancelDeleteEvent,
-                    onConfirmDelete = { eventId ->
-                        lifecycleScope.launch { store.confirmDeleteEvent(eventId) }
+                    onConfirmDelete = { review, scope ->
+                        if (isActivityResumed && canChangeEvent(uiState, review.event.id)) {
+                            lifecycleScope.launch { store.confirmDeleteEvent(review.event.id, review, scope) }
+                        }
                     },
                     onRequestPermissions = {
                         permissionLauncher.launch(
@@ -146,7 +157,11 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
                         )
                     },
                     onDismissStatusBanner = store::clearStatusBanner,
-                    onJoinMeeting = ::openMeetingUrl,
+                    onJoinMeeting = { url ->
+                        if (uiState.selectedEvent != null && uiState.selectedEvent == store.uiState.value.selectedEvent) {
+                            openMeetingUrl(url)
+                        }
+                    },
                 )
 
                 SideEffect {
@@ -185,6 +200,7 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
 
     override fun onPause() {
         isActivityResumed = false
+        store.cancelDeleteEvent()
         contextPublisher.clear()
         super.onPause()
     }
@@ -206,6 +222,25 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
 
     override fun describeScreen(state: CalendarUiState) = store.calendarScreenSurface(state)
 
+    private fun canChangeEvent(rendered: CalendarUiState, eventId: String): Boolean {
+        val event = rendered.selectedEvent ?: return false
+        if (!isActivityResumed || !event.editable || event.id != eventId || event != store.uiState.value.selectedEvent) {
+            return false
+        }
+        return !event.fromProvider || hasCalendarAccess()
+    }
+
+    private fun hasCalendarAccess(): Boolean {
+        val missing = listOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR).filter {
+            checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            permissionLauncher.launch(missing.toTypedArray())
+            return false
+        }
+        return true
+    }
+
     private fun openMeetingUrl(rawUrl: String) {
         val safeUrl = CalendarMeetingLinkExtractor.sanitizeMeetingUrl(rawUrl) ?: return
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
@@ -214,6 +249,9 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
         try {
             startActivity(intent)
         } catch (_: ActivityNotFoundException) {
+            android.widget.Toast.makeText(this, "No app can open this meeting.", android.widget.Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            android.widget.Toast.makeText(this, "Meeting link blocked by this device.", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -223,6 +261,8 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
             CalendarAgentOpenHandler.apply(store, verified)
             return
         }
+        val state = store.uiState.value
+        if (state.draft != null || state.pendingDeletion != null) return
         val beginExtra = if (intent.hasExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME)) {
             intent.getLongExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, -1L).takeIf { it > 0L }
         } else {

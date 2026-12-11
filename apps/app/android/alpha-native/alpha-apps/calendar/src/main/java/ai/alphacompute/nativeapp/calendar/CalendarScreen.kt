@@ -207,7 +207,7 @@ fun CalendarScreen(
     onSaveDraft: (Long) -> Unit,
     onRequestDelete: (String) -> Unit,
     onCancelDelete: () -> Unit,
-    onConfirmDelete: (String) -> Unit,
+    onConfirmDelete: (CalendarDeletionReview, CalendarDeleteScope) -> Unit,
     onRequestPermissions: () -> Unit,
     onDismissStatusBanner: () -> Unit,
     onJoinMeeting: (String) -> Unit = {},
@@ -217,9 +217,7 @@ fun CalendarScreen(
     val today = remember { LocalDate.now(zone) }
     val draft = uiState.draft
     val selectedEvent = uiState.selectedEvent
-    val pendingDelete = uiState.pendingDeleteEventId?.let { id ->
-        uiState.events.firstOrNull { it.id == id }
-    }
+    val pendingDelete = uiState.pendingDeletion?.takeIf { it.event == selectedEvent }
 
     if (draft != null) {
         CalendarFormPage(
@@ -246,6 +244,8 @@ fun CalendarScreen(
         CalendarEventPage(
             palette = palette,
             event = selectedEvent,
+            statusBanner = uiState.statusBanner,
+            onDismissStatus = onDismissStatusBanner,
             zone = zone,
             onBack = onCloseEventDetail,
             onEdit = { onEditEvent(selectedEvent.id) },
@@ -255,9 +255,9 @@ fun CalendarScreen(
         if (pendingDelete != null) {
             DeleteEventDialog(
                 palette = palette,
-                event = pendingDelete,
+                review = pendingDelete,
                 onDismiss = onCancelDelete,
-                onConfirm = { onConfirmDelete(pendingDelete.id) },
+                onConfirm = { onConfirmDelete(pendingDelete, it) },
             )
         }
         return
@@ -1540,6 +1540,8 @@ private fun OgCalendarSearchResults(
 private fun CalendarEventPage(
     palette: OgCalendarPalette,
     event: CalendarEvent,
+    statusBanner: String?,
+    onDismissStatus: () -> Unit,
     zone: ZoneId,
     onBack: () -> Unit,
     onEdit: () -> Unit,
@@ -1583,7 +1585,7 @@ private fun CalendarEventPage(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    if (event.editable) {
+                    if (event.supportsEditing) {
                         IconButton(
                             onClick = onEdit,
                             modifier = Modifier.size(44.dp),
@@ -1595,6 +1597,8 @@ private fun CalendarEventPage(
                                 modifier = Modifier.size(22.dp),
                             )
                         }
+                    }
+                    if (event.editable) {
                         IconButton(
                             onClick = onRequestDelete,
                             modifier = Modifier.size(44.dp),
@@ -1640,6 +1644,15 @@ private fun CalendarEventPage(
                     )
                 }
 
+                if (statusBanner != null) {
+                    OgCalendarStatusPill(palette = palette, message = statusBanner, onDismiss = onDismissStatus)
+                }
+                if (event.fromProvider && event.repeating) {
+                    Text(
+                        "To edit a repeating event, use the calendar that created the series.",
+                        color = palette.secondary,
+                    )
+                }
                 if (meetingLink != null) {
                     Button(
                         onClick = { onJoinMeeting(meetingLink.url) },
@@ -2130,11 +2143,13 @@ private fun CalendarFormPage(
                             modifier = Modifier.size(18.dp),
                         )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(writableCalendars, key = { it.id }) { cal ->
+                            items(writableCalendars) { cal ->
                                 OgCalendarPill(
                                     palette = palette,
-                                    label = cal.displayName,
-                                    selected = draft.targetCalendarId == cal.id,
+                                    label = if (writableCalendars.count { it.displayName == cal.displayName } > 1) {
+                                        "${cal.displayName} · ${cal.accountName}"
+                                    } else cal.displayName,
+                                    selected = draft.targets(cal),
                                     onClick = { onSelectCalendar(cal) },
                                 )
                             }
@@ -2223,26 +2238,55 @@ private fun OgFormSurfaceField(
 @Composable
 private fun DeleteEventDialog(
     palette: OgCalendarPalette,
-    event: CalendarEvent,
+    review: CalendarDeletionReview,
     onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
+    onConfirm: (CalendarDeleteScope) -> Unit,
 ) {
+    val event = review.event
+    var scope by remember(review) {
+        mutableStateOf(CalendarDeleteScope.EVENT.takeIf(review::allows))
+    }
+    val decline = event.cancellationMode == CalendarEvent.DECLINE_CANCELLATION_MODE
+    val action = when (scope) {
+        CalendarDeleteScope.EVENT -> if (decline) "Decline invitation" else "Delete event"
+        CalendarDeleteScope.OCCURRENCE -> "Delete this occurrence"
+        CalendarDeleteScope.SERIES -> "Delete entire series"
+        null -> "Choose what to delete"
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.surface,
         titleContentColor = palette.foreground,
         textContentColor = palette.secondary,
-        title = { Text("Delete event?") },
-        text = { Text("Remove '${event.title}' from your calendar?") },
+        title = { Text(if (scope != null) "$action?" else action) },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(event.title)
+                Text(event.calendarName)
+                val zone = if (event.isAllDay) java.time.ZoneOffset.UTC else ZoneId.systemDefault()
+                val time = java.time.Instant.ofEpochMilli(event.startEpochMs).atZone(zone)
+                Text(time.format(DateTimeFormatter.ofPattern(if (event.isAllDay) "MMM d, uuuu" else "MMM d, uuuu, h:mm a z")))
+                if (event.repeating) {
+                    if (scope == null) {
+                        if (review.allows(CalendarDeleteScope.OCCURRENCE)) {
+                            TextButton(onClick = { scope = CalendarDeleteScope.OCCURRENCE }) { Text("Only this occurrence") }
+                        } else Text("This calendar cannot remove just this occurrence.")
+                        if (review.allows(CalendarDeleteScope.SERIES)) {
+                            TextButton(onClick = { scope = CalendarDeleteScope.SERIES }) { Text("Entire series") }
+                        }
+                    } else if (scope == CalendarDeleteScope.SERIES) {
+                        Text("This removes every occurrence, including earlier events.", color = palette.danger)
+                    } else Text("Other occurrences stay on the calendar.")
+                }
+            }
+        },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text("Delete", color = palette.danger)
+            scope?.let { selected ->
+                TextButton(onClick = { onConfirm(selected) }) { Text(action, color = palette.danger) }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = palette.foreground)
-            }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = palette.foreground) }
         },
     )
 }

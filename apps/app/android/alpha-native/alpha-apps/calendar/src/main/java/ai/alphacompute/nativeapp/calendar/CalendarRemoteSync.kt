@@ -29,6 +29,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
 
 private const val SYNC_LOG_TAG = "AlphaCalendarSync"
 
@@ -447,7 +450,7 @@ class BinderCalendarRemoteSyncClient(
             } else {
                 emptyList()
             }
-            val statusResp = if (cloudAccounts.isEmpty()) {
+            val statusResp = if (accountsResp?.status == 404) {
                 runCatching {
                     cloudProbe.request(
                         CloudRequestFrame(
@@ -464,28 +467,10 @@ class BinderCalendarRemoteSyncClient(
                 cloudAccounts = CalendarSyncJsonParser.parseCloudGoogleAccounts(statusResp.bodyJson)
             }
 
-            cloudEmail = cloudAccounts.firstOrNull { !it.email.isNullOrBlank() }?.email
-                ?: BinderJsonCodec.extractStringField(accountsResp?.bodyJson, "email", "accountEmail")
-                ?: BinderJsonCodec.extractStringField(statusResp?.bodyJson, "email", "accountEmail")
-            val statusOk = cloudAccounts.isNotEmpty() ||
-                (statusResp?.isSuccess == true &&
-                    (statusResp.bodyJson.contains("\"connected\":true") || !cloudEmail.isNullOrBlank()))
-
-            if (statusOk) {
+            val queryTargets = cloudAccounts.filter { it.canReadCalendar }.distinctBy { it.grantId }
+            cloudEmail = queryTargets.firstNotNullOfOrNull { it.email }
+            if (queryTargets.isNotEmpty()) {
                 cloudConnected = true
-                val readableAccounts = cloudAccounts.filter { it.canReadCalendar }
-                val queryTargets = if (readableAccounts.isNotEmpty()) {
-                    readableAccounts
-                } else {
-                    listOf(
-                        CloudGoogleAccountSummary(
-                            grantId = "",
-                            email = cloudEmail,
-                            canReadCalendar = true,
-                            canWriteCalendar = false,
-                        ),
-                    )
-                }
                 for (account in queryTargets) {
                     val calAccountId = if (account.grantId.isNotBlank()) "google-${account.grantId}" else "google-primary"
                     if (calendars.none { it.id == calAccountId }) {
@@ -528,7 +513,7 @@ class BinderCalendarRemoteSyncClient(
                         runCatching {
                             Log.d(
                                 SYNC_LOG_TAG,
-                                "Google calendar feed ok: events=${parsedEvents.size} email=${account.email ?: cloudEmail}",
+                                "Google calendar feed ok: events=${parsedEvents.size}",
                             )
                         }
                         events += parsedEvents
@@ -568,7 +553,7 @@ class BinderCalendarRemoteSyncClient(
         }.getOrNull() ?: return null
         if (!response.isSuccess) return null
         val parsed = CalendarSyncJsonParser.parseMutationEvent(response.bodyJson)
-        val createdId = parsed?.eventId ?: BinderJsonCodec.extractStringField(response.bodyJson, "id") ?: event.eventId
+        val createdId = parsed?.eventId ?: CalendarSyncJsonParser.parseMutationId(response.bodyJson) ?: return null
         return event.copy(
             id = "agent-$createdId",
             eventId = createdId,
@@ -577,6 +562,7 @@ class BinderCalendarRemoteSyncClient(
             providerVersion = parsed?.providerVersion ?: event.providerVersion,
             grantId = parsed?.grantId ?: event.grantId,
             cancellationMode = parsed?.cancellationMode ?: event.cancellationMode,
+            conferenceUrl = parsed?.conferenceUrl ?: event.conferenceUrl,
             backedByLifeOps = true,
         )
     }
@@ -604,8 +590,10 @@ class BinderCalendarRemoteSyncClient(
         }.getOrNull() ?: return null
         if (!response.isSuccess) return null
         val parsed = CalendarSyncJsonParser.parseMutationEvent(response.bodyJson)
+        if (parsed != null && parsed.eventId != event.eventId) return null
         return event.copy(
             providerVersion = parsed?.providerVersion ?: event.providerVersion,
+            conferenceUrl = parsed?.conferenceUrl ?: event.conferenceUrl,
             calendarId = parsed?.calendarId ?: event.calendarId,
             grantId = parsed?.grantId ?: event.grantId,
             backedByLifeOps = true,
@@ -766,22 +754,43 @@ object CalendarSyncJsonParser {
         }
     }
 
-    fun parseMutationEvent(json: String?): CalendarEvent? {
+    private fun parseObject(json: String?): JSONObject? {
         if (json.isNullOrBlank()) return null
-        val eventSlice = extractObjectSlice(json, "event") ?: return null
-        return parseLifeOpsEventObject(eventSlice)
+        return try {
+            JSONObject(json)
+        } catch (_: JSONException) {
+            null
+        }
+    }
+
+    private fun JSONObject.string(vararg names: String): String? =
+        names.firstNotNullOfOrNull { (opt(it) as? String)?.takeIf(String::isNotBlank) }
+
+    private fun JSONArray?.objects(): List<JSONObject> {
+        if (this == null) return emptyList()
+        return (0 until length()).mapNotNull { optJSONObject(it) }
+    }
+
+    private fun JSONObject.writable(): Boolean =
+        (!has("readOnly") || opt("readOnly") == false) && (!has("writable") || opt("writable") == true)
+
+    fun parseMutationEvent(json: String?): CalendarEvent? =
+        parseObject(json)?.optJSONObject("event")?.let(::parseLifeOpsEventObject)
+
+    fun parseMutationId(json: String?): String? {
+        val root = parseObject(json) ?: return null
+        return if (root.has("event")) root.optJSONObject("event")?.string("id") else root.string("id")
     }
 
     fun parseLifeOpsCalendars(json: String?): List<CalendarAccount> {
         if (json.isNullOrBlank()) return emptyList()
-        val arraySlice = extractArraySlice(json, "calendars") ?: return emptyList()
-        return splitTopLevelObjects(arraySlice).mapNotNull { obj ->
-            val id = BinderJsonCodec.extractStringField(obj, "id", "calendarId") ?: return@mapNotNull null
-            val summary = BinderJsonCodec.extractStringField(obj, "summary", "title", "name") ?: "Alpha Calendar"
-            val account = BinderJsonCodec.extractStringField(obj, "accountEmail", "provider") ?: "Alpha Agent"
-            val provider = BinderJsonCodec.extractStringField(obj, "provider")
-            val grantId = BinderJsonCodec.extractStringField(obj, "grantId")?.takeIf { it.isNotBlank() }
-            val writable = !obj.contains("\"readOnly\":true") && !obj.contains("\"writable\":false")
+        return parseObject(json)?.optJSONArray("calendars").objects().mapNotNull { obj ->
+            val id = obj.string("id", "calendarId") ?: return@mapNotNull null
+            val summary = obj.string("summary", "title", "name") ?: "Alpha Calendar"
+            val account = obj.string("accountEmail", "provider") ?: "Alpha Agent"
+            val provider = obj.string("provider")
+            val grantId = obj.string("grantId")
+            val writable = obj.writable()
             val source = if (provider.equals("google", ignoreCase = true)) {
                 CalendarSource.GOOGLE_CLOUD
             } else {
@@ -793,7 +802,7 @@ object CalendarSyncJsonParser {
                 accountName = account,
                 source = source,
                 writable = writable,
-                isPrimary = obj.contains("\"primary\":true"),
+                isPrimary = obj.opt("primary") == true,
                 grantId = grantId,
             )
         }
@@ -801,23 +810,22 @@ object CalendarSyncJsonParser {
 
     fun parseLifeOpsFeed(json: String?): List<CalendarEvent> {
         if (json.isNullOrBlank()) return emptyList()
-        val arraySlice = extractArraySlice(json, "events") ?: return emptyList()
-        return splitTopLevelObjects(arraySlice).mapNotNull(::parseLifeOpsEventObject)
+        return parseObject(json)?.optJSONArray("events").objects().mapNotNull(::parseLifeOpsEventObject)
     }
 
-    private fun parseLifeOpsEventObject(obj: String): CalendarEvent? {
-        val id = BinderJsonCodec.extractStringField(obj, "id") ?: return null
-        val title = BinderJsonCodec.extractStringField(obj, "title", "summary") ?: "Untitled event"
-        val startRaw = BinderJsonCodec.extractStringField(obj, "startAt") ?: return null
-        val endRaw = BinderJsonCodec.extractStringField(obj, "endAt") ?: startRaw
-        val isAllDay = obj.contains("\"isAllDay\":true") || (startRaw.length == 10 && !startRaw.contains('T'))
+    private fun parseLifeOpsEventObject(obj: JSONObject): CalendarEvent? {
+        val id = obj.string("id") ?: return null
+        val title = obj.string("title", "summary") ?: "Untitled event"
+        val startRaw = obj.string("startAt") ?: return null
+        val endRaw = obj.string("endAt") ?: startRaw
+        val isAllDay = obj.opt("isAllDay") == true || (startRaw.length == 10 && !startRaw.contains('T'))
         val startMs = parseIsoEpochMs(startRaw, isAllDay) ?: return null
         val endMs = parseIsoEpochMs(endRaw, isAllDay)?.takeIf { it > startMs }
             ?: if (isAllDay) startMs + 86_400_000L else startMs + 3_600_000L
-        val calId = BinderJsonCodec.extractStringField(obj, "calendarId") ?: "agent-primary"
-        val calSummary = BinderJsonCodec.extractStringField(obj, "calendarSummary") ?: "Alpha Agent"
-        val provider = BinderJsonCodec.extractStringField(obj, "provider")
-        val grantId = BinderJsonCodec.extractStringField(obj, "grantId")?.takeIf { it.isNotBlank() }
+        val calId = obj.string("calendarId") ?: "agent-primary"
+        val calSummary = obj.string("calendarSummary") ?: "Alpha Agent"
+        val provider = obj.string("provider")
+        val grantId = obj.string("grantId")
         val source = if (provider.equals("google", ignoreCase = true)) {
             CalendarSource.GOOGLE_CLOUD
         } else {
@@ -825,7 +833,7 @@ object CalendarSyncJsonParser {
         }
         val providerVersion = extractProviderVersion(obj)
         val cancellationMode = resolveCancellationMode(obj, provider)
-        val editable = !obj.contains("\"readOnly\":true") && !obj.contains("\"writable\":false")
+        val editable = obj.writable()
         return CalendarEvent(
             id = "agent-$id",
             eventId = id,
@@ -833,8 +841,8 @@ object CalendarSyncJsonParser {
             calendarName = calSummary,
             source = source,
             title = title,
-            description = BinderJsonCodec.extractStringField(obj, "description").orEmpty(),
-            location = BinderJsonCodec.extractStringField(obj, "location").orEmpty(),
+            description = obj.string("description").orEmpty(),
+            location = obj.string("location").orEmpty(),
             startEpochMs = startMs,
             endEpochMs = endMs,
             isAllDay = isAllDay,
@@ -847,54 +855,31 @@ object CalendarSyncJsonParser {
         )
     }
 
-    private fun extractConferenceUrl(obj: String): String? {
-        val direct = BinderJsonCodec.extractStringField(
-            obj,
-            "hangoutLink",
-            "conferenceUrl",
-            "conferenceUri",
-            "meetingUrl",
-            "videoLink",
-        )
-        CalendarMeetingLinkExtractor.sanitizeMeetingUrl(direct)?.let { return it }
-        val confSlice = extractObjectSlice(obj, "conferenceData") ?: return null
-        val entryPoints = extractArraySlice(confSlice, "entryPoints") ?: return null
-        for (entry in splitTopLevelObjects(entryPoints)) {
-            val entryType = BinderJsonCodec.extractStringField(entry, "entryPointType")
-            if (entryType == null || entryType.equals("video", ignoreCase = true)) {
-                val uri = BinderJsonCodec.extractStringField(entry, "uri")
-                CalendarMeetingLinkExtractor.sanitizeMeetingUrl(uri)?.let { return it }
+    private fun extractConferenceUrl(obj: JSONObject): String? {
+        for (key in listOf("hangoutLink", "conferenceUrl", "conferenceUri", "meetingUrl", "videoLink")) {
+            CalendarMeetingLinkExtractor.sanitizeMeetingUrl(obj.string(key))?.let { return it }
+        }
+        val entries = obj.optJSONObject("conferenceData")?.optJSONArray("entryPoints").objects()
+        for (entry in entries) {
+            val type = entry.string("entryPointType")
+            if (type == null || type.equals("video", ignoreCase = true)) {
+                CalendarMeetingLinkExtractor.sanitizeMeetingUrl(entry.string("uri"))?.let { return it }
             }
         }
         return null
     }
 
-    private fun extractProviderVersion(obj: String): String? {
-        val metadataSlice = extractObjectSlice(obj, "metadata")
-        val metadataEtag = metadataSlice?.let { BinderJsonCodec.extractStringField(it, "etag") }?.takeIf { it.isNotBlank() }
-        if (metadataEtag != null) return metadataEtag
-        val directVersion = BinderJsonCodec.extractStringField(obj, "providerVersion", "etag")?.takeIf { it.isNotBlank() }
-        if (directVersion != null) return directVersion
-        return BinderJsonCodec.extractStringField(obj, "updatedAt")?.takeIf { it.isNotBlank() }
-    }
+    private fun extractProviderVersion(obj: JSONObject): String? =
+        obj.optJSONObject("metadata")?.string("etag") ?: obj.string("providerVersion", "etag", "updatedAt")
 
-    private fun resolveCancellationMode(obj: String, provider: String?): String {
-        val explicit = BinderJsonCodec.extractStringField(obj, "cancellationMode")?.takeIf { it in VALID_CANCELLATION_MODES }
-        if (explicit != null) return explicit
+    private fun resolveCancellationMode(obj: JSONObject, provider: String?): String {
+        obj.string("cancellationMode")?.takeIf { it in VALID_CANCELLATION_MODES }?.let { return it }
         if (provider.equals("google", ignoreCase = true)) {
-            val organizerSlice = extractObjectSlice(obj, "organizer")
-            if (organizerSlice != null && organizerSlice.contains("\"self\":false")) {
-                return CalendarEvent.DECLINE_CANCELLATION_MODE
-            }
-            val attendeesSlice = extractArraySlice(obj, "attendees")
-            if (attendeesSlice != null) {
-                val ownAttendee = splitTopLevelObjects(attendeesSlice).firstOrNull { it.contains("\"self\":true") }
-                if (ownAttendee != null && !ownAttendee.contains("\"organizer\":true") &&
-                    (organizerSlice == null || !organizerSlice.contains("\"self\":true"))
-                ) {
-                    return CalendarEvent.DECLINE_CANCELLATION_MODE
-                }
-            }
+            val organizerIsSelf = obj.optJSONObject("organizer")?.opt("self")
+            val ownAttendee = obj.optJSONArray("attendees").objects().firstOrNull { it.opt("self") == true }
+            if (organizerIsSelf == false ||
+                (organizerIsSelf != true && ownAttendee != null && ownAttendee.opt("organizer") != true)
+            ) return CalendarEvent.DECLINE_CANCELLATION_MODE
         }
         return CalendarEvent.DEFAULT_CANCELLATION_MODE
     }
@@ -910,43 +895,35 @@ object CalendarSyncJsonParser {
     fun parseCloudGoogleAccounts(json: String?): List<CloudGoogleAccountSummary> {
         if (json.isNullOrBlank()) return emptyList()
         val trimmed = json.trim()
-        val rawObjects: List<String> = when {
-            trimmed.startsWith("[") -> splitTopLevelObjects(trimmed)
-            trimmed.startsWith("{") -> {
-                val arr = extractArraySlice(trimmed, "accounts")
-                    ?: extractArraySlice(trimmed, "data")
-                if (arr != null) {
-                    splitTopLevelObjects(arr)
-                } else {
-                    listOf(trimmed)
-                }
+        val rawObjects = if (trimmed.startsWith("[")) {
+            try {
+                JSONArray(trimmed).objects()
+            } catch (_: JSONException) {
+                return emptyList()
             }
-            else -> emptyList()
+        } else {
+            val root = parseObject(trimmed) ?: return emptyList()
+            when {
+                root.has("accounts") -> root.optJSONArray("accounts").objects()
+                root.has("data") -> root.optJSONArray("data").objects()
+                else -> listOf(root)
+            }
         }
         return rawObjects.mapNotNull { obj ->
-            if (Regex(""""connected"\s*:\s*false""").containsMatchIn(obj)) return@mapNotNull null
-            val identitySlice = extractObjectSlice(obj, "identity")
-            val email = BinderJsonCodec.extractStringField(identitySlice, "email", "accountEmail")
-                ?: BinderJsonCodec.extractStringField(obj, "email", "accountEmail")
-            val grantId = BinderJsonCodec.extractStringField(obj, "connectionId", "grantId", "id").orEmpty()
-            val explicitConnected = Regex(""""connected"\s*:\s*true""").containsMatchIn(obj)
-            if (!explicitConnected && email.isNullOrBlank() && grantId.isBlank()) {
-                return@mapNotNull null
-            }
-            val capsSlice = extractArraySlice(obj, "grantedCapabilities")
-            val canRead = if (capsSlice != null) {
-                capsSlice.contains("\"google.calendar.read\"")
-            } else {
-                true
-            }
-            val canWrite = if (capsSlice != null) {
-                capsSlice.contains("\"google.calendar.write\"")
-            } else {
-                false
-            }
+            if (obj.has("connected") && obj.opt("connected") != true) return@mapNotNull null
+            val email = obj.optJSONObject("identity")?.string("email", "accountEmail")
+                ?: obj.string("email", "accountEmail")
+            val grantId = obj.string("connectionId", "grantId", "id").orEmpty()
+            if (obj.opt("connected") != true && email == null && grantId.isBlank()) return@mapNotNull null
+            if (rawObjects.size > 1 && grantId.isBlank()) return@mapNotNull null
+            val capabilities = obj.optJSONArray("grantedCapabilities")
+            fun granted(capability: String): Boolean = capabilities != null &&
+                (0 until capabilities.length()).any { capabilities.opt(it) == capability }
+            val canRead = !obj.has("grantedCapabilities") || granted("google.calendar.read")
+            val canWrite = granted("google.calendar.write")
             CloudGoogleAccountSummary(
                 grantId = grantId,
-                email = email?.takeIf { it.isNotBlank() },
+                email = email,
                 canReadCalendar = canRead,
                 canWriteCalendar = canWrite,
             )
@@ -959,41 +936,33 @@ object CalendarSyncJsonParser {
         grantId: String? = null,
     ): List<CalendarEvent> {
         if (json.isNullOrBlank()) return emptyList()
-        val arraySlice = extractArraySlice(json, "events")
-            ?: extractArraySlice(json, "items")
-            ?: return emptyList()
+        val root = parseObject(json) ?: return emptyList()
         val calName = accountEmail?.takeIf { it.isNotBlank() } ?: "Google Calendar"
-        return splitTopLevelObjects(arraySlice).mapNotNull { obj ->
-            val id = BinderJsonCodec.extractStringField(obj, "id", "externalId") ?: return@mapNotNull null
-            val title = BinderJsonCodec.extractStringField(obj, "summary", "title")?.takeIf { it.isNotBlank() }
-                ?: "Untitled event"
-            val startObj = extractObjectSlice(obj, "start")
-            val endObj = extractObjectSlice(obj, "end")
-            val startRaw = BinderJsonCodec.extractStringField(obj, "startAt")
-                ?: BinderJsonCodec.extractStringField(startObj, "dateTime", "date")
+        return (root.optJSONArray("events") ?: root.optJSONArray("items")).objects().mapNotNull { obj ->
+            val id = obj.string("id", "externalId") ?: return@mapNotNull null
+            val title = obj.string("summary", "title") ?: "Untitled event"
+            val startRaw = obj.string("startAt") ?: obj.optJSONObject("start")?.string("dateTime", "date")
                 ?: return@mapNotNull null
-            val endRaw = BinderJsonCodec.extractStringField(obj, "endAt")
-                ?: BinderJsonCodec.extractStringField(endObj, "dateTime", "date")
-                ?: startRaw
-            val isAllDay = obj.contains("\"isAllDay\":true") || (startRaw.length == 10 && !startRaw.contains('T'))
+            val endRaw = obj.string("endAt") ?: obj.optJSONObject("end")?.string("dateTime", "date") ?: startRaw
+            val isAllDay = obj.opt("isAllDay") == true || (startRaw.length == 10 && !startRaw.contains('T'))
             val startMs = parseIsoEpochMs(startRaw, isAllDay) ?: return@mapNotNull null
             val endMs = parseIsoEpochMs(endRaw, isAllDay)?.takeIf { it > startMs }
                 ?: if (isAllDay) startMs + 86_400_000L else startMs + 3_600_000L
             CalendarEvent(
                 id = "cloud-$id",
                 eventId = id,
-                calendarId = BinderJsonCodec.extractStringField(obj, "calendarId") ?: "google-primary",
+                calendarId = obj.string("calendarId") ?: "google-primary",
                 calendarName = calName,
                 source = CalendarSource.GOOGLE_CLOUD,
                 title = title,
-                description = BinderJsonCodec.extractStringField(obj, "description").orEmpty(),
-                location = BinderJsonCodec.extractStringField(obj, "location").orEmpty(),
+                description = obj.string("description").orEmpty(),
+                location = obj.string("location").orEmpty(),
                 startEpochMs = startMs,
                 endEpochMs = endMs,
                 isAllDay = isAllDay,
                 editable = false,
-                providerVersion = BinderJsonCodec.extractStringField(obj, "etag", "providerVersion"),
-                grantId = grantId ?: BinderJsonCodec.extractStringField(obj, "grantId"),
+                providerVersion = obj.string("etag", "providerVersion"),
+                grantId = grantId ?: obj.string("grantId"),
                 conferenceUrl = extractConferenceUrl(obj),
             )
         }
@@ -1010,93 +979,5 @@ object CalendarSyncJsonParser {
         }
         return runCatching { Instant.parse(trimmed).toEpochMilli() }.getOrNull()
             ?: runCatching { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }.getOrNull()
-    }
-
-    private fun extractArraySlice(json: String, key: String): String? {
-        val pattern = Regex(""""${Regex.escape(key)}"\s*:\s*\[""")
-        val match = pattern.find(json) ?: return null
-        val start = match.range.last
-        var inString = false
-        var escaped = false
-        var depth = 0
-        for (i in start until json.length) {
-            val ch = json[i]
-            if (inString) {
-                if (escaped) escaped = false
-                else if (ch == '\\') escaped = true
-                else if (ch == '"') inString = false
-                continue
-            }
-            when (ch) {
-                '"' -> inString = true
-                '[' -> depth += 1
-                ']' -> {
-                    depth -= 1
-                    if (depth == 0) return json.substring(start, i + 1)
-                }
-            }
-        }
-        return null
-    }
-
-    private fun extractObjectSlice(json: String, key: String): String? {
-        val pattern = Regex(""""${Regex.escape(key)}"\s*:\s*\{""")
-        val match = pattern.find(json) ?: return null
-        val start = match.range.last
-        var inString = false
-        var escaped = false
-        var depth = 0
-        for (i in start until json.length) {
-            val ch = json[i]
-            if (inString) {
-                if (escaped) escaped = false
-                else if (ch == '\\') escaped = true
-                else if (ch == '"') inString = false
-                continue
-            }
-            when (ch) {
-                '"' -> inString = true
-                '{' -> depth += 1
-                '}' -> {
-                    depth -= 1
-                    if (depth == 0) return json.substring(start, i + 1)
-                }
-            }
-        }
-        return null
-    }
-
-    private fun splitTopLevelObjects(arrayJson: String): List<String> {
-        val objects = mutableListOf<String>()
-        var inString = false
-        var escaped = false
-        var depth = 0
-        var start = -1
-        for (i in arrayJson.indices) {
-            val ch = arrayJson[i]
-            if (inString) {
-                if (escaped) escaped = false
-                else if (ch == '\\') escaped = true
-                else if (ch == '"') inString = false
-                continue
-            }
-            when (ch) {
-                '"' -> inString = true
-                '{' -> {
-                    if (depth == 0) start = i
-                    depth += 1
-                }
-                '}' -> {
-                    if (depth > 0) {
-                        depth -= 1
-                        if (depth == 0 && start >= 0) {
-                            objects += arrayJson.substring(start, i + 1)
-                            start = -1
-                        }
-                    }
-                }
-            }
-        }
-        return objects
     }
 }

@@ -1,7 +1,9 @@
 package ai.alphacompute.nativeapp.calendar
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.eliza.plugins.calendar.CalendarEventGuard.ScopedDeletion
 import android.Manifest
+import android.content.ContentProviderOperation
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -10,6 +12,9 @@ import android.content.pm.PackageManager
 import android.provider.CalendarContract
 import androidx.core.content.ContextCompat
 import java.time.ZoneId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 data class RawCalendarRow(
     val id: Long,
@@ -30,10 +35,59 @@ data class RawCalendarInstanceRow(
     val endMs: Long,
     val allDay: Boolean,
     val rrule: String?,
+    val repeating: Boolean = !rrule.isNullOrBlank(),
 )
 
 object CalendarProviderMappers {
     const val ACCESS_CONTRIBUTOR = 500
+
+    fun deletionReview(
+        event: CalendarEvent,
+        revision: String,
+        sourceRevision: String,
+        recurrence: String,
+        evidence: JSONObject,
+    ): CalendarDeletionReview? {
+        if (!event.fromProvider || !event.editable || revision.isBlank() || sourceRevision.isBlank() ||
+            evidence.opt("sourceCurrent") != true || evidence.opt("bounded") != true ||
+            evidence.opt("instances") != 1 || evidence.optLong("begin", -1) != event.startEpochMs ||
+            evidence.optLong("finish", -1) != event.endEpochMs
+        ) return null
+        val parent = when (evidence.optString("selectedRow")) {
+            "ParentRow" -> true
+            "ExceptionRow" -> false
+            else -> return null
+        }
+        if (recurrence == "one-off") {
+            if (!parent || event.repeating || evidence.opt("otherExceptions") != false) return null
+            return CalendarDeletionReview(event, revision, sourceRevision)
+        }
+        if (!event.repeating || recurrence !in setOf("rule", "date-list")) return null
+        val start = if (parent) event.startEpochMs else evidence.optLong("exceptionOriginal", -1)
+        val exception = evidence.optString("liveException")
+        val action = when {
+            recurrence != "rule" || start < 0 -> null
+            !parent && exception == "SelectedException" && evidence.optString("sync") == "SyncedSeries" -> "CancelOccurrence"
+            !parent || exception != "NoLiveException" -> null
+            evidence.optString("sync") == "SyncedSeries" -> "InsertCancelledOccurrence"
+            evidence.optString("sync") == "LocalUnsynced" && evidence.opt("otherExceptions") == false &&
+                start % 1_000 == 0L -> "ExcludeOccurrence"
+            else -> null
+        }
+        if (!parent && action == null) return null
+        return CalendarDeletionReview(event, revision, sourceRevision, action, start, allowSeries = parent)
+    }
+
+    fun removalConfirmed(change: String, readback: JSONObject): Boolean {
+        if (readback.opt("instanceRemains") != false) return false
+        val parent = readback.optString("parentAfter")
+        return when (change) {
+            "DeleteRow" -> parent == "ParentGone"
+            "ExcludeOccurrence" -> parent == "ParentLive" && readback.opt("exclusionExact") == true
+            "CancelOccurrence", "InsertCancelledOccurrence" -> parent == "ParentLive" && readback.opt("cancelledAtStart") == 1
+            else -> false
+        }
+    }
 
     fun mapCalendars(rows: List<RawCalendarRow>): List<CalendarAccount> {
         return rows.map { row ->
@@ -69,13 +123,15 @@ object CalendarProviderMappers {
                 calendarName = cal?.displayName ?: "Device Calendar",
                 source = CalendarSource.DEVICE,
                 title = row.title.trim().ifEmpty { "(No title)" },
-                description = row.description?.trim().orEmpty(),
-                location = row.location?.trim().orEmpty(),
+                description = row.description.orEmpty(),
+                location = row.location.orEmpty(),
                 startEpochMs = row.beginMs,
                 endEpochMs = safeEnd,
                 isAllDay = row.allDay,
                 recurrenceRule = row.rrule?.takeIf { it.isNotBlank() },
-                editable = cal?.writable ?: true,
+                editable = cal?.writable == true,
+                providerTitle = row.title,
+                repeating = row.repeating,
             )
         }
     }
@@ -86,8 +142,9 @@ interface CalendarSystemProvider {
     fun readCalendars(): List<CalendarAccount>?
     fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent>?
     fun insertEvent(event: CalendarEvent, zone: ZoneId): String?
-    fun updateEvent(event: CalendarEvent, zone: ZoneId): Boolean
-    fun deleteEvent(eventId: String): Boolean
+    suspend fun updateEvent(original: CalendarEvent, event: CalendarEvent, zone: ZoneId): Boolean
+    suspend fun inspectDeletion(event: CalendarEvent): CalendarDeletionReview?
+    suspend fun deleteReviewed(review: CalendarDeletionReview, scope: CalendarDeleteScope): CalendarDeleteOutcome
 }
 
 class NoOpCalendarSystemProvider : CalendarSystemProvider {
@@ -95,8 +152,9 @@ class NoOpCalendarSystemProvider : CalendarSystemProvider {
     override fun readCalendars(): List<CalendarAccount>? = null
     override fun readEvents(windowStartMs: Long, windowEndMs: Long): List<CalendarEvent>? = null
     override fun insertEvent(event: CalendarEvent, zone: ZoneId): String? = null
-    override fun updateEvent(event: CalendarEvent, zone: ZoneId): Boolean = false
-    override fun deleteEvent(eventId: String): Boolean = false
+    override suspend fun updateEvent(original: CalendarEvent, event: CalendarEvent, zone: ZoneId) = false
+    override suspend fun inspectDeletion(event: CalendarEvent): CalendarDeletionReview? = null
+    override suspend fun deleteReviewed(review: CalendarDeletionReview, scope: CalendarDeleteScope) = CalendarDeleteOutcome.CONFLICT
 }
 
 class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
@@ -161,6 +219,9 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
             CalendarContract.Instances.END,
             CalendarContract.Instances.ALL_DAY,
             CalendarContract.Instances.RRULE,
+            CalendarContract.Instances.RDATE,
+            CalendarContract.Instances.ORIGINAL_ID,
+            CalendarContract.Instances.ORIGINAL_SYNC_ID,
         )
         runCatching {
             appContext.contentResolver.query(
@@ -180,24 +241,33 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
                 val endIdx = cursor.getColumnIndex(CalendarContract.Instances.END)
                 val allDayIdx = cursor.getColumnIndex(CalendarContract.Instances.ALL_DAY)
                 val rruleIdx = cursor.getColumnIndex(CalendarContract.Instances.RRULE)
+                val recurrenceIndexes = listOf(
+                    rruleIdx,
+                    cursor.getColumnIndex(CalendarContract.Instances.RDATE),
+                    cursor.getColumnIndex(CalendarContract.Instances.ORIGINAL_ID),
+                    cursor.getColumnIndex(CalendarContract.Instances.ORIGINAL_SYNC_ID),
+                )
+                if (evIdx < 0 || calIdx < 0 || beginIdx < 0 || endIdx < 0) return null
                 var count = 0
                 while (cursor.moveToNext() && count < 400) {
                     count++
                     rows += RawCalendarInstanceRow(
                         instanceId = if (instIdx >= 0) cursor.getLong(instIdx) else count.toLong(),
-                        eventId = if (evIdx >= 0) cursor.getLong(evIdx) else count.toLong(),
-                        calendarId = if (calIdx >= 0) cursor.getLong(calIdx) else 1L,
+                        eventId = cursor.getLong(evIdx),
+                        calendarId = cursor.getLong(calIdx),
                         title = if (titleIdx >= 0) cursor.getString(titleIdx).orEmpty() else "",
                         description = if (descIdx >= 0) cursor.getString(descIdx) else null,
                         location = if (locIdx >= 0) cursor.getString(locIdx) else null,
-                        beginMs = if (beginIdx >= 0) cursor.getLong(beginIdx) else windowStartMs,
-                        endMs = if (endIdx >= 0) cursor.getLong(endIdx) else windowStartMs + 3_600_000L,
+                        beginMs = cursor.getLong(beginIdx),
+                        endMs = cursor.getLong(endIdx),
                         allDay = allDayIdx >= 0 && cursor.getInt(allDayIdx) == 1,
                         rrule = if (rruleIdx >= 0) cursor.getString(rruleIdx) else null,
+                        repeating = recurrenceIndexes.any { it < 0 || !cursor.getString(it).isNullOrBlank() },
                     )
                 }
             }
-        }
+        }.getOrElse { return null }
+        if (!isGranted(Manifest.permission.READ_CALENDAR)) return null
         return CalendarProviderMappers.mapInstances(rows, calendars)
     }
 
@@ -220,43 +290,90 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
         return runCatching { ContentUris.parseId(uri).toString() }.getOrNull()
     }
 
-    override fun updateEvent(event: CalendarEvent, zone: ZoneId): Boolean {
-        if (!isGranted(Manifest.permission.WRITE_CALENDAR)) return false
-        val numericId = event.numericEventId ?: return false
-        val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, numericId)
-        val values = ContentValues().apply {
-            put(CalendarContract.Events.TITLE, event.title)
-            put(CalendarContract.Events.DESCRIPTION, event.description)
-            put(CalendarContract.Events.EVENT_LOCATION, event.location)
-            put(CalendarContract.Events.DTSTART, event.startEpochMs)
-            put(CalendarContract.Events.DTEND, event.endEpochMs)
-            put(CalendarContract.Events.ALL_DAY, if (event.isAllDay) 1 else 0)
-            put(CalendarContract.Events.EVENT_TIMEZONE, if (event.isAllDay) "UTC" else zone.id)
+    override suspend fun updateEvent(original: CalendarEvent, event: CalendarEvent, zone: ZoneId): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!original.supportsEditing || original.eventId != event.eventId || original.calendarId != event.calendarId ||
+                !mayWrite() || resolveWritableCalendarId(event.calendarId) == null
+            ) return@withContext false
+            val numericId = original.numericEventId ?: return@withContext false
+            val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, numericId)
+            val values = ContentValues().apply {
+                put(CalendarContract.Events.TITLE, event.title)
+                put(CalendarContract.Events.DESCRIPTION, event.description)
+                put(CalendarContract.Events.EVENT_LOCATION, event.location)
+                put(CalendarContract.Events.DTSTART, event.startEpochMs)
+                put(CalendarContract.Events.DTEND, event.endEpochMs)
+                put(CalendarContract.Events.ALL_DAY, if (event.isAllDay) 1 else 0)
+                put(CalendarContract.Events.EVENT_TIMEZONE, if (event.isAllDay) "UTC" else zone.id)
+            }
+            val where = "calendar_id=? AND dtstart=? AND dtend=? AND allDay=? AND deleted=0 AND " +
+                "COALESCE(title,'')=? AND COALESCE(description,'')=? AND COALESCE(eventLocation,'')=? AND " +
+                "COALESCE(rrule,'')='' AND COALESCE(rdate,'')='' AND original_id IS NULL AND original_sync_id IS NULL"
+            val args = arrayOf(
+                original.calendarId, original.startEpochMs.toString(), original.endEpochMs.toString(),
+                if (original.isAllDay) "1" else "0", original.providerTitle ?: original.title, original.description,
+                original.location,
+            )
+            val operations = arrayListOf(
+                ContentProviderOperation.newAssertQuery(CalendarContract.Events.CONTENT_URI)
+                    .withSelection("_id=? AND $where", arrayOf(numericId.toString(), *args)).withExpectedCount(1).build(),
+                ContentProviderOperation.newUpdate(uri).withValues(values).withExpectedCount(1).build(),
+            )
+            runCatching { appContext.contentResolver.applyBatch(CalendarContract.AUTHORITY, operations) }.isSuccess
         }
-        return runCatching {
-            appContext.contentResolver.update(uri, values, null, null) > 0
-        }.getOrDefault(false)
+
+    private fun mayWrite() = isGranted(Manifest.permission.READ_CALENDAR) && isGranted(Manifest.permission.WRITE_CALENDAR)
+
+    override suspend fun inspectDeletion(event: CalendarEvent): CalendarDeletionReview? = withContext(Dispatchers.IO) {
+        runCatching { inspectProvider(event)?.second }.getOrNull()
     }
 
-    override fun deleteEvent(eventId: String): Boolean {
-        if (!isGranted(Manifest.permission.WRITE_CALENDAR)) return false
-        val numericId = eventId.removePrefix("dev-").toLongOrNull() ?: return false
-        val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, numericId)
-        return runCatching {
-            appContext.contentResolver.delete(uri, null, null) > 0
-        }.getOrDefault(false)
+    private fun inspectProvider(event: CalendarEvent): Pair<ScopedDeletion, CalendarDeletionReview>? {
+        if (!mayWrite() || !event.fromProvider || !event.editable) return null
+        val resolver = appContext.contentResolver
+        val snapshot = ScopedDeletion.of(
+            resolver, event.numericEventId ?: return null, event.calendarId.toLongOrNull() ?: return null,
+        ) ?: return null
+        val expected = JSONObject().put("title", event.providerTitle ?: event.title)
+            .put("body", event.description).put("location", event.location)
+        if (!snapshot.writable() || !snapshot.matches(expected)) return null
+        val evidence = snapshot.evidence(resolver, event.startEpochMs, event.endEpochMs)
+        val review = CalendarProviderMappers.deletionReview(
+            event, snapshot.revision, snapshot.sourceRevision, snapshot.recurrence(), evidence,
+        ) ?: return null
+        return snapshot to review
     }
+
+    override suspend fun deleteReviewed(review: CalendarDeletionReview, scope: CalendarDeleteScope): CalendarDeleteOutcome =
+        withContext(Dispatchers.IO) {
+            if (!review.allows(scope)) return@withContext CalendarDeleteOutcome.CONFLICT
+            var dispatched = false
+            try {
+                val (snapshot, current) = inspectProvider(review.event) ?: return@withContext CalendarDeleteOutcome.CONFLICT
+                if (review != current) return@withContext CalendarDeleteOutcome.CONFLICT
+                val occurrence = scope == CalendarDeleteScope.OCCURRENCE
+                val change = if (occurrence) requireNotNull(review.occurrenceChange) else "DeleteRow"
+                val start = if (occurrence) review.originalStart else -1L
+                val operations = snapshot.batch(change, start) ?: return@withContext CalendarDeleteOutcome.CONFLICT
+                val resolver = appContext.contentResolver
+                dispatched = true
+                resolver.applyBatch(CalendarContract.AUTHORITY, operations)
+                val readback = snapshot.readback(resolver, change, start)
+                if (CalendarProviderMappers.removalConfirmed(change, readback)) CalendarDeleteOutcome.REMOVED
+                else CalendarDeleteOutcome.UNKNOWN
+            } catch (_: android.content.OperationApplicationException) {
+                CalendarDeleteOutcome.CONFLICT
+            } catch (_: Exception) {
+                if (dispatched) CalendarDeleteOutcome.UNKNOWN else CalendarDeleteOutcome.CONFLICT
+            }
+        }
 
     private fun resolveWritableCalendarId(preferredId: String): Long? {
         val calendars = readCalendars().orEmpty()
         preferredId.toLongOrNull()?.let { parsed ->
             return parsed.takeIf { calendars.any { it.id == preferredId && it.writable } }
         }
-        val primary = calendars.firstOrNull { it.writable && it.isPrimary }
-            ?: calendars.firstOrNull { it.writable }
-        if (primary != null) {
-            return primary.id.toLongOrNull()
-        }
+        if (preferredId != "local-primary" || calendars.any { it.writable }) return null
         return ensureLocalCalendarId()
     }
 

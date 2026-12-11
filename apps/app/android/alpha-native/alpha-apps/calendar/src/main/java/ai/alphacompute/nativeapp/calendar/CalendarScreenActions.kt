@@ -43,7 +43,7 @@ internal fun CalendarStore.calendarScreenSurface(state: CalendarUiState): Screen
                     uiState.value.selectedEventId == null
                 },
             )
-            if (selected.editable) {
+            if (selected.supportsEditing && (!selected.fromProvider || state.permissions.writeCalendar)) {
                 add(
                     ScreenControl.Button(EDIT_EVENT_LABEL) {
                         openEditEventDraft(selected.id) != null
