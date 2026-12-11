@@ -659,6 +659,16 @@ GitHub requires in that case. [GitHub release API](https://docs.github.com/en/re
    [OS updater enrollment on GCP](#os-updater-enrollment-on-gcp) govern only
    whether later images turn their own updater on.
 
+For a preserving hardware drill on an original v1508 or v1532 phone, use the
+protected `release-pixel.yml` dispatch with `purpose=release`. The default
+`legacy_ota=none` signs the full release without opening the legacy archives.
+`field` selects eligible reviewed source builds for the newly signed target.
+`original-v1508-v1532` selects the original published source and target pair.
+Choose `field-and-original` when the drill needs both. These selections retain
+three private files for each pair in the signer receipt and skip the automatic
+public promotion. Match the handset's full source fingerprint and the sideloaded
+ZIP digest to that receipt before recording the result of the physical drill.
+
 Physical QA stays useful after the fact: a backed-up spare can take the
 published launcher and OTA and record the four recovery drills under the build
 and recovery issues. [Upgrade paths](https://github.com/AlphaPhone/alpha/issues/2077)
