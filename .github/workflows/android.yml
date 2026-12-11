@@ -124,7 +124,11 @@ jobs:
           [[ -r "$ANDROID_HOME/platforms/android-36/android.jar" ]] || missing+=('platforms;android-36')
           [[ -x "$ANDROID_HOME/build-tools/36.0.0/aapt2" ]] || missing+=('build-tools;36.0.0')
           if (( ${#missing[@]} )); then
-            sdkmanager "${missing[@]}"
+            for attempt in 1 2 3; do
+              sdkmanager "${missing[@]}" && break
+              (( attempt < 3 )) || exit 1
+              sleep $(( attempt * 15 ))
+            done
           fi
       - uses: actions/setup-python@v5
         with:
@@ -187,7 +191,11 @@ jobs:
           [[ -d "$ANDROID_HOME/ndk/28.2.13676358" ]] || missing+=('ndk;28.2.13676358')
           [[ -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake" ]] || missing+=('cmake;3.22.1')
           if (( ${#missing[@]} )); then
-            sdkmanager "${missing[@]}"
+            for attempt in 1 2 3; do
+              sdkmanager "${missing[@]}" && break
+              (( attempt < 3 )) || exit 1
+              sleep $(( attempt * 15 ))
+            done
           fi
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
           printf '%s\n' "$ANDROID_HOME/cmake/3.22.1/bin" >> "$GITHUB_PATH"
