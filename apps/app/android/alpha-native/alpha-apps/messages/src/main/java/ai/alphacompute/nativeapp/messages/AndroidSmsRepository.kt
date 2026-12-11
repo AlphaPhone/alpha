@@ -184,6 +184,7 @@ interface SmsSystemProvider {
     fun permissionsSnapshot(): SmsPermissionsSnapshot
     fun readSystemThreads(): List<MessageThread>?
     fun resolveContactName(address: String): String? = null
+    fun queryUnreadSmsCount(): Int = 0
     fun markThreadRead(threadId: String): Boolean = false
     fun sendUserInitiatedSms(
         destinationAddress: String,
@@ -413,6 +414,7 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
         if (!isDefaultSmsApp(appContext)) return false
         val values = ContentValues().apply {
             put(Telephony.Sms.READ, 1)
+            put(Telephony.Sms.SEEN, 1)
         }
         val sms = runCatching {
             appContext.contentResolver.update(
@@ -431,6 +433,19 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
             ) > 0
         }.getOrDefault(false)
         return sms || mms
+    }
+
+    override fun queryUnreadSmsCount(): Int {
+        if (!isGranted(Manifest.permission.READ_SMS)) return 0
+        return runCatching {
+            appContext.contentResolver.query(
+                Telephony.Sms.Inbox.CONTENT_URI,
+                arrayOf(Telephony.Sms._ID),
+                "${Telephony.Sms.READ} = 0",
+                null,
+                null,
+            )?.use { cursor -> cursor.count } ?: 0
+        }.getOrDefault(0)
     }
 
     @Suppress("DEPRECATION")
@@ -518,7 +533,7 @@ class SmsDeliverReceiver : BroadcastReceiver() {
             Log.w(SMS_REPO_LOG_TAG, "Failed to decode incoming SMS_DELIVER PDUs", err)
         }.getOrDefault(emptyList())
 
-        var persistedAny = false
+        val persistedRecords = mutableListOf<SmsPersistenceRecord>()
         for (record in SmsPersistencePlanner.buildInboxRecords(rawParts)) {
             val inserted = runCatching {
                 appContext.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, record.toContentValues())
@@ -526,12 +541,15 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                 Log.w(SMS_REPO_LOG_TAG, "Failed to persist incoming SMS into Telephony.Sms.Inbox", err)
             }.getOrNull()
             if (inserted != null) {
-                persistedAny = true
+                persistedRecords += record
             } else {
                 Log.w(SMS_REPO_LOG_TAG, "Telephony.Sms.Inbox insert returned null URI")
             }
         }
-        if (persistedAny) notifyIncoming(appContext)
+        if (persistedRecords.isNotEmpty()) {
+            SmsStoreChangeBus.notifyChanged()
+            AndroidMessagesNotifications.create(appContext).notifyIncomingMessages(persistedRecords)
+        }
     }
 }
 

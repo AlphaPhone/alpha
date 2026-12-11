@@ -46,7 +46,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.NotificationsActive
@@ -70,6 +74,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -117,6 +122,13 @@ internal fun SlackScreen(
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
     onRequestAiDraft: () -> Unit,
+    onPickFile: () -> Unit = {},
+    onClearPendingUpload: () -> Unit = {},
+    onBeginEditMessage: (SlackMessage) -> Unit = {},
+    onCancelEditMessage: () -> Unit = {},
+    onRequestDeleteMessage: (SlackMessage) -> Unit = {},
+    onDismissDeleteMessage: () -> Unit = {},
+    onConfirmDeleteMessage: () -> Unit = {},
     onToggleMute: () -> Unit,
     onToggleReaction: (ts: String, name: String, currentlyMine: Boolean) -> Unit,
     onNewDmDialogChange: (Boolean) -> Unit,
@@ -197,6 +209,11 @@ internal fun SlackScreen(
                 onComposerChange = onComposerChange,
                 onSendMessage = onSendMessage,
                 onRequestAiDraft = onRequestAiDraft,
+                onPickFile = onPickFile,
+                onClearPendingUpload = onClearPendingUpload,
+                onBeginEditMessage = onBeginEditMessage,
+                onCancelEditMessage = onCancelEditMessage,
+                onRequestDeleteMessage = onRequestDeleteMessage,
                 onToggleMute = onToggleMute,
                 onToggleReaction = onToggleReaction,
                 onDismissBanner = onDismissBanner,
@@ -261,6 +278,32 @@ internal fun SlackScreen(
             confirmButton = {
                 TextButton(onClick = { onNewDmDialogChange(false) }) {
                     Text("Close")
+                }
+            },
+        )
+    }
+
+    if (uiState.pendingDeleteMessage != null) {
+        AlertDialog(
+            onDismissRequest = onDismissDeleteMessage,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            title = { Text("Delete message?", color = MaterialTheme.colorScheme.onSurface) },
+            text = { Text("This permanently deletes your message from Slack.") },
+            confirmButton = {
+                Button(
+                    onClick = onConfirmDeleteMessage,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissDeleteMessage) {
+                    Text("Cancel")
                 }
             },
         )
@@ -1041,10 +1084,17 @@ private fun SlackConversationScreen(
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
     onRequestAiDraft: () -> Unit,
+    onPickFile: () -> Unit,
+    onClearPendingUpload: () -> Unit,
+    onBeginEditMessage: (SlackMessage) -> Unit,
+    onCancelEditMessage: () -> Unit,
+    onRequestDeleteMessage: (SlackMessage) -> Unit,
     onToggleMute: () -> Unit,
     onToggleReaction: (ts: String, name: String, currentlyMine: Boolean) -> Unit,
     onDismissBanner: () -> Unit,
 ) {
+    val context = LocalContext.current
+    var actionTarget by remember { mutableStateOf<SlackMessage?>(null) }
     val isThread = uiState.activeThreadTs != null
     val threadPresentation = remember(uiState.activeThreadTs, uiState.messages, uiState.threadReplies) {
         SlackChannelGrouping.buildThreadPresentation(
@@ -1166,15 +1216,99 @@ private fun SlackConversationScreen(
             }
         },
         bottomBar = {
-            ChatComposerBar(
-                value = uiState.composerText,
-                placeholder = if (isThread) "Reply in thread" else "Message ${conversation.displayTitle}",
-                onValueChange = onComposerChange,
-                onSend = onSendMessage,
-                onRequestAiDraft = onRequestAiDraft,
-                isDraftLoading = uiState.draftingReply,
-                isSending = uiState.sendingMessage,
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background),
+            ) {
+                uiState.editingMessage?.let { editing ->
+                    SlackComposerContextBanner(
+                        title = "Editing message",
+                        detail = SlackTextFormatter.formatMessageText(editing.text, uiState.directory),
+                        busy = uiState.sendingMessage,
+                        onClear = onCancelEditMessage,
+                    )
+                } ?: uiState.pendingUpload?.let { upload ->
+                    val sizeLabel = SlackUploadPolicy.formatSize(upload.sizeBytes)
+                    val detail = listOfNotNull(
+                        sizeLabel.takeIf { it.isNotBlank() },
+                        upload.mimeType,
+                        if (uiState.uploadingFile) "Uploading..." else null,
+                    ).joinToString(" | ")
+                    SlackComposerContextBanner(
+                        title = upload.fileName,
+                        detail = detail,
+                        busy = uiState.uploadingFile,
+                        onClear = onClearPendingUpload,
+                    )
+                }
+                if (uiState.editingMessage == null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(
+                                    enabled = !uiState.uploadingFile && !uiState.sendingMessage,
+                                    onClick = onPickFile,
+                                ),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AttachFile,
+                                    contentDescription = "Attach file",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Attach file",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text(
+                            text = if (uiState.uploadingFile) {
+                                "Uploading..."
+                            } else if (uiState.pendingUpload != null) {
+                                "Ready to upload"
+                            } else {
+                                "Max 4 MB"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                ChatComposerBar(
+                    value = uiState.composerText,
+                    placeholder = when {
+                        uiState.editingMessage != null -> "Edit message"
+                        uiState.pendingUpload != null -> "Add a comment (optional)"
+                        isThread -> "Reply in thread"
+                        else -> "Message ${conversation.displayTitle}"
+                    },
+                    onValueChange = onComposerChange,
+                    onSend = onSendMessage,
+                    onRequestAiDraft = if (uiState.editingMessage == null) onRequestAiDraft else null,
+                    isDraftLoading = uiState.draftingReply,
+                    isSending = uiState.sendingMessage || uiState.uploadingFile,
+                    sendEnabled = uiState.canSendMessage,
+                )
+            }
         },
     ) { innerPadding ->
         LazyColumn(
@@ -1228,6 +1362,7 @@ private fun SlackConversationScreen(
                             groupedWithPrev = false,
                             isThread = true,
                             onOpenThread = null,
+                            onLongPress = { actionTarget = threadPresentation.parent },
                             onToggleReaction = onToggleReaction,
                         )
                     }
@@ -1277,8 +1412,164 @@ private fun SlackConversationScreen(
                     groupedWithPrev = groupedPrev,
                     isThread = isThread,
                     onOpenThread = if (!isThread) ({ onOpenThread(msg.ts) }) else null,
+                    onLongPress = { actionTarget = msg },
                     onToggleReaction = onToggleReaction,
                 )
+            }
+        }
+    }
+
+    actionTarget?.let { target ->
+        val formatted = SlackTextFormatter.formatMessageText(target.text, uiState.directory)
+        val quickReactions = listOf("+1", "heart", "tada", "eyes", "fire", "rocket")
+        ModalBottomSheet(
+            onDismissRequest = { actionTarget = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    quickReactions.forEach { reactionName ->
+                        val mine = target.reactions.any { it.name == reactionName && it.mine }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (mine) AlphaBrandBlue else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    actionTarget = null
+                                    onToggleReaction(target.ts, reactionName, mine)
+                                },
+                        ) {
+                            Text(
+                                text = SlackTextFormatter.reactionDisplay(reactionName),
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                if (!isThread) {
+                    ListItem(
+                        leadingContent = { Icon(Icons.AutoMirrored.Outlined.Reply, contentDescription = null) },
+                        headlineContent = { Text("Reply in thread") },
+                        modifier = Modifier.clickable {
+                            actionTarget = null
+                            onOpenThread(target.ts)
+                        },
+                    )
+                }
+                if (formatted.isNotBlank()) {
+                    ListItem(
+                        leadingContent = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                        headlineContent = { Text("Copy text") },
+                        modifier = Modifier.clickable {
+                            ChatClipboardHelper.copyText(context, "Slack message", formatted)
+                            actionTarget = null
+                        },
+                    )
+                }
+                if (target.own) {
+                    ListItem(
+                        leadingContent = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                        headlineContent = { Text("Edit message") },
+                        modifier = Modifier.clickable {
+                            actionTarget = null
+                            onBeginEditMessage(target)
+                        },
+                    )
+                    ListItem(
+                        leadingContent = {
+                            Icon(
+                                Icons.Outlined.Delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        },
+                        headlineContent = {
+                            Text("Delete message", color = MaterialTheme.colorScheme.error)
+                        },
+                        modifier = Modifier.clickable {
+                            actionTarget = null
+                            onRequestDeleteMessage(target)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SlackComposerContextBanner(
+    title: String,
+    detail: String,
+    busy: Boolean,
+    onClear: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(30.dp)
+                    .background(AlphaBrandBlue, RoundedCornerShape(2.dp)),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (detail.isNotBlank()) {
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (busy) {
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = AlphaBrandBlue,
+                )
+            } else {
+                IconButton(onClick = onClear, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Cancel",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }
@@ -1320,9 +1611,9 @@ private fun SlackMessageRow(
     groupedWithPrev: Boolean,
     isThread: Boolean,
     onOpenThread: (() -> Unit)?,
+    onLongPress: () -> Unit,
     onToggleReaction: (ts: String, name: String, currentlyMine: Boolean) -> Unit,
 ) {
-    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val senderName = directory[message.user]?.displayName
         ?: message.userName.ifBlank { "Member" }
@@ -1335,8 +1626,8 @@ private fun SlackMessageRow(
             .combinedClickable(
                 onClick = {},
                 onLongClick = {
-                    ChatClipboardHelper.copyText(context, "Slack message", formattedText)
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPress()
                 },
             )
             .padding(
@@ -1405,12 +1696,51 @@ private fun SlackMessageRow(
                 }
             }
 
-            Text(
-                text = formattedText,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                lineHeight = 22.sp,
-            )
+            if (formattedText.isNotBlank()) {
+                Text(
+                    text = formattedText,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    lineHeight = 22.sp,
+                )
+            }
+
+            if (message.files.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    message.files.forEach { file ->
+                        val sizeText = SlackUploadPolicy.formatSize(file.size)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AttachFile,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = if (sizeText.isNotBlank()) "${file.displayName} ($sizeText)" else file.displayName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             if (message.reactions.isNotEmpty()) {
                 FlowRow(

@@ -21,7 +21,7 @@ import org.junit.Test
 
 class TelegramAppTest {
 
-    private interface VerifiedProbe : BinderBrokerProbe {
+    internal interface VerifiedProbe : BinderBrokerProbe {
         override val ownerSession
             get() = session
 

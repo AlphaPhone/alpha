@@ -12,9 +12,12 @@ import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -24,9 +27,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
     private lateinit var agentClient: ResidentAgentClient
@@ -37,7 +44,24 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
     private var renderedState: TelegramUiState? = null
     private var isActivityResumed by mutableStateOf(false)
     private var pendingIntent: Intent? = null
+    private var pendingImportVisit: Long? = null
     private var pendingIntentVersion by mutableIntStateOf(0)
+
+    private val photoPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            importMediaFromUri(uri, TelegramMediaKind.PHOTO)
+        }
+    }
+
+    private val filePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            importMediaFromUri(uri, TelegramMediaKind.FILE)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,6 +74,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
             agentClient.ownerSession.collect { session ->
                 if (activeSession === session) return@collect
                 renderedState = null
+                pendingImportVisit = null
                 contextPublisher.clear()
                 if (session != null) {
                     val scopedClient = BinderResidentAgentClient(probe.forSession(session), "telegram")
@@ -137,7 +162,11 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
             }
 
             BackHandler(enabled = uiState.activeChatId != null) {
-                lifecycleScope.launch { store.closeChat() }
+                when {
+                    uiState.editingMessage != null -> store.cancelEdit()
+                    uiState.replyingToMessage != null -> store.cancelReply()
+                    else -> lifecycleScope.launch { store.closeChat() }
+                }
             }
 
             TelegramScreen(
@@ -161,6 +190,19 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 onComposerChange = store::updateComposer,
                 onSendMessage = { lifecycleScope.launch { store.sendMessage(userInitiatedTap = true) } },
                 onRequestAiDraft = { lifecycleScope.launch { store.generateAiDraftReply() } },
+                onPickPhoto = ::launchPhotoPicker,
+                onPickFile = ::launchFilePicker,
+                onClearPendingMedia = store::clearPendingMedia,
+                onStartReply = store::startReply,
+                onCancelReply = store::cancelReply,
+                onStartEdit = store::startEdit,
+                onCancelEdit = store::cancelEdit,
+                onRequestDeleteMessage = store::requestDeleteMessage,
+                onDismissDeleteMessage = store::dismissDeleteMessage,
+                onConfirmDeleteMessage = { lifecycleScope.launch { store.confirmDeleteMessage() } },
+                onReactToMessage = { messageId, emoji ->
+                    lifecycleScope.launch { store.reactToMessage(messageId, emoji) }
+                },
                 onToggleMute = { lifecycleScope.launch { store.toggleMuteActiveChat() } },
                 onInChatSearchToggle = store::setInChatSearchOpen,
                 onInChatSearchQueryChange = store::updateInChatSearchQuery,
@@ -232,6 +274,84 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
     }
 
     override fun describeScreen(state: TelegramScreenFrame) = store.telegramScreenSurface(state)
+
+    private fun launchPhotoPicker() {
+        pendingImportVisit = store.chatVisit
+        try {
+            photoPickerLauncher.launch("image/*")
+        } catch (_: Exception) {
+            store.reportError("Photo picker is unavailable on this device.")
+        }
+    }
+
+    private fun launchFilePicker() {
+        pendingImportVisit = store.chatVisit
+        try {
+            filePickerLauncher.launch("*/*")
+        } catch (_: Exception) {
+            store.reportError("File picker is unavailable on this device.")
+        }
+    }
+
+    private fun importMediaFromUri(uri: Uri, kind: TelegramMediaKind) {
+        val session = activeSession ?: return
+        val visit = pendingImportVisit ?: return
+        pendingImportVisit = null
+        if (visit != store.chatVisit || session !== agentClient.ownerSession.value) return
+        lifecycleScope.launch {
+            val outcome: Pair<TelegramPendingMedia?, String?> = try {
+                withContext(Dispatchers.IO) {
+                    readBoundedMediaFromUri(uri, kind)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                null to (err.message ?: "Could not read selected file.")
+            }
+            if (session !== activeSession || session !== agentClient.ownerSession.value || visit != store.chatVisit) return@launch
+            val (media, errMsg) = outcome
+            if (media != null) {
+                store.stageMedia(media)
+            } else {
+                store.reportError(errMsg ?: "Could not read selected file.")
+            }
+        }
+    }
+
+    private fun readBoundedMediaFromUri(uri: Uri, kind: TelegramMediaKind): Pair<TelegramPendingMedia?, String?> {
+        val rawName = resolveDisplayName(uri)
+        val rawMime = contentResolver.getType(uri)
+        val limit = TelegramMediaPolicy.MAX_MEDIA_BYTES
+        val bytes = contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8_192)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > limit) {
+                    return null to "Attachments must be 4 MB or smaller."
+                }
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        } ?: return null to "Unable to open selected file."
+        return TelegramMediaPolicy.validate(bytes, rawName, rawMime, kind)
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? = try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) cursor.getString(idx)?.trim()?.takeIf { it.isNotEmpty() } else null
+            } else {
+                null
+            }
+        }
+    } catch (_: Exception) {
+        null
+    }
 
     private suspend fun handleIntent(intent: Intent?) {
         if (intent == null) return

@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +37,12 @@ data class TelegramUiState(
     val inChatSearchQuery: String = "",
     val inChatSearchHits: List<TelegramMessage> = emptyList(),
     val composerText: String = "",
+    val replyingToMessage: TelegramMessage? = null,
+    val editingMessage: TelegramMessage? = null,
+    val pendingDeleteMessage: TelegramMessage? = null,
+    val mutatingMessageId: Long? = null,
+    val pendingMedia: TelegramPendingMedia? = null,
+    val sendingMedia: Boolean = false,
     val sendingMessage: Boolean = false,
     val draftingReply: Boolean = false,
     val pendingProposal: TelegramProposal? = null,
@@ -55,6 +62,12 @@ data class TelegramUiState(
                 ?: searchResults?.chats?.firstOrNull { it.chat == id }
                 ?: openedFromChat?.takeIf { it.chat == id }
         }
+
+    val canSendMessage: Boolean
+        get() = when {
+            editingMessage != null -> composerText.isNotBlank() && !sendingMessage && mutatingMessageId == null
+            else -> (composerText.isNotBlank() || pendingMedia != null) && !sendingMessage && !sendingMedia
+        }
 }
 
 class TelegramStore(
@@ -67,7 +80,8 @@ class TelegramStore(
     private var listRequest = 0L
     private var historyRequest = 0L
     private var composerRevision = 0L
-    private var chatVisit = 0L
+    internal var chatVisit = 0L
+        private set
 
     private fun clearAccount() {
         accountRevision++
@@ -297,6 +311,8 @@ class TelegramStore(
             state.copy(
                 draftingReply = false,
                 sendingMessage = false,
+                mutatingMessageId = null,
+                sendingMedia = false,
                 loadingMessages = false,
                 activeChatId = chatId,
                 openedFromChat = existing ?: state.openedFromChat?.takeIf { it.chat == chatId }
@@ -306,6 +322,10 @@ class TelegramStore(
                 inChatSearchQuery = "",
                 inChatSearchHits = emptyList(),
                 composerText = prefillDraft?.trim() ?: "",
+                replyingToMessage = null,
+                editingMessage = null,
+                pendingDeleteMessage = null,
+                pendingMedia = null,
                 errorBanner = null,
                 statusMessage = null,
             )
@@ -321,6 +341,8 @@ class TelegramStore(
             it.copy(
                 draftingReply = false,
                 sendingMessage = false,
+                mutatingMessageId = null,
+                sendingMedia = false,
                 loadingMessages = false,
                 activeChatId = null,
                 openedFromChat = null,
@@ -329,6 +351,10 @@ class TelegramStore(
                 inChatSearchQuery = "",
                 inChatSearchHits = emptyList(),
                 composerText = "",
+                replyingToMessage = null,
+                editingMessage = null,
+                pendingDeleteMessage = null,
+                pendingMedia = null,
                 statusMessage = null,
             )
         }
@@ -340,9 +366,95 @@ class TelegramStore(
         _uiState.update { it.copy(composerText = text, errorBanner = null) }
     }
 
+    fun startReply(message: TelegramMessage) {
+        composerRevision++
+        _uiState.update {
+            it.copy(
+                replyingToMessage = message,
+                editingMessage = null,
+                errorBanner = null,
+            )
+        }
+    }
+
+    fun cancelReply() {
+        composerRevision++
+        _uiState.update { it.copy(replyingToMessage = null) }
+    }
+
+    fun startEdit(message: TelegramMessage) {
+        composerRevision++
+        if (!message.out) return
+        _uiState.update {
+            it.copy(
+                editingMessage = message,
+                replyingToMessage = null,
+                pendingMedia = null,
+                composerText = message.text,
+                errorBanner = null,
+                statusMessage = null,
+            )
+        }
+    }
+
+    fun cancelEdit() {
+        composerRevision++
+        _uiState.update {
+            it.copy(
+                editingMessage = null,
+                composerText = "",
+                errorBanner = null,
+            )
+        }
+    }
+
+    fun requestDeleteMessage(message: TelegramMessage) {
+        _uiState.update { it.copy(pendingDeleteMessage = message, errorBanner = null) }
+    }
+
+    fun dismissDeleteMessage() {
+        _uiState.update { it.copy(pendingDeleteMessage = null) }
+    }
+
+    fun stageMedia(media: TelegramPendingMedia): Boolean {
+        composerRevision++
+        if (media.bytes.isEmpty()) {
+            _uiState.update { it.copy(errorBanner = "That file is empty.") }
+            return false
+        }
+        if (media.bytes.size > TelegramMediaPolicy.MAX_MEDIA_BYTES) {
+            _uiState.update { it.copy(errorBanner = "Attachments must be 4 MB or smaller.") }
+            return false
+        }
+        _uiState.update {
+            it.copy(
+                pendingMedia = media,
+                editingMessage = null,
+                errorBanner = null,
+                statusMessage = null,
+            )
+        }
+        return true
+    }
+
+    fun clearPendingMedia() {
+        composerRevision++
+        _uiState.update { it.copy(pendingMedia = null, errorBanner = null) }
+    }
+
+    fun reportError(message: String) {
+        _uiState.update { it.copy(errorBanner = message) }
+    }
+
     suspend fun sendMessage(userInitiatedTap: Boolean = true): Boolean {
         if (!userInitiatedTap) return false
         val state = _uiState.value
+        if (state.editingMessage != null) {
+            return saveEditedMessage()
+        }
+        if (state.pendingMedia != null) {
+            return sendPendingMedia(userInitiatedTap = true)
+        }
         val chat = state.activeChat ?: return false
         if (!chat.canPost) {
             _uiState.update { it.copy(errorBanner = "This channel is read-only.") }
@@ -350,53 +462,284 @@ class TelegramStore(
         }
         val text = state.composerText.trim()
         if (text.isEmpty() || state.sendingMessage) return false
+        val replyToId = state.replyingToMessage?.id
+        _uiState.update { it.copy(sendingMessage = true, errorBanner = null) }
         val visit = chatVisit
         val revision = ++composerRevision
-        _uiState.update { it.copy(sendingMessage = true, errorBanner = null) }
-        val res = api.sendMessage(chat.chat, text)
-        if (chatVisit != visit) return res is TelegramApiResult.Ok
-        return when (res) {
-            is TelegramApiResult.Ok -> {
-                val sent = res.value
-                if (sent.chat != chat.chat) {
+        return try {
+            val res = api.sendMessage(chat.chat, text, replyTo = replyToId)
+            if (chatVisit != visit) return res is TelegramApiResult.Ok
+            when (res) {
+                is TelegramApiResult.Ok -> {
+                    val sent = res.value
+                    if (sent.chat != chat.chat) {
+                        _uiState.update {
+                            it.copy(
+                                sendingMessage = false,
+                                errorBanner = "Could not verify the destination. Check the conversation before retrying.",
+                            )
+                        }
+                        return false
+                    }
+                    historyRequest++
+                    _uiState.update { current ->
+                        val merged = (current.messages.filterNot { it.id == sent.id } + sent)
+                            .sortedWith(compareBy<TelegramMessage> { it.dateSec }.thenBy { it.id })
+                        val updatedChats = current.chats.map { row ->
+                            if (row.chat == chat.chat) row.copy(lastMessage = sent, unread = 0) else row
+                        }
+                        current.copy(
+                            messages = merged,
+                            loadingMessages = false,
+                            chats = sortChats(updatedChats),
+                            composerText = if (revision == composerRevision) "" else current.composerText,
+                            replyingToMessage = current.replyingToMessage.takeUnless { it === state.replyingToMessage },
+                            sendingMessage = false,
+                            errorBanner = null,
+                        )
+                    }
+                    true
+                }
+                is TelegramApiResult.Error -> {
+                    _uiState.update { it.copy(sendingMessage = false, errorBanner = res.message) }
+                    false
+                }
+                is TelegramApiResult.Unreachable -> {
+                    _uiState.update { it.copy(sendingMessage = false, unreachable = true, errorBanner = res.message) }
+                    false
+                }
+                TelegramApiResult.NotOffered -> {
+                    _uiState.update { it.copy(sendingMessage = false, notOffered = true) }
+                    false
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            if (chatVisit == visit) _uiState.update { it.copy(sendingMessage = false) }
+            throw cancelled
+        }
+    }
+
+    suspend fun saveEditedMessage(): Boolean {
+        val state = _uiState.value
+        val chat = state.activeChat ?: return false
+        val target = state.editingMessage ?: return false
+        if (!chat.canPost) {
+            _uiState.update { it.copy(errorBanner = "This channel is read-only.") }
+            return false
+        }
+        val newText = state.composerText.trim()
+        if (newText.isEmpty() || state.sendingMessage || state.mutatingMessageId != null) return false
+        _uiState.update { it.copy(sendingMessage = true, mutatingMessageId = target.id, errorBanner = null) }
+        val visit = chatVisit
+        val revision = ++composerRevision
+        return try {
+            val res = api.editMessage(chat.chat, target.id, newText)
+            if (chatVisit != visit) return res is TelegramApiResult.Ok
+            when (res) {
+                is TelegramApiResult.Ok -> {
+                    val serverMsg = res.value
+                    val fallbackEditSec = System.currentTimeMillis() / 1_000L
+                    _uiState.update { current ->
+                        val updated = current.messages.map { msg ->
+                            if (msg.id == target.id) {
+                                serverMsg ?: msg.copy(text = newText, editDateSec = fallbackEditSec)
+                            } else {
+                                msg
+                            }
+                        }
+                        current.copy(
+                            messages = updated,
+                            editingMessage = current.editingMessage.takeUnless { revision == composerRevision && it === target },
+                            composerText = if (revision == composerRevision) "" else current.composerText,
+                            sendingMessage = false,
+                            mutatingMessageId = null,
+                            statusMessage = "Message updated.",
+                            errorBanner = null,
+                        )
+                    }
+                    true
+                }
+                is TelegramApiResult.Error -> {
+                    _uiState.update { it.copy(sendingMessage = false, mutatingMessageId = null, errorBanner = res.message) }
+                    false
+                }
+                is TelegramApiResult.Unreachable -> {
                     _uiState.update {
                         it.copy(
                             sendingMessage = false,
-                            errorBanner = "Could not verify the destination. Check the conversation before retrying.",
+                            mutatingMessageId = null,
+                            unreachable = true,
+                            errorBanner = res.message,
                         )
                     }
-                    return false
+                    false
                 }
-                historyRequest++
-                _uiState.update { current ->
-                    val merged = (current.messages.filterNot { it.id == sent.id } + sent)
-                        .sortedWith(compareBy<TelegramMessage> { it.dateSec }.thenBy { it.id })
-                    val updatedChats = current.chats.map { row ->
-                        if (row.chat == chat.chat) row.copy(lastMessage = sent, unread = 0) else row
+                TelegramApiResult.NotOffered -> {
+                    _uiState.update { it.copy(sendingMessage = false, mutatingMessageId = null, notOffered = true) }
+                    false
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            if (chatVisit == visit) _uiState.update { it.copy(sendingMessage = false, mutatingMessageId = null) }
+            throw cancelled
+        }
+    }
+
+    suspend fun confirmDeleteMessage(): Boolean {
+        val state = _uiState.value
+        val chat = state.activeChat ?: return false
+        val target = state.pendingDeleteMessage ?: return false
+        if (state.mutatingMessageId != null) return false
+        _uiState.update { it.copy(pendingDeleteMessage = null, mutatingMessageId = target.id, errorBanner = null) }
+        val visit = chatVisit
+        return try {
+            val res = api.deleteMessages(chat.chat, listOf(target.id))
+            if (chatVisit != visit) return res is TelegramApiResult.Ok
+            when (res) {
+                is TelegramApiResult.Ok -> {
+                    _uiState.update { current ->
+                        val wasEditing = current.editingMessage?.id == target.id
+                        current.copy(
+                            messages = current.messages.filterNot { it.id == target.id },
+                            replyingToMessage = if (current.replyingToMessage?.id == target.id) null else current.replyingToMessage,
+                            editingMessage = if (wasEditing) null else current.editingMessage,
+                            composerText = if (wasEditing) "" else current.composerText,
+                            mutatingMessageId = null,
+                            statusMessage = "Message deleted.",
+                            errorBanner = null,
+                        )
                     }
-                    current.copy(
-                        messages = merged,
-                        chats = sortChats(updatedChats),
-                        loadingMessages = false,
-                        composerText = if (revision == composerRevision) "" else current.composerText,
-                        sendingMessage = false,
-                        errorBanner = null,
-                    )
+                    refreshChats(isBackgroundPoll = true)
+                    true
                 }
-                true
+                is TelegramApiResult.Error -> {
+                    _uiState.update { it.copy(mutatingMessageId = null, errorBanner = res.message) }
+                    false
+                }
+                is TelegramApiResult.Unreachable -> {
+                    _uiState.update { it.copy(mutatingMessageId = null, unreachable = true, errorBanner = res.message) }
+                    false
+                }
+                TelegramApiResult.NotOffered -> {
+                    _uiState.update { it.copy(mutatingMessageId = null, notOffered = true) }
+                    false
+                }
             }
-            is TelegramApiResult.Error -> {
-                _uiState.update { it.copy(sendingMessage = false, errorBanner = res.message) }
-                false
+        } catch (cancelled: CancellationException) {
+            if (chatVisit == visit) _uiState.update { it.copy(mutatingMessageId = null) }
+            throw cancelled
+        }
+    }
+
+    suspend fun reactToMessage(messageId: Long, emoji: String): Boolean {
+        val state = _uiState.value
+        val chat = state.activeChat ?: return false
+        val cleanEmoji = emoji.trim()
+        if (cleanEmoji.isEmpty()) return false
+        val visit = chatVisit
+        return try {
+            val res = api.reactToMessage(chat.chat, messageId, cleanEmoji)
+            if (chatVisit != visit) return res is TelegramApiResult.Ok
+            when (res) {
+                is TelegramApiResult.Ok -> {
+                    val updatedMsg = res.value
+                    if (updatedMsg != null) {
+                        _uiState.update { current ->
+                            current.copy(
+                                messages = current.messages.map { if (it.id == updatedMsg.id) updatedMsg else it },
+                                errorBanner = null,
+                            )
+                        }
+                    } else {
+                        loadHistory(chat.chat, markAsRead = false)
+                    }
+                    true
+                }
+                is TelegramApiResult.Error -> {
+                    _uiState.update { it.copy(errorBanner = res.message) }
+                    false
+                }
+                is TelegramApiResult.Unreachable -> {
+                    _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+                    false
+                }
+                TelegramApiResult.NotOffered -> {
+                    _uiState.update { it.copy(notOffered = true) }
+                    false
+                }
             }
-            is TelegramApiResult.Unreachable -> {
-                _uiState.update { it.copy(sendingMessage = false, unreachable = true, errorBanner = res.message) }
-                false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        }
+    }
+
+    suspend fun sendPendingMedia(userInitiatedTap: Boolean = true): Boolean {
+        if (!userInitiatedTap) return false
+        val state = _uiState.value
+        val chat = state.activeChat ?: return false
+        if (!chat.canPost) {
+            _uiState.update { it.copy(errorBanner = "This channel is read-only.") }
+            return false
+        }
+        val media = state.pendingMedia ?: return false
+        if (state.sendingMedia || state.sendingMessage) return false
+        val caption = state.composerText.trim().takeIf { it.isNotEmpty() }
+        val replyToId = state.replyingToMessage?.id
+        _uiState.update { it.copy(sendingMedia = true, errorBanner = null, statusMessage = null) }
+        val visit = chatVisit
+        val revision = ++composerRevision
+        return try {
+            val res = api.sendMedia(chat.chat, media, caption = caption, replyTo = replyToId)
+            if (chatVisit != visit) return res is TelegramApiResult.Ok
+            when (res) {
+                is TelegramApiResult.Ok -> {
+                    val sent = res.value
+                    if (sent.chat != chat.chat) {
+                        _uiState.update {
+                            it.copy(
+                                sendingMedia = false,
+                                errorBanner = "Could not verify the destination. Check the conversation before retrying.",
+                            )
+                        }
+                        return false
+                    }
+                    historyRequest++
+                    _uiState.update { current ->
+                        val merged = (current.messages.filterNot { it.id == sent.id } + sent)
+                            .sortedWith(compareBy<TelegramMessage> { it.dateSec }.thenBy { it.id })
+                        val updatedChats = current.chats.map { row ->
+                            if (row.chat == chat.chat) row.copy(lastMessage = sent, unread = 0) else row
+                        }
+                        current.copy(
+                            messages = merged,
+                            loadingMessages = false,
+                            chats = sortChats(updatedChats),
+                            pendingMedia = current.pendingMedia.takeUnless { it === media },
+                            replyingToMessage = current.replyingToMessage.takeUnless { it === state.replyingToMessage },
+                            composerText = if (revision == composerRevision) "" else current.composerText,
+                            sendingMedia = false,
+                            statusMessage = "Sent ${media.fileName}.",
+                            errorBanner = null,
+                        )
+                    }
+                    true
+                }
+                is TelegramApiResult.Error -> {
+                    _uiState.update { it.copy(sendingMedia = false, errorBanner = res.message) }
+                    false
+                }
+                is TelegramApiResult.Unreachable -> {
+                    _uiState.update { it.copy(sendingMedia = false, unreachable = true, errorBanner = res.message) }
+                    false
+                }
+                TelegramApiResult.NotOffered -> {
+                    _uiState.update { it.copy(sendingMedia = false, notOffered = true) }
+                    false
+                }
             }
-            TelegramApiResult.NotOffered -> {
-                _uiState.update { it.copy(sendingMessage = false, notOffered = true) }
-                false
-            }
+        } catch (cancelled: CancellationException) {
+            if (chatVisit == visit) _uiState.update { it.copy(sendingMedia = false) }
+            throw cancelled
         }
     }
 

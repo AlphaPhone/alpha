@@ -154,6 +154,141 @@ data class TelegramAccountStatus(
     }
 }
 
+enum class TelegramMediaKind(val wireValue: String, val label: String) {
+    PHOTO("photo", "Photo"),
+    FILE("file", "File"),
+    VOICE("voice", "Voice note"),
+}
+
+data class TelegramPendingMedia(
+    val kind: TelegramMediaKind,
+    val mime: String,
+    val fileName: String,
+    val bytes: ByteArray,
+    val durationSec: Int? = null,
+) {
+    val sizeBytes: Int
+        get() = bytes.size
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is TelegramPendingMedia) return false
+        return kind == other.kind &&
+            mime == other.mime &&
+            fileName == other.fileName &&
+            durationSec == other.durationSec &&
+            bytes.contentEquals(other.bytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = kind.hashCode()
+        result = 31 * result + mime.hashCode()
+        result = 31 * result + fileName.hashCode()
+        result = 31 * result + (durationSec ?: 0)
+        result = 31 * result + bytes.contentHashCode()
+        return result
+    }
+}
+
+object TelegramMediaPolicy {
+    const val MAX_MEDIA_BYTES = 4 * 1024 * 1024
+
+    private val photoMimes = setOf("image/jpeg", "image/png", "image/webp")
+    private val voiceMimes = setOf("audio/ogg", "audio/opus", "audio/mpeg", "audio/mp4", "audio/webm")
+    private val allAllowedMimes = photoMimes + voiceMimes + setOf(
+        "image/gif",
+        "application/pdf",
+        "text/plain",
+        "text/csv",
+        "application/json",
+    )
+
+    private val extToMime = mapOf(
+        "jpg" to "image/jpeg",
+        "jpeg" to "image/jpeg",
+        "png" to "image/png",
+        "webp" to "image/webp",
+        "gif" to "image/gif",
+        "pdf" to "application/pdf",
+        "txt" to "text/plain",
+        "csv" to "text/csv",
+        "json" to "application/json",
+        "ogg" to "audio/ogg",
+        "oga" to "audio/ogg",
+        "opus" to "audio/opus",
+        "mp3" to "audio/mpeg",
+        "m4a" to "audio/mp4",
+        "mp4" to "audio/mp4",
+        "webm" to "audio/webm",
+    )
+
+    fun normalizeMime(rawMime: String?, fileName: String?): String? {
+        val base = rawMime.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
+        if (base == "image/jpg") return "image/jpeg"
+        if (base in allAllowedMimes) return base
+        val ext = fileName.orEmpty().substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext.isEmpty()) return null
+        return extToMime[ext]
+    }
+
+    fun cleanFileName(raw: String?, kind: TelegramMediaKind): String {
+        val fallback = when (kind) {
+            TelegramMediaKind.PHOTO -> "photo.jpg"
+            TelegramMediaKind.VOICE -> "voice.ogg"
+            TelegramMediaKind.FILE -> "file"
+        }
+        val base = raw.orEmpty().substringAfterLast('/').substringAfterLast('\\').trim()
+        if (base.isEmpty() || base == "." || base == "..") return fallback
+        val clean = buildString {
+            for (ch in base) {
+                if (length >= 255) break
+                if (ch.code > 0x1F && ch.code != 0x7F) append(ch)
+            }
+        }
+        return if (clean.isEmpty() || clean == "." || clean == "..") fallback else clean
+    }
+
+    fun formatSize(bytes: Int): String {
+        if (bytes <= 0) return ""
+        return when {
+            bytes < 1024 -> "$bytes B"
+            bytes < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+            else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        }
+    }
+
+    fun validate(
+        bytes: ByteArray,
+        rawFileName: String?,
+        rawMime: String?,
+        requestedKind: TelegramMediaKind,
+        durationSec: Int? = null,
+    ): Pair<TelegramPendingMedia?, String?> {
+        if (bytes.isEmpty()) return null to "That file is empty."
+        if (bytes.size > MAX_MEDIA_BYTES) return null to "Attachments must be 4 MB or smaller."
+        val mime = normalizeMime(rawMime, rawFileName)
+            ?: return null to when (requestedKind) {
+                TelegramMediaKind.PHOTO -> "Choose a JPEG, PNG, or WebP photo."
+                TelegramMediaKind.VOICE -> "Choose an OGG, MP3, M4A, or WebM audio file."
+                TelegramMediaKind.FILE -> "Unsupported file type. Supported: PDF, text, CSV, JSON, images, and audio."
+            }
+        if (requestedKind == TelegramMediaKind.PHOTO && mime !in photoMimes) {
+            return null to "Photos must be JPEG, PNG, or WebP."
+        }
+        if (requestedKind == TelegramMediaKind.VOICE && mime !in voiceMimes) {
+            return null to "Voice notes must be OGG, Opus, MP3, M4A, or WebM audio."
+        }
+        val cleanName = cleanFileName(rawFileName, requestedKind)
+        return TelegramPendingMedia(
+            kind = requestedKind,
+            mime = mime,
+            fileName = cleanName,
+            bytes = bytes,
+            durationSec = durationSec?.coerceIn(0, 86_400),
+        ) to null
+    }
+}
+
 data class TelegramReaction(
     val emoji: String,
     val count: Int,
