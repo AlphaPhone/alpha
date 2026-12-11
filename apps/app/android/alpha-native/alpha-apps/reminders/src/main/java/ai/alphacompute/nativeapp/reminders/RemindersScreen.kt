@@ -451,7 +451,7 @@ internal fun RemindersScreen(
                     )
                     IconButton(
                         onClick = onOpenNewEditor,
-                        modifier = Modifier.size(44.dp).onRemindersControlPlaced(REMINDERS_NEW_LABEL, onControlPlaced),
+                        modifier = Modifier.onRemindersControlPlaced(REMINDERS_NEW_LABEL, onControlPlaced).size(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
@@ -871,7 +871,7 @@ private fun RemindersTopHeader(
         if (drilledIn) {
             IconButton(
                 onClick = onBack,
-                modifier = Modifier.size(44.dp).onRemindersControlPlaced(REMINDERS_BACK_LABEL, onControlPlaced),
+                modifier = Modifier.onRemindersControlPlaced(REMINDERS_BACK_LABEL, onControlPlaced).size(44.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.ChevronLeft,
@@ -900,7 +900,7 @@ private fun RemindersTopHeader(
             Box {
                 IconButton(
                     onClick = { onSetSortMenuOpen(true) },
-                    modifier = Modifier.size(44.dp).onRemindersControlPlaced(REMINDERS_FILTERS_LABEL, onControlPlaced),
+                    modifier = Modifier.onRemindersControlPlaced(REMINDERS_FILTERS_LABEL, onControlPlaced).size(44.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Tune,
@@ -1008,7 +1008,7 @@ private fun RemindersTopHeader(
 
         IconButton(
             onClick = onNewReminder,
-            modifier = Modifier.size(44.dp).onRemindersControlPlaced(REMINDERS_NEW_LABEL, onControlPlaced),
+            modifier = Modifier.onRemindersControlPlaced(REMINDERS_NEW_LABEL, onControlPlaced).size(44.dp),
         ) {
             Icon(
                 imageVector = Icons.Rounded.Add,
@@ -1082,7 +1082,7 @@ private fun OgSearchBar(
             if (query.isNotEmpty()) {
                 IconButton(
                     onClick = { onQueryChange("") },
-                    modifier = Modifier.size(40.dp).onRemindersControlPlaced(REMINDERS_CLEAR_SEARCH_LABEL, onControlPlaced),
+                    modifier = Modifier.onRemindersControlPlaced(REMINDERS_CLEAR_SEARCH_LABEL, onControlPlaced).size(40.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -2339,7 +2339,7 @@ private fun EditorTopBar(
     ) {
         IconButton(
             onClick = onBack,
-            modifier = Modifier.size(44.dp).onRemindersControlPlaced(REMINDERS_BACK_LABEL, onControlPlaced),
+            modifier = Modifier.onRemindersControlPlaced(REMINDERS_BACK_LABEL, onControlPlaced).size(44.dp),
         ) {
             Icon(
                 imageVector = Icons.Rounded.ChevronLeft,

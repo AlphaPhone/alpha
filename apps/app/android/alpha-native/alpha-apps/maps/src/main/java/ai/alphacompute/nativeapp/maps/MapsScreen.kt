@@ -277,7 +277,7 @@ internal fun MapsScreen(
                                 IconButton(
                                     onClick = onZoomIn,
                                     enabled = uiState.zoom < MapsProjection.MAX_ZOOM,
-                                    modifier = Modifier.size(40.dp).trackMapsPlacement(placements, zoomIn),
+                                    modifier = Modifier.trackMapsPlacement(placements, zoomIn).size(40.dp),
                                 ) {
                                     Icon(Icons.Rounded.Add, contentDescription = zoomIn.label)
                                 }
@@ -285,14 +285,14 @@ internal fun MapsScreen(
                                 IconButton(
                                     onClick = onZoomOut,
                                     enabled = uiState.zoom > MapsProjection.MIN_ZOOM,
-                                    modifier = Modifier.size(40.dp).trackMapsPlacement(placements, zoomOut),
+                                    modifier = Modifier.trackMapsPlacement(placements, zoomOut).size(40.dp),
                                 ) {
                                     Icon(Icons.Rounded.Remove, contentDescription = zoomOut.label)
                                 }
                                 val otherStyle = tileStyle.alternate()
                                 IconButton(
                                     onClick = { onSetMapStyle(otherStyle) },
-                                    modifier = Modifier.size(40.dp).trackMapsPlacement(placements, MapsPlacement.Button.STYLE),
+                                    modifier = Modifier.trackMapsPlacement(placements, MapsPlacement.Button.STYLE).size(40.dp),
                                 ) {
                                     val icon = if (otherStyle == MapTileStyle.DARK) Icons.Rounded.DarkMode else Icons.Rounded.LightMode
                                     Icon(icon, contentDescription = otherStyle.buttonLabel())
@@ -688,10 +688,10 @@ private fun FloatingSearchBar(
             if (query.isNotEmpty()) {
                 IconButton(
                     onClick = onClear,
-                    modifier = Modifier.size(32.dp).onGloballyPositioned {
+                    modifier = Modifier.onGloballyPositioned {
                         placement.clear = it
                         reportPlacement(mount, true)
-                    },
+                    }.size(32.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -1015,7 +1015,7 @@ private fun SearchResultsSheet(
                 }
             }
             val close = MapsPlacement.Button.CLOSE_RESULTS
-            IconButton(onClick = onClose, modifier = Modifier.size(32.dp).trackMapsPlacement(placements, close)) {
+            IconButton(onClick = onClose, modifier = Modifier.trackMapsPlacement(placements, close).size(32.dp)) {
                 Icon(Icons.Rounded.Close, contentDescription = close.label, tint = colors.onSurfaceVariant)
             }
         }
@@ -1087,7 +1087,7 @@ private fun SavedPlacesSheet(
         ) {
             Text("Saved Places", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
             val close = MapsPlacement.Button.CLOSE_SAVED
-            IconButton(onClick = onClose, modifier = Modifier.size(32.dp).trackMapsPlacement(placements, close)) {
+            IconButton(onClick = onClose, modifier = Modifier.trackMapsPlacement(placements, close).size(32.dp)) {
                 Icon(Icons.Rounded.Close, contentDescription = close.label, tint = colors.onSurfaceVariant)
             }
         }
@@ -1198,7 +1198,7 @@ private fun PlaceDetailSheet(
                 }
             }
             val close = MapsPlacement.Button.CLOSE_PLACE
-            IconButton(onClick = onClose, modifier = Modifier.size(32.dp).trackMapsPlacement(placements, close)) {
+            IconButton(onClick = onClose, modifier = Modifier.trackMapsPlacement(placements, close).size(32.dp)) {
                 Icon(Icons.Rounded.Close, contentDescription = close.label, tint = colors.onSurfaceVariant)
             }
         }
@@ -1386,7 +1386,7 @@ private fun DirectionsSheet(
                 }
             }
             val close = MapsPlacement.Button.CLOSE_DIRECTIONS
-            IconButton(onClick = onClose, modifier = Modifier.size(32.dp).trackMapsPlacement(placements, close)) {
+            IconButton(onClick = onClose, modifier = Modifier.trackMapsPlacement(placements, close).size(32.dp)) {
                 Icon(Icons.Rounded.Close, contentDescription = close.label, tint = colors.onSurfaceVariant)
             }
         }

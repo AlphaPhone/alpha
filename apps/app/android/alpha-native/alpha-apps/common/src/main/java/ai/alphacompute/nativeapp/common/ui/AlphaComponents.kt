@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -319,10 +320,13 @@ fun MaterialPillSearchBar(
             }
 
             if (query.isNotEmpty()) {
-                IconButton(onClick = clearQuery, modifier = Modifier.onGloballyPositioned {
-                    placement.clear = it
-                    reportPlacement(mount, true)
-                }) {
+                IconButton(
+                    onClick = clearQuery,
+                    modifier = Modifier.onGloballyPositioned {
+                        placement.clear = it
+                        reportPlacement(mount, true)
+                    }.wrapContentHeight(),
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = CLEAR_SEARCH_LABEL,

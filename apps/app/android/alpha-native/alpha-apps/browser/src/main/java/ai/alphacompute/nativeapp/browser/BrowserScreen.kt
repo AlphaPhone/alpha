@@ -1135,10 +1135,10 @@ private fun BrowserNewTabContent(
                 if (query.isNotEmpty()) {
                     IconButton(
                         onClick = { onQueryChange("") },
-                        modifier = Modifier.size(38.dp).onGloballyPositioned {
+                        modifier = Modifier.onGloballyPositioned {
                             placement.clear = it
                             report(mount, true)
-                        },
+                        }.size(38.dp),
                     ) {
                         Icon(
                             imageVector = BrowserOgIcons.Close,

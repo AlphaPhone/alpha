@@ -429,7 +429,7 @@ private fun OgWorkflowsHomeView(
 
                 IconButton(
                     onClick = onOpenAdd,
-                    modifier = Modifier.size(44.dp).workflowControl(WorkflowLayer.LIST, "Add to Workflows"),
+                    modifier = Modifier.workflowControl(WorkflowLayer.LIST, "Add to Workflows").size(44.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
@@ -731,7 +731,7 @@ private fun OgRoutineDetailView(
                     .padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.size(44.dp).workflowControl(WorkflowLayer.DETAIL, "Back")) {
+                IconButton(onClick = onBack, modifier = Modifier.workflowControl(WorkflowLayer.DETAIL, "Back").size(44.dp)) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                         contentDescription = "Back",
@@ -1039,7 +1039,7 @@ private fun OgAddToWorkflowsView(
                     .padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.size(44.dp).workflowControl(WorkflowLayer.ADD, "Back")) {
+                IconButton(onClick = onBack, modifier = Modifier.workflowControl(WorkflowLayer.ADD, "Back").size(44.dp)) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                         contentDescription = "Back",
@@ -1400,11 +1400,11 @@ private fun OgWorkflowsFilterSheetOverlay(
                     )
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(40.dp).workflowControl(
+                        modifier = Modifier.workflowControl(
                             WorkflowLayer.FILTERS,
                             "Close filters",
                             pickedTab == activeTab && pickedKind == kindFilter && pickedStatus == statusFilter,
-                        ),
+                        ).size(40.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
@@ -1662,7 +1662,7 @@ private fun OgScheduledWorkflowEditorOverlay(
                         )
                         IconButton(
                             onClick = onCancel,
-                            modifier = Modifier.size(40.dp).workflowControl(WorkflowLayer.EDITOR, "Close editor"),
+                            modifier = Modifier.workflowControl(WorkflowLayer.EDITOR, "Close editor").size(40.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,

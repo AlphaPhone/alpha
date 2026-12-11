@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -478,7 +479,10 @@ private fun InboxListView(
                         onPlaced = onSearchPlaced,
                         trailingContent = {
                             if (uiState.searchQuery.isNotBlank()) {
-                                TextButton(onClick = onSearchSubmit, modifier = Modifier.mailTarget("Search")) {
+                                TextButton(
+                                    onClick = onSearchSubmit,
+                                    modifier = Modifier.mailTarget("Search").wrapContentHeight(),
+                                ) {
                                     Text("Search", color = MaterialTheme.colorScheme.onSurface)
                                 }
                             }

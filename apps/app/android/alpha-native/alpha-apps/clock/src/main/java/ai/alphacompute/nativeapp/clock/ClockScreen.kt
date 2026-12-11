@@ -760,7 +760,7 @@ private fun WorldClockTabContent(
                             contentColor = Color.White,
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                        modifier = Modifier.height(44.dp).clockControl(ADD_CITY_LABEL),
+                        modifier = Modifier.clockControl(ADD_CITY_LABEL).height(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
@@ -985,7 +985,7 @@ private fun AlarmsTabContent(
                             contentColor = Color.White,
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                        modifier = Modifier.height(44.dp).clockControl(NEW_ALARM_LABEL),
+                        modifier = Modifier.clockControl(NEW_ALARM_LABEL).height(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
@@ -1202,8 +1202,8 @@ private fun TimerTabContent(
                         color = AlphaElectricBlue,
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp)
-                            .clockControl(NEW_TIMER_LABEL),
+                            .clockControl(NEW_TIMER_LABEL)
+                            .height(44.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -1512,7 +1512,7 @@ private fun NewTimerPage(
                     .padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.size(44.dp).clockControl(BACK_TO_TIMERS_LABEL)) {
+                IconButton(onClick = onBack, modifier = Modifier.clockControl(BACK_TO_TIMERS_LABEL).size(44.dp)) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                         contentDescription = BACK_TO_TIMERS_LABEL,
@@ -1639,7 +1639,7 @@ private fun TimerStepperColumn(
             color = palette.mutedForeground,
         )
         val increase = unit.controlLabel(true)
-        IconButton(onClick = onIncrement, modifier = Modifier.size(44.dp).clockControl(increase)) {
+        IconButton(onClick = onIncrement, modifier = Modifier.clockControl(increase).size(44.dp)) {
             Icon(
                 imageVector = Icons.Rounded.Add,
                 contentDescription = increase,
@@ -1655,7 +1655,7 @@ private fun TimerStepperColumn(
             style = TextStyle(fontFeatureSettings = "tnum"),
         )
         val decrease = unit.controlLabel(false)
-        IconButton(onClick = onDecrement, modifier = Modifier.size(44.dp).clockControl(decrease)) {
+        IconButton(onClick = onDecrement, modifier = Modifier.clockControl(decrease).size(44.dp)) {
             Icon(
                 imageVector = Icons.Rounded.Remove,
                 contentDescription = decrease,
@@ -2034,7 +2034,7 @@ private fun AlarmEditorSheetOverlay(
                                 val decreaseHour = AlarmDraftUnit.HOUR.controlLabel(false)
                                 IconButton(
                                     onClick = { adjustTime(AlarmDraftUnit.HOUR, true) },
-                                    modifier = Modifier.size(44.dp).clockControl(increaseHour),
+                                    modifier = Modifier.clockControl(increaseHour).size(44.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Add,
@@ -2052,7 +2052,7 @@ private fun AlarmEditorSheetOverlay(
                                 )
                                 IconButton(
                                     onClick = { adjustTime(AlarmDraftUnit.HOUR, false) },
-                                    modifier = Modifier.size(44.dp).clockControl(decreaseHour),
+                                    modifier = Modifier.clockControl(decreaseHour).size(44.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Remove,
@@ -2076,7 +2076,7 @@ private fun AlarmEditorSheetOverlay(
                                 val decreaseMinute = AlarmDraftUnit.MINUTE.controlLabel(false)
                                 IconButton(
                                     onClick = { adjustTime(AlarmDraftUnit.MINUTE, true) },
-                                    modifier = Modifier.size(44.dp).clockControl(increaseMinute),
+                                    modifier = Modifier.clockControl(increaseMinute).size(44.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Add,
@@ -2094,7 +2094,7 @@ private fun AlarmEditorSheetOverlay(
                                 )
                                 IconButton(
                                     onClick = { adjustTime(AlarmDraftUnit.MINUTE, false) },
-                                    modifier = Modifier.size(44.dp).clockControl(decreaseMinute),
+                                    modifier = Modifier.clockControl(decreaseMinute).size(44.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Remove,
@@ -2116,7 +2116,7 @@ private fun AlarmEditorSheetOverlay(
                                     contentColor = palette.foreground,
                                 ),
                                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 0.dp),
-                                modifier = Modifier.height(44.dp).clockControl(timePeriod),
+                                modifier = Modifier.clockControl(timePeriod).height(44.dp),
                             ) {
                                 Text(
                                     text = timePeriod,
@@ -2478,7 +2478,7 @@ private fun AddWorldCitySheetOverlay(
                         color = palette.foreground,
                         modifier = Modifier.weight(1f),
                     )
-                    IconButton(onClick = onClose, modifier = Modifier.size(44.dp).clockControl(CLOSE_CITY_PICKER_LABEL)) {
+                    IconButton(onClick = onClose, modifier = Modifier.clockControl(CLOSE_CITY_PICKER_LABEL).size(44.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = CLOSE_CITY_PICKER_LABEL,

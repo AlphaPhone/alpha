@@ -359,7 +359,7 @@ private fun PhotosGallerySurface(
             if (isDetail) {
                 IconButton(
                     onClick = onCloseAlbum,
-                    modifier = Modifier.size(44.dp).photoButton(PHOTOS_BACK_ALBUM_LABEL),
+                    modifier = Modifier.photoButton(PHOTOS_BACK_ALBUM_LABEL).size(44.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.ChevronLeft,
@@ -392,7 +392,7 @@ private fun PhotosGallerySurface(
                 Box {
                     IconButton(
                         onClick = { onToolsChange(true) },
-                        modifier = Modifier.size(44.dp).photoButton(PHOTOS_TOOLS_LABEL),
+                        modifier = Modifier.photoButton(PHOTOS_TOOLS_LABEL).size(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.MoreHoriz,
@@ -758,7 +758,7 @@ private fun PhotosOgSearchPill(
             }
             IconButton(
                 onClick = onClose,
-                modifier = Modifier.size(36.dp).photoButton(CLEAR_SEARCH_LABEL),
+                modifier = Modifier.photoButton(CLEAR_SEARCH_LABEL).size(36.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,

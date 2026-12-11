@@ -518,8 +518,8 @@ private fun CameraTopChromeBar(
                 IconButton(
                     onClick = onSwitchLens,
                     modifier = Modifier
-                        .size(44.dp)
                         .cameraControl(CAMERA_SWITCH_LENS_LABEL)
+                        .size(44.dp)
                         .semantics {
                             contentDescription = CAMERA_SWITCH_LENS_LABEL
                             role = Role.Button
@@ -538,8 +538,8 @@ private fun CameraTopChromeBar(
                 IconButton(
                     onClick = onCycleFlash,
                     modifier = Modifier
-                        .size(44.dp)
                         .cameraControl(description)
+                        .size(44.dp)
                         .semantics {
                             contentDescription = description
                             role = Role.Button
