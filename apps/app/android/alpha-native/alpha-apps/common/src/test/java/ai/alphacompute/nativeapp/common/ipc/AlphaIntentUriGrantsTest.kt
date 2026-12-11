@@ -15,6 +15,35 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class AlphaIntentUriGrantsTest {
+    @Test
+    fun restoredPickerWaitsForTheSameOwnerAndIgnoresReplayOrAnEpochChange() {
+        fun session(owner: Char, epoch: Int): ResidentSession {
+            val scope = owner.toString().repeat(64)
+            return requireNotNull(ResidentSession.read("""{"state":"running","ownerScope":"$scope","epoch":$epoch}"""))
+        }
+        val state = android.os.Bundle()
+        AlphaIntentUriGrants.PendingPicker().apply {
+            begin(session('a', 1))
+            save(state)
+        }
+        val picker = AlphaIntentUriGrants.PendingPicker()
+        var delivered = 0
+        picker.restore(state)
+        picker.deliver(null) { delivered++ }
+        assertEquals(0, delivered)
+        picker.ownerChanged(session('a', 1))
+        picker.deliver(session('a', 1)) { delivered++ }
+        assertEquals(1, delivered)
+        picker.restore(state)
+        picker.deliver(session('b', 1)) { delivered++ }
+        picker.restore(state)
+        picker.deliver(session('a', 2)) { delivered++ }
+        picker.restore(state)
+        picker.ownerChanged(null)
+        picker.deliver(session('a', 1)) { delivered++ }
+        assertEquals(1, delivered)
+    }
+
     private val readWrite = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
     private fun Intent.grantFlags(): Int = flags and readWrite

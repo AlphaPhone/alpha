@@ -96,13 +96,36 @@ class SignalStore(
 ) {
     private val _uiState = MutableStateFlow(SignalUiState())
     val uiState: StateFlow<SignalUiState> = _uiState.asStateFlow()
+    private var accountRevision = 0L
+    private var statusRequest = 0L
+    private var listRequest = 0L
+    private var historyRequest = 0L
+    private var composerRevision = 0L
+    internal var chatVisit = 0L
+        private set
+
+    private fun clearAccount() {
+        accountRevision++
+        statusRequest++
+        chatVisit++
+        _uiState.value = SignalUiState()
+    }
 
     suspend fun refreshStatusAndData(isBackgroundPoll: Boolean = false) {
         if (!isBackgroundPoll) {
             _uiState.update { it.copy(loadingStatus = true) }
         }
-        when (val res = api.getStatus()) {
+        val request = ++statusRequest
+        val res = api.getStatus()
+        if (request != statusRequest) return
+        when (res) {
             is SignalApiResult.Ok -> {
+                val previous = _uiState.value.status
+                val next = res.value
+                if (previous?.isLinked == true) {
+                    val identityChanged = (previous.aci ?: previous.number) != (next.aci ?: next.number)
+                    if (!next.isLinked || identityChanged) clearAccount()
+                }
                 _uiState.update { current ->
                     val stillDismissed = current.linkDismissed && res.value.holdsLinkSession()
                     val status = if (stillDismissed) res.value.withoutLinkSession() else res.value
@@ -133,30 +156,11 @@ class SignalStore(
                     if (openChat != null) {
                         loadHistory(openChat, isBackgroundPoll = isBackgroundPoll)
                     }
-                } else if (status.state == SignalConnectionState.DISCONNECTED) {
-                    _uiState.update {
-                        it.copy(
-                            chats = emptyList(),
-                            activeChatId = null,
-                            openedFromChat = null,
-                            messages = emptyList(),
-                            pendingProposal = null,
-                        )
-                    }
                 }
             }
             is SignalApiResult.NotOffered -> {
-                _uiState.update {
-                    it.copy(
-                        status = null,
-                        notOffered = true,
-                        unreachable = false,
-                        loadingStatus = false,
-                        chats = emptyList(),
-                        activeChatId = null,
-                        messages = emptyList(),
-                    )
-                }
+                clearAccount()
+                _uiState.update { it.copy(notOffered = true) }
             }
             is SignalApiResult.Unreachable -> {
                 _uiState.update {
@@ -292,9 +296,11 @@ class SignalStore(
     }
 
     suspend fun unlinkDevice(wipe: Boolean = true): Boolean {
+        statusRequest++
         _uiState.update { it.copy(unlinkConfirmOpen = false, linkingBusy = true) }
         return when (val res = api.signOut(wipe)) {
             is SignalApiResult.Ok -> {
+                clearAccount()
                 _uiState.update {
                     it.copy(
                         status = SignalStatus(
@@ -302,19 +308,6 @@ class SignalStore(
                             connected = false,
                             linking = false,
                         ),
-                        activeLink = null,
-                        linkingBusy = false,
-                        chats = emptyList(),
-                        searchResults = emptyList(),
-                        activeChatId = null,
-                        openedFromChat = null,
-                        messages = emptyList(),
-                        composerText = "",
-                        pendingAttachments = emptyList(),
-                        attachmentPayloads = emptyMap(),
-                        loadingAttachmentIds = emptySet(),
-                        attachmentErrors = emptyMap(),
-                        pendingProposal = null,
                         statusMessage = if (res.value) "Signal device unlinked and local keys wiped." else "Signal device unlinked.",
                         errorBanner = null,
                     )
@@ -357,7 +350,10 @@ class SignalStore(
             refreshChats()
             return
         }
-        when (val res = api.searchMessages(query)) {
+        val account = accountRevision
+        val res = api.searchMessages(query)
+        if (accountRevision != account) return
+        when (res) {
             is SignalApiResult.Ok -> {
                 if (_uiState.value.searchQuery.trim() != query) return
                 _uiState.update { it.copy(searchResults = res.value, errorBanner = null) }
@@ -382,7 +378,11 @@ class SignalStore(
         if (!isBackgroundPoll) {
             _uiState.update { it.copy(loadingChats = true) }
         }
-        when (val res = api.listChats(query = state.searchQuery, unreadOnly = state.filter.unreadOnly)) {
+        val request = ++listRequest
+        val account = accountRevision
+        val res = api.listChats(query = state.searchQuery, unreadOnly = state.filter.unreadOnly)
+        if (request != listRequest || account != accountRevision) return
+        when (res) {
             is SignalApiResult.Ok -> {
                 val sorted = sortChats(res.value.chats)
                 _uiState.update { current ->
@@ -416,8 +416,12 @@ class SignalStore(
                 type = if (chatId.startsWith("grp:") || chatId.startsWith("group:")) "group" else "direct",
                 title = chatId,
             )
+        val visit = ++chatVisit
         _uiState.update {
             it.copy(
+                draftingReply = false,
+                sendingMessage = false,
+                loadingMessages = false,
                 activeChatId = chatId,
                 openedFromChat = existing,
                 messages = emptyList(),
@@ -434,12 +438,17 @@ class SignalStore(
             )
         }
         api.setFrontChat(chatId)
+        if (chatVisit != visit) return
         loadHistory(chatId)
     }
 
     suspend fun closeChat() {
+        chatVisit++
         _uiState.update {
             it.copy(
+                draftingReply = false,
+                sendingMessage = false,
+                loadingMessages = false,
                 activeChatId = null,
                 openedFromChat = null,
                 messages = emptyList(),
@@ -458,6 +467,7 @@ class SignalStore(
     }
 
     fun updateComposer(text: String) {
+        composerRevision++
         _uiState.update { it.copy(composerText = text, errorBanner = null) }
     }
 
@@ -515,7 +525,10 @@ class SignalStore(
                 attachmentErrors = state.attachmentErrors - safeId,
             )
         }
-        return when (val res = api.getAttachment(safeId)) {
+        val visit = chatVisit
+        val res = api.getAttachment(safeId)
+        if (visit != chatVisit) return false
+        return when (res) {
             is SignalApiResult.Ok -> {
                 _uiState.update { state ->
                     if (state.activeChatId != chatId) {
@@ -568,15 +581,28 @@ class SignalStore(
         val text = state.composerText.trim()
         val attachments = state.pendingAttachments
         if ((text.isEmpty() && attachments.isEmpty()) || state.sendingMessage) return false
+        val visit = chatVisit
+        val revision = ++composerRevision
         _uiState.update { it.copy(sendingMessage = true, errorBanner = null) }
         val res = if (attachments.isNotEmpty()) {
             api.sendMediaMessage(chatId, text, attachments)
         } else {
             api.sendMessage(chatId, text)
         }
+        if (chatVisit != visit) return res is SignalApiResult.Ok
         return when (res) {
             is SignalApiResult.Ok -> {
                 val sent = res.value
+                if (sent.chatId != chatId) {
+                    _uiState.update {
+                        it.copy(
+                            sendingMessage = false,
+                            errorBanner = "Could not verify the destination. Check the conversation before retrying.",
+                        )
+                    }
+                    return false
+                }
+                historyRequest++
                 _uiState.update { current ->
                     val merged = (current.messages.filterNot { it.id == sent.id } + sent)
                         .sortedWith(compareBy<SignalMessage> { it.timestamp }.thenBy { it.id })
@@ -598,8 +624,9 @@ class SignalStore(
                     current.copy(
                         messages = merged,
                         chats = sortChats(updatedChats),
-                        composerText = "",
-                        pendingAttachments = emptyList(),
+                        loadingMessages = false,
+                        composerText = if (revision == composerRevision) "" else current.composerText,
+                        pendingAttachments = current.pendingAttachments.filterNot { pending -> attachments.any { it === pending } },
                         attachmentPayloads = nextPayloads,
                         sendingMessage = false,
                         errorBanner = null,
@@ -625,24 +652,29 @@ class SignalStore(
     suspend fun generateAiDraftReply(): Boolean {
         val state = _uiState.value
         val chat = state.activeChat ?: return false
-        if (state.draftingReply) return false
+        if (state.draftingReply || state.sendingMessage) return false
         if (isSensitiveThread(chat.id, state.messages)) {
             _uiState.update { it.copy(statusMessage = "AI reply draft is withheld on verification threads.") }
             return false
         }
         _uiState.update { it.copy(draftingReply = true, errorBanner = null, statusMessage = null) }
-        return when (val res = api.requestReplyDraft(chat, state.messages)) {
+        val visit = chatVisit
+        val revision = composerRevision
+        val res = api.requestReplyDraft(chat, state.messages)
+        if (visit != chatVisit) return false
+        if (revision != composerRevision) {
+            _uiState.update { it.copy(draftingReply = false) }
+            return false
+        }
+        return when (res) {
             is ReplyDraftResult.Drafted -> {
-                _uiState.update { current ->
-                    if (current.activeChatId == chat.id) {
-                        current.copy(
-                            composerText = res.draft,
-                            draftingReply = false,
-                            statusMessage = "AI draft ready. Review before sending.",
-                        )
-                    } else {
-                        current.copy(draftingReply = false)
-                    }
+                composerRevision++
+                _uiState.update {
+                    it.copy(
+                        composerText = res.draft,
+                        draftingReply = false,
+                        statusMessage = "AI draft ready. Review before sending.",
+                    )
                 }
                 true
             }
@@ -678,7 +710,10 @@ class SignalStore(
             _uiState.update { it.copy(inChatSearchResults = emptyList()) }
             return
         }
-        when (val res = api.searchMessages(query, chatId = chatId)) {
+        val visit = chatVisit
+        val res = api.searchMessages(query, chatId = chatId)
+        if (chatVisit != visit || _uiState.value.inChatSearchQuery.trim() != query) return
+        when (res) {
             is SignalApiResult.Ok -> {
                 val now = _uiState.value
                 if (now.activeChatId == chatId && now.inChatSearchQuery.trim() == query) {
@@ -693,7 +728,10 @@ class SignalStore(
 
     suspend fun refreshProposal() {
         if (!_uiState.value.isLinked) return
-        when (val res = api.getPendingProposal()) {
+        val account = accountRevision
+        val res = api.getPendingProposal()
+        if (account != accountRevision) return
+        when (res) {
             is SignalApiResult.Ok -> _uiState.update { it.copy(pendingProposal = res.value) }
             else -> {}
         }
@@ -768,17 +806,16 @@ class SignalStore(
     }
 
     private suspend fun loadHistory(chatId: String, isBackgroundPoll: Boolean = false) {
+        if (chatId != _uiState.value.activeChatId) return
+        val visit = chatVisit
+        val request = ++historyRequest
         if (!isBackgroundPoll) {
             _uiState.update { it.copy(loadingMessages = true) }
         }
-        when (val res = api.getHistory(chatId)) {
+        val res = api.getHistory(chatId)
+        if (visit != chatVisit || request != historyRequest) return
+        when (res) {
             is SignalApiResult.Ok -> {
-                if (_uiState.value.activeChatId != chatId) {
-                    if (_uiState.value.activeChatId == null) {
-                        _uiState.update { it.copy(loadingMessages = false) }
-                    }
-                    return
-                }
                 _uiState.update { current ->
                     current.copy(
                         messages = res.value,

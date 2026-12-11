@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.common.ipc
 
 import ai.alphacompute.nativeapp.common.ui.computeMonogramInitials
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -30,6 +31,33 @@ class AlphaAgentTransportTest {
         assertNull(ResidentSession.read(null, first))
     }
 
+
+    @Test
+    fun boundProbeDropsLateResponsesAndDoesNotReplayAfterReconnect() = runTest {
+        val status = """{"ownerScope":"${"a".repeat(64)}","epoch":1,"state":"running"}"""
+        val first = requireNotNull(ResidentSession.read(status, null))
+        val session = MutableStateFlow<ResidentSession?>(first)
+        val source = FakeBinderProbe(true) { frame ->
+            if (frame.callId == "late") session.value = ResidentSession.read(status, null)
+            BrokerResponseFrame(frame.callId, 200, "{}")
+        }
+        val probe = object : BinderBrokerProbe by source {
+            override val ownerSession = session
+        }.forSession(first)
+        val frame = BrokerRequestFrame("first", "POST", "/api/notes/interact", headersJson = """{"Accept":"text/plain"}""")
+        assertTrue(probe.isConnected)
+        assertEquals(200, probe.request(frame)?.status)
+        val headers = org.json.JSONObject(source.capturedRequests.single().headersJson)
+        assertEquals("text/plain", headers.getString("Accept"))
+        assertEquals(first.ownerScope, headers.getString("X-Alpha-Owner-Scope"))
+        assertEquals("1", headers.getString("X-Alpha-Owner-Epoch"))
+        assertNull(probe.request(frame.copy(callId = "late")))
+        assertFalse(probe.isConnected)
+        assertNull(probe.request(frame))
+        session.value = null
+        assertNull(probe.request(frame))
+        assertEquals(2, source.capturedRequests.size)
+    }
 
     private class FakeBinderProbe(
         private val bindSucceeds: Boolean,

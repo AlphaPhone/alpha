@@ -4,6 +4,9 @@ import ai.alphacompute.nativeapp.chatkit.AlphaCommsTheme
 import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.ResidentAgentClient
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
@@ -31,6 +34,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     private lateinit var agentClient: ResidentAgentClient
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: SlackStore
+    private var activeSession by mutableStateOf<ResidentSession?>(null)
     private val frameCache = SlackScreenFrameCache()
     private var renderedState: SlackUiState? = null
     private var isActivityResumed by mutableStateOf(false)
@@ -41,125 +45,152 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        agentClient = BinderResidentAgentClient.create(applicationContext, "slack")
+        val probe = AndroidBinderBrokerProbe(applicationContext)
+        agentClient = BinderResidentAgentClient(probe, "slack")
         contextPublisher = AlphaContextPublisher.create(applicationContext, "slack")
-        store = SlackStore(
-            api = SlackApiClient(agentClient),
-            oauthStateStore = SharedPrefsSlackOAuthStateStore(applicationContext),
-        )
+        lifecycleScope.launch {
+            agentClient.ownerSession.collect { session ->
+                if (activeSession === session) return@collect
+                renderedState = null
+                contextPublisher.clear()
+                if (session != null) {
+                    val scopedClient = BinderResidentAgentClient(probe.forSession(session), "slack")
+                    store = SlackStore(
+                        api = SlackApiClient(scopedClient),
+                        oauthStateStore = SharedPrefsSlackOAuthStateStore(applicationContext, session),
+                    )
+                }
+                activeSession = session
+                currentScreen()
+            }
+        }
         pendingIntent = intent
         if (intent != null) {
             pendingIntentVersion += 1
         }
 
         setContent {
-            AlphaCommsTheme {
-                val uiState by store.uiState.collectAsState()
-                val connectionState by agentClient.connectionState.collectAsState()
-                val contextSnapshot = remember(uiState) { SlackContextBuilder.fromState(uiState) }
+            val session = activeSession
+            if (session == null || session !== agentClient.ownerSession.value) {
+                AlphaCommsTheme {
+                    androidx.compose.material3.TextButton(onClick = agentClient::connect) {
+                        androidx.compose.material3.Text("Waiting for Alpha. Retry")
+                    }
+                }
+                return@setContent
+            }
+            androidx.compose.runtime.key(session) { AccountScreen(store) }
+        }
+    }
 
-                var binderReadyForQueuedIntents by remember { mutableStateOf(false) }
+    @androidx.compose.runtime.Composable
+    private fun AccountScreen(store: SlackStore) {
+        AlphaCommsTheme {
+            val uiState by store.uiState.collectAsState()
+            val connectionState by agentClient.connectionState.collectAsState()
+            val contextSnapshot = remember(uiState) { SlackContextBuilder.fromState(uiState) }
 
-                LaunchedEffect(connectionState.mode) {
-                    if (connectionState.mode == TransportMode.BINDER_LIVE) {
-                        val queued = pendingIntent
-                        val queuedIsOAuth = queued != null && isOAuthCallbackIntent(queued)
-                        if (queuedIsOAuth) {
-                            pendingIntent = null
-                            handleIntent(queued)
-                            if (!store.uiState.value.isConnected) {
-                                store.refreshAll(isBackgroundPoll = true)
-                            }
-                            binderReadyForQueuedIntents = true
-                        } else {
-                            store.refreshAll()
-                            binderReadyForQueuedIntents = true
-                            pendingIntent?.let { next ->
-                                pendingIntent = null
-                                handleIntent(next)
-                            }
+            var binderReadyForQueuedIntents by remember { mutableStateOf(false) }
+
+            LaunchedEffect(connectionState.mode) {
+                if (connectionState.mode == TransportMode.BINDER_LIVE) {
+                    val queued = pendingIntent
+                    val queuedIsOAuth = queued != null && isOAuthCallbackIntent(queued)
+                    if (queuedIsOAuth) {
+                        pendingIntent = null
+                        handleIntent(queued)
+                        if (!store.uiState.value.isConnected) {
+                            store.refreshAll(isBackgroundPoll = true)
                         }
+                        binderReadyForQueuedIntents = true
                     } else {
-                        binderReadyForQueuedIntents = false
-                    }
-                }
-
-                LaunchedEffect(binderReadyForQueuedIntents, pendingIntentVersion) {
-                    if (binderReadyForQueuedIntents) {
-                        pendingIntent?.let { queued ->
+                        store.refreshAll()
+                        binderReadyForQueuedIntents = true
+                        pendingIntent?.let { next ->
                             pendingIntent = null
-                            handleIntent(queued)
+                            handleIntent(next)
                         }
                     }
+                } else {
+                    binderReadyForQueuedIntents = false
                 }
+            }
 
-                LaunchedEffect(uiState.oauthAuthorizeUrlToOpen) {
-                    val authUrl = uiState.oauthAuthorizeUrlToOpen ?: return@LaunchedEffect
-                    store.consumeAuthorizeUrlEvent()
-                    launchExternalOAuthBrowser(authUrl)
-                }
-
-                LaunchedEffect(isActivityResumed, connectionState.mode, uiState.isConnected) {
-                    if (!isActivityResumed || connectionState.mode != TransportMode.BINDER_LIVE || !uiState.isConnected) {
-                        return@LaunchedEffect
-                    }
-                    while (isActive) {
-                        delay(8_000L)
-                        store.refreshAll(isBackgroundPoll = true)
+            LaunchedEffect(binderReadyForQueuedIntents, pendingIntentVersion) {
+                if (binderReadyForQueuedIntents) {
+                    pendingIntent?.let { queued ->
+                        pendingIntent = null
+                        handleIntent(queued)
                     }
                 }
+            }
 
-                LaunchedEffect(isActivityResumed, contextSnapshot) {
-                    if (isActivityResumed) {
-                        contextPublisher.publish(contextSnapshot)
-                    }
+            LaunchedEffect(uiState.oauthAuthorizeUrlToOpen) {
+                val authUrl = uiState.oauthAuthorizeUrlToOpen ?: return@LaunchedEffect
+                store.consumeAuthorizeUrlEvent()
+                launchExternalOAuthBrowser(authUrl)
+            }
+
+            LaunchedEffect(isActivityResumed, connectionState.mode, uiState.isConnected) {
+                if (!isActivityResumed || connectionState.mode != TransportMode.BINDER_LIVE || !uiState.isConnected) {
+                    return@LaunchedEffect
                 }
-
-                BackHandler(enabled = uiState.activeChannelId != null) {
-                    if (uiState.activeThreadTs != null) {
-                        store.closeThread()
-                    } else {
-                        lifecycleScope.launch { store.closeConversation() }
-                    }
+                while (isActive) {
+                    delay(8_000L)
+                    store.refreshAll(isBackgroundPoll = true)
                 }
+            }
 
-                SlackScreen(
-                    uiState = uiState,
-                    onRetry = { lifecycleScope.launch { store.refreshAll() } },
-                    onConnectWorkspace = { lifecycleScope.launch { store.startWorkspaceConnect() } },
-                    onCancelConnect = store::cancelWorkspaceConnect,
-                    onSelectWorkspace = { id -> lifecycleScope.launch { store.selectWorkspace(id) } },
-                    onWorkspaceSwitcherChange = store::setWorkspaceSwitcherOpen,
-                    onToggleChannelsCollapsed = store::toggleChannelsCollapsed,
-                    onToggleDirectMessagesCollapsed = store::toggleDirectMessagesCollapsed,
-                    onSectionChange = { section -> lifecycleScope.launch { store.setSection(section) } },
-                    onSearchChange = store::updateSearchQuery,
-                    onRunSearch = { lifecycleScope.launch { store.runSearch() } },
-                    onOpenConversation = { ch -> lifecycleScope.launch { store.openConversation(ch) } },
-                    onCloseConversation = { lifecycleScope.launch { store.closeConversation() } },
-                    onOpenThread = { ts -> lifecycleScope.launch { store.openThread(ts) } },
-                    onCloseThread = store::closeThread,
-                    onComposerChange = store::updateComposer,
-                    onSendMessage = { lifecycleScope.launch { store.sendMessage(userInitiatedTap = true) } },
-                    onRequestAiDraft = { lifecycleScope.launch { store.generateAiDraftReply() } },
-                    onToggleMute = { lifecycleScope.launch { store.toggleMuteActiveConversation() } },
-                    onToggleReaction = { ts, name, mine ->
-                        lifecycleScope.launch { store.toggleReaction(ts, name, mine) }
-                    },
-                    onNewDmDialogChange = store::setNewDmDialogOpen,
-                    onNewDmQueryChange = { q -> lifecycleScope.launch { store.searchPeopleForDm(q) } },
-                    onSelectDmUser = { uid -> lifecycleScope.launch { store.openDirectWithUser(uid) } },
-                    onApproveDraft = { draft -> lifecycleScope.launch { store.approveDraft(draft) } },
-                    onDeclineDraft = { draft -> lifecycleScope.launch { store.declineDraft(draft) } },
-                    onSignOutConfirmChange = store::setSignOutConfirmOpen,
-                    onSignOut = { lifecycleScope.launch { store.signOutActiveWorkspace() } },
-                    onDismissBanner = store::dismissBanner,
-                )
-
-                SideEffect {
-                    renderedState = uiState
-                    currentScreen()
+            LaunchedEffect(isActivityResumed, contextSnapshot) {
+                if (isActivityResumed) {
+                    contextPublisher.publish(contextSnapshot)
                 }
+            }
+
+            BackHandler(enabled = uiState.activeChannelId != null) {
+                if (uiState.activeThreadTs != null) {
+                    store.closeThread()
+                } else {
+                    lifecycleScope.launch { store.closeConversation() }
+                }
+            }
+
+            SlackScreen(
+                uiState = uiState,
+                onRetry = { lifecycleScope.launch { store.refreshAll() } },
+                onConnectWorkspace = { lifecycleScope.launch { store.startWorkspaceConnect() } },
+                onCancelConnect = store::cancelWorkspaceConnect,
+                onSelectWorkspace = { id -> lifecycleScope.launch { store.selectWorkspace(id) } },
+                onWorkspaceSwitcherChange = store::setWorkspaceSwitcherOpen,
+                onToggleChannelsCollapsed = store::toggleChannelsCollapsed,
+                onToggleDirectMessagesCollapsed = store::toggleDirectMessagesCollapsed,
+                onSectionChange = { section -> lifecycleScope.launch { store.setSection(section) } },
+                onSearchChange = store::updateSearchQuery,
+                onRunSearch = { lifecycleScope.launch { store.runSearch() } },
+                onOpenConversation = { ch -> lifecycleScope.launch { store.openConversation(ch) } },
+                onCloseConversation = { lifecycleScope.launch { store.closeConversation() } },
+                onOpenThread = { ts -> lifecycleScope.launch { store.openThread(ts) } },
+                onCloseThread = store::closeThread,
+                onComposerChange = store::updateComposer,
+                onSendMessage = { lifecycleScope.launch { store.sendMessage(userInitiatedTap = true) } },
+                onRequestAiDraft = { lifecycleScope.launch { store.generateAiDraftReply() } },
+                onToggleMute = { lifecycleScope.launch { store.toggleMuteActiveConversation() } },
+                onToggleReaction = { ts, name, mine ->
+                    lifecycleScope.launch { store.toggleReaction(ts, name, mine) }
+                },
+                onNewDmDialogChange = store::setNewDmDialogOpen,
+                onNewDmQueryChange = { q -> lifecycleScope.launch { store.searchPeopleForDm(q) } },
+                onSelectDmUser = { uid -> lifecycleScope.launch { store.openDirectWithUser(uid) } },
+                onApproveDraft = { draft -> lifecycleScope.launch { store.approveDraft(draft) } },
+                onDeclineDraft = { draft -> lifecycleScope.launch { store.declineDraft(draft) } },
+                onSignOutConfirmChange = store::setSignOutConfirmOpen,
+                onSignOut = { lifecycleScope.launch { store.signOutActiveWorkspace() } },
+                onDismissBanner = store::dismissBanner,
+            )
+
+            SideEffect {
+                renderedState = uiState
+                currentScreen()
             }
         }
     }
@@ -167,12 +198,8 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE) {
-            lifecycleScope.launch { handleIntent(intent) }
-        } else {
-            pendingIntent = intent
-            pendingIntentVersion += 1
-        }
+        pendingIntent = intent
+        pendingIntentVersion += 1
     }
 
     override fun onStart() {
@@ -184,7 +211,9 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        if (agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE) {
+        if (activeSession != null && activeSession === agentClient.ownerSession.value &&
+            agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE
+        ) {
             lifecycleScope.launch { store.refreshAll() }
         }
     }
@@ -197,17 +226,20 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
 
     override fun onStop() {
         contextPublisher.disconnect()
-        agentClient.disconnect()
         super.onStop()
     }
 
     override fun onDestroy() {
+        agentClient.disconnect()
         contextPublisher.close()
         super.onDestroy()
     }
 
     override fun currentScreen(): SlackScreenFrame? {
-        return frameCache.frame(store.uiState.value.takeIf { it === renderedState }).also(::screenRendered)
+        val state = if (activeSession != null && activeSession === agentClient.ownerSession.value) {
+            store.uiState.value.takeIf { it === renderedState }
+        } else null
+        return frameCache.frame(state).also(::screenRendered)
     }
 
     override fun describeScreen(state: SlackScreenFrame) = store.slackScreenSurface(state)
@@ -256,8 +288,8 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     }
 }
 
-private class SharedPrefsSlackOAuthStateStore(context: Context) : SlackOAuthStateStore {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+private class SharedPrefsSlackOAuthStateStore(context: Context, session: ResidentSession) : SlackOAuthStateStore {
+    private val prefs = context.applicationContext.getSharedPreferences("${PREFS_NAME}_${session.ownerScope}", Context.MODE_PRIVATE)
 
     override fun load(): SlackPendingOAuthSession? {
         val state = prefs.getString(KEY_STATE, null)?.trim()?.takeIf { it.isNotEmpty() } ?: return null

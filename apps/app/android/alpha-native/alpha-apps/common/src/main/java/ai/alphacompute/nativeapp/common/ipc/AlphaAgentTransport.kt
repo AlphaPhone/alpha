@@ -428,6 +428,17 @@ interface AlphaAgentTransport {
         attachments: List<String>,
         images: List<ChatImageAttachment> = emptyList(),
     ): AssistantAgentReply = sendAssistantPrompt(prompt, threadId)
+    suspend fun sendAssistantPromptFor(
+        session: ResidentSession?,
+        prompt: String,
+        threadId: String?,
+        images: List<ChatImageAttachment>,
+        attachments: List<String> = emptyList(),
+    ): AssistantAgentReply {
+        check(ownerSession.value === session)
+        return if (images.isEmpty() && attachments.isEmpty()) sendAssistantPrompt(prompt, threadId)
+        else sendAssistantPrompt(prompt, threadId, attachments, images)
+    }
     suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight? = null
     suspend fun analyzeNote(title: String, body: String, uncheckedItems: List<String>): NoteAgentAnalysis
 }
@@ -493,11 +504,11 @@ class ResilientAlphaAgentTransport(
     )
     override val connectionState: StateFlow<AgentConnectionState> = _connectionState.asStateFlow()
     @Volatile
-    private var cachedConversationId: String? = null
+    private var cachedConversation: Pair<ResidentSession?, String>? = null
     override val ownerSession: StateFlow<ResidentSession?>
         get() = probe.ownerSession
     override val conversationId: String?
-        get() = cachedConversationId
+        get() = cachedConversation?.takeIf { it.first === ownerSession.value }?.second
 
     override fun connect() {
         val bound = runCatching {
@@ -512,7 +523,7 @@ class ResilientAlphaAgentTransport(
                     )
                 },
                 onDisconnected = {
-                    cachedConversationId = null
+                    cachedConversation = null
                     _connectionState.value = AgentConnectionState(
                         mode = TransportMode.LOCAL_FALLBACK,
                         modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
@@ -532,7 +543,7 @@ class ResilientAlphaAgentTransport(
     }
 
     override fun disconnect() {
-        cachedConversationId = null
+        cachedConversation = null
         runCatching { probe.unbind() }
         _connectionState.value = AgentConnectionState(
             mode = TransportMode.LOCAL_FALLBACK,
@@ -573,17 +584,30 @@ class ResilientAlphaAgentTransport(
         threadId: String?,
         attachments: List<String>,
         images: List<ChatImageAttachment>,
+    ): AssistantAgentReply = sendAssistantPromptFor(ownerSession.value, prompt, threadId, images, attachments)
+
+    override suspend fun sendAssistantPromptFor(
+        session: ResidentSession?,
+        prompt: String,
+        threadId: String?,
+        images: List<ChatImageAttachment>,
+        attachments: List<String>,
     ): AssistantAgentReply {
         if (_connectionState.value.mode == TransportMode.BINDER_LIVE) {
+            val sender = when {
+                session != null -> probe.forSession(session)
+                ownerSession === ResidentSession.unavailable -> probe
+                else -> throw IllegalStateException("Alpha is still connecting to your account.")
+            }
             val askBeforeActing = askBeforeActingProvider()
-            trySendViaConversations(prompt, threadId, attachments, images, askBeforeActing)?.let { return it }
+            trySendViaConversations(sender, session, prompt, threadId, attachments, images, askBeforeActing)?.let { return it }
             val frame = BrokerRequestFrame(
                 callId = nextCallId("chat"),
                 method = "POST",
                 path = AlphaBinderContract.PATH_CHAT,
                 bodyJson = BinderJsonCodec.buildChatRequestBody(prompt, threadId, attachments, images, askBeforeActing),
             )
-            val response = probe.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
+            val response = sender.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
                 ?: throw IllegalStateException("Alpha Core did not confirm the outcome. Check before trying again.")
             return requireLiveConversationReply(frame.callId, response)
         }
@@ -591,13 +615,15 @@ class ResilientAlphaAgentTransport(
     }
 
     private suspend fun trySendViaConversations(
+        sender: BinderBrokerProbe,
+        session: ResidentSession?,
         prompt: String,
         threadId: String?,
         attachments: List<String>,
         images: List<ChatImageAttachment>,
         askBeforeActing: Boolean,
     ): AssistantAgentReply? {
-        val convId = resolveConversationId() ?: return null
+        val convId = resolveConversationId(sender, session) ?: return null
         val encodedId = java.net.URLEncoder.encode(convId, "UTF-8").replace("+", "%20")
         val frame = BrokerRequestFrame(
             callId = nextCallId("msg"),
@@ -605,13 +631,13 @@ class ResilientAlphaAgentTransport(
             path = "${AlphaBinderContract.PATH_CONVERSATIONS}/$encodedId/messages",
             bodyJson = BinderJsonCodec.buildConversationMessageBody(prompt, threadId, attachments, images, askBeforeActing),
         )
-        val response = probe.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
+        val response = sender.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
         if (response == null) {
             throw IllegalStateException("Alpha Core did not respond before timing out.")
         }
         if (response.status == 404) {
-            cachedConversationId = null
-            val refreshed = resolveConversationId(forceRefresh = true)
+            cachedConversation = null
+            val refreshed = resolveConversationId(sender, session, forceRefresh = true)
             if (refreshed != null && refreshed != convId) {
                 val retryEncoded = java.net.URLEncoder.encode(refreshed, "UTF-8").replace("+", "%20")
                 val retryFrame = BrokerRequestFrame(
@@ -620,7 +646,7 @@ class ResilientAlphaAgentTransport(
                     path = "${AlphaBinderContract.PATH_CONVERSATIONS}/$retryEncoded/messages",
                     bodyJson = BinderJsonCodec.buildConversationMessageBody(prompt, threadId, attachments, images, askBeforeActing),
                 )
-                val retryResp = probe.request(retryFrame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
+                val retryResp = sender.request(retryFrame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
                     ?: throw IllegalStateException("Alpha Core did not respond before timing out.")
                 if (!isRouteUnsupported(retryResp)) {
                     return requireLiveConversationReply(retryFrame.callId, retryResp)
@@ -629,7 +655,7 @@ class ResilientAlphaAgentTransport(
             return null
         }
         if (isRouteUnsupported(response)) {
-            cachedConversationId = null
+            cachedConversation = null
             return null
         }
         return requireLiveConversationReply(frame.callId, response)
@@ -657,12 +683,16 @@ class ResilientAlphaAgentTransport(
             ?: throw IllegalStateException("Alpha Core returned an empty response.")
     }
 
-    private suspend fun resolveConversationId(forceRefresh: Boolean = false): String? {
+    private suspend fun resolveConversationId(
+        sender: BinderBrokerProbe,
+        session: ResidentSession?,
+        forceRefresh: Boolean = false,
+    ): String? {
         if (!forceRefresh) {
-            cachedConversationId?.takeIf { it.isNotBlank() }?.let { return it }
+            conversationId?.takeIf { it.isNotBlank() }?.let { return it }
         }
         val listResp = runCatching {
-            probe.request(
+            sender.request(
                 BrokerRequestFrame(
                     callId = nextCallId("conv-list"),
                     method = "GET",
@@ -672,11 +702,11 @@ class ResilientAlphaAgentTransport(
         }.getOrNull() ?: return null
         if (!listResp.isSuccess) return null
         BinderJsonCodec.extractConversationId(listResp.bodyJson)?.let { existing ->
-            cachedConversationId = existing
+            cachedConversation = session to existing
             return existing
         }
         val createResp = runCatching {
-            probe.request(
+            sender.request(
                 BrokerRequestFrame(
                     callId = nextCallId("conv-new"),
                     method = "POST",
@@ -688,7 +718,7 @@ class ResilientAlphaAgentTransport(
         if (!createResp.isSuccess) return null
         val created = BinderJsonCodec.extractConversationId(createResp.bodyJson)
         if (!created.isNullOrBlank()) {
-            cachedConversationId = created
+            cachedConversation = session to created
         }
         return created
     }
@@ -1022,10 +1052,20 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
         return executeTransact(rebound, frame, timeoutMs)
     }
 
+    internal suspend fun requestInSession(
+        session: ResidentSession,
+        frame: BrokerRequestFrame,
+        timeoutMs: Long,
+    ): BrokerResponseFrame? {
+        val binder = remoteBinder ?: return null
+        return executeTransact(binder, frame, timeoutMs, session)
+    }
+
     private suspend fun executeTransact(
         binder: IBinder,
         frame: BrokerRequestFrame,
         timeoutMs: Long,
+        session: ResidentSession? = null,
     ): BrokerResponseFrame? {
         if (!binder.isBinderAlive) {
             recoverDeadBinder(binder)
@@ -1124,6 +1164,9 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
                 }
                 data.writeString(frame.headersJson)
                 data.writeStrongBinder(callbackStub)
+                if (session != null && (remoteBinder !== binder || ownerSession.value !== session)) {
+                    return@withContext false
+                }
                 val ok = binder.transact(AlphaBinderContract.TRANSACTION_REQUEST, data, reply, 0)
                 if (ok) reply.readException()
                 ok

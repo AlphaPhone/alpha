@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.assistant
 
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.ToolReceiptCategory
 import android.content.ContentValues
@@ -133,9 +134,9 @@ class InMemoryAssistantPersistence : AssistantPersistence {
     }
 }
 
-class AlphaAssistantDatabase(context: Context) : SQLiteOpenHelper(
+class AlphaAssistantDatabase(context: Context, session: ResidentSession) : SQLiteOpenHelper(
     context.applicationContext,
-    AssistantDbSchema.DB_NAME,
+    AssistantDbSchema.DB_NAME + "-" + session.ownerScope,
     null,
     AssistantDbSchema.DB_VERSION,
 ) {

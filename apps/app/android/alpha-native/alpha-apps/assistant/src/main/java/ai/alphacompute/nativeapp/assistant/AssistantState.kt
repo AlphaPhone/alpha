@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
@@ -235,7 +236,7 @@ object AssistantShareIntentParser {
 
 class AssistantStore(
     private val transport: AlphaAgentTransport,
-    private val persistence: AssistantPersistence = InMemoryAssistantPersistence(),
+    private var persistence: AssistantPersistence = InMemoryAssistantPersistence(),
     private val voiceBridge: AssistantVoiceBridge = NoOpVoiceBridge(),
     initialThreads: List<AssistantThread> = emptyList(),
     private val speechOutput: AssistantSpeechOutput = NoOpSpeechOutput(),
@@ -243,6 +244,7 @@ class AssistantStore(
     private val _uiState: MutableStateFlow<AssistantUiState>
     val uiState: StateFlow<AssistantUiState>
 
+    private var activeSession = transport.ownerSession.value
     private var turnCounter = 100
     private var threadCounter = 10
     private var epochClock = System.currentTimeMillis() / 1_000L
@@ -258,6 +260,27 @@ class AssistantStore(
             ),
         )
         uiState = _uiState.asStateFlow()
+    }
+
+    internal fun replaceOwner(
+        next: AssistantPersistence,
+        session: ResidentSession? = transport.ownerSession.value,
+        keepDraft: Boolean = false,
+    ) {
+        activeSession = session
+        val previous = _uiState.value
+        handedOffReply = null
+        voiceAutoSubmitCallback = null
+        _uiState.value = AssistantUiState(
+            voiceVisit = previous.voiceVisit + 1,
+            composerText = if (keepDraft) previous.composerText else "",
+            attachedScreenshots = if (keepDraft) previous.attachedScreenshots else emptyList(),
+        )
+        voiceBridge.endCapture()
+        speechOutput.stop()
+        persistence = next
+        val loaded = next.loadThreads()
+        _uiState.update { it.copy(threads = loaded, activeThreadId = loaded.firstOrNull()?.id.orEmpty()) }
     }
 
     fun updateComposer(text: String) {
@@ -739,6 +762,10 @@ class AssistantStore(
     ) {
         val currentState = _uiState.value
         if (currentState.isSending) return
+        val sendingPersistence = persistence
+        val sendingSession = activeSession
+        if (sendingSession !== transport.ownerSession.value) return
+        fun isCurrent() = persistence === sendingPersistence && transport.ownerSession.value === sendingSession
         val pendingScreenshots = explicitAttachments
             ?: if (explicitPrompt == null) currentState.attachedScreenshots else emptyList()
         val rawPrompt = (explicitPrompt ?: currentState.composerText).trim()
@@ -875,21 +902,19 @@ class AssistantStore(
         }
 
         val reply = try {
-            if (pendingScreenshots.isEmpty()) {
-                transport.sendAssistantPrompt(prompt = wirePrompt, threadId = threadId)
-            } else {
-                transport.sendAssistantPrompt(
-                    prompt = wirePrompt,
-                    threadId = threadId,
-                    attachments = emptyList(),
-                    images = pendingScreenshots.map { it.toWireImage() },
-                )
-            }
+            transport.sendAssistantPromptFor(
+                session = sendingSession,
+                prompt = wirePrompt,
+                threadId = threadId,
+                images = pendingScreenshots.map { it.toWireImage() },
+            )
         } catch (e: CancellationException) {
+            if (!isCurrent()) throw e
             cancelSending()
             handedOffReply?.let { settleVoiceReply() }
             throw e
         } catch (t: Throwable) {
+            if (!isCurrent()) return
             val message = t.message?.trim()?.takeIf { it.isNotEmpty() } ?: "Could not reach Alpha right now."
             _uiState.update { state ->
                 state.copy(
@@ -909,6 +934,7 @@ class AssistantStore(
         }
 
         epochClock += 1L
+        if (!isCurrent()) return
         val assistantTurn = AssistantTurn(
             id = "a-${epochClock}-${++turnCounter}",
             author = TurnAuthor.ASSISTANT,
@@ -1047,6 +1073,7 @@ class AssistantStore(
     fun release() {
         _uiState.update { it.copy(voiceInput = null) }
         voiceAutoSubmitCallback = null
+        handedOffReply = null
         voiceBridge.release()
         speechOutput.release()
     }

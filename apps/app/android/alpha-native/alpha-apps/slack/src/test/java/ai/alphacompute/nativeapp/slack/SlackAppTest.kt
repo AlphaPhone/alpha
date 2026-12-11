@@ -10,6 +10,7 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,7 +21,22 @@ import org.junit.Test
 
 class SlackAppTest {
 
-    private class FakeSlackProbe : BinderBrokerProbe {
+    private interface VerifiedProbe : BinderBrokerProbe {
+        override val ownerSession
+            get() = session
+
+        companion object {
+            private val session = kotlinx.coroutines.flow.MutableStateFlow(
+                ai.alphacompute.nativeapp.common.ipc.ResidentSession.read(
+                    """{"state":"running","epoch":1,"ownerScope":"${"a".repeat(64)}"}""",
+                    null,
+                ),
+            )
+        }
+    }
+
+    private class FakeSlackProbe : VerifiedProbe {
+        var sendGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var connectedWorkspace = false
         var activeState = "state_valid_1234567890abcdef"
         val postedMessages = mutableListOf<String>()
@@ -115,6 +131,7 @@ class SlackAppTest {
                 }
                 "/api/slack/accounts/T1/conversations/C1/mute" -> BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
                 "/api/slack/accounts/T1/messages" -> {
+                    sendGate?.await()
                     val ch = body?.stringOrNull("channel").orEmpty()
                     val text = body?.stringOrNull("text").orEmpty()
                     val thread = body?.stringOrNull("threadTs")
@@ -155,6 +172,38 @@ class SlackAppTest {
                 else -> BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"No route"}}""")
             }
         }
+    }
+
+    @Test
+    fun delayedSendCannotCrossVisitsOrClearNewerEdits() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true }
+        val client = BinderResidentAgentClient(probe, "send-test")
+        client.connect()
+        val store = SlackStore(SlackApiClient(client))
+        store.refreshAll()
+        store.openConversation("C1")
+        suspend fun checkSend(navigate: suspend () -> Unit) {
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            probe.sendGate = gate
+            store.updateComposer("old message")
+            val send = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.sendMessage() }
+            assertTrue(store.uiState.value.sendingMessage)
+            navigate()
+            store.updateComposer("replacement")
+            gate.complete(Unit)
+            assertTrue(send.await())
+            assertFalse(store.uiState.value.sendingMessage)
+            assertEquals("replacement", store.uiState.value.composerText)
+        }
+        checkSend { store.openThread("1700000002.000100") }
+        assertFalse(store.uiState.value.messages.any { it.text == "old message" })
+        store.openConversation("C1")
+        checkSend {
+            store.closeConversation()
+            store.openConversation("C1")
+        }
+        assertFalse(store.uiState.value.messages.any { it.text == "old message" })
+        checkSend {}
     }
 
     @Test
@@ -326,7 +375,7 @@ class SlackAppTest {
 
     @Test
     fun unreachableBrokerSetsUnreachableWithoutFakeWorkspaces() = runTest {
-        val disconnectedProbe = object : BinderBrokerProbe {
+        val disconnectedProbe = object : VerifiedProbe {
             override val isConnected: Boolean = false
             override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean = false
             override fun unbind() {}

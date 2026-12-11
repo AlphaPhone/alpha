@@ -4,6 +4,9 @@ import ai.alphacompute.nativeapp.chatkit.AlphaCommsTheme
 import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.ResidentAgentClient
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
@@ -39,11 +42,14 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     private lateinit var agentClient: ResidentAgentClient
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: SignalStore
+    private var activeSession by mutableStateOf<ResidentSession?>(null)
     private val frameCache = SignalScreenFrameCache()
     private var renderedState: SignalUiState? = null
     private var isActivityResumed by mutableStateOf(false)
     private var pendingIntent: Intent? = null
     private var pendingIntentVersion by mutableIntStateOf(0)
+    private var pendingImportVisit: Long? = null
+    private var pendingExportVisit: Long? = null
     private var pendingSaveBytes: ByteArray? = null
     private var pendingSaveName: String = "signal-attachment"
 
@@ -77,7 +83,9 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
         val bytes = pendingSaveBytes
         val name = pendingSaveName
         pendingSaveBytes = null
-        if (uri != null && bytes != null) {
+        val visit = pendingExportVisit
+        pendingExportVisit = null
+        if (uri != null && bytes != null && activeSession != null && visit == store.chatVisit) {
             exportAttachmentToUri(uri, name, bytes)
         }
     }
@@ -86,102 +94,133 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        agentClient = BinderResidentAgentClient.create(applicationContext, "signal")
+        val probe = AndroidBinderBrokerProbe(applicationContext)
+        agentClient = BinderResidentAgentClient(probe, "signal")
         contextPublisher = AlphaContextPublisher.create(applicationContext, "signal")
-        store = SignalStore(SignalApiClient(agentClient))
+        lifecycleScope.launch {
+            agentClient.ownerSession.collect { session ->
+                if (activeSession === session) return@collect
+                renderedState = null
+                contextPublisher.clear()
+                pendingImportVisit = null
+                pendingExportVisit = null
+                pendingSaveBytes = null
+                pendingSaveName = "signal-attachment"
+                if (session != null) {
+                    val scopedClient = BinderResidentAgentClient(probe.forSession(session), "signal")
+                    store = SignalStore(SignalApiClient(scopedClient))
+                }
+                activeSession = session
+                currentScreen()
+            }
+        }
         pendingIntent = intent
         if (intent != null) {
             pendingIntentVersion += 1
         }
 
         setContent {
-            AlphaCommsTheme {
-                val uiState by store.uiState.collectAsState()
-                val connectionState by agentClient.connectionState.collectAsState()
-                val contextSnapshot = remember(uiState) { SignalContextBuilder.fromState(uiState) }
-
-                var binderReadyForQueuedIntents by remember { mutableStateOf(false) }
-
-                LaunchedEffect(connectionState.mode) {
-                    if (connectionState.mode == TransportMode.BINDER_LIVE) {
-                        store.refreshStatusAndData()
-                        binderReadyForQueuedIntents = true
-                        pendingIntent?.let { queued ->
-                            pendingIntent = null
-                            handleIntent(queued)
-                        }
-                    } else {
-                        binderReadyForQueuedIntents = false
+            val session = activeSession
+            if (session == null || session !== agentClient.ownerSession.value) {
+                AlphaCommsTheme {
+                    androidx.compose.material3.TextButton(onClick = agentClient::connect) {
+                        androidx.compose.material3.Text("Waiting for Alpha. Retry")
                     }
                 }
+                return@setContent
+            }
+            androidx.compose.runtime.key(session) { AccountScreen(store) }
+        }
+    }
 
-                LaunchedEffect(binderReadyForQueuedIntents, pendingIntentVersion) {
-                    if (binderReadyForQueuedIntents) {
-                        pendingIntent?.let { queued ->
-                            pendingIntent = null
-                            handleIntent(queued)
-                        }
+    @androidx.compose.runtime.Composable
+    private fun AccountScreen(store: SignalStore) {
+        AlphaCommsTheme {
+            val uiState by store.uiState.collectAsState()
+            val connectionState by agentClient.connectionState.collectAsState()
+            val contextSnapshot = remember(uiState) { SignalContextBuilder.fromState(uiState) }
+
+            var binderReadyForQueuedIntents by remember { mutableStateOf(false) }
+
+            LaunchedEffect(connectionState.mode) {
+                if (connectionState.mode == TransportMode.BINDER_LIVE) {
+                    store.refreshStatusAndData()
+                    binderReadyForQueuedIntents = true
+                    pendingIntent?.let { queued ->
+                        pendingIntent = null
+                        handleIntent(queued)
+                    }
+                } else {
+                    binderReadyForQueuedIntents = false
+                }
+            }
+
+            LaunchedEffect(binderReadyForQueuedIntents, pendingIntentVersion) {
+                if (binderReadyForQueuedIntents) {
+                    pendingIntent?.let { queued ->
+                        pendingIntent = null
+                        handleIntent(queued)
                     }
                 }
+            }
 
-                LaunchedEffect(isActivityResumed, connectionState.mode, uiState.isLinkingFlow, uiState.isLinked) {
-                    if (!isActivityResumed || connectionState.mode != TransportMode.BINDER_LIVE) return@LaunchedEffect
-                    val intervalMs = when {
-                        uiState.isLinkingFlow -> 2_000L
-                        uiState.isLinked -> 5_000L
-                        else -> return@LaunchedEffect
-                    }
-                    while (isActive) {
-                        delay(intervalMs)
-                        store.refreshStatusAndData(isBackgroundPoll = true)
-                    }
+            LaunchedEffect(isActivityResumed, connectionState.mode, uiState.isLinkingFlow, uiState.isLinked) {
+                if (!isActivityResumed || connectionState.mode != TransportMode.BINDER_LIVE) return@LaunchedEffect
+                val intervalMs = when {
+                    uiState.isLinkingFlow -> 2_000L
+                    uiState.isLinked -> 5_000L
+                    else -> return@LaunchedEffect
                 }
-
-                LaunchedEffect(isActivityResumed, contextSnapshot) {
-                    if (isActivityResumed) {
-                        contextPublisher.publish(contextSnapshot)
-                    }
+                while (isActive) {
+                    delay(intervalMs)
+                    store.refreshStatusAndData(isBackgroundPoll = true)
                 }
+            }
 
-                BackHandler(enabled = uiState.activeChatId != null) {
-                    lifecycleScope.launch { store.closeChat() }
+            LaunchedEffect(isActivityResumed, contextSnapshot) {
+                if (isActivityResumed) {
+                    contextPublisher.publish(contextSnapshot)
                 }
+            }
 
-                SignalScreen(
-                    uiState = uiState,
-                    onRetryStatus = { lifecycleScope.launch { store.refreshStatusAndData() } },
-                    onDeviceNameChange = store::updateDeviceName,
-                    onStartLink = { lifecycleScope.launch { store.startDeviceLinking() } },
-                    onCancelLink = store::cancelDeviceLinking,
-                    onConfirmLink = { lifecycleScope.launch { store.confirmDeviceLinking() } },
-                    onPollLinkStatus = { lifecycleScope.launch { store.pollLinkStatus() } },
-                    onFilterChange = { filter -> lifecycleScope.launch { store.setFilter(filter) } },
-                    onSearchChange = store::updateSearchQuery,
-                    onRunSearch = { lifecycleScope.launch { store.runSearch() } },
-                    onOpenChat = { chatId -> lifecycleScope.launch { store.openChat(chatId) } },
-                    onCloseChat = { lifecycleScope.launch { store.closeChat() } },
-                    onComposerChange = store::updateComposer,
-                    onSendMessage = { lifecycleScope.launch { store.sendMessage(userInitiatedTap = true) } },
-                    onRequestAiDraft = { lifecycleScope.launch { store.generateAiDraftReply() } },
-                    onPickPhoto = ::launchPhotoPicker,
-                    onPickFile = ::launchFilePicker,
-                    onRemovePendingAttachment = store::removePendingAttachment,
-                    onLoadAttachment = { id -> lifecycleScope.launch { store.loadAttachment(id) } },
-                    onSaveAttachment = ::launchSaveAttachment,
-                    onInChatSearchToggle = store::setInChatSearchOpen,
-                    onInChatSearchQueryChange = store::updateInChatSearchQuery,
-                    onRunInChatSearch = { lifecycleScope.launch { store.runInChatSearch() } },
-                    onApproveProposal = { lifecycleScope.launch { store.approvePendingProposal() } },
-                    onDeclineProposal = { lifecycleScope.launch { store.declinePendingProposal() } },
-                    onUnlinkConfirmChange = store::setUnlinkConfirmOpen,
-                    onConfirmUnlink = { lifecycleScope.launch { store.unlinkDevice(wipe = true) } },
-                    onDismissBanner = store::dismissBanner,
-                )
+            BackHandler(enabled = uiState.activeChatId != null) {
+                lifecycleScope.launch { store.closeChat() }
+            }
 
-                SideEffect {
-                    renderedState = uiState
-                    currentScreen()
-                }
+            SignalScreen(
+                uiState = uiState,
+                onRetryStatus = { lifecycleScope.launch { store.refreshStatusAndData() } },
+                onDeviceNameChange = store::updateDeviceName,
+                onStartLink = { lifecycleScope.launch { store.startDeviceLinking() } },
+                onCancelLink = store::cancelDeviceLinking,
+                onConfirmLink = { lifecycleScope.launch { store.confirmDeviceLinking() } },
+                onPollLinkStatus = { lifecycleScope.launch { store.pollLinkStatus() } },
+                onFilterChange = { filter -> lifecycleScope.launch { store.setFilter(filter) } },
+                onSearchChange = store::updateSearchQuery,
+                onRunSearch = { lifecycleScope.launch { store.runSearch() } },
+                onOpenChat = { chatId -> lifecycleScope.launch { store.openChat(chatId) } },
+                onCloseChat = { lifecycleScope.launch { store.closeChat() } },
+                onComposerChange = store::updateComposer,
+                onSendMessage = { lifecycleScope.launch { store.sendMessage(userInitiatedTap = true) } },
+                onRequestAiDraft = { lifecycleScope.launch { store.generateAiDraftReply() } },
+                onPickPhoto = ::launchPhotoPicker,
+                onPickFile = ::launchFilePicker,
+                onRemovePendingAttachment = store::removePendingAttachment,
+                onLoadAttachment = { id -> lifecycleScope.launch { store.loadAttachment(id) } },
+                onSaveAttachment = ::launchSaveAttachment,
+                onInChatSearchToggle = store::setInChatSearchOpen,
+                onInChatSearchQueryChange = store::updateInChatSearchQuery,
+                onRunInChatSearch = { lifecycleScope.launch { store.runInChatSearch() } },
+                onApproveProposal = { lifecycleScope.launch { store.approvePendingProposal() } },
+                onDeclineProposal = { lifecycleScope.launch { store.declinePendingProposal() } },
+                onUnlinkConfirmChange = store::setUnlinkConfirmOpen,
+                onConfirmUnlink = { lifecycleScope.launch { store.unlinkDevice(wipe = true) } },
+                onDismissBanner = store::dismissBanner,
+            )
+
+            SideEffect {
+                renderedState = uiState
+                currentScreen()
             }
         }
     }
@@ -189,12 +228,8 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE) {
-            lifecycleScope.launch { handleIntent(intent) }
-        } else {
-            pendingIntent = intent
-            pendingIntentVersion += 1
-        }
+        pendingIntent = intent
+        pendingIntentVersion += 1
     }
 
     override fun onStart() {
@@ -206,7 +241,9 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        if (agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE) {
+        if (activeSession != null && activeSession === agentClient.ownerSession.value &&
+            agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE
+        ) {
             lifecycleScope.launch { store.refreshStatusAndData() }
         }
     }
@@ -219,22 +256,26 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
     override fun onStop() {
         contextPublisher.disconnect()
-        agentClient.disconnect()
         super.onStop()
     }
 
     override fun onDestroy() {
+        agentClient.disconnect()
         contextPublisher.close()
         super.onDestroy()
     }
 
     override fun currentScreen(): SignalScreenFrame? {
-        return frameCache.frame(store.uiState.value.takeIf { it === renderedState }).also(::screenRendered)
+        val state = if (activeSession != null && activeSession === agentClient.ownerSession.value) {
+            store.uiState.value.takeIf { it === renderedState }
+        } else null
+        return frameCache.frame(state).also(::screenRendered)
     }
 
     override fun describeScreen(state: SignalScreenFrame) = store.signalScreenSurface(state)
 
     private fun launchPhotoPicker() {
+        pendingImportVisit = store.chatVisit
         val launched = runCatching {
             if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(this)) {
                 photoPickerLauncher.launch(
@@ -251,6 +292,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     }
 
     private fun launchFilePicker() {
+        pendingImportVisit = store.chatVisit
         val launched = runCatching {
             filePickerLauncher.launch(arrayOf("*/*"))
             true
@@ -261,6 +303,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     }
 
     private fun launchSaveAttachment(attachment: SignalAttachment, bytes: ByteArray) {
+        pendingExportVisit = store.chatVisit
         pendingSaveBytes = bytes
         pendingSaveName = attachment.displayName
         val launched = runCatching {
@@ -274,10 +317,15 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     }
 
     private fun importAttachmentFromUri(uri: Uri, fallbackContentType: String) {
+        val session = activeSession ?: return
+        val visit = pendingImportVisit ?: return
+        pendingImportVisit = null
+        if (visit != store.chatVisit) return
         lifecycleScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 readBoundedAttachmentFromUri(uri, fallbackContentType)
             }
+            if (activeSession !== session || visit != store.chatVisit) return@launch
             loaded.onSuccess { pending ->
                 store.addPendingAttachment(pending)
             }.onFailure { err ->

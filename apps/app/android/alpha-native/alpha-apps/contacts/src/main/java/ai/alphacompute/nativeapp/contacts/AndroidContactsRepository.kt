@@ -129,7 +129,7 @@ interface ContactsSystemProvider {
     fun permissionsSnapshot(): ContactsPermissionsSnapshot
     fun readContacts(): List<ContactRecord>?
     fun insertContact(contact: ContactRecord): String?
-    fun updateContact(contact: ContactRecord): Boolean
+    fun updateContact(contact: ContactRecord, original: ContactRecord): Boolean
     fun deleteContact(contactId: String): Boolean
     fun setFavorite(contactId: String, starred: Boolean): Boolean
     fun contactContentUri(contactId: String): Uri? = null
@@ -139,7 +139,7 @@ class NoOpContactsSystemProvider : ContactsSystemProvider {
     override fun permissionsSnapshot(): ContactsPermissionsSnapshot = ContactsPermissionsSnapshot()
     override fun readContacts(): List<ContactRecord>? = null
     override fun insertContact(contact: ContactRecord): String? = null
-    override fun updateContact(contact: ContactRecord): Boolean = false
+    override fun updateContact(contact: ContactRecord, original: ContactRecord): Boolean = false
     override fun deleteContact(contactId: String): Boolean = false
     override fun setFavorite(contactId: String, starred: Boolean): Boolean = false
 }
@@ -266,33 +266,36 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
         val rawUri = results.firstOrNull()?.uri ?: return null
         val rawId = runCatching { ContentUris.parseId(rawUri) }.getOrNull() ?: return null
         val resolvedContactId = lookupContactIdForRawContact(rawId)
-        return resolvedContactId?.let { "sys-$it" }
+        return resolvedContactId?.let { "sys-$it" } ?: "raw-$rawId"
     }
 
-    override fun updateContact(contact: ContactRecord): Boolean {
+    override fun updateContact(contact: ContactRecord, original: ContactRecord): Boolean {
         if (!isGranted(Manifest.permission.WRITE_CONTACTS)) return false
         val numericContactId = contact.numericContactId ?: return false
         val rawContactId = lookupRawContactIdForContact(numericContactId) ?: return false
         val ops = ArrayList<ContentProviderOperation>()
-        val removableMimeTypes = listOf(
-            ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
-            ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
-            ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
-            ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE,
-            ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE,
-            ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE,
-        )
-        for (mime in removableMimeTypes) {
+        val changes = buildMap {
+            if (contact.displayName != original.displayName) put(ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE, 1)
+            if (contact.phones != original.phones) put(ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE, original.phones.size)
+            if (contact.emails != original.emails) put(ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE, original.emails.size)
+            if (contact.company != original.company || contact.jobTitle != original.jobTitle) {
+                put(ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE, if (original.company.isBlank() && original.jobTitle.isBlank()) 0 else 1)
+            }
+            if (contact.address != original.address) put(ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE, if (original.address.isBlank()) 0 else 1)
+            if (contact.notes != original.notes) put(ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE, if (original.notes.isBlank()) 0 else 1)
+        }
+        for ((mime, count) in changes) {
             ops.add(
                 ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
                     .withSelection(
                         "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
                         arrayOf(rawContactId.toString(), mime),
                     )
+                    .withExpectedCount(count)
                     .build(),
             )
         }
-        ops.add(
+        if (contact.displayName != original.displayName) ops.add(
             ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                 .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
                 .withValue(
@@ -302,7 +305,7 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
                 .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, contact.displayName)
                 .build(),
         )
-        for (phone in contact.phones) {
+        for (phone in contact.phones.takeUnless { it == original.phones }.orEmpty()) {
             ops.add(
                 ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                     .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
@@ -311,11 +314,12 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
                         ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
                     )
                     .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, phone.number)
-                    .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, phone.type.androidType)
+                    .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, if (phone.label == phone.type.label) phone.type.androidType else 0)
+                    .withValue(ContactsContract.CommonDataKinds.Phone.LABEL, phone.label.takeUnless { it == phone.type.label })
                     .build(),
             )
         }
-        for (email in contact.emails) {
+        for (email in contact.emails.takeUnless { it == original.emails }.orEmpty()) {
             ops.add(
                 ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                     .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
@@ -324,11 +328,14 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
                         ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
                     )
                     .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, email.address)
-                    .withValue(ContactsContract.CommonDataKinds.Email.TYPE, email.type.androidType)
+                    .withValue(ContactsContract.CommonDataKinds.Email.TYPE, if (email.label == email.type.label) email.type.androidType else 0)
+                    .withValue(ContactsContract.CommonDataKinds.Email.LABEL, email.label.takeUnless { it == email.type.label })
                     .build(),
             )
         }
-        if (contact.company.isNotBlank() || contact.jobTitle.isNotBlank()) {
+        if (ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE in changes &&
+            (contact.company.isNotBlank() || contact.jobTitle.isNotBlank())
+        ) {
             ops.add(
                 ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                     .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
@@ -341,7 +348,7 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
                     .build(),
             )
         }
-        if (contact.address.isNotBlank()) {
+        if (contact.address != original.address && contact.address.isNotBlank()) {
             ops.add(
                 ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                     .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
@@ -360,7 +367,7 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
                     .build(),
             )
         }
-        if (contact.notes.isNotBlank()) {
+        if (contact.notes != original.notes && contact.notes.isNotBlank()) {
             ops.add(
                 ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                     .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
@@ -372,14 +379,19 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
                     .build(),
             )
         }
-        val batchOk = runCatching {
+        if (contact.isFavorite != original.isFavorite) {
+            ops.add(
+                ContentProviderOperation.newUpdate(ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, numericContactId))
+                    .withValue(ContactsContract.Contacts.STARRED, if (contact.isFavorite) 1 else 0)
+                    .withExpectedCount(1)
+                    .build(),
+            )
+        }
+        if (ops.isEmpty()) return true
+        return runCatching {
             appContext.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
             true
         }.getOrDefault(false)
-        if (batchOk) {
-            setFavorite(contact.id, contact.isFavorite)
-        }
-        return batchOk
     }
 
     override fun deleteContact(contactId: String): Boolean {
@@ -434,7 +446,7 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
                 arrayOf(contactId.toString()),
                 null,
             )?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getLong(0) else null
+                if (cursor.count == 1 && cursor.moveToFirst()) cursor.getLong(0) else null
             }
         }.getOrNull()
     }

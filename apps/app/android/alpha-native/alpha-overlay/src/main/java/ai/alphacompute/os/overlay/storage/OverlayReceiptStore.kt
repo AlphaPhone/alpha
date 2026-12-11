@@ -1,5 +1,6 @@
 package ai.alphacompute.os.overlay.storage
 
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import android.content.Context
 import android.content.SharedPreferences
 import ai.alphacompute.os.overlay.model.AntiSlopPolicy
@@ -77,8 +78,8 @@ class OverlayReceiptStore(
         const val KEY_RECENT_TURNS_JSON: String = "recent_turns_v1"
         const val DEFAULT_MAX_TURNS: Int = 12
 
-        fun create(context: Context): OverlayReceiptStore {
-            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        fun create(context: Context, session: ResidentSession): OverlayReceiptStore {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME + "-" + session.ownerScope, Context.MODE_PRIVATE)
             return OverlayReceiptStore(SharedPreferencesOverlayStore(prefs))
         }
 
@@ -132,7 +133,7 @@ class OverlayReceiptStore(
                             toolLabel = r.optString("toolLabel", tier.displayName),
                             detail = r.optString("detail", ""),
                             readbackSnapId = r.optInt("readbackSnapId", 1),
-                            verified = r.optBoolean("verified", true),
+                            verified = r.optBoolean("verified", false),
                         ),
                     )
                 }

@@ -10,6 +10,7 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,7 +21,22 @@ import org.junit.Test
 
 class TelegramAppTest {
 
-    private class FakeTelegramProbe : BinderBrokerProbe {
+    private interface VerifiedProbe : BinderBrokerProbe {
+        override val ownerSession
+            get() = session
+
+        companion object {
+            private val session = kotlinx.coroutines.flow.MutableStateFlow(
+                ai.alphacompute.nativeapp.common.ipc.ResidentSession.read(
+                    """{"state":"running","epoch":1,"ownerScope":"${"a".repeat(64)}"}""",
+                    null,
+                ),
+            )
+        }
+    }
+
+    private class FakeTelegramProbe : VerifiedProbe {
+        var sendGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var stage = "SignedOut"
         var trouble = "Fine"
         var passwordRequired = true
@@ -163,6 +179,7 @@ class TelegramAppTest {
                     BrokerResponseFrame(frame.callId, 200, json)
                 }
                 "/api/telegram/account/send" -> {
+                    sendGate?.await()
                     val chat = body?.stringOrNull("chat").orEmpty()
                     val text = body?.stringOrNull("text").orEmpty()
                     sentPayloads.add("$chat:$text")
@@ -216,6 +233,38 @@ class TelegramAppTest {
                 else -> BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"Unknown"}}""")
             }
         }
+    }
+
+    @Test
+    fun delayedSendCannotCrossVisitsOrClearNewerEdits() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val client = BinderResidentAgentClient(probe, "send-test")
+        client.connect()
+        val store = TelegramStore(TelegramApiClient(client))
+        store.refreshStatusAndData()
+        store.openChat("user:2")
+        suspend fun checkSend(navigate: suspend () -> Unit) {
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            probe.sendGate = gate
+            store.updateComposer("old message")
+            val send = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.sendMessage() }
+            assertTrue(store.uiState.value.sendingMessage)
+            navigate()
+            store.updateComposer("replacement")
+            gate.complete(Unit)
+            assertTrue(send.await())
+            assertFalse(store.uiState.value.sendingMessage)
+            assertEquals("replacement", store.uiState.value.composerText)
+        }
+        checkSend { store.openChat("user:3") }
+        assertFalse(store.uiState.value.messages.any { it.text == "old message" })
+        store.openChat("user:2")
+        checkSend {
+            store.closeChat()
+            store.openChat("user:2")
+        }
+        assertFalse(store.uiState.value.messages.any { it.text == "old message" })
+        checkSend {}
     }
 
     @Test
@@ -387,7 +436,7 @@ class TelegramAppTest {
 
     @Test
     fun unreachableBrokerSetsUnreachableStateWithoutFakeChats() = runTest {
-        val disconnectedProbe = object : BinderBrokerProbe {
+        val disconnectedProbe = object : VerifiedProbe {
             override val isConnected: Boolean = false
             override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean = false
             override fun unbind() {}
@@ -548,7 +597,7 @@ class TelegramAppTest {
             parsed.copy(trouble = "BotRefused").troubleMessage(),
         )
 
-        val unconfiguredProbe = object : BinderBrokerProbe {
+        val unconfiguredProbe = object : VerifiedProbe {
             override val isConnected: Boolean = true
             override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
                 onConnected("""{"model":"Gemma 4 E2B"}""")

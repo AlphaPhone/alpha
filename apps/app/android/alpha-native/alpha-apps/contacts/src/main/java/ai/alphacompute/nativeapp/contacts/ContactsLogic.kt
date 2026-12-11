@@ -100,6 +100,7 @@ data class ContactRecord(
 data class ContactDraft(
     val visit: Long,
     val editingContactId: String? = null,
+    internal val original: ContactRecord? = null,
     val displayName: String = "",
     val phoneNumber: String = "",
     val phoneKind: PhoneKind = PhoneKind.MOBILE,
@@ -469,6 +470,11 @@ class ContactsStore(
                 state.copy(
                     permissions = perms,
                     dataSource = ContactsDataSource.PERMISSION_REQUIRED,
+                    contacts = emptyList(),
+                    selectedContactId = null,
+                    pendingDeleteContactId = null,
+                    pendingDisambiguation = null,
+                    draft = state.draft?.takeUnless { it.isEditing },
                 )
             }
             return
@@ -599,6 +605,7 @@ class ContactsStore(
                 draft = ContactDraft(
                     visit = visit,
                     editingContactId = contact.id,
+                    original = contact,
                     displayName = contact.displayName,
                     phoneNumber = primaryPhone?.number.orEmpty(),
                     phoneKind = primaryPhone?.type ?: PhoneKind.MOBILE,
@@ -673,29 +680,46 @@ class ContactsStore(
             return null
         }
 
+        val original = current.original
+        val perms = systemProvider.permissionsSnapshot()
+        fun failed(message: String): ContactRecord? {
+            _uiState.update { it.copy(permissions = perms, draft = current.copy(errorMessage = message)) }
+            return null
+        }
+        if (!perms.writeContacts || !perms.readContacts) {
+            return failed("Allow Contacts access to save your changes.")
+        }
+        if (current.isEditing && (original == null || _uiState.value.contacts.none { it == original })) {
+            return failed("The original contact changed. Reopen it before saving.")
+        }
         val cleanName = current.displayName.trim()
             .ifEmpty { ContactsOrganizer.formatPhoneNumber(current.phoneNumber) }
             .ifEmpty { current.email.trim() }
         val phones = buildList {
             val first = ContactsOrganizer.formatPhoneNumber(current.phoneNumber)
             if (first.isNotEmpty()) {
-                add(ContactPhone(number = first, label = current.phoneKind.label, type = current.phoneKind))
+                val prior = original?.phones?.firstOrNull()?.takeIf { it.type == current.phoneKind }
+                add(prior?.copy(number = first) ?: ContactPhone(first, current.phoneKind.label, current.phoneKind))
             }
             val second = ContactsOrganizer.formatPhoneNumber(current.secondaryPhoneNumber)
             if (second.isNotEmpty() && second != first) {
                 val secondKind = if (current.phoneKind == PhoneKind.WORK) PhoneKind.MOBILE else PhoneKind.WORK
-                add(ContactPhone(number = second, label = secondKind.label, type = secondKind))
+                add(original?.phones?.getOrNull(1)?.copy(number = second) ?: ContactPhone(second, secondKind.label, secondKind))
             }
+            addAll(original?.phones.orEmpty().drop(2))
         }
         val emails = buildList {
             val addr = current.email.trim()
             if (addr.isNotEmpty()) {
-                add(ContactEmail(address = addr, label = current.emailKind.label, type = current.emailKind))
+                val prior = original?.emails?.firstOrNull()?.takeIf { it.type == current.emailKind }
+                add(prior?.copy(address = addr) ?: ContactEmail(addr, current.emailKind.label, current.emailKind))
             }
+            addAll(original?.emails.orEmpty().drop(1))
         }
         val candidate = ContactRecord(
             id = current.editingContactId ?: "local-${nextLocalId++}",
             displayName = cleanName,
+            lookupKey = original?.lookupKey,
             phones = phones,
             emails = emails,
             company = current.company.trim(),
@@ -705,78 +729,38 @@ class ContactsStore(
             isFavorite = current.isFavorite,
         )
 
-        val perms = systemProvider.permissionsSnapshot()
-        if (current.isEditing) {
-            val editingId = current.editingContactId!!
-            if (perms.writeContacts) {
-                val ok = systemProvider.updateContact(candidate)
-                if (ok) {
-                    val refreshed = systemProvider.readContacts()
-                    if (refreshed != null) {
-                        val matched = refreshed.firstOrNull { it.id == editingId } ?: candidate
-                        _uiState.update {
-                            it.copy(
-                                contacts = refreshed,
-                                selectedContactId = matched.id,
-                                draft = null,
-                                statusBanner = "Contact updated",
-                            )
-                        }
-                        return matched
-                    }
-                }
+        val id = if (original != null) {
+            if (!systemProvider.updateContact(candidate, original)) {
+                return failed("Could not update this contact. Check the account and try again.")
             }
-            _uiState.update { state ->
-                val updatedList = state.contacts
-                    .map { if (it.id == editingId) candidate else it }
-                    .sortedBy { it.displayName.lowercase(Locale.ROOT) }
-                state.copy(
-                    contacts = updatedList,
-                    selectedContactId = candidate.id,
-                    draft = null,
-                    statusBanner = if (perms.writeContacts) "Contact updated" else "Saved locally; grant Contacts write access to sync",
-                )
-            }
-            return candidate
+            original.id
+        } else {
+            systemProvider.insertContact(candidate) ?: return failed("Could not save this contact. Try again.")
         }
-
-        if (perms.writeContacts) {
-            val createdId = systemProvider.insertContact(candidate)
-            if (createdId != null) {
-                val refreshed = systemProvider.readContacts()
-                if (refreshed != null) {
-                    val matched = refreshed.firstOrNull { it.id == createdId }
-                        ?: refreshed.firstOrNull { it.displayName == candidate.displayName }
-                        ?: candidate.copy(id = createdId)
-                    _uiState.update {
-                        it.copy(
-                            contacts = refreshed,
-                            selectedContactId = matched.id,
-                            draft = null,
-                            statusBanner = "Contact saved",
-                        )
-                    }
-                    return matched
-                }
-            }
-        }
-        _uiState.update { state ->
-            val updatedList = (state.contacts + candidate).sortedBy { it.displayName.lowercase(Locale.ROOT) }
-            state.copy(
-                contacts = updatedList,
-                selectedContactId = candidate.id,
+        val refreshed = systemProvider.readContacts()
+        val matched = refreshed?.firstOrNull { it.id == id }
+        _uiState.update {
+            it.copy(
+                contacts = refreshed ?: it.contacts,
+                selectedContactId = matched?.id,
                 draft = null,
-                statusBanner = if (perms.writeContacts) "Contact saved" else "Saved locally; grant Contacts write access to sync",
+                permissions = perms,
+                statusBanner = when {
+                    matched == null -> "Contact written. Refresh Contacts to see the result."
+                    original != null -> "Contact updated"
+                    else -> "Contact saved"
+                },
             )
         }
-        return candidate
+        return matched
     }
 
     fun toggleFavorite(contactId: String): Boolean {
         val current = _uiState.value.contacts.firstOrNull { it.id == contactId } ?: return false
         val targetStarred = !current.isFavorite
-        if (systemProvider.permissionsSnapshot().writeContacts) {
-            systemProvider.setFavorite(contactId, targetStarred)
+        if (!systemProvider.permissionsSnapshot().writeContacts || !systemProvider.setFavorite(contactId, targetStarred)) {
+            _uiState.update { it.copy(statusBanner = "Could not update favorites. Check Contacts access.") }
+            return false
         }
         _uiState.update { state ->
             state.copy(
@@ -800,8 +784,10 @@ class ContactsStore(
 
     fun confirmDeleteContact(contactId: String): Boolean {
         val existing = _uiState.value.contacts.firstOrNull { it.id == contactId } ?: return false
-        if (systemProvider.permissionsSnapshot().writeContacts) {
-            systemProvider.deleteContact(contactId)
+        if (_uiState.value.pendingDeleteContactId != contactId) return false
+        if (!systemProvider.permissionsSnapshot().writeContacts || !systemProvider.deleteContact(contactId)) {
+            _uiState.update { it.copy(pendingDeleteContactId = null, statusBanner = "Could not delete this contact. Check Contacts access.") }
+            return false
         }
         _uiState.update { state ->
             val remaining = state.contacts.filterNot { it.id == contactId }

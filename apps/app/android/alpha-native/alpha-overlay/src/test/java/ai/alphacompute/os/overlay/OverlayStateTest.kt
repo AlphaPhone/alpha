@@ -222,6 +222,11 @@ class OverlayStateTest {
                 AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Unavailable("Alpha Core is not connected.")
         }
 
+        PhoneUseHudReducer.executeControlStop(offlineTransport) { reduce -> current = reduce(current) }
+        assertTrue(current.canStop)
+        assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, current.lifecycle)
+        assertEquals("Alpha Core is not connected.", current.actionError)
+
         PhoneUseHudReducer.executeControlResume(offlineTransport) { reduce -> current = reduce(current) }
         assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, current.lifecycle)
         assertTrue(current.ownerInControl)
@@ -1016,6 +1021,7 @@ class OverlayStateTest {
             AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed(503, "Notification inbox is starting up."),
         )
         assertFalse(failedHud.digestLoaded)
+        assertTrue(failedHud.digestEntries.isEmpty())
         assertEquals("Notification inbox is starting up.", failedHud.digestError)
 
         val disconnectedHud = PhoneUseHudReducer.setBrokerConnected(loadedHud, false)

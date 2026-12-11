@@ -512,6 +512,48 @@ class AssistantStateTest {
     }
 
     @Test
+    fun replacingOwnerRetiresPendingVoiceAndLateRepliesWithoutMovingPrivateHistory() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val transport = object : AlphaAgentTransport by ResilientAlphaAgentTransport(probe = CalendarBroker()) {
+            override suspend fun sendAssistantPromptFor(
+                session: ai.alphacompute.nativeapp.common.ipc.ResidentSession?,
+                prompt: String,
+                threadId: String?,
+                images: List<ai.alphacompute.nativeapp.common.ipc.ChatImageAttachment>,
+                attachments: List<String>,
+            ): AssistantAgentReply {
+                gate.await()
+                return AssistantAgentReply("private reply")
+            }
+        }
+        val first = InMemoryAssistantPersistence()
+        val second = InMemoryAssistantPersistence()
+        val voice = FakeVoiceBridge()
+        val store = AssistantStore(transport, voiceBridge = voice)
+        store.updateComposer("shared draft")
+        store.replaceOwner(first, keepDraft = true)
+        assertEquals("shared draft", store.uiState.value.composerText)
+        store.openVoiceSheet { _, _ -> error("retired speech triggered a send") }
+        val lateFinal = voice.finalCallback
+        val sending = async(start = CoroutineStart.UNDISPATCHED) {
+            store.submitPrompt(explicitPrompt = "private prompt", fromVoice = true)
+        }
+        assertEquals(AssistantVoiceHandoff("", true), store.handOffVoice { error("stale handoff") })
+        store.replaceOwner(second)
+        store.updateComposer("second draft")
+        lateFinal?.invoke("stale voice")
+        gate.complete(Unit)
+        sending.await()
+        assertEquals("second draft", store.uiState.value.composerText)
+        assertFalse(store.uiState.value.isVoiceSheetOpen)
+        assertTrue(store.uiState.value.threads.isEmpty())
+        assertTrue(second.loadThreads().isEmpty())
+        store.replaceOwner(first)
+        assertEquals("", store.uiState.value.composerText)
+        assertEquals("private prompt", store.uiState.value.activeThread!!.turns.single().text)
+    }
+
+    @Test
     fun submitPromptResetsSendingOnTransportFailureAndRetryReusesUserTurn() = runTest {
         var shouldFail = true
         val flakyTransport = object : AlphaAgentTransport {

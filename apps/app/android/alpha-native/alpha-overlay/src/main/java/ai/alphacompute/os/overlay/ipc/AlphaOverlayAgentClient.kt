@@ -3,6 +3,7 @@ package ai.alphacompute.os.overlay.ipc
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.os.overlay.model.ActiveAppContext
 import android.app.KeyguardManager
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ResidentSessions
 import android.content.ComponentName
 import android.content.Context
@@ -110,14 +111,14 @@ class AlphaOverlayAgentClient internal constructor(
 
     private val sessions = ResidentSessions()
     val ownerSession = sessions.session
-    val conversationId: String? get() = cachedConversationId
+    val conversationId: String? get() = cachedConversation?.takeIf { it.first === ownerSession.value }?.second
     private val bindLock = Any()
     private val bound = AtomicBoolean(false)
     private val wantsBinding = AtomicBoolean(false)
     @Volatile
     private var remoteBroker: IBinder? = null
     @Volatile
-    private var cachedConversationId: String? = null
+    private var cachedConversation: Pair<ResidentSession?, String>? = null
     private var startFreshConversation: Boolean = false
     private var connectSignal: CompletableDeferred<IBinder?> = CompletableDeferred()
 
@@ -145,7 +146,7 @@ class AlphaOverlayAgentClient internal constructor(
             synchronized(bindLock) {
                 remoteBroker = null
                 sessions.bind(null)
-                cachedConversationId = null
+                cachedConversation = null
                 _connected.value = false
                 if (connectSignal.isCompleted) {
                     connectSignal = CompletableDeferred()
@@ -190,7 +191,7 @@ class AlphaOverlayAgentClient internal constructor(
             }
         }
         remoteBroker = null
-        cachedConversationId = null
+        cachedConversation = null
         _connected.value = false
         if (connectSignal.isCompleted) {
             connectSignal = CompletableDeferred()
@@ -302,7 +303,7 @@ class AlphaOverlayAgentClient internal constructor(
 
     /** Drops the cached conversation so the next turn is sent to a newly created conversation. */
     fun resetConversation() {
-        cachedConversationId = null
+        cachedConversation = null
         startFreshConversation = true
     }
 
@@ -324,6 +325,7 @@ class AlphaOverlayAgentClient internal constructor(
         reason: String,
         timeoutMs: Long,
     ): AlphaOverlayBrokerProtocol.BrokerControlActionOutcome {
+        val session = ownerSession.value
         val current = remoteBroker
         if (current == null) {
             if (ensureConnected(minOf(timeoutMs, REBIND_WAIT_TIMEOUT_MS)) == null) {
@@ -338,7 +340,7 @@ class AlphaOverlayAgentClient internal constructor(
             )
         }
         val stopFrame = AlphaOverlayBrokerProtocol.buildControlStopRequest(nextCallId("stop"), reason)
-        val response = executeRequest(stopFrame, timeoutMs, allowDeadRebindRetry = false)
+        val response = executeRequest(stopFrame, timeoutMs, allowDeadRebindRetry = false, session = session)
             ?: return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable(
                 "Alpha Core did not acknowledge Stop before timing out.",
             )
@@ -369,6 +371,7 @@ class AlphaOverlayAgentClient internal constructor(
     override suspend fun sendControlResume(
         timeoutMs: Long,
     ): AlphaOverlayBrokerProtocol.BrokerControlActionOutcome {
+        val session = ownerSession.value
         val current = remoteBroker
         if (current == null) {
             if (ensureConnected(minOf(timeoutMs, REBIND_WAIT_TIMEOUT_MS)) == null) {
@@ -383,7 +386,7 @@ class AlphaOverlayAgentClient internal constructor(
             )
         }
         val frame = AlphaOverlayBrokerProtocol.buildControlResumeRequest(nextCallId("resume"))
-        val response = executeRequest(frame, timeoutMs, allowDeadRebindRetry = false)
+        val response = executeRequest(frame, timeoutMs, allowDeadRebindRetry = false, session = session)
             ?: return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable(
                 "Alpha Core did not respond to Resume before timing out.",
             )
@@ -430,14 +433,30 @@ class AlphaOverlayAgentClient internal constructor(
         images: List<AlphaOverlayBrokerProtocol.OverlayImageAttachment>,
         nextSnapId: Int,
         timeoutMs: Long,
+    ): AlphaOverlayBrokerProtocol.BrokerChatOutcome = sendChatFor(
+        ownerSession.value, prompt, activeContext, sharedAttachments, images, nextSnapId, timeoutMs,
+    )
+
+    internal suspend fun sendChatFor(
+        session: ResidentSession?,
+        prompt: String,
+        activeContext: ActiveAppContext?,
+        sharedAttachments: List<String>,
+        images: List<AlphaOverlayBrokerProtocol.OverlayImageAttachment>,
+        nextSnapId: Int,
+        timeoutMs: Long = AlphaOverlayBrokerProtocol.CHAT_TIMEOUT_MS,
     ): AlphaOverlayBrokerProtocol.BrokerChatOutcome {
         if (ensureConnected(minOf(timeoutMs, REBIND_WAIT_TIMEOUT_MS)) == null) {
             return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
                 "Alpha Core is not connected. Open Alpha Phone to chat.",
             )
         }
+        if (session !== ownerSession.value || (session == null && appContext != null)) {
+            return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable("Alpha is still connecting to your account.")
+        }
         val askBeforeActing = askBeforeActingProvider()
         val conversationOutcome = trySendViaConversations(
+            session = session,
             prompt = prompt,
             activeContext = activeContext,
             sharedAttachments = sharedAttachments,
@@ -457,7 +476,7 @@ class AlphaOverlayAgentClient internal constructor(
             images = images,
             askBeforeActing = askBeforeActing,
         )
-        var response = executeRequest(frame, timeoutMs)
+        var response = executeRequest(frame, timeoutMs, session = session)
             ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
                 "Alpha Core did not respond before timing out.",
             )
@@ -471,7 +490,7 @@ class AlphaOverlayAgentClient internal constructor(
                 images = images,
                 askBeforeActing = askBeforeActing,
             )
-            response = executeRequest(retryFrame, timeoutMs)
+            response = executeRequest(retryFrame, timeoutMs, session = session)
                 ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
                     "Alpha Core did not respond before timing out.",
                 )
@@ -480,6 +499,7 @@ class AlphaOverlayAgentClient internal constructor(
     }
 
     private suspend fun trySendViaConversations(
+        session: ResidentSession?,
         prompt: String,
         activeContext: ActiveAppContext?,
         sharedAttachments: List<String>,
@@ -488,7 +508,7 @@ class AlphaOverlayAgentClient internal constructor(
         nextSnapId: Int,
         timeoutMs: Long,
     ): AlphaOverlayBrokerProtocol.BrokerChatOutcome? {
-        var convId = resolveConversationId(minOf(timeoutMs, DEFAULT_TIMEOUT_MS)) ?: return null
+        var convId = resolveConversationId(session, minOf(timeoutMs, DEFAULT_TIMEOUT_MS)) ?: return null
         val frame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
             callId = nextCallId("msg"),
             conversationId = convId,
@@ -498,14 +518,14 @@ class AlphaOverlayAgentClient internal constructor(
             sharedAttachments = sharedAttachments,
             askBeforeActing = askBeforeActing,
         )
-        var response = executeRequest(frame, timeoutMs)
+        var response = executeRequest(frame, timeoutMs, session = session)
             ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
                 "Alpha Core did not respond before timing out.",
             )
         if (isLegacyRouteUnsupported(response)) {
-            cachedConversationId = null
+            cachedConversation = null
             if (response.status == 404) {
-                val refreshed = resolveConversationId(minOf(timeoutMs, DEFAULT_TIMEOUT_MS), forceRefresh = true)
+                val refreshed = resolveConversationId(session, minOf(timeoutMs, DEFAULT_TIMEOUT_MS), forceRefresh = true)
                 if (refreshed != null && refreshed != convId) {
                     convId = refreshed
                     val retryFrame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
@@ -517,7 +537,7 @@ class AlphaOverlayAgentClient internal constructor(
                         sharedAttachments = sharedAttachments,
                         askBeforeActing = askBeforeActing,
                     )
-                    response = executeRequest(retryFrame, timeoutMs)
+                    response = executeRequest(retryFrame, timeoutMs, session = session)
                         ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
                             "Alpha Core did not respond before timing out.",
                         )
@@ -533,7 +553,7 @@ class AlphaOverlayAgentClient internal constructor(
                                 sharedAttachments = sharedAttachments,
                                 askBeforeActing = askBeforeActing,
                             )
-                            response = executeRequest(transientFrame, timeoutMs)
+                            response = executeRequest(transientFrame, timeoutMs, session = session)
                                 ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
                                     "Alpha Core did not respond before timing out.",
                                 )
@@ -546,8 +566,8 @@ class AlphaOverlayAgentClient internal constructor(
         }
         if (shouldRetryTransientChat(response)) {
             awaitTransientRetryBackoff()
-            if (cachedConversationId == null) {
-                convId = resolveConversationId(minOf(timeoutMs, DEFAULT_TIMEOUT_MS), forceRefresh = true) ?: convId
+            if (conversationId == null) {
+                convId = resolveConversationId(session, minOf(timeoutMs, DEFAULT_TIMEOUT_MS), forceRefresh = true) ?: convId
             }
             val transientFrame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
                 callId = nextCallId("msg"),
@@ -558,7 +578,7 @@ class AlphaOverlayAgentClient internal constructor(
                 sharedAttachments = sharedAttachments,
                 askBeforeActing = askBeforeActing,
             )
-            response = executeRequest(transientFrame, timeoutMs)
+            response = executeRequest(transientFrame, timeoutMs, session = session)
                 ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
                     "Alpha Core did not respond before timing out.",
                 )
@@ -588,33 +608,35 @@ class AlphaOverlayAgentClient internal constructor(
         )
     }
 
-    private suspend fun resolveConversationId(timeoutMs: Long, forceRefresh: Boolean = false): String? {
+    private suspend fun resolveConversationId(session: ResidentSession?, timeoutMs: Long, forceRefresh: Boolean = false): String? {
         if (!forceRefresh) {
-            cachedConversationId?.takeIf { it.isNotBlank() }?.let { return it }
+            conversationId?.takeIf { it.isNotBlank() }?.let { return it }
         }
         if (!startFreshConversation) {
             val listResp = executeRequest(
                 AlphaOverlayBrokerProtocol.buildConversationListRequest(nextCallId("conv-list")),
                 timeoutMs,
+                session = session,
             ) ?: return null
             if (isLegacyRouteUnsupported(listResp) || listResp.errorCode != null || listResp.status !in 200..299) {
                 return null
             }
             AlphaOverlayBrokerProtocol.parseConversationId(listResp.bodyUtf8)?.let { existing ->
-                cachedConversationId = existing
+                cachedConversation = session to existing
                 return existing
             }
         }
         val createResp = executeRequest(
             AlphaOverlayBrokerProtocol.buildConversationCreateRequest(nextCallId("conv-new")),
             timeoutMs,
+            session = session,
         ) ?: return null
         if (createResp.errorCode != null || createResp.status !in 200..299) {
             return null
         }
         val created = AlphaOverlayBrokerProtocol.parseConversationId(createResp.bodyUtf8)
         if (!created.isNullOrBlank()) {
-            cachedConversationId = created
+            cachedConversation = session to created
             startFreshConversation = false
         }
         return created
@@ -660,13 +682,14 @@ class AlphaOverlayAgentClient internal constructor(
         limit: Int,
         timeoutMs: Long,
     ): AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome {
+        val session = ownerSession.value
         if (ensureConnected(minOf(timeoutMs, REBIND_WAIT_TIMEOUT_MS)) == null) {
             return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Unavailable(
                 "Alpha Core is not connected.",
             )
         }
         val frame = AlphaOverlayBrokerProtocol.buildNotificationsFeedRequest(nextCallId("notif"), limit)
-        val response = executeRequest(frame, timeoutMs)
+        val response = executeRequest(frame, timeoutMs, session = session)
             ?: return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Unavailable(
                 "Alpha Core did not respond before timing out.",
             )
@@ -727,8 +750,16 @@ class AlphaOverlayAgentClient internal constructor(
         frame: AlphaOverlayBrokerProtocol.BrokerRequestFrame,
         timeoutMs: Long,
         allowDeadRebindRetry: Boolean = true,
+        session: ResidentSession? = ownerSession.value,
     ): BinderHttpResponse? = withContext(Dispatchers.IO) {
         val broker = ensureConnected(minOf(timeoutMs, REBIND_WAIT_TIMEOUT_MS)) ?: return@withContext null
+        if (session !== ownerSession.value || (session == null && appContext != null)) return@withContext null
+        val scoped = if (session == null) frame else frame.copy(
+            headersJson = org.json.JSONObject(frame.headersJson)
+                .put("X-Alpha-Owner-Scope", session.ownerScope)
+                .put("X-Alpha-Owner-Epoch", session.epoch.toString())
+                .toString(),
+        )
         val payload = frame.inlineBody
         if (payload != null && payload.size > AlphaOverlayBrokerProtocol.MAX_PFD_BODY_BYTES) {
             return@withContext BinderHttpResponse(
@@ -740,7 +771,7 @@ class AlphaOverlayAgentClient internal constructor(
         }
         val deferred = CompletableDeferred<BinderHttpResponse?>()
         try {
-            val transacted = binderTransport.sendRequest(broker, frame) { response ->
+            val transacted = binderTransport.sendRequest(broker, scoped) { response ->
                 deferred.complete(response)
             }
             if (!transacted) {
@@ -748,7 +779,7 @@ class AlphaOverlayAgentClient internal constructor(
             }
         } catch (_: DeadObjectException) {
             recoverDeadBinding(broker)
-            if (allowDeadRebindRetry && wantsBinding.get()) {
+            if (session == null && allowDeadRebindRetry && wantsBinding.get()) {
                 return@withContext executeRequest(frame, timeoutMs, allowDeadRebindRetry = false)
             }
             return@withContext null
@@ -773,7 +804,7 @@ class AlphaOverlayAgentClient internal constructor(
         if (response == null && !deferred.isCompleted) {
             abortQuietly(broker, frame.callId)
         }
-        response
+        response.takeIf { session == null || session === ownerSession.value }
     }
 
     private fun abortQuietly(broker: IBinder, callId: String) {
@@ -832,7 +863,7 @@ class AlphaOverlayAgentClient internal constructor(
                         }
                         AlphaOverlayBrokerProtocol.CALLBACK_ON_RESPONSE -> {
                             data.enforceInterface(AlphaOverlayBrokerProtocol.REQUEST_CALLBACK_DESCRIPTOR)
-                            data.readString()
+                            val callId = data.readString()
                             val status = data.readInt()
                             val inlineBytes = data.createByteArray()
                             val pfd = if (data.readInt() != 0) {
@@ -840,12 +871,16 @@ class AlphaOverlayAgentClient internal constructor(
                             } else {
                                 null
                             }
-                            onResponse(buildCallbackResponse(status, readResponsePayload(inlineBytes, pfd)))
+                            if (callId == frame.callId) {
+                                onResponse(buildCallbackResponse(status, readResponsePayload(inlineBytes, pfd)))
+                            } else {
+                                runCatching { pfd?.close() }
+                            }
                             true
                         }
                         AlphaOverlayBrokerProtocol.CALLBACK_ON_ERROR -> {
                             data.enforceInterface(AlphaOverlayBrokerProtocol.REQUEST_CALLBACK_DESCRIPTOR)
-                            data.readString()
+                            if (data.readString() != frame.callId) return true
                             val failCode = data.readString().orEmpty()
                             val message = data.readString().orEmpty()
                             onResponse(

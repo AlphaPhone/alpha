@@ -99,6 +99,47 @@ object AlphaIntentUriGrants {
     }
 
     // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+    class PendingPicker {
+        private var scope: String? = null
+        private var epoch: Long = 0
+        private var deferred: (() -> Unit)? = null
+
+        fun begin(owner: ResidentSession?) {
+            scope = owner?.ownerScope
+            epoch = owner?.epoch ?: 0
+            deferred = null
+        }
+
+        fun save(state: android.os.Bundle) {
+            if (scope == null) return
+            state.putString("pickerOwner", scope)
+            state.putLong("pickerEpoch", epoch)
+        }
+
+        fun restore(state: android.os.Bundle?) {
+            scope = state?.getString("pickerOwner")
+            epoch = state?.getLong("pickerEpoch") ?: 0
+        }
+
+        fun deliver(owner: ResidentSession?, accept: () -> Unit) {
+            if (scope == null || deferred != null) return
+            deferred = accept
+            if (owner != null) ownerChanged(owner)
+        }
+
+        fun ownerChanged(owner: ResidentSession?): Boolean {
+            if (scope == null) return true
+            if (owner == null || owner.ownerScope != scope || owner.epoch != epoch) {
+                begin(null)
+                return false
+            }
+            val accept = deferred ?: return true
+            begin(null)
+            accept()
+            return true
+        }
+    }
+
     class CameraCapture(private val context: Context, private val directory: String) {
         private var pending: UUID? = null
 

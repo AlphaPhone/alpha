@@ -408,6 +408,7 @@ object PhoneUseHudReducer {
             digestError = outcome.reason,
         )
         is AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Failed -> state.copy(
+            digestEntries = emptyList(),
             digestLoaded = false,
             digestError = outcome.message,
         )
@@ -466,7 +467,8 @@ object PhoneUseHudReducer {
                 }
             }
             is AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable -> {
-                updateState { current -> applyActionError(instantStop(current), outcome.reason) }
+                updateState { current -> applyActionError(current, outcome.reason) }
+                refreshControlState(transport, resolveAppLabel, updateState)
             }
             is AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Rejected -> {
                 refreshControlState(transport, resolveAppLabel, updateState)

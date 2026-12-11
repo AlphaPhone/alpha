@@ -21,7 +21,7 @@ class ResidentSession private constructor(val ownerScope: String, val epoch: Lon
         private val ownerPattern = Regex("[0-9a-f]{64}")
         internal val unavailable: StateFlow<ResidentSession?> = MutableStateFlow(null)
 
-        internal fun read(status: String?, previous: ResidentSession?): ResidentSession? {
+        fun read(status: String?, previous: ResidentSession? = null): ResidentSession? {
             val json = status?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
             if (json.opt("state") != "running") return null
             val owner = json.opt("ownerScope") as? String ?: return null

@@ -11,6 +11,7 @@ import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import java.util.Base64
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,7 +22,22 @@ import org.junit.Test
 
 class SignalAppTest {
 
-    private class FakeSignalProbe : BinderBrokerProbe {
+    private interface VerifiedProbe : BinderBrokerProbe {
+        override val ownerSession
+            get() = session
+
+        companion object {
+            private val session = kotlinx.coroutines.flow.MutableStateFlow(
+                ai.alphacompute.nativeapp.common.ipc.ResidentSession.read(
+                    """{"state":"running","epoch":1,"ownerScope":"${"a".repeat(64)}"}""",
+                    null,
+                ),
+            )
+        }
+    }
+
+    private class FakeSignalProbe : VerifiedProbe {
+        var sendGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var state = "disconnected"
         var provisioningUri: String? = null
         var useLegacyLinkStartRoute = false
@@ -157,6 +173,7 @@ class SignalAppTest {
                     """{"query":"studio","results":[{"chatId":"aci:maya","chatTitle":"Maya Lin","messageId":"m2","senderId":"aci:maya","senderName":"Maya Lin","text":"Meet at the studio at 5?","timestamp":1764750000000}]}""",
                 )
                 "/api/signal/account/send" -> {
+                    sendGate?.await()
                     val chat = body?.stringOrNull("chat").orEmpty()
                     val text = body?.stringOrNull("text").orEmpty()
                     val attachmentIds = body?.arrayOrNull("attachmentIds")?.strings().orEmpty()
@@ -220,6 +237,38 @@ class SignalAppTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun delayedSendCannotCrossVisitsOrClearNewerEdits() = runTest {
+        val probe = FakeSignalProbe().apply { state = "connected" }
+        val client = BinderResidentAgentClient(probe, "send-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        store.openChat("aci:maya")
+        suspend fun checkSend(navigate: suspend () -> Unit) {
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            probe.sendGate = gate
+            store.updateComposer("old message")
+            val send = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.sendMessage() }
+            assertTrue(store.uiState.value.sendingMessage)
+            navigate()
+            store.updateComposer("replacement")
+            gate.complete(Unit)
+            assertTrue(send.await())
+            assertFalse(store.uiState.value.sendingMessage)
+            assertEquals("replacement", store.uiState.value.composerText)
+        }
+        checkSend { store.openChat("aci:omar") }
+        assertFalse(store.uiState.value.messages.any { it.text == "old message" })
+        store.openChat("aci:maya")
+        checkSend {
+            store.closeChat()
+            store.openChat("aci:maya")
+        }
+        assertFalse(store.uiState.value.messages.any { it.text == "old message" })
+        checkSend {}
     }
 
     @Test
@@ -363,7 +412,7 @@ class SignalAppTest {
 
     @Test
     fun otpThreadIsRedactedFromContextScreenActionsAndAiDraft() = runTest {
-        val otpProbe = object : BinderBrokerProbe {
+        val otpProbe = object : VerifiedProbe {
             override val isConnected: Boolean = true
             override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
                 onConnected("""{"model":"Gemma 4 E2B"}""")
@@ -412,7 +461,7 @@ class SignalAppTest {
 
     @Test
     fun unreachableAndNotOfferedStatesStayEmptyWithoutDummyData() = runTest {
-        val offlineProbe = object : BinderBrokerProbe {
+        val offlineProbe = object : VerifiedProbe {
             override val isConnected: Boolean = false
             override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean = false
             override fun unbind() {}
@@ -424,7 +473,7 @@ class SignalAppTest {
         assertTrue(offlineStore.uiState.value.unreachable)
         assertTrue(offlineStore.uiState.value.chats.isEmpty())
 
-        val missingProbe = object : BinderBrokerProbe {
+        val missingProbe = object : VerifiedProbe {
             override val isConnected: Boolean = true
             override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
                 onConnected("""{}""")
@@ -623,7 +672,7 @@ class SignalAppTest {
         var qrUri: String? = null
         var proposalJson = """{"pending":{"id":11,"opKind":"SendMessage","chat":"aci:jordan","title":"Jordan","targetMsg":0,"text":"Running 5 mins late","revision":2,"createdAt":1764750200000}}"""
         val sampleBytes = "plugin-photo-bytes".toByteArray()
-        val pluginProbe = object : BinderBrokerProbe {
+        val pluginProbe = object : VerifiedProbe {
             override val isConnected: Boolean = true
             override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
                 onConnected("""{"model":"Gemma 4 E2B"}""")
@@ -870,7 +919,7 @@ class SignalAppTest {
         var qrUri: String? = null
         var failSendDelivery = false
 
-        val probe = object : BinderBrokerProbe {
+        val probe = object : VerifiedProbe {
             override val isConnected: Boolean = true
             override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
                 onConnected("""{"model":"Gemma 4 E2B"}""")
