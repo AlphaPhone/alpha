@@ -13,6 +13,7 @@ export interface CuttlefishE2eOptions {
   readonly serial: string;
   readonly outDir: string;
   readonly adbPath: string;
+  readonly askInput: boolean;
   readonly skipLocalSelfTest: boolean;
   readonly dryRun: boolean;
   readonly help: boolean;
@@ -79,6 +80,7 @@ export interface VoiceOverlayWindowState {
 /** Parsed interactive or text node from `uiautomator dump` XML. */
 export interface UiNode {
   readonly text: string;
+  readonly packageName: string;
   readonly contentDesc: string;
   readonly hint: string;
   readonly resourceId: string;
@@ -243,6 +245,7 @@ const USAGE = [
   "  --adb <path>               Explicit adb binary path (default: auto-detect or 'adb')",
   "  --min-version-code <n>     Minimum expected versionCode for all 19 APKs (default: 711)",
   "  --timeout-ms <ms>          Per-stage self-test poll timeout in ms (default: 240000)",
+  "  --ask-input                Check the public Alpha launcher’s Send button with the real keyboard open",
   "  --skip-local-self-test     Skip Stage 5 AlphaLocalSelfTestReceiver voice/llm/agent stages",
   "  --dry-run                  Print structured 7-stage execution plan as JSON without calling adb",
   "  --help                     Show this usage text",
@@ -272,6 +275,7 @@ export function parseCuttlefishCliArgs(argv: readonly string[]): CuttlefishE2eOp
   let serial = "";
   let outDir = "";
   let adbPath = resolveDefaultAdbPath();
+  let askInput = false;
   let skipLocalSelfTest = false;
   let dryRun = false;
   let help = false;
@@ -282,6 +286,10 @@ export function parseCuttlefishCliArgs(argv: readonly string[]): CuttlefishE2eOp
     const arg = argv[index] ?? "";
     if (arg === "--help" || arg === "-h") {
       help = true;
+      continue;
+    }
+    if (arg === "--ask-input") {
+      askInput = true;
       continue;
     }
     if (arg === "--skip-local-self-test") {
@@ -329,7 +337,7 @@ export function parseCuttlefishCliArgs(argv: readonly string[]): CuttlefishE2eOp
   }
   if (!outDir) outDir = resolve("/tmp/alpha-cuttlefish-e2e");
   if (!serial) serial = "127.0.0.1:16520";
-  return { serial, outDir, adbPath, skipLocalSelfTest, dryRun, help, minVersionCode, timeoutMs };
+  return { serial, outDir, adbPath, askInput, skipLocalSelfTest, dryRun, help, minVersionCode, timeoutMs };
 }
 
 /** Reads the 19-app Alpha NEXT suite manifest from `apps/app/android/suite/apps.json`. */
@@ -635,6 +643,7 @@ export function parseUiDumpNodes(xml: string): readonly UiNode[] {
       hint: attrMap.get("hint") ?? "",
       resourceId: attrMap.get("resource-id") ?? "",
       className,
+      packageName: attrMap.get("package") ?? "",
       clickable: attrMap.get("clickable") === "true",
       scrollable: attrMap.get("scrollable") === "true",
       editable: className.endsWith("EditText") || attrMap.get("focusable") === "true" && /edit|input|search/i.test(attrMap.get("resource-id") ?? ""),
@@ -919,6 +928,7 @@ export function renderContactSheetHtml(report: CuttlefishE2eReport): string {
 
 /** Builds a dry-run JSON plan enumerating all 7 stages and 19 Alpha NEXT packages without calling `adb`. */
 export function buildDryRunPlan(options: CuttlefishE2eOptions, apps: readonly SuiteAppDef[]): Readonly<Record<string, unknown>> {
+  if (options.askInput) return { mode: "dry-run", serial: options.serial, stages: ["public-launcher-ask-input"] };
   return {
     schemaVersion: 1,
     mode: "dry-run",
@@ -984,9 +994,9 @@ function createAdbClient(options: CuttlefishE2eOptions): AdbClient {
   return { run, shell, shellSafe, screencap };
 }
 
-function dumpUiNodes(adb: AdbClient): readonly UiNode[] {
+function dumpUiNodes(adb: AdbClient, allWindows = false): readonly UiNode[] {
   const remotePath = "/sdcard/alpha-e2e-uidump.xml";
-  adb.shellSafe(`rm -f ${remotePath} && uiautomator dump ${remotePath}`, 20_000);
+  adb.shellSafe(`rm -f ${remotePath} && uiautomator dump ${allWindows ? "--windows " : ""}${remotePath}`, 20_000);
   const xml = adb.shellSafe(`cat ${remotePath} && rm -f ${remotePath}`, 15_000);
   return parseUiDumpNodes(xml);
 }
@@ -1094,9 +1104,9 @@ function runStage1OsInventory(
     failures.push(`AlphaControlBridge not preinstalled properly (path=${bridgePath})`);
   }
 
-  const navigationMode = adb.shellSafe("settings get secure navigation_mode").trim();
-  if (navigationMode !== "2") {
-    failures.push(`settings get secure navigation_mode=${navigationMode} (expected 2 for Gesture Navigation at first boot)`);
+  const navigationMode = adb.shellSafe("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode").trim();
+  if (Number(navigationMode) !== 2) {
+    failures.push(`Effective Android navigation mode is ${navigationMode || "unreadable"} (expected gestures)`);
   }
 
   const enabledA11yServices = adb.shellSafe("settings get secure enabled_accessibility_services").trim();
@@ -1299,11 +1309,12 @@ async function pollUiNodes(
   predicate: (nodes: readonly UiNode[]) => boolean,
   timeoutMs = 5000,
   intervalMs = 500,
+  allWindows = false,
 ): Promise<readonly UiNode[]> {
   const deadline = Date.now() + timeoutMs;
   let last: readonly UiNode[] = [];
   while (Date.now() < deadline) {
-    last = dumpUiNodes(adb);
+    last = dumpUiNodes(adb, allWindows);
     if (predicate(last)) return last;
     await pauseMs(intervalMs);
   }
@@ -1859,6 +1870,114 @@ async function collapseNativeSheetToPill(adb: AdbClient): Promise<{ readonly col
   return { collapsedToPill: overlay.pillVisible && !overlay.sheetVisible && !sheetOpen, backPresses };
 }
 
+/** The visible Android IME on the default display, in the same screen coordinates as a physical tap. */
+export function visibleKeyboardFrame(displays: string): UiNode["bounds"] | undefined {
+  const display = displays.split(/(?=^\s*Display: mDisplayId=)/m).find((block) => /^\s*Display: mDisplayId=0\b/.test(block));
+  const state = display?.split("WindowInsetsStateController")[1]?.split("Control map:")[0];
+  const match = /^\s*InsetsSource\s+id=\S+\s+type=ime\s+frame=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\][^\n]*?\bvisible=true\b/m.exec(state ?? "");
+  if (!match) return undefined;
+  const frame: UiNode["bounds"] = [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4])];
+  return frame[2] > frame[0] && frame[3] > frame[1] ? frame : undefined;
+}
+
+function observeSendTarget(adb: AdbClient, button: UiNode | undefined) {
+  const frame = visibleKeyboardFrame(adb.shell("dumpsys window displays"));
+  const method = adb.shellSafe("dumpsys input_method --user $(am get-current-user) | grep -E '^[[:space:]]*(mCurImeId=|Keyboard (theme|width|height) = )'");
+  const activeIme = /^\s*mCurImeId=(\S+)$/m.exec(method)?.[1] ?? null;
+  const keyboard = parseKeyboardDiagnostics(method);
+  const navigation = adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode").trim();
+  const density = Number((adb.shell("wm density").match(/(?:Physical|Override) density:\s*\d+/g)?.at(-1) ?? "").split(":")[1]?.trim());
+  const keyboardHeightDp = frame && density > 0 ? (frame[3] - frame[1]) * 160 / density : null;
+  const lookup = "cmd overlay lookup --user current com.android.inputmethod.latin com.android.inputmethod.latin:";
+  const themeValue = adb.shellSafe(lookup + "integer/config_default_keyboard_theme").trim();
+  const configuredTheme = /^\d+$/.test(themeValue) ? Number(themeValue) : null;
+  const noticeValue = adb.shellSafe(lookup + "bool/config_show_suggest_contacts_notice").trim();
+  const contactsNotice = noticeValue === "true" || noticeValue === "false" ? noticeValue === "true" : null;
+
+  const buttonAboveKeyboard = button !== undefined && button.packageName === CORE_PACKAGE && button.clickable && frame !== undefined
+    && button.bounds[0] >= 0 && button.bounds[1] >= 0 && button.bounds[2] > button.bounds[0] && button.bounds[3] > button.bounds[1]
+    && button.bounds[3] <= frame[1];
+  return { frame, activeIme, keyboardHeightDp, keyboard, configuredTheme, contactsNotice, navigation, button: button?.bounds, buttonAboveKeyboard };
+}
+
+/** The active LatinIME keyboard's non-content diagnostic fields, unknown on builds predating them. */
+export function parseKeyboardDiagnostics(method: string) {
+  const read = (pattern: RegExp) => {
+    const value = pattern.exec(method)?.[1];
+    return value === undefined ? null : Number(value);
+  };
+  return {
+    theme: read(/^\s*Keyboard theme = (\d+)$/m),
+    width: read(/^\s*Keyboard width = (\d+)$/m),
+    height: read(/^\s*Keyboard height = (\d+)$/m),
+  };
+}
+
+function isAlphaKeyboard(component: string | null): boolean {
+  return component !== null && /^com\.android\.inputmethod\.latin\/(?:com\.android\.inputmethod\.latin)?\.LatinIME$/.test(component);
+}
+
+/** Runs the compact WebView sheet journey with the same shell access available on signed Pixel user builds. */
+async function checkPublicLauncherInput(adb: AdbClient, outDir: string) {
+  const home = parseResolvedActivityComponent(adb.shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"));
+  if (!home?.startsWith(CORE_PACKAGE + "/")) throw new Error("The public monolith Alpha launcher must hold HOME for the compact WebView check");
+  adb.shell("input keyevent KEYCODE_WAKEUP");
+  adb.shell("wm dismiss-keyguard");
+  adb.shell("cmd statusbar collapse");
+  adb.shell("input keyevent KEYCODE_HOME");
+  const alphaNodes = (nodes: readonly UiNode[]) => nodes.filter((node) => node.packageName === CORE_PACKAGE);
+  const control = (nodes: readonly UiNode[], label: string) => alphaNodes(nodes).find((node) =>
+    node.clickable && (node.text === label || node.contentDesc === label));
+  const observe = (found: (nodes: readonly UiNode[]) => boolean) => pollUiNodes(adb, found, 8000, 400, true);
+  const opener = (nodes: readonly UiNode[]) => control(nodes, "Open conversation");
+  const field = (nodes: readonly UiNode[]) => alphaNodes(nodes).find((node) => node.editable && [node.contentDesc, node.hint, node.text].some((value) => value === "Message Alpha"));
+  const sheet = (nodes: readonly UiNode[]) => control(nodes, "Expand chat") !== undefined;
+  const homeNodes = await observe((nodes) => opener(nodes) !== undefined || sheet(nodes) || control(nodes, "Shrink chat") !== undefined);
+  if (!sheet(homeNodes)) {
+    const openButton = control(homeNodes, "Shrink chat") ?? opener(homeNodes);
+    if (!openButton) throw new Error("Ask Alpha's conversation sheet could not be opened from Home");
+    await tapNode(adb, openButton);
+  }
+  const sheetNodes = await observe((nodes) => sheet(nodes) && field(nodes) !== undefined);
+  if (!sheet(sheetNodes)) throw new Error("Ask Alpha did not display the conversation sheet above Home");
+  const editor = field(sheetNodes);
+  if (!editor) throw new Error("Ask Alpha's Message Alpha editor did not open");
+  if (editor.text && editor.text !== "Message Alpha" && editor.text !== editor.hint) throw new Error("Use a test conversation with an empty draft");
+  await tapNode(adb, editor);
+  const prompt = `Hello Alpha ${Date.now()}`;
+  adb.shell(`input text "${formatAdbInputText(prompt)}"`);
+  const draftSend = (nodes: readonly UiNode[]) => {
+    const draft = alphaNodes(nodes).find((node) => node.editable && node.text === prompt);
+    if (!draft) return undefined;
+    const buttons = alphaNodes(nodes).filter((node) => node.clickable && (node.text === "Send" || node.contentDesc === "Send")
+      && node.bounds[0] >= draft.bounds[2] && node.centerY >= draft.bounds[1] && node.centerY < draft.bounds[3]);
+    return buttons.length === 1 ? buttons[0] : undefined;
+  };
+  const button = draftSend(await observe((nodes) => draftSend(nodes) !== undefined));
+  const target = observeSendTarget(adb, button);
+  let promptSubmitted = false;
+  if (button && target.buttonAboveKeyboard) {
+    adb.shell(`input tap ${button.centerX} ${button.centerY}`);
+    const showsPrompt = (nodes: readonly UiNode[]) => !alphaNodes(nodes).some((node) => node.editable && node.text === prompt) && alphaNodes(nodes).some((node) =>
+      !node.editable && (node.text === prompt || node.contentDesc === prompt));
+    promptSubmitted = showsPrompt(await observe(showsPrompt));
+  }
+  const report = {
+    schemaVersion: 1,
+    stage: "public-launcher-ask-input",
+    home,
+    conversationSheet: true,
+    fingerprint: adb.shell("getprop ro.build.fingerprint").trim(),
+    ...target,
+    promptSubmitted,
+    ok: promptSubmitted && isAlphaKeyboard(target.activeIme) && target.keyboard.theme === 4
+      && (target.keyboard.width ?? 0) > 0 && (target.keyboard.height ?? 0) > 0
+      && target.configuredTheme === 4 && target.contactsNotice === false && Number(target.navigation) === 2,
+  };
+  writeFileSync(join(outDir, "ask-input-report.json"), JSON.stringify(report, null, 2) + "\n");
+  return report;
+}
+
 async function runStage4VoiceOverlay(adb: AdbClient, screenshots: PngAnalysis[]): Promise<StageOutcome> {
   const start = Date.now();
   const failures: string[] = [];
@@ -1885,6 +2004,7 @@ async function runStage4VoiceOverlay(adb: AdbClient, screenshots: PngAnalysis[])
 
   let sheetOpened = false;
   let promptSubmitted = false;
+  let sendTarget: ReturnType<typeof observeSendTarget> | undefined;
   let liveReplyReceived = false;
   let replyPreview = "";
   if (homeOverlayWindow.pillVisible && homeOverlayWindow.centerX !== null && homeOverlayWindow.centerY !== null) {
@@ -1904,11 +2024,11 @@ async function runStage4VoiceOverlay(adb: AdbClient, screenshots: PngAnalysis[])
         const msgBox = findNodeByResourceId(nodes, "alpha_overlay_messages");
         const msgNodes = msgBox
           ? nodes.filter((node) =>
-            node.text.trim().length > 0
+            !node.editable && node.text.trim().length > 0
             && node.bounds[1] >= msgBox.bounds[1]
             && node.bounds[3] <= msgBox.bounds[3],
           )
-          : nodes.filter((node) => node.text.trim().length > 0);
+          : [];
         return msgNodes.map((node) => node.text.trim());
       };
       const baselineBubbleCount = readOverlayMessageTexts(sheetNodes).length;
@@ -1922,16 +2042,16 @@ async function runStage4VoiceOverlay(adb: AdbClient, screenshots: PngAnalysis[])
         3000,
         350,
       );
-      const sendBtn = findNodeByResourceId(readyNodes, "alpha_overlay_send") ?? findNodeMatching(readyNodes, /^send$/i);
-      if (sendBtn) {
+      const sendBtn = findNodeByResourceId(readyNodes, "alpha_overlay_send");
+      sendTarget = observeSendTarget(adb, sendBtn);
+      if (sendBtn && sendTarget.buttonAboveKeyboard) {
         await tapNode(adb, sendBtn, 1500);
       } else {
-        adb.shellSafe("input keyevent KEYCODE_ENTER");
-        await pauseMs(1500);
+        failures.push("The native Send button was unavailable above the visible Android keyboard");
       }
 
       const replyDeadline = Date.now() + 90_000;
-      while (Date.now() < replyDeadline) {
+      while (sendTarget.buttonAboveKeyboard && Date.now() < replyDeadline) {
         const current = dumpUiNodes(adb);
         const turn = extractCompletedOverlayReply(readOverlayMessageTexts(current), "Hello Alpha", baselineBubbleCount);
         if (turn.promptSubmitted) promptSubmitted = true;
@@ -1999,6 +2119,7 @@ async function runStage4VoiceOverlay(adb: AdbClient, screenshots: PngAnalysis[])
         pillShot,
         transparency: pillTransparency,
         sheetOpened,
+        sendTarget,
         promptSubmitted,
         liveReplyReceived,
         replyPreview,
@@ -2289,7 +2410,8 @@ async function main(): Promise<void> {
     process.stdout.write(`${JSON.stringify(buildDryRunPlan(options, apps), null, 2)}\n`);
     return;
   }
-  const report = await runCuttlefishE2e(options);
+  mkdirSync(options.outDir, { recursive: true });
+  const report = options.askInput ? await checkPublicLauncherInput(createAdbClient(options), options.outDir) : await runCuttlefishE2e(options);
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   if (!report.ok) {
     process.exitCode = 1;

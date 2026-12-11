@@ -43,6 +43,10 @@ on:
         description: Attempt that successfully completed the protected Pixel sign job
         required: false
         type: string
+      pilot_signing:
+        description: Successful protected standalone signing run/attempt for a changed pilot offer
+        required: false
+        type: string
       channel_tag:
         description: Optional legacy pilot channel. Protected Pixel production receipts always use os-stable.
         required: false
@@ -163,6 +167,7 @@ jobs:
           SIGNED_GENERATION: ${{ inputs.signed_ota_generation }}
           SIGNED_SHA256: ${{ inputs.signed_ota_sha256 }}
           ASSET_NAME: ${{ inputs.asset_name }}
+          PILOT_SIGNING: ${{ inputs.pilot_signing }}
         run: |
           set -euo pipefail
           if [[ -f "$RUNNER_TEMP/pixel-bundle-receipts/sign-receipt.json" ]]; then
@@ -180,7 +185,11 @@ jobs:
           [[ "$SIGNED_OBJECT" =~ ^signed/os-ota/[0-9a-f]{64}/[0-9a-f]{32}/ota\.zip$ ]] || { echo "Invalid signed_ota_object" >&2; exit 1; }
           [[ "$SIGNED_GENERATION" =~ ^[1-9][0-9]{0,24}$ ]] || { echo "Invalid signed_ota_generation" >&2; exit 1; }
           [[ "$SIGNED_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid signed_ota_sha256" >&2; exit 1; }
-          [[ "$SIGNED_OBJECT" == signed/os-ota/"$SIGNED_SHA256"/*/ota.zip ]]
+          if [[ -f "$RUNNER_TEMP/pixel-bundle-receipts/sign-receipt.json" || -z "$PILOT_SIGNING" ]]; then
+            [[ "$SIGNED_OBJECT" == signed/os-ota/"$SIGNED_SHA256"/*/ota.zip ]]
+          else
+            [[ "$PILOT_SIGNING" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]]
+          fi
           [[ "$ASSET_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$ ]] || { echo "Invalid asset_name" >&2; exit 1; }
           echo "OS_ASSET_NAME=$ASSET_NAME" >> "$GITHUB_ENV"
           umask 077
@@ -199,6 +208,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ASSET_NAME: ${{ inputs.asset_name }}
           CHANNEL_TAG: ${{ inputs.channel_tag }}
+          PILOT_SIGNING: ${{ inputs.pilot_signing }}
+          PILOT_OBJECT: ${{ inputs.signed_ota_object }}
+          PILOT_GENERATION: ${{ inputs.signed_ota_generation }}
           PIXEL_RUN: ${{ inputs.pixel_run }}
           PIXEL_STORAGE_CREDENTIALS: ${{ steps.storage_auth.outputs.credentials_file_path }}
         run: |
@@ -214,10 +226,15 @@ jobs:
           [[ "$OS_CHANNEL_TAG" == os-pilot ]] || { echo "Standalone publication requires the enrolled os-pilot channel" >&2; exit 1; }
           pnpm -s release os-manifest --ota "$work/ota.zip" --asset "$OS_ASSET_NAME" --tag "$OS_CHANNEL_TAG" --out "$work/alpha-os-update.json"
           live="https://github.com/AlphaPhone/alpha/releases/download/$OS_CHANNEL_TAG/alpha-os-update.json"
-          if ! curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 --max-filesize 65536 "$live" -o "$work/live.json" ||
-            ! cmp -s "$work/live.json" "$work/alpha-os-update.json"; then
-            pnpm -s release os-publish --run "$work/os-run.json" --ota "$work/ota.zip" --manifest "$work/alpha-os-update.json" --tag "$OS_CHANNEL_TAG" --enrollment aosp/pilot-system-update-enrollment.json --execute
+          if curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 --max-filesize 65536 "$live" -o "$work/live.json" &&
+            jq -en --slurpfile live "$work/live.json" --slurpfile candidate "$work/alpha-os-update.json" '
+              def offer: .url |= (split("/") | last);
+              ($live | length) == 1 and ($live[0] | offer) == ($candidate[0] | offer)'; then
+            pnpm -s release os-status --manifest "$work/live.json" --tag "$OS_CHANNEL_TAG"
+            exit 0
           fi
+          pnpm -s release os-publish --run "$work/os-run.json" --ota "$work/ota.zip" --manifest "$work/alpha-os-update.json" --tag "$OS_CHANNEL_TAG" --enrollment aosp/pilot-system-update-enrollment.json \
+            --pilot-signing "$PILOT_SIGNING" --pilot-object "$PILOT_OBJECT" --pilot-generation "$PILOT_GENERATION" --execute
           pnpm -s release os-status --run "$work/os-run.json" --manifest "$work/alpha-os-update.json" --tag "$OS_CHANNEL_TAG"
       - name: Preserve the authenticated inputs for independent download verification
         if: inputs.pixel_run != ''

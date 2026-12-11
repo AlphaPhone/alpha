@@ -104,6 +104,19 @@ jobs:
             curl -fsS --proto '=https' --max-redirs 0 -H "Authorization: Bearer $TOKEN" -o "$inputs/$field.zip" \
               "$STORAGE/storage/v1/b/$bucket/o/$object?generation=$generation&alt=media"
           done
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: build-tools;36.0.0
+          log-accepted-android-sdk-licenses: false
+      - name: Check the compiled keyboard and gesture navigation in the reviewed pilot target files
+        working-directory: apps/app
+        run: |
+          set -euo pipefail
+          target="$RUNNER_TEMP/os-inputs/targetFiles.zip"
+          digest=$(jq -er '.targetFiles.sha256' "$RUNNER_TEMP/os-plan-admitted.json")
+          echo "$digest  $target" | sha256sum -c -
+          pnpm -s aosp pilot-input-check --target-files "$target" --aapt2 "$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          echo "PILOT_INPUT_TARGET_SHA256=$digest" >> "$GITHUB_ENV"
       - name: Sign the admitted preserving update
         working-directory: apps/app
         env:
@@ -141,7 +154,7 @@ jobs:
           curl -fsS --proto '=https' --max-redirs 0 -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/zip" \
             -X POST --upload-file "$ALPHA_OS_WORK/ota.zip" -o "$ALPHA_OS_WORK/private-storage.json" \
             "$STORAGE/upload/storage/v1/b/$bucket/o?uploadType=media&name=$object&ifGenerationMatch=0"
-          node -e 'const fs=require("node:fs");const [receipt,stored,out]=process.argv.slice(1);const r=JSON.parse(fs.readFileSync(receipt));const s=JSON.parse(fs.readFileSync(stored));if(s.name!==r.outputObject||Number(s.size)!==r.bytes)process.exit(1);fs.writeFileSync(out,JSON.stringify({...r,privateStorage:{bucket:s.bucket,object:s.name,generation:s.generation,bytes:Number(s.size)}},null,2)+"\n")' \
+          node -e 'const fs=require("node:fs");const [receipt,stored,out]=process.argv.slice(1);const r=JSON.parse(fs.readFileSync(receipt));const s=JSON.parse(fs.readFileSync(stored));if(s.name!==r.outputObject||Number(s.size)!==r.bytes)process.exit(1);fs.writeFileSync(out,JSON.stringify({...r,inputDefaultsTargetFilesSha256:process.env.PILOT_INPUT_TARGET_SHA256,privateStorage:{bucket:s.bucket,object:s.name,generation:s.generation,bytes:Number(s.size)}},null,2)+"\n")' \
             "$receipt" "$ALPHA_OS_WORK/private-storage.json" "$ALPHA_OS_WORK/private-storage-receipt.json"
       - uses: actions/upload-artifact@v5
         with:

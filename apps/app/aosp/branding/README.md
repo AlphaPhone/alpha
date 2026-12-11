@@ -11,8 +11,8 @@ Settings, SystemUI, the keyguard, navigation controllers, permissions or account
 | Lock/Home wallpaper | Existing Alpha launcher mark and palette; Android WallpaperManager | True-black wallpaper with no artwork ("Ink"); native clock and notifications remain |
 | Native Settings, Wi-Fi, screen security | Complete AOSP Settings activities and preference hierarchy | DeviceDefault/Material color roles and app label |
 | Shade and Quick Settings | Complete AOSP SystemUI controllers, tiles and notification layouts | Shared system palette and Alpha labels |
-| Navigation | Existing Android navigation overlays and security gates | Gesture navigation enabled as the OS boot default via `ro.boot.vendor.overlay.theme`; three buttons remain a Settings option and recovery fallback |
-| Keyboard | Complete AOSP LatinIME input engine, languages, suggestions and accessibility | Alpha light/dark colors; dark default when no theme preference has been saved |
+| Navigation | Existing Android navigation overlays and security gates | Gesture navigation at boot and a one-time correction of the stock three-button mode after a preserving Pixel update |
+| Keyboard | Complete AOSP LatinIME input engine, languages, suggestions and accessibility | Alpha dark keyboard and a one-time transition from the stock light theme on Pixel |
 | Audio | Standard AOSP `/product/media/audio` ringtone, notification and alarm discovery | Minimalist Alpha OGG Vorbis sound pack (`Alpha_Ringtone.ogg`, `Alpha_Notification.ogg`, `Alpha_Alarm.ogg`) wired via `alpha-audio.mk` and `ro.config.*` defaults |
 | First-run setup | Existing Provision enterprise branch, completion and disable logic; existing Alpha account/permission onboarding | An additive welcome step links to the full native Wi-Fi/security screens and then Alpha |
 
@@ -60,9 +60,11 @@ so OverlayManagerService activates Android's standard mutable gestural navigatio
 default at boot whenever no navigation-mode overlay is enabled (covering both fresh installs
 and dirty flashes). The Alpha OS welcome also ensures the gestural overlay during fresh
 primary-user setup while `USER_SETUP_COMPLETE == 0` and retries at setup completion if the
-overlay service was unavailable at first. Any explicit navigation mode choice (including
-switching back to three-button navigation in Settings), managed profiles, and secondary users
-keep their settings. Android owns the gesture regions and dimensions; `AlphaFrameworkOverlay`
+overlay service was unavailable at first. On Pixel, SystemUI checks the current primary owner's mode when navigation
+initializes. If that owner still has stock three-button navigation, it selects the Android
+gesture overlay and verifies the selection before recording the migration. An unavailable
+overlay can be retried on the next navigation update or boot. Managed devices and other
+users keep their navigation settings, as do owners who later choose another mode. Android owns the gesture regions and dimensions; `AlphaFrameworkOverlay`
 keeps `config_navBarInteractionMode=0` as the recovery fallback when gesture activation is
 unavailable.
 `home-back-keyboard.patch` keeps its default-off Launcher3 product resource
@@ -72,11 +74,13 @@ default `false` in `hidden-navigation-handle.patch` and `true` in `AlphaNavigati
 hides only the Launcher3 taskbar gesture handle. Standard Alpha image staging includes that
 render-only change.
 
-LatinIME's default-theme resource applies only without a saved theme choice. Input engines,
-languages, predictions, correction, emoji, dictation affordances, the Contacts dictionary setting
-and permission behavior remain the existing implementation; `alpha-keyboard.xml` clears only
-`important_notice_suggest_contact_names` so fresh boots do not show the 23-hour contacts-notice
-banner over the suggestion strip. Both light and dark themes retain their existing style items.
+On Pixel the system LatinIME selects the Alpha theme when there is no saved preference.
+On first use after a preserving update it also migrates a saved stock light theme on the
+unmanaged primary user. The migration and the new preference share one write. Choosing a
+theme in keyboard settings records that choice immediately, including before first use.
+The migration runs inside LatinIME, so the owner's selected IME stays selected.
+The existing Alpha key layout and suggestion strip keep their phone, landscape and tablet
+dimensions. The product turns off the stock Contacts notice in every locale. The Contacts dictionary and its permission still follow the owner's settings.
 LatinIME's overlay is compiled into its APK through the scoped
 `PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS` entry: its private style attributes cannot be
 resolved from a separately generated runtime-overlay package. Other packages retain

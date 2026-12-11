@@ -68,7 +68,7 @@ const USAGE = [
   "pnpm release os-plan --plan FILE --plan-sha256 HEX",
   "pnpm release os-sign --plan FILE --plan-sha256 HEX --target-files FILE --ota-tools FILE --work NEW_DIR [--scratch TMPFS_DIR]",
   "pnpm release os-manifest --ota FILE --asset NAME --out NEW_FILE [--receipt FILE] [--tag TAG] [--archive-tag TAG]",
-  "pnpm release os-publish --run FILE --ota FILE --manifest FILE [--tag TAG] [--enrollment FILE] [--expected-pointer genesis|SHA256] [--execute]",
+  "pnpm release os-publish --run FILE --ota FILE --manifest FILE [--tag TAG] [--enrollment FILE] [--expected-pointer genesis|SHA256] [--pilot-signing RUN/ATTEMPT] [--execute]",
   "pnpm release os-status [--run FILE] [--min-timestamp N] [--manifest FILE] [--tag TAG]",
 ].join("\n");
 
@@ -267,6 +267,12 @@ const admit = (file: string, version: number) => Effect.gen(function* () {
   return read;
 });
 
+interface PilotDelivery {
+  readonly attempt: string | undefined;
+  readonly object: string | undefined;
+  readonly generation: string | undefined;
+}
+
 /** The most a manifest or a compare read from the network may hold. */
 const MANIFEST_BYTES = 64 * 1024;
 const REDIRECTS = 5;
@@ -280,6 +286,7 @@ export interface Served { readonly size: number; readonly sha256: string; readon
  * the last recorded release is kept.
  */
 export interface ChannelPort {
+  readonly checkPilotDelivery?: (manifestFile: string, receipt?: PilotDelivery) => Effect.Effect<unknown, ReleaseRefused>;
   readonly assets: Effect.Effect<ReadonlyMap<string, string | null>, ReleaseRefused>;
   readonly upload: (file: string, name: string, clobber: boolean) => Effect.Effect<unknown, ReleaseRefused>;
   readonly read: (url: string, bound: number) => Effect.Effect<Served, ReleaseRefused>;
@@ -470,6 +477,12 @@ export function githubChannelFor(
 ): ChannelPort {
   const repoFlag = `--repo=${repo}`;
   return {
+    ...(repoId === osChannelRepositoryId && tag === osChannelTag ? {
+      checkPilotDelivery: (manifestFile: string, receipt?: PilotDelivery) => Effect.try({ try: () => execFileSync("python3", [
+        resolve(app, "../../scripts/ci/app_update_producer.py"), "verify-pilot-delivery", receipt?.attempt ?? "",
+        resolve(manifestFile), receipt?.object ?? "", receipt?.generation ?? "",
+      ], { stdio: ["ignore", "ignore", "pipe"] }), catch: refused }),
+    } : {}),
     assets: Effect.gen(function* () {
       const id = (yield* runGh("release", "view", tag, repoFlag, "--json", "databaseId", "--jq", ".databaseId")).trim();
       if (!/^[1-9][0-9]*$/.test(id)) return yield* new ReleaseRefused({ message: `GitHub returned an invalid release ID for ${tag}` });
@@ -896,7 +909,7 @@ export function inspectOsOtaArchive(file: string, expectedCert: string = Os.pinn
  * verifies anonymous HTTPS download within the redirect cap, moves `alpha-os-update.json` only after
  * verification, and reads it back.
  */
-export const publishOsRelease = ({ run, port, archivePort, ota, manifestFile, assetName, manifest, modelManifest, tag = osChannelTag, expectedPointer }: {
+export const publishOsRelease = ({ run, port, archivePort, ota, manifestFile, assetName, manifest, modelManifest, tag = osChannelTag, expectedPointer, pilotDelivery }: {
   readonly run: ReturnType<typeof osRunOf>;
   readonly port: ChannelPort;
   readonly archivePort?: ChannelPort | undefined;
@@ -907,6 +920,7 @@ export const publishOsRelease = ({ run, port, archivePort, ota, manifestFile, as
   readonly modelManifest: OsManifest;
   readonly tag?: string;
   readonly expectedPointer?: string | undefined;
+  readonly pilotDelivery?: PilotDelivery;
 }, delays: readonly number[] = manifestReadbackDelays) => Effect.gen(function* () {
   if (!osChannelTagValid(tag)) {
     return yield* new ReleaseRefused({ message: `OS channel tag must match os-*, not ${JSON.stringify(tag)}` });
@@ -920,6 +934,9 @@ export const publishOsRelease = ({ run, port, archivePort, ota, manifestFile, as
   yield* attempt(() => requireGithubOtaSize(ota));
   const expectedSha256 = yield* attempt(() => sha256File(manifestFile));
   const before = yield* readOsPointer(port, tag);
+  if (port.checkPilotDelivery && (before.kind !== "Named" || before.sha256 !== expectedSha256)) {
+    yield* port.checkPilotDelivery(manifestFile, pilotDelivery);
+  }
   if (tag === Os.stableOsChannelTag && (!expectedPointer || !/^(genesis|[a-f0-9]{64})$/.test(expectedPointer))) {
     return yield* new ReleaseRefused({ message: "Production publication requires the protected stable predecessor" });
   }
@@ -1372,7 +1389,7 @@ const commands = {
     return manifest;
   }),
   "os-publish": (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
-    const found = yield* attempt(() => flags(argv, ["run", "ota", "manifest", "tag", "enrollment", "expected-pointer"], ["execute"]));
+    const found = yield* attempt(() => flags(argv, ["run", "ota", "manifest", "tag", "enrollment", "expected-pointer", "pilot-signing", "pilot-object", "pilot-generation"], ["execute"]));
     const [file = "", ota = "", manifestFile = ""] = yield* attempt(() => found.need("run", "ota", "manifest"));
     const tag = found.values.tag ?? osChannelTag;
     if (!osChannelTagValid(tag)) return yield* new UsageError({ message: `--tag must name an os-* release channel, not ${JSON.stringify(tag)}` });
@@ -1412,7 +1429,8 @@ const commands = {
     const osPort = port === githubChannel ? (tag === osChannelTag ? githubOsChannel : createGithubOsChannel(tag)) : port;
     const archivePort = port === githubChannel && archiveTag !== tag ? createGithubOsChannel(archiveTag) : undefined;
     const run = yield* attempt(() => osRunOf(file));
-    return { plan, executed: true, state: yield* publishOsRelease({ run, port: osPort, archivePort, ota, manifestFile, assetName, manifest, modelManifest, tag, expectedPointer: found.values["expected-pointer"] }) };
+    return { plan, executed: true, state: yield* publishOsRelease({ run, port: osPort, archivePort, ota, manifestFile, assetName, manifest, modelManifest, tag, expectedPointer: found.values["expected-pointer"],
+      pilotDelivery: { attempt: found.values["pilot-signing"], object: found.values["pilot-object"], generation: found.values["pilot-generation"] } }) };
   }),
   "os-status": (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
     const found = yield* attempt(() => flags(argv, ["run", "min-timestamp", "manifest", "tag"]));

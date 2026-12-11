@@ -10,8 +10,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
+import android.graphics.Insets;
 import android.net.Uri;
 import android.view.View;
+import android.view.WindowInsets;
 import android.webkit.WebView;
 import android.widget.FrameLayout;
 import java.lang.ref.WeakReference;
@@ -23,7 +25,9 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Robolectric;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.annotation.Config;
 
 /** Verifies MainActivity single-instance handoff, takeover retirement, Home intent classification, and WebView teardown. */
@@ -259,6 +263,34 @@ public final class MainActivityInstanceTest {
   assertEquals(0, live.finishedCount + live.finishedAndRemovedCount);
   assertEquals(4, live.receivedIntents.size());
   assertTrue(MainActivity.isLive());
+ }
+
+ // spec/app/assistant/dock.md, "Story: Type without losing the composer"
+ @Test public void theLauncherPageEndsAboveEachKeyboardAndReturnsToFullHeight() {
+  MainActivity activity = Robolectric.buildActivity(MainActivity.class).get();
+  FrameLayout container = new FrameLayout(activity);
+  WebView page = new WebView(activity);
+  container.addView(page);
+  setField(activity, "slot", container);
+  ReflectionHelpers.callInstanceMethod(activity, "followWindowInsets");
+
+  int[] childIme = {-1};
+  page.setOnApplyWindowInsetsListener((view, insets) -> {
+   childIme[0] = insets.getInsets(WindowInsets.Type.ime()).bottom;
+   return insets;
+  });
+  int height = 915;
+  for (int keyboard : new int[] {340, 210, 0}) {
+   var insets = new WindowInsets.Builder()
+     .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, keyboard))
+     .setVisible(WindowInsets.Type.ime(), keyboard > 0).build();
+   container.dispatchApplyWindowInsets(insets);
+   container.measure(View.MeasureSpec.makeMeasureSpec(412, View.MeasureSpec.EXACTLY),
+     View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+   assertEquals(height - keyboard, page.getMeasuredHeight());
+   assertEquals(0, childIme[0]);
+  }
+  page.destroy();
  }
 
  @Test public void endWebViewDetachesAndDestroysWebViewIdempotently() {

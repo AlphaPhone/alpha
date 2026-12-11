@@ -1,28 +1,114 @@
 diff --git a/java/res/values/config.xml b/java/res/values/config.xml
-index 33bcb06..3c44c86 100644
 --- a/java/res/values/config.xml
 +++ b/java/res/values/config.xml
-@@ -109,4 +109,6 @@
+@@ -109,4 +109,7 @@
      <string-array name="keyboard_switcher_symbols_shifted" translatable="false">
          <item>58,32</item> <!-- KeyEvent.KEYCODE_ALT_RIGHT , KeyEvent.META_ALT_RIGHT_ON -->
      </string-array>
 +    <!-- Negative keeps the upstream default; a product may select an available theme. -->
 +    <integer name="config_default_keyboard_theme">-1</integer>
++    <bool name="config_show_suggest_contacts_notice">true</bool>
  </resources>
 diff --git a/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java b/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java
-index 006d086..b55d9d2 100644
 --- a/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java
 +++ b/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java
-@@ -169,6 +169,12 @@ public final class KeyboardTheme implements Comparable<KeyboardTheme> {
+@@ -16,10 +16,13 @@
+ 
+ package com.android.inputmethod.keyboard;
+ 
++import android.app.admin.DevicePolicyManager;
++import android.content.ComponentName;
+ import android.content.Context;
+ import android.content.SharedPreferences;
+ import android.os.Build;
+ import android.os.Build.VERSION_CODES;
++import android.os.UserManager;
+ import android.preference.PreferenceManager;
+ import android.util.Log;
+ 
+@@ -28,12 +31,15 @@
+ 
+ import java.util.ArrayList;
+ import java.util.Arrays;
++import java.util.List;
+ 
+ public final class KeyboardTheme implements Comparable<KeyboardTheme> {
+     private static final String TAG = KeyboardTheme.class.getSimpleName();
+ 
+     static final String KLP_KEYBOARD_THEME_KEY = "pref_keyboard_layout_20110916";
+     static final String LXX_KEYBOARD_THEME_KEY = "pref_keyboard_theme_20140509";
++
++    private static final String ALPHA_THEME_MIGRATED = "alpha_keyboard_theme_v1";
+ 
+     // These should be aligned with Keyboard.themeId and Keyboard.Case.keyboardTheme
+     // attributes' values in attrs.xml.
+@@ -163,13 +169,39 @@
+     static void saveKeyboardThemeId(final int themeId, final SharedPreferences prefs,
+             final int sdkVersion) {
+         final String prefKey = getPreferenceKey(sdkVersion);
+-        prefs.edit().putString(prefKey, Integer.toString(themeId)).apply();
++        prefs.edit().putString(prefKey, Integer.toString(themeId))
++                .putBoolean(ALPHA_THEME_MIGRATED, true).apply();
+     }
+ 
      public static KeyboardTheme getKeyboardTheme(final Context context) {
          final SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
          final KeyboardTheme[] availableThemeArray = getAvailableThemeArray(context);
-+        if (!prefs.contains(LXX_KEYBOARD_THEME_KEY) && !prefs.contains(KLP_KEYBOARD_THEME_KEY)) {
-+            final KeyboardTheme preferred = searchKeyboardThemeById(
-+                    context.getResources().getInteger(R.integer.config_default_keyboard_theme),
-+                    availableThemeArray);
-+            if (preferred != null) return preferred;
+-        return getKeyboardTheme(prefs, BuildCompatUtils.EFFECTIVE_SDK_INT, availableThemeArray);
++        final KeyboardTheme preferred = searchKeyboardThemeById(
++                context.getResources().getInteger(R.integer.config_default_keyboard_theme),
++                availableThemeArray);
++        if (preferred != null) migrateAlphaTheme(context, prefs, preferred);
++        final KeyboardTheme saved = getKeyboardTheme(prefs, BuildCompatUtils.EFFECTIVE_SDK_INT,
++                availableThemeArray);
++        if (preferred != null
++                && !prefs.contains(LXX_KEYBOARD_THEME_KEY) && !prefs.contains(KLP_KEYBOARD_THEME_KEY)) {
++            return preferred;
 +        }
-         return getKeyboardTheme(prefs, BuildCompatUtils.EFFECTIVE_SDK_INT, availableThemeArray);
++        return saved;
++    }
++
++    private static void migrateAlphaTheme(final Context context, final SharedPreferences prefs,
++            final KeyboardTheme preferred) {
++        if (prefs.getBoolean(ALPHA_THEME_MIGRATED, false)) return;
++        final UserManager users = context.getSystemService(UserManager.class);
++        final DevicePolicyManager policy = context.getSystemService(DevicePolicyManager.class);
++        if (users == null || !users.isSystemUser() || policy == null) return;
++        final List<ComponentName> admins = policy.getActiveAdmins();
++        if (admins != null && !admins.isEmpty()) return;
++        final SharedPreferences.Editor migration = prefs.edit();
++        if (Integer.toString(THEME_ID_LXX_LIGHT).equals(prefs.getString(LXX_KEYBOARD_THEME_KEY, null))) {
++            migration.putString(LXX_KEYBOARD_THEME_KEY, Integer.toString(preferred.mThemeId));
++        }
++        migration.putBoolean(ALPHA_THEME_MIGRATED, true).apply();
      }
  
+     /* package private for testing */
+diff --git a/java/src/com/android/inputmethod/latin/utils/ImportantNoticeUtils.java b/java/src/com/android/inputmethod/latin/utils/ImportantNoticeUtils.java
+--- a/java/src/com/android/inputmethod/latin/utils/ImportantNoticeUtils.java
++++ b/java/src/com/android/inputmethod/latin/utils/ImportantNoticeUtils.java
+@@ -83,7 +83,8 @@
+     public static boolean shouldShowImportantNotice(final Context context,
+             final SettingsValues settingsValues) {
+         // Check to see whether "Use Contacts" is enabled by the user.
+-        if (!settingsValues.mUseContactsDict) {
++        if (!context.getResources().getBoolean(R.bool.config_show_suggest_contacts_notice)
++                || !settingsValues.mUseContactsDict) {
+             return false;
+         }
+ 
+diff --git a/java/src/com/android/inputmethod/latin/LatinIME.java b/java/src/com/android/inputmethod/latin/LatinIME.java
+--- a/java/src/com/android/inputmethod/latin/LatinIME.java
++++ b/java/src/com/android/inputmethod/latin/LatinIME.java
+@@ -1992,6 +1992,11 @@
+         final Keyboard keyboard = mKeyboardSwitcher.getKeyboard();
+         final int keyboardMode = keyboard != null ? keyboard.mId.mMode : -1;
+         p.println("  Keyboard mode = " + keyboardMode);
++        if (keyboard != null) {
++            p.println("  Keyboard theme = " + keyboard.mThemeId);
++            p.println("  Keyboard width = " + keyboard.mOccupiedWidth);
++            p.println("  Keyboard height = " + keyboard.mOccupiedHeight);
++        }
+         final SettingsValues settingsValues = mSettings.getCurrent();
+         p.println(settingsValues.dump());
+         p.println(mDictionaryFacilitator.dump(this /* context */));

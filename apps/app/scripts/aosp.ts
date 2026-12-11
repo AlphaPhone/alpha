@@ -434,6 +434,7 @@ const USAGE = [
   "pnpm aosp enroll --checkout DIR --certificate PEM --product-makefile-sha256 HEX --receipt NEW_FILE [--purpose qualification] [--execute]",
   "pnpm aosp enrollment-check",
   "pnpm aosp qualification-check",
+  "pnpm aosp pilot-input-check --target-files FILE [--aapt2 PATH]",
   "pnpm aosp publication-check --candidate SIGNED_RECORD [--prior PREVIOUS_SIGNED_RECORD]",
   "pnpm aosp os --ledger FILE stage | pass --gate GATE | enable | check --from RECORD|stock --to RECORD | start | interrupt | resume | finish | retain-known-good | fallback --to stock --image FILE | fallback --to known-good | drill --drill DRILL --passed|--failed",
   "pnpm aosp suite validate [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-themes] [--with-heliboard] [--with-seedvault] [--with-native-ui]",
@@ -702,6 +703,7 @@ const KEYBOARD_DEFAULT_THEME_RES = "integer/config_default_keyboard_theme";
 const LATIN_IME_THEME_SOURCE = "packages/inputmethods/LatinIME/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java";
 const KEYBOARD_DARK_BG_RES = "color/key_background_lxx_dark";
 const KEYBOARD_CONTACTS_NOTICE_RES = "string/important_notice_suggest_contact_names";
+const KEYBOARD_CONTACTS_NOTICE_ENABLED = "bool/config_show_suggest_contacts_notice";
 const KEYBOARD_DARK_THEME_ID = "4";
 const KEYBOARD_DARK_BG_COLOR = "#ff101010";
 
@@ -715,6 +717,7 @@ export function stageKeyboardAndNavigationDefaults(features: string): void {
       "alpha_keyboard_overlay_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/keyboard-overlay",
       "PRODUCT_PACKAGE_OVERLAYS += $(alpha_keyboard_overlay_dir)",
       "PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS += $(alpha_keyboard_overlay_dir)",
+      "PRODUCT_PACKAGES += NavigationBarModeGesturalOverlay",
       `PRODUCT_PRODUCT_PROPERTIES += ${GESTURE_NAV_OVERLAY_PROP}`,
       "",
     ].join("\n"),
@@ -851,7 +854,8 @@ const builtLauncherProblems = (options: { readonly staged: string; readonly out:
   const policyMatches = [declaration, overlay].every((file) => existsSync(file) === provisioned)
     && markers.every((file) => existsSync(file) === provisioned && (!provisioned || readFileSync(file, "utf8") === productionImageFeatureXml(launcher.packageName)));
   const home = yield* builtHomeProblems(out, aapt2, launcher.packageName, core);
-  const uxDefaults = yield* builtKeyboardAndNavigationProblems(out, aapt2, yield* attempt(() => readsDefaultKeyboardTheme(aospSource)));
+  const pixel = existsSync(join(staged, "physical-product.json"));
+  const uxDefaults = yield* builtKeyboardAndNavigationProblems(out, aapt2, pixel || (yield* attempt(() => readsDefaultKeyboardTheme(aospSource))));
   return [...built.problems.map(said), ...nativeTelephonyProblems, ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`]), ...(policyMatches ? [] : ["the built product's image provisioning feature differs from the staged policy"]), ...home, ...uxDefaults];
 });
 
@@ -861,7 +865,7 @@ const readsDefaultKeyboardTheme = (aospSource: string) => {
   return existsSync(file) && readFileSync(file, "utf8").includes("R.integer.config_default_keyboard_theme");
 };
 
-/** Verifies the built product boots into gesture navigation (not 3-button) and ships Alpha's minimalist dark keyboard, by default where its LatinIME reads the default theme. */
+/** Checks the packaged keyboard resources and the Android overlay selected by the boot property. */
 const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultThemeRead: boolean) => Effect.gen(function* () {
   const problems: string[] = [];
   const propFile = ["product/etc/build.prop", "product/build.prop"].map((rel) => join(out, rel)).find((file) => existsSync(file));
@@ -878,13 +882,26 @@ const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultT
       problems.push(`product build.prop ro.boot.vendor.overlay.theme is ${entries.length === 0 ? "missing" : JSON.stringify(entries.map((row) => row.join(";")))}, expected ${GESTURE_NAV_OVERLAY}`);
     }
   }
+  const gestureApk = join(out, "product/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk");
+  if (!existsSync(gestureApk)) {
+    problems.push("the gestural navigation overlay APK is missing from the product image");
+  } else {
+    const manifest = yield* attempt(() => compiledManifest(aapt2, gestureApk));
+    const overlay = manifest?.children.find((node) => node.name === "overlay");
+    const table = yield* attempt(() => execFileSync(aapt2, ["dump", "resources", gestureApk], { encoding: "utf8" }));
+    if (manifest?.attrs.package !== GESTURE_NAV_OVERLAY || overlay?.attrs.targetPackage !== "android"
+      || overlay.attrs.category !== "com.android.internal.navigation_bar_mode"
+      || !/^\s*resource 0x[\da-f]+ integer\/config_navBarInteractionMode[^\n]*\n\s*\(\) 2\s*$/m.test(table)) {
+      problems.push("the product's gestural overlay must select Android navigation mode 2");
+    }
+  }
   const latinIme = LATIN_IME_APKS.find((rel) => existsSync(join(out, rel)));
   if (latinIme === undefined) {
     problems.push(`the built product has no LatinIME.apk at ${LATIN_IME_APKS.join(" or ")}`);
   } else {
     const keyboard = yield* appliedResources({
       out, aapt2, target: LATIN_IME_PACKAGE, base: latinIme,
-      resources: [KEYBOARD_DEFAULT_THEME_RES, KEYBOARD_DARK_BG_RES, KEYBOARD_CONTACTS_NOTICE_RES],
+      resources: [KEYBOARD_DEFAULT_THEME_RES, KEYBOARD_DARK_BG_RES, KEYBOARD_CONTACTS_NOTICE_RES, KEYBOARD_CONTACTS_NOTICE_ENABLED],
     });
     const themeEntry = keyboard.applied[KEYBOARD_DEFAULT_THEME_RES];
     const theme = themeEntry?.layers.at(-1)?.value ?? themeEntry?.base;
@@ -897,6 +914,10 @@ const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultT
       problems.push(`LatinIME ${KEYBOARD_DARK_BG_RES} is ${bg ?? "unread"}, not ${KEYBOARD_DARK_BG_COLOR} (Alpha minimalist dark keyboard)`);
     }
     const noticeEntry = keyboard.applied[KEYBOARD_CONTACTS_NOTICE_RES];
+    const showNotice = keyboard.applied[KEYBOARD_CONTACTS_NOTICE_ENABLED];
+    if (defaultThemeRead && (showNotice?.layers.at(-1)?.value ?? showNotice?.base) !== "false") {
+      problems.push("LatinIME must disable the contact-name banner for every locale");
+    }
     const notice = noticeEntry?.layers.at(-1)?.value ?? noticeEntry?.base;
     if (notice !== "") {
       problems.push(`LatinIME ${KEYBOARD_CONTACTS_NOTICE_RES} is ${JSON.stringify(notice ?? "unread")}, not "" (suppressed first-boot banner)`);
@@ -914,6 +935,11 @@ const DEFAULT = "android.intent.category.DEFAULT";
 const SETUP = "android.intent.category.SETUP_WIZARD";
 const SETTINGS = "android.settings.SETTINGS";
 type ManifestElement = ReturnType<typeof parseXmlTree>;
+
+function compiledManifest(aapt2: string, apk: string) {
+  const tree = execFileSync(aapt2, ["dump", "xmltree", "--file", "AndroidManifest.xml", apk], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  return parseXmlTree(tree, { decodeAttribute: parseAaptAttributeValue }).children.find((node) => node.name === "manifest");
+}
 
 const named = (filter: ManifestElement, tag: string, name: string) =>
   filter.children.some((child) => child.name === tag && child.attrs.name === name);
@@ -969,8 +995,7 @@ const builtHomeProblems = (out: string, aapt2: string, packageName: string, core
   const settings = new Map<string, { pkg: string; exported: boolean }>();
   const problems: string[] = [];
   for (const { apk, privileged } of productApps(out, aapt2)) {
-    const tree = parseXmlTree(execFileSync(aapt2, ["dump", "xmltree", "--file", "AndroidManifest.xml", apk], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }), { decodeAttribute: parseAaptAttributeValue });
-    const manifest = tree.children.find((node) => node.name === "manifest");
+    const manifest = compiledManifest(aapt2, apk);
     const pkg = manifest?.attrs.package;
     const app = manifest?.children.find((node) => node.name === "application");
     if (!pkg) {
@@ -2767,6 +2792,33 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
   }
 });
 
+const pilotInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
+  const found = yield* attempt(() => flags(argv, { valued: ["target-files", "aapt2"] }));
+  const archive = found.values["target-files"];
+  if (!archive) return yield* new UsageError({ message: "pilot-input-check needs --target-files FILE" });
+  const work = yield* attempt(() => mkdtempSync(join(tmpdir(), "alpha-pilot-input-")));
+  return yield* Effect.ensuring(Effect.gen(function* () {
+    yield* attempt(() => {
+      const entries = execFileSync("unzip", ["-Z1", archive], { encoding: "utf8", maxBuffer: 32 << 20 }).trimEnd().split("\n");
+      if (entries.some(name => /\/(?:AlphaHeliBoardImeOverlay|HeliBoard)\.apk$/.test(name))) throw new Error("Pilot image contains a competing keyboard");
+      for (const name of entries) {
+        const member = /^(SYSTEM|VENDOR|ODM|OEM|PRODUCT|SYSTEM_EXT)\/(overlay\/(?:[\w.+-]+\/)*[\w.+-]+\.(?:apk|xml)|app\/LatinIME\/LatinIME\.apk|(?:etc\/)?build\.prop)$/.exec(name);
+        if (!member) continue;
+        if (name === "PRODUCT/overlay/partition_order.xml" || name.endsWith("/overlay/config/config.xml")) throw new Error("Pilot overlay activation order cannot be verified");
+        const [, partition = "", relative = ""] = member;
+        if (relative.split("/").some(part => part === "." || part === "..")) throw new Error("Invalid pilot archive path");
+        const dest = join(work, partition.toLowerCase(), relative);
+        mkdirSync(dirname(dest), { recursive: true });
+        writeFileSync(dest, execFileSync("unzip", ["-p", archive, name], { maxBuffer: 256 << 20 }), { flag: "wx" });
+      }
+      if (LATIN_IME_APKS.filter(file => existsSync(join(work, file))).length !== 1) throw new Error("Pilot image must have exactly one LatinIME");
+    });
+    const problems = yield* builtKeyboardAndNavigationProblems(work, found.values.aapt2 ?? "aapt2", true);
+    if (problems.length) return yield* new StageRefused({ problems, message: problems.join("; ") });
+    return { verified: true };
+  }), Effect.sync(() => rmSync(work, { recursive: true, force: true })));
+});
+
 const publicationCheck = (argv: readonly string[]) => Effect.gen(function* () {
   const found = yield* attempt(() => flags(argv, { valued: ["candidate", "prior"] }));
   const candidate = found.values.candidate;
@@ -2777,7 +2829,7 @@ const publicationCheck = (argv: readonly string[]) => Effect.gen(function* () {
   return { compatible: true };
 });
 
-const commands = { stage, "publication-check": publicationCheck, "launcher-check": launcherCheck, "source-request": pixelSource, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, os, suite } as const;
+const commands = { stage, "pilot-input-check": pilotInputCheck, "publication-check": publicationCheck, "launcher-check": launcherCheck, "source-request": pixelSource, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, os, suite } as const;
 
 /** One `pnpm aosp` command, as an effect over Node's services. */
 export const aosp = (argv: readonly string[]) => dispatch(commands, argv, (message) => new UsageError({ message }));
