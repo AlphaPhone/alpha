@@ -4,7 +4,17 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val codecSource = rootProject.file("../../../../.eliza/packages/os/android/messages/src/main/java")
+val mmsCodec = "ai/eliza/plugins/messages/MmsPdu.java"
+val stagedMmsDir = layout.buildDirectory.dir("staged-src/mms")
+val stageMmsCodec by tasks.registering(Sync::class) {
+    from(codecSource) { include(mmsCodec) }
+    into(stagedMmsDir)
+    inputs.file(codecSource.resolve(mmsCodec)).withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 android {
+    sourceSets.getByName("main").java.srcDir(stagedMmsDir)
     namespace = "ai.alphacompute.nativeapp.messages"
     compileSdk = 36
 
@@ -31,6 +41,9 @@ android {
         compose = true
     }
 }
+
+tasks.named("preBuild") { dependsOn(stageMmsCodec) }
+tasks.withType<JavaCompile>().configureEach { dependsOn(stageMmsCodec) }
 
 kotlin {
     compilerOptions {

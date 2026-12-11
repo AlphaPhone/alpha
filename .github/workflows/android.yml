@@ -15,6 +15,7 @@ on:
       - 'packages/**'
       - 'scripts/ci/**'
       - '.github/actions/setup/**'
+      - '.github/actions/native-messages/**'
       - '.nvmrc'
       - 'eliza.lock.json'
       - 'package.json'
@@ -83,8 +84,9 @@ jobs:
               run_build=false
             fi
             if ! awk '
-              /^"/ || /^apps\/app\/(android\/alpha-native|aosp\/native-suite)\// ||
-              /^\.github\/(workflows\/android\.yml|actions\/setup\/)/ { found = 1 }
+              /^"/ || /^eliza\.lock\.json$/ ||
+              /^apps\/app\/(android\/(alpha-native|alpha-control|alpha-notifications|alpha-ipc|alpha-play-bridge|alpha-theme-bridge)|aosp\/native-suite)\// ||
+              /^\.github\/(workflows\/android\.yml|actions\/(setup|native-messages)\/)/ { found = 1 }
               END { exit !found }' <<< "$changed"; then
               run_native_suite=false
             fi
@@ -135,6 +137,7 @@ jobs:
           python-version: "3.12"
       - name: Verify AOSP native-suite staging plan
         run: python3 -m unittest apps/app/aosp/native-suite/test_native_suite_plan.py -v
+      - uses: ./.github/actions/native-messages
       - name: Build and test pure-native Alpha suite APKs
         working-directory: apps/app/android/alpha-native
         env:

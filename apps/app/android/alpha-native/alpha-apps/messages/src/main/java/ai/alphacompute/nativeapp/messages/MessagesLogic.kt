@@ -34,6 +34,7 @@ data class MessageBubble(
     val dateGroup: String = "Today",
     val deliveryLabel: String? = null,
     val timestampEpochMs: Long = 0L,
+    val media: MessageMedia? = null,
 )
 
 data class MessageThread(

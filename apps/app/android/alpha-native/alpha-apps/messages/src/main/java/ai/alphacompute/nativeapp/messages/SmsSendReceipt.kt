@@ -53,10 +53,13 @@ class SmsPartSentReceiver : BroadcastReceiver() {
         val uri = intent.data ?: return
         if (uri.scheme != "alpha-sms" || uri.host != "sent" || uri.pathSegments.size != 4) return
         val (id, timestamp, parts, index) = uri.pathSegments
-        SmsSendReceipt(
+        val receipt = SmsSendReceipt(
             id.toLongOrNull() ?: return,
             timestamp.toLongOrNull() ?: return,
             parts.toIntOrNull() ?: return,
-        ).record(context, index.toIntOrNull() ?: return, resultCode == Activity.RESULT_OK)
+        )
+        val part = index.toIntOrNull() ?: return
+        val success = resultCode == Activity.RESULT_OK
+        persistAsync { receipt.record(context.applicationContext, part, success) }
     }
 }

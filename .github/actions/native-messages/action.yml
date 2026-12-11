@@ -1,0 +1,22 @@
+name: Pinned Eliza messaging sources
+description: Prepare the Java MMS codec and SMS journal for a standalone Android suite build
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      run: |
+        set -euo pipefail
+        commit=$(jq -er 'select(.remote == "https://github.com/elizaOS/eliza.git") | .commit | select(test("^[a-f0-9]{40}$"))' eliza.lock.json)
+        echo "commit=$commit" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: elizaOS/eliza
+        ref: ${{ steps.pin.outputs.commit }}
+        path: .eliza
+        persist-credentials: false
+        sparse-checkout-cone-mode: false
+        sparse-checkout: |
+          /packages/os/android/messages/src/main/java/ai/eliza/plugins/messages/MmsPdu.java
+          /packages/os/android/messages/src/main/java/ai/eliza/plugins/messages/ReviewedSmsSendCore.java
+          /packages/os/android/messages/src/main/java/ai/eliza/plugins/messages/SmsSendJournal.java

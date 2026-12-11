@@ -120,6 +120,12 @@ and the split sheet returned to the same Photos activity.
 
 ## Verification
 
+Messages uses the pure Java codec and send journal from the Eliza revision
+in `eliza.lock.json`. Run `pnpm eliza` from the repository root before
+building locally. Standalone CI checks out those Java sources at the same
+commit. Gradle stages the files in its build directory.
+
 ```bash
+(cd apps/app/android/alpha-native && ./gradlew assembleDebug testDebugUnitTest lintDebug)
 python3 apps/app/aosp/native-suite/test_native_suite_plan.py
 ```

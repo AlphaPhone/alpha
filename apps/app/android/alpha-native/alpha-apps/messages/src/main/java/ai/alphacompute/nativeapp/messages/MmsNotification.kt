@@ -1,12 +1,22 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.eliza.plugins.messages.MmsPdu
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.provider.Telephony
+import android.provider.Telephony.Mms
 import java.net.URI
+import java.security.MessageDigest
 
-/** M-Notification.ind contains a retrieval reference, never a received media body. */
+data class MessageMedia(
+    val rowId: Long,
+    val pendingKey: String? = null,
+    val images: List<Long> = emptyList(),
+    val subscription: Int = -1,
+    val sizeBytes: Long = 0,
+)
+
 internal data class MmsNotification(
     val transaction: String,
     val location: String,
@@ -14,179 +24,196 @@ internal data class MmsNotification(
     val expirySeconds: Long,
     val sizeBytes: Long,
 ) {
+    init {
+        require(transaction.length in 1..256 && transaction.all { it in '!'..'~' })
+        val url = URI(location)
+        require(location.length <= 4096 && url.scheme in setOf("https", "http"))
+        require(!url.host.isNullOrBlank() && url.userInfo == null && url.fragment == null)
+        require(sizeBytes >= 0 && expirySeconds >= 0)
+        require(sender == null || SmsSendGate.destination(sender) == sender)
+    }
+
+    fun key(rowId: Long, subscription: Int): String {
+        val key = listOf(rowId, subscription, transaction, location, sender, expirySeconds, sizeBytes).joinToString("\n")
+        return MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
+    fun retrieved(data: ByteArray): MmsPdu.Message {
+        val result = MmsPdu.parse(data)
+        require(result.type == RETRIEVED && (result.retrieveStatus == -1 || result.retrieveStatus == MmsPdu.RESPONSE_OK))
+        require(result.transactionId == null || result.transactionId == transaction)
+        require(result.from == null || sender == null || SmsSendGate.sameRecipient(result.from, sender))
+        require(result.from == null || SmsSendGate.destination(result.from) != null)
+        require(result.parts.isNotEmpty() && result.parts.any { it.contentType != "application/smil" && it.data.isNotEmpty() })
+        return result
+    }
+
     companion object {
-        const val TYPE = 0x82
-        const val FROM = 0x89
+        const val TYPE = MmsPdu.NOTIFICATION_IND
+        const val RETRIEVED = MmsPdu.RETRIEVE_CONF
+        const val FROM = 137
+        const val TO = 151
+        const val CC = 130
+        const val MAX_BYTES = 2 * 1024 * 1024
 
         fun decode(data: ByteArray, nowSeconds: Long): MmsNotification? {
-            if (data.size !in 2..65536) return null
+            if (data.size !in 3..65536) return null
             return runCatching {
-                val cursor = MmsCursor(data)
-                require(cursor.byte() == 0x8c && cursor.byte() == TYPE)
-                var transaction: String? = null
-                var location: String? = null
-                var sender: String? = null
-                var expiry: Long? = null
-                var size: Long? = null
-                while (cursor.remaining > 0) {
-                    when (cursor.byte()) {
-                        0x98 -> {
-                            require(transaction == null)
-                            transaction = cursor.text().also { require(it.length in 1..256) }
-                        }
-                        0x83 -> {
-                            require(location == null)
-                            location = cursor.text().also {
-                                val url = URI(it)
-                                require(it.length <= 4096 && url.scheme in setOf("https", "http"))
-                                require(!url.host.isNullOrBlank() && url.userInfo == null)
-                            }
-                        }
-                        0x88 -> {
-                            val value = cursor.field()
-                            val kind = value.byte()
-                            require(kind == 0x80 || kind == 0x81)
-                            val seconds = value.integer()
-                            expiry = if (kind == 0x81) Math.addExact(nowSeconds, seconds) else seconds
-                        }
-                        0x8e -> size = cursor.integer()
-                        FROM -> {
-                            val value = cursor.field()
-                            if (value.byte() == 0x80) {
-                                val encoded = if (value.peek() <= 31) value.field().apply { integer() } else value
-                                val number = encoded.text().substringBefore("/TYPE=")
-                                sender = SmsSendGate.destination(number)
-                            }
-                        }
-                        in 0x80..0xff -> cursor.skip()
-                        else -> {
-                            cursor.text()
-                            cursor.skip()
-                        }
+                val message = MmsPdu.parse(data)
+                require(message.type == TYPE && message.expiry != -1L && message.contentType == null)
+                val transaction = requireNotNull(message.transactionId)
+                val location = requireNotNull(message.contentLocation)
+                val encoded = data.toString(Charsets.ISO_8859_1)
+                for ((field, value) in listOf('\u0098' to transaction, '\u0083' to location)) {
+                    val offset = encoded.lastIndexOf("$field$value\u0000")
+                    if (offset > 2) {
+                        val prefix = MmsPdu.parse(data.copyOf(offset))
+                        require(if (field == '\u0098') prefix.transactionId == null else prefix.contentLocation == null)
                     }
                 }
-                MmsNotification(
-                    requireNotNull(transaction), requireNotNull(location), sender,
-                    requireNotNull(expiry), requireNotNull(size),
-                )
+                val expiry = if (message.expiry < 0) Math.subtractExact(nowSeconds, message.expiry) else message.expiry
+                MmsNotification(transaction, location, message.from?.let(SmsSendGate::destination), expiry, message.size)
             }.getOrNull()
         }
     }
 }
 
-private class MmsCursor(private val data: ByteArray) {
-    private var offset = 0
-    val remaining get() = data.size - offset
-    fun peek(): Int = data[offset].toInt() and 255
-    fun byte(): Int = peek().also { offset++ }
-
-    fun text(): String {
-        if (peek() == 0x7f) byte()
-        val start = offset
-        while (byte() != 0) Unit
-        return String(data, start, offset - start - 1, Charsets.ISO_8859_1)
-    }
-
-    fun integer(): Long {
-        val length = byte()
-        if (length >= 128) return (length and 127).toLong()
-        require(length in 1..8)
-        var result = 0L
-        repeat(length) { result = (result shl 8) or byte().toLong() }
-        require(result >= 0)
-        return result
-    }
-
-    fun field(): MmsCursor {
-        var length = byte()
-        if (length == 31) {
-            length = 0
-            do {
-                val next = byte()
-                require(length < 65536)
-                length = (length shl 7) or (next and 127)
-            } while (next >= 128)
-        }
-        require(length <= remaining)
-        val field = MmsCursor(data.copyOfRange(offset, offset + length))
-        offset += length
-        return field
-    }
-
-    fun skip() {
-        when (peek()) {
-            in 0..31 -> field()
-            in 32..127 -> text()
-            else -> byte()
-        }
-    }
-}
-
 internal object MmsInbox {
+    private const val PREVIEW_CHARS = 8192
+    val imageTypes = setOf("image/jpeg", "image/png", "image/gif", "image/webp")
+    private val mediaColumns = arrayOf(
+        Mms._ID, Mms.THREAD_ID, Mms.DATE, Mms.READ, Mms.EXPIRY, Mms.MESSAGE_TYPE, Mms.MESSAGE_BOX,
+        Mms.SUBSCRIPTION_ID, Mms.MESSAGE_SIZE, Mms.TRANSACTION_ID, Mms.CONTENT_LOCATION, Mms.SUBJECT,
+    )
+
+    @Synchronized
     fun insert(context: Context, notice: MmsNotification, subscription: Int, nowSeconds: Long): Boolean {
         val resolver = context.contentResolver
         val duplicate = resolver.query(
-            Telephony.Mms.CONTENT_URI,
-            arrayOf(Telephony.Mms._ID),
-            "${Telephony.Mms.CONTENT_LOCATION}=? AND ${Telephony.Mms.TRANSACTION_ID}=? AND ${Telephony.Mms.SUBSCRIPTION_ID}=?",
+            Mms.CONTENT_URI,
+            arrayOf(Mms._ID),
+            "${Mms.CONTENT_LOCATION}=? AND ${Mms.TRANSACTION_ID}=? AND ${Mms.SUBSCRIPTION_ID}=?",
             arrayOf(notice.location, notice.transaction, subscription.toString()),
             null,
         )?.use { it.moveToFirst() } ?: return false
         if (duplicate) return false
         val sender = notice.sender
         val values = ContentValues().apply {
-            put(Telephony.Mms.TRANSACTION_ID, notice.transaction)
-            put(Telephony.Mms.CONTENT_LOCATION, notice.location)
-            put(Telephony.Mms.MESSAGE_TYPE, MmsNotification.TYPE)
-            put(Telephony.Mms.MESSAGE_SIZE, notice.sizeBytes)
-            put(Telephony.Mms.SUBSCRIPTION_ID, subscription)
-            put(Telephony.Mms.DATE, nowSeconds)
-            put(Telephony.Mms.EXPIRY, notice.expirySeconds)
-            put(Telephony.Mms.READ, 0)
-            put(Telephony.Mms.SEEN, 0)
-            if (sender != null) put(Telephony.Mms.THREAD_ID, Telephony.Threads.getOrCreateThreadId(context, sender))
+            put(Mms.TRANSACTION_ID, notice.transaction)
+            put(Mms.CONTENT_LOCATION, notice.location)
+            put(Mms.MESSAGE_TYPE, MmsNotification.TYPE)
+            put(Mms.MESSAGE_SIZE, notice.sizeBytes)
+            put(Mms.SUBSCRIPTION_ID, subscription)
+            put(Mms.DATE, nowSeconds)
+            put(Mms.EXPIRY, notice.expirySeconds)
+            put(Mms.READ, 0)
+            put(Mms.SEEN, 0)
+            if (sender != null) put(Mms.THREAD_ID, Telephony.Threads.getOrCreateThreadId(context, sender))
         }
-        val uri = resolver.insert(Telephony.Mms.Inbox.CONTENT_URI, values) ?: return false
-        if (sender != null) {
-            val address = ContentValues().apply {
-                put(Telephony.Mms.Addr.ADDRESS, sender)
-                put(Telephony.Mms.Addr.TYPE, MmsNotification.FROM)
-                put(Telephony.Mms.Addr.CHARSET, 106)
-            }
-            resolver.insert(Uri.parse("content://mms/${uri.lastPathSegment}/addr"), address)
+        val uri = resolver.insert(Mms.Inbox.CONTENT_URI, values) ?: return false
+        if (sender != null) runCatching {
+            insertAddress(context, requireNotNull(uri.lastPathSegment).toLong(), sender, MmsNotification.FROM)
         }
         return true
+    }
+
+    fun insertAddress(context: Context, row: Long, address: String, type: Int): Uri {
+        val values = ContentValues().apply {
+            put(Mms.Addr.ADDRESS, address)
+            put(Mms.Addr.TYPE, type)
+            put(Mms.Addr.CHARSET, 106)
+            put(Mms.Addr.MSG_ID, row)
+        }
+        return checkNotNull(context.contentResolver.insert(Uri.parse("content://mms/$row/addr"), values))
+    }
+
+    private fun addresses(context: Context, row: Long, type: Int): List<String> = buildList {
+        context.contentResolver.query(
+            Uri.parse("content://mms/$row/addr"), arrayOf(Mms.Addr.ADDRESS),
+            "${Mms.Addr.TYPE}=?", arrayOf(type.toString()), null,
+        )?.use { cursor ->
+            while (size < 20 && cursor.moveToNext()) cursor.getString(0)?.let { add(it) }
+        }
+    }
+
+    private fun android.database.Cursor.notice(sender: String?) = runCatching {
+        MmsNotification(getString(9), getString(10), sender?.let(SmsSendGate::destination), getLong(4), getLong(8))
+    }.getOrNull()
+
+    fun pending(context: Context, media: MessageMedia): MmsNotification? {
+        val key = media.pendingKey ?: return null
+        return context.contentResolver.query(
+            Mms.Inbox.CONTENT_URI, mediaColumns, "${Mms._ID}=? AND ${Mms.MESSAGE_TYPE}=?",
+            arrayOf(media.rowId.toString(), MmsNotification.TYPE.toString()), null,
+        )?.use {
+            if (!it.moveToFirst() || it.getInt(7) != media.subscription) return null
+            val sender = addresses(context, media.rowId, MmsNotification.FROM).firstOrNull()
+            it.notice(sender)?.takeIf { notice -> notice.key(media.rowId, media.subscription) == key }
+        }
     }
 
     fun notices(context: Context): List<RawSmsRow> {
         val rows = mutableListOf<RawSmsRow>()
         val resolver = context.contentResolver
         resolver.query(
-            Telephony.Mms.Inbox.CONTENT_URI,
-            arrayOf(Telephony.Mms._ID, Telephony.Mms.THREAD_ID, Telephony.Mms.DATE, Telephony.Mms.READ, Telephony.Mms.EXPIRY),
-            "${Telephony.Mms.MESSAGE_TYPE}=?",
-            arrayOf(MmsNotification.TYPE.toString()),
-            "${Telephony.Mms.DATE} DESC",
+            Mms.CONTENT_URI, mediaColumns,
+            "${Mms.MESSAGE_TYPE} IN (?,?,?) AND ${Mms.MESSAGE_BOX} IN (1,2,4,5)",
+            arrayOf(MmsNotification.TYPE.toString(), MmsNotification.RETRIEVED.toString(), MmsPdu.SEND_REQ.toString()),
+            "${Mms.DATE} DESC",
         )?.use { cursor ->
             while (rows.size < 200 && cursor.moveToNext()) {
                 val id = cursor.getLong(0)
                 val thread = cursor.getLong(1)
-                val sender = resolver.query(
-                    Uri.parse("content://mms/$id/addr"),
-                    arrayOf(Telephony.Mms.Addr.ADDRESS),
-                    "${Telephony.Mms.Addr.TYPE}=?",
-                    arrayOf(MmsNotification.FROM.toString()),
-                    null,
-                )?.use { if (it.moveToFirst()) it.getString(0) else null }
-                val expired = cursor.getLong(4) <= System.currentTimeMillis() / 1000L
+                val box = cursor.getInt(6)
+                val subscription = cursor.getInt(7)
+                val address = addresses(
+                    context, id, if (box == Mms.MESSAGE_BOX_INBOX) MmsNotification.FROM else MmsNotification.TO,
+                ).joinToString(", ")
+                var media = MessageMedia(id, subscription = subscription, sizeBytes = cursor.getLong(8))
+                val body = if (cursor.getInt(5) == MmsNotification.TYPE) {
+                    val notice = cursor.notice(address)
+                    when {
+                        notice == null -> "Invalid multimedia message"
+                        notice.expirySeconds <= System.currentTimeMillis() / 1000L -> "Multimedia message expired"
+                        notice.sizeBytes > MmsNotification.MAX_BYTES -> "Multimedia message is too large"
+                        subscription < 0 -> "Multimedia message · SIM unavailable"
+                        else -> {
+                            val key = notice.key(id, subscription)
+                            media = media.copy(pendingKey = key)
+                            MmsTransfer.status(context, key)
+                        }
+                    }
+                } else {
+                    val images = mutableListOf<Long>()
+                    val text = mutableListOf<String>()
+                    cursor.getString(11)?.takeIf { it.isNotBlank() }?.let(text::add)
+                    resolver.query(
+                        Uri.parse("content://mms/$id/part"), arrayOf(Mms.Part._ID, Mms.Part.CONTENT_TYPE, Mms.Part.TEXT),
+                        null, null, Mms.Part.SEQ,
+                    )?.use { parts ->
+                        while (parts.position < 31 && parts.moveToNext()) {
+                            when (parts.getString(1)) {
+                                "text/plain" -> parts.getString(2)?.take(PREVIEW_CHARS)?.let(text::add)
+                                in imageTypes -> images += parts.getLong(0)
+                                "application/smil" -> Unit
+                                else -> text += "Unsupported attachment"
+                            }
+                        }
+                    }
+                    media = media.copy(images = images)
+                    text.joinToString("\n").take(PREVIEW_CHARS).ifBlank {
+                        if (images.isEmpty()) "Multimedia message" else if (images.size == 1) "Photo" else "${images.size} photos"
+                    }
+                }
                 rows += RawSmsRow(
                     id = "mms-$id",
                     threadId = if (thread > 0) thread.toString() else "mms-$id",
-                    address = sender.orEmpty(),
-                    body = if (expired) "Multimedia message expired" else "Multimedia message · Not downloaded",
+                    address = address,
+                    body = body,
                     dateEpochMs = cursor.getLong(2) * 1000L,
-                    type = SmsProviderMappers.MESSAGE_TYPE_INBOX,
+                    type = box,
                     read = cursor.getInt(3) != 0,
+                    media = media,
                 )
             }
         }

@@ -17,6 +17,9 @@ import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
 import android.util.Log
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -36,6 +39,7 @@ data class RawSmsRow(
     val dateEpochMs: Long,
     val type: Int,
     val read: Boolean,
+    val media: MessageMedia? = null,
 )
 
 data class SmsPermissionsSnapshot(
@@ -127,16 +131,18 @@ object SmsProviderMappers {
                         row.dateEpochMs >= yesterdayStart -> "Yesterday"
                         else -> dateFmt.format(Date(row.dateEpochMs))
                     }
+                    val transport = if (row.media == null) "SMS" else "MMS"
                     MessageBubble(
-                        id = "sms-${row.id}",
+                        id = if (row.media == null) "sms-${row.id}" else row.id,
+                        media = row.media,
                         fromMe = fromMe,
                         body = row.body,
                         timeLabel = timeFmt.format(Date(row.dateEpochMs)),
                         dateGroup = dateGroup,
                         deliveryLabel = when (row.type) {
-                            MESSAGE_TYPE_SENT -> "Sent · SMS"
-                            MESSAGE_TYPE_FAILED -> "Sending failed · SMS"
-                            MESSAGE_TYPE_OUTBOX, MESSAGE_TYPE_QUEUED -> "Awaiting confirmation · SMS"
+                            MESSAGE_TYPE_SENT -> "Sent · $transport"
+                            MESSAGE_TYPE_FAILED -> "Sending failed · $transport"
+                            MESSAGE_TYPE_OUTBOX, MESSAGE_TYPE_QUEUED -> "Awaiting confirmation · $transport"
                             else -> null
                         },
                         timestampEpochMs = row.dateEpochMs,
@@ -288,6 +294,23 @@ private fun SmsPersistenceRecord.toContentValues(): ContentValues = ContentValue
 }
 
 private const val SMS_REPO_LOG_TAG = "AlphaSmsRepository"
+private val providerWrites = Dispatchers.IO.limitedParallelism(1)
+
+internal fun BroadcastReceiver.persistAsync(block: () -> Unit) {
+    val pending = goAsync()
+    CoroutineScope(providerWrites).launch {
+        try {
+            runCatching { block() }.onFailure { Log.w(SMS_REPO_LOG_TAG, "Could not finish telephony update") }
+        } finally {
+            pending.finish()
+        }
+    }
+}
+
+private fun Intent.subscriptionId(): Int = getIntExtra(
+    SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX,
+    getIntExtra("subscription", SubscriptionManager.INVALID_SUBSCRIPTION_ID),
+)
 
 /**
  * Production Android `Telephony.Sms` reader + strictly user-gated `SmsManager.sendTextMessage()` sender.
@@ -439,8 +462,8 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
             appContext.contentResolver.query(
                 Telephony.Mms.Inbox.CONTENT_URI,
                 arrayOf(Telephony.Mms._ID),
-                "${Telephony.Mms.READ} = 0 AND ${Telephony.Mms.MESSAGE_TYPE} = ?",
-                arrayOf(MmsNotification.TYPE.toString()),
+                "${Telephony.Mms.READ} = 0 AND ${Telephony.Mms.MESSAGE_TYPE} IN (?, ?)",
+                arrayOf(MmsNotification.TYPE.toString(), MmsNotification.RETRIEVED.toString()),
                 null,
             )?.use { it.count } ?: 0
         }.getOrDefault(0)
@@ -528,6 +551,12 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         val appContext = context?.applicationContext ?: return
         if (intent?.action != Telephony.Sms.Intents.SMS_DELIVER_ACTION || !isDefaultSmsApp(appContext)) return
 
+        persistAsync { persist(appContext, intent) }
+    }
+
+    private fun persist(appContext: Context, intent: Intent) {
+        if (!isDefaultSmsApp(appContext)) return
+        val subscription = intent.subscriptionId()
         val rawParts = runCatching {
             Telephony.Sms.Intents.getMessagesFromIntent(intent).orEmpty().map { sms ->
                 IncomingSmsPart(
@@ -543,7 +572,9 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         val persistedRecords = mutableListOf<SmsPersistenceRecord>()
         for (record in SmsPersistencePlanner.buildInboxRecords(rawParts)) {
             val inserted = runCatching {
-                appContext.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, record.toContentValues())
+                val values = record.toContentValues()
+                if (SubscriptionManager.isValidSubscriptionId(subscription)) values.put(Telephony.Sms.SUBSCRIPTION_ID, subscription)
+                appContext.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, values)
             }.onFailure { err ->
                 Log.w(SMS_REPO_LOG_TAG, "Failed to persist incoming SMS into Telephony.Sms.Inbox", err)
             }.getOrNull()
@@ -570,17 +601,15 @@ class MmsDeliverReceiver : BroadcastReceiver() {
             intent.type != "application/vnd.wap.mms-message" || !isDefaultSmsApp(appContext)
         ) return
         val now = System.currentTimeMillis() / 1000L
-        val notice = MmsNotification.decode(intent.getByteArrayExtra("data") ?: return, now) ?: return
-        val subscription = intent.getIntExtra(
-            SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX,
-            intent.getIntExtra("subscription", SubscriptionManager.INVALID_SUBSCRIPTION_ID),
-        )
-        runCatching {
-            if (MmsInbox.insert(appContext, notice, subscription, now)) {
+        persistAsync {
+            if (!isDefaultSmsApp(appContext)) return@persistAsync
+            val data = intent.getByteArrayExtra("data") ?: return@persistAsync
+            val notice = MmsNotification.decode(data, now) ?: return@persistAsync
+            if (MmsInbox.insert(appContext, notice, intent.subscriptionId(), now)) {
                 SmsStoreChangeBus.notifyChanged()
                 AndroidMessagesNotifications.create(appContext).notifyIncomingMedia(notice.sender, now * 1_000L)
             }
-        }.onFailure { Log.w(SMS_REPO_LOG_TAG, "Could not store the incoming MMS notification") }
+        }
     }
 }
 

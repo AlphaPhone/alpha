@@ -929,6 +929,7 @@ private fun MessageBubbleItem(
             )
         }
 
+        message.media?.let { MmsMedia(it) }
         if (showDeliveryMeta) {
             val meta = if (message.fromMe && message.deliveryLabel != null) {
                 "${message.timeLabel} · ${message.deliveryLabel}"
