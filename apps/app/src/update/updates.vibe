@@ -1,7 +1,8 @@
-// spec/app/update/index.md, "Story: Read the update channel"; spec/app/update/index.md, "Story: Check for updates"; spec/app/update/index.md, "Story: Install an update"; spec/app/update/index.md, "Story: Start again where Alpha left off"
+// spec/app/update/index.md, "Story: Read the update channel"; spec/app/update/index.md, "Story: Check for updates"; spec/app/update/index.md, "Story: Install an update"; spec/app/update/index.md, "Story: Start again where Alpha left off"; spec/app/settings/android.md, "Home and General offer to enable system updates only on a phone with a qualified updater"
 import { LauncherClock, LauncherUpdateMachine, UpdateNames, followLauncher, scheduleLauncherUpdates, updateNames } from "@elizaos/os-bridges"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { Machine as Bar } from "../../gen/app__phone__call.effect.vibe"
+import type { SystemUpdateAction } from "../../gen/app__settings__android.ts"
 import * as Pages from "../../gen/app__settings.effect.vibe"
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { Machine as Layers } from "../../gen/app__shell__layers.effect.vibe"
@@ -154,18 +155,18 @@ const phone = started(effect {
   provide LauncherUpdateMachine = updates, LauncherClock = time { try followLauncher(front) }
 }, "reading what the phone reports for updates")
 
-/** Runtime-scoped reactive shelf recording whether Android exposes a system updater screen on this phone. */
+/** The system update action offered by the last phone observation. */
 service SystemUpdater {
-  readonly shelf: Shelf<boolean>
+  readonly shelf: Shelf<SystemUpdateAction>
 }
 
-/** Read the runtime-scoped shelf indicating whether Android's system updater settings page is available. */
+/** Read the system update action visible on Home and in Settings. */
 export const systemUpdaterShelf = effect {
   return (try SystemUpdater).shelf
 }
 
 const systemUpdater = Layer.effect(SystemUpdater, effect {
-  const shelf = createShelf<boolean>(false, { reset: () => false })
+  const shelf = createShelf<SystemUpdateAction>("NoSystemUpdate", { reset: () => "NoSystemUpdate" })
   try Effect.addFinalizer(() => sync(() => { shelf.reset() }))
   return { shelf }
 })
@@ -174,7 +175,7 @@ const readSystemUpdater = started(effect {
   const { shelf } = try SystemUpdater
   const settings = try SystemSettings
   const refresh = effect {
-    const available = try settings.systemUpdaterAvailable()
+    const available = try settings.systemUpdateOffer()
     try sync(() => shelf.set(available))
   }
   try refresh

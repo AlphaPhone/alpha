@@ -411,7 +411,7 @@ describe("Updates", () => {
     expect(world.update.installs).toHaveLength(2);
   });
 
-  it('System update Settings row shows only on a phone with a system updater and hands off to Android (spec/app/settings/android.md, "Each Android page is offered on the Settings page it belongs to"; spec/app/settings/android.md, "Android says whether it opened that page, a nearby one, or none")', async () => {
+  it('Home and Settings open the system updater Android offers (spec/app/settings/android.md, "Home and General offer to enable system updates only on a phone with a qualified updater"; spec/app/settings/android.md, "Each Android page is offered on the Settings page it belongs to"; spec/app/settings/android.md, "Android says whether it opened that page, a nearby one, or none")', async () => {
     const settingsMounts = only("home", "view:Settings", "settings/update", "overlay", "notice");
     const openGeneral = async (world: ReturnType<typeof scene>) => {
       const opened = await open(world, settingsMounts);
@@ -428,14 +428,32 @@ describe("Updates", () => {
 
     const browserWorld = { ...scene(), phone: false };
     browserWorld.settings.hostFacts.systemUpdaterAvailable = true;
+    browserWorld.settings.hostFacts.fieldUpdaterEligible = true;
     await openGeneral(browserWorld);
     expect(rowButton("System update")).toBeUndefined();
+    expect(rowButton("Enable system updates")).toBeUndefined();
     await closeAll();
 
     const withUpdater = { ...scene(), phone: true };
     withUpdater.settings.hostFacts.systemUpdaterAvailable = true;
-    await openGeneral(withUpdater);
+    withUpdater.settings.hostFacts.fieldUpdaterEligible = true;
+    const { alpha } = await open(withUpdater, settingsMounts);
+    await vi.waitFor(() => expect(button("Enable system updates")).toBeDefined());
+    expect(withUpdater.settings.opened).not.toContain("field-system-update");
+    await press("Enable system updates");
+    await vi.waitFor(() => expect(withUpdater.settings.opened).toContain("field-system-update"));
+    await seen(false);
+    await seen(true);
+    await vi.waitFor(() => expect(button("Enable system updates")).toBeDefined());
+    await general(alpha);
+    await vi.waitFor(() => expect(rowButton("Enable system updates")).toBeDefined());
+    expect(rowButton("System update")).toBeUndefined();
+    await pressRow("Enable system updates");
+    await vi.waitFor(() => expect(withUpdater.settings.opened.filter((page) => page === "field-system-update")).toHaveLength(2));
+    withUpdater.settings.hostFacts.fieldUpdaterEligible = false;
+    await seen(false, true);
     await vi.waitFor(() => expect(rowButton("System update")).toBeDefined());
+    expect(rowButton("Enable system updates")).toBeUndefined();
     await pressRow("System update");
     await vi.waitFor(() => expect(withUpdater.settings.opened).toContain("system-update"));
     expect(document.body.textContent).not.toContain("Android could not open");

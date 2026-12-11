@@ -174,6 +174,41 @@ pure def qualifiedForPrivateQualification(s: Os, baseline: ImageRecord, publishe
     and published >= baseline.build and s.applied.contains(published)
 ```
 
+### A private bridge qualifies only the retained v1508 to public v1532 installation
+
+The owner may apply a separately signed, source-specific incremental package to
+the designated spare to qualify this one historical pair. Its source is the
+retained v1508 signed release. Its complete installed target must equal the
+original public v1532 signed release. The public manifest and its publisher's
+receipt still name the original full OTA. The installer journal records the
+different incremental archive, the new slot and a preserving boot. Every
+existing drill and gate continues to apply. Compatible rollback can restore the original
+unconfirmed slot with data preserved. Once v1532 has booted and slot fallback is
+unavailable, the owner may instead wipe the spare with the signed compatible
+v1508 factory and verify that v1508 boots. An intentional factory wipe counts
+only as known-good recovery. The historical installation still must preserve data.
+Fleet enrolment using this
+historical bridge additionally requires two independent preserving, successful
+full updates: a cable sideload from a signed image with the corrected recovery,
+and an unattended update from Android's scheduled system updater.
+
+```quint
+type RetainedBridge = {
+  sourceRecord: str, targetRecord: str, publicFull: str, appliedArchive: str,
+  protectedSigner: bool, partitionsVerified: bool, preservingInstall: bool,
+  physicalDrills: bool, slotRollback: bool, wipedKnownGoodFactory: bool, correctedCableFull: bool, unattendedFull: bool
+}
+
+pure def qualifiesRetainedBridge(b: RetainedBridge, fleet: bool): bool =
+  b.sourceRecord == "0194e29e493c6412122fc8354deeda27b4e424076065d725c36b51f8a8d335ec"
+    and b.targetRecord == "dea12da8a177c8b1826f217ae1bf2b865fb3d9f2ae66ab4bdd90238ce430a813"
+    and b.publicFull == "5dc1957565831ce6358bd0465d87bb9869ebf8fc063672d1e32351f0e7cd2bc2"
+    and b.appliedArchive != "" and b.appliedArchive != b.publicFull
+    and b.protectedSigner and b.partitionsVerified and b.preservingInstall and b.physicalDrills
+    and b.slotRollback != b.wipedKnownGoodFactory
+    and (not(fleet) or (b.correctedCableFull and b.unattendedFull))
+```
+
 ### Physical recovery has passed only with all four drills passed
 
 ```quint

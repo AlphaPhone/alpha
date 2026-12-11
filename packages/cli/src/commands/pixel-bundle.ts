@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { formatManifest, isVersionedPixelTag, publishStable, reservedStablePublication, stableOsHosts, stableOsTag as stableTag, stablePublicationReceipts, type PixelPublication } from "./pixel-stable.ts";
+import { isDeepStrictEqual } from "node:util";
+import { completedPublication, formatManifest, isVersionedPixelTag, publishStable, reservedStablePublication, stableOsHosts, stableOsManifest, stableOsTag as stableTag, stablePublicationReceipts, type PixelPublication } from "./pixel-stable.ts";
 import { defineCommand } from "../runner.ts";
 import { pixelObjectPrefix, pixelOtaAttemptKey } from "./pixel-release.ts";
 
@@ -197,8 +198,23 @@ export function pixelBundleInputs(input: { run: string; attempt: string; signAtt
   }
   const signedRecord = sign.record === undefined ? undefined : stored(sign.record, prefix + "release-record.json", "release-record.json");
   if (signedRecord && signedRecord.bytes > 1024 * 1024) throw new Error("Oversized signed Pixel release record");
-  return { signedRecord, id, attempt, buildAttempt, signAttempt: expectedSignAttempt, source, version, buildNumber, fingerprint, apk, image, avb,
+  const systemUpdater = sign.systemUpdater === undefined ? undefined : fieldUpdater(sign, build, prefix);
+  return { signedRecord, systemUpdater, id, attempt, buildAttempt, signAttempt: expectedSignAttempt, source, version, buildNumber, fingerprint, apk, image, avb,
     ota: { ...ota, tag: otaTag, url, assetName, hostedOnVersioned } };
+}
+
+function fieldUpdater(sign: Json, build: Json, prefix: string) {
+  const updater = record(sign.systemUpdater);
+  const apk = stored(updater.apk, prefix + "system-updater.apk", "system-updater.apk");
+  const targets = stored(sign.targetFiles, prefix + "signed-target-files.zip", "signed-target-files.zip");
+  const versionCode = number(updater.versionCode, "updater version");
+  if (!build.enrollment || !isDeepStrictEqual(build.enrollment, sign.enrollment) || updater.targetFilesSha256 !== targets.sha256 ||
+      updater.targetFilesSha256 !== record(sign.finalImagePolicy).targetFilesSha256 || updater.packageName !== "ai.eliza.systemupdater" ||
+      versionCode <= 37 || versionCode > 2147483647 || apk.bytes > (16 << 20)) {
+    throw new Error("The retained updater differs from the enrolled signed Pixel");
+  }
+  return { packageName: updater.packageName, certificateSha256: string(updater.signerSha256, sha, "updater certificate"),
+    versionCode, sha256: apk.sha256, bytes: apk.bytes };
 }
 
 async function transfer(from: AsyncIterable<Uint8Array>, size: number, dest?: string): Promise<string> {
@@ -349,7 +365,7 @@ async function linkOrCopy(source: string, destination: string) {
   }
 }
 
-async function stageVerifiedPolicyRecord(dir: string, { build, sign }: PixelPublication, input: ReturnType<typeof pixelBundleInputs>) {
+async function stageVerifiedPolicyRecord(dir: string, root: string, { build, sign }: PixelPublication, input: ReturnType<typeof pixelBundleInputs>) {
   if (!input.signedRecord || !sign.finalImagePolicy) throw new Error("Missing final Pixel factory and OTA policy verification");
   const proof = record(sign.finalImagePolicy);
   const signedTargets = stored(sign.targetFiles, path.posix.join(path.posix.dirname(input.image.object), "signed-target-files.zip"), "signed-target-files.zip");
@@ -363,6 +379,25 @@ async function stageVerifiedPolicyRecord(dir: string, { build, sign }: PixelPubl
   const built = stored(build.targetFiles, pixelObjectPrefix("release", input.id, input.attempt, input.buildAttempt) + "/build/target-files.zip", "target-files.zip");
   if (checked !== built.sha256 || checked !== record(data.inputs).unsignedTargetFilesSha256) {
     throw new Error("Keyboard and gesture input defaults evidence names different target files");
+  }
+  if (!build.enrollment || !isDeepStrictEqual(build.enrollment, sign.enrollment)) {
+    throw new Error("Missing matching protected Pixel fleet enrollment");
+  }
+  const enrollment = record(build.enrollment);
+  string(enrollment.qualificationSha256, sha, "fleet enrollment approval digest");
+  const applied = stored(enrollment.receipt, path.posix.join(path.posix.dirname(built.object), "enrollment.json"), "enrollment.json");
+  if (applied.bytes > 65536) throw new Error("Oversized Pixel fleet enrollment receipt");
+  await getObject(applied, dir);
+  const written = await json(path.join(dir, applied.name));
+  const channel = await json(path.join(root, "apps/app/aosp/pixel10a-ota-channel.json"));
+  const cert = string(channel.otaCertificateSha256, sha, "fleet OTA certificate");
+  if (written.schema !== 1 || written.outcome !== "EnrollmentWritten" || written.manifestUrl !== stableOsManifest ||
+      written.product !== channel.product || written.device !== channel.device || written.otaCertificateSha256 !== cert ||
+      record(data.certificates).releasekey !== cert || !isDeepStrictEqual(written.hosts, stableOsHosts)) {
+    throw new Error("Applied Pixel updater enrollment differs from the fleet channel");
+  }
+  if (input.systemUpdater && input.systemUpdater.certificateSha256 !== record(data.certificates).platform) {
+    throw new Error("The retained updater has a different platform certificate than the public OS");
   }
   const policies = record(data.macPermissions);
   const names = Object.keys(policies).sort();
@@ -381,7 +416,7 @@ async function finalize(dir: string, root: string, publication: PixelPublication
   if (ota.hostedOnVersioned && ota.tag !== targetTag) {
     throw new Error("Signed OTA URL tag does not match its versioned Pixel release");
   }
-  if (operation !== "readback") await stageVerifiedPolicyRecord(dir, publication, input);
+  if (operation !== "readback") await stageVerifiedPolicyRecord(dir, root, publication, input);
   let release = green;
   if (needsOsRelease) {
     const found = releaseFor(root, targetTag, source);
@@ -442,6 +477,7 @@ async function finalize(dir: string, root: string, publication: PixelPublication
     pixel: { ...attempt, source, sdk: pins.sdk, sourceInventorySha256: pins.inventory, ci: osCI, buildNumber: input.buildNumber, fingerprint: input.fingerprint,
       ...(publication.build.inputDefaultsTargetFilesSha256 === undefined ? {} : { inputDefaultsTargetFilesSha256: publication.build.inputDefaultsTargetFilesSha256 }) },
     ...(input.signedRecord ? { signedRecord: publicFile(input.signedRecord) } : {}),
+    ...(input.systemUpdater && { systemUpdater: input.systemUpdater }),
     apk: publicFile(apk), fastboot: { ...publicFile(image), parts }, avb: publicFile(avb), ota: { url: ota.url, bytes: ota.bytes, sha256: ota.sha256 },
   };
   const out = Buffer.from(JSON.stringify(index, null, 2) + "\n");
@@ -490,7 +526,7 @@ async function finalize(dir: string, root: string, publication: PixelPublication
 
 const pointerName = "alpha-os-update.json";
 
-function markLatestDownload(root: string) {
+async function markLatestDownload(root: string, dir: string) {
   const query = `query($endCursor: String) {
     repository(owner: "AlphaPhone", name: "alpha") {
       releases(first: 100, after: $endCursor) {
@@ -539,6 +575,21 @@ function markLatestDownload(root: string) {
   const checked = string(record(index.pixel).inputDefaultsTargetFilesSha256, sha, "latest keyboard and gesture input defaults evidence");
   const signed = smallAsset(files, indexedFile(index.signedRecord).name).data;
   if (checked !== record(signed.inputs).unsignedTargetFilesSha256) throw new Error("Latest keyboard and gesture check names different target files");
+  const publication = await completedPublication(stablePublicationReceipts(storageToken), otaFile.sha256);
+  const input = bundleInputs(publication);
+  if (!input.signedRecord || input.version !== index.version || input.source !== record(index.pixel).source || input.ota.url !== ota.url ||
+      !isDeepStrictEqual([index.fastboot, index.signedRecord, index.apk, index.avb].map(indexedFile),
+        [input.image, input.signedRecord, input.apk, input.avb].map(publicFile))) {
+    throw new Error("Latest Pixel download differs from its protected stable publication");
+  }
+  const work = await mkdtemp(path.join(dir, "latest-"));
+  try {
+    await stageVerifiedPolicyRecord(work, root, publication, input);
+    if (input.image.bytes >= githubLimit) await getObject(input.image, work);
+    if (!isDeepStrictEqual(parts.map(indexedFile), await bundleParts(input.image, work))) {
+      throw new Error("Latest Pixel factory parts differ from the verified signed image");
+    }
+  } finally { await rm(work, { recursive: true, force: true }); }
   api("releases/" + release.id, { make_latest: "true" }, "PATCH");
   const latest = api("releases/latest");
   if (latest.id !== release.id || latest.tag_name !== tag) throw new Error("GitHub Latest does not identify the newest numbered bundle");
@@ -699,7 +750,7 @@ export async function stableRollout(
     publish: (current, prior) => downloads(current, "publish", prior),
     readback: current => downloads(current, "readback"),
   });
-  markLatestDownload(root);
+  await markLatestDownload(root, dir);
   if (options.manifestOut !== undefined) {
     await writeFile(options.manifestOut, formatManifest(resolvedIncoming.manifest));
   }
@@ -725,7 +776,7 @@ export const pixelBundleCommand = defineCommand({
       if (!(await readFile(manifestFile)).equals(formatManifest(publication.manifest))) throw new Error("Stable manifest bytes differ from the protected reservation");
       const work = await mkdtemp(path.join(tmpdir(), "pixel-stable-claim-"));
       try {
-        await stageVerifiedPolicyRecord(work, publication, bundleInputs(publication));
+        await stageVerifiedPolicyRecord(work, ctx.rootDir, publication, bundleInputs(publication));
         return { ok: true, data: { sha256: publication.manifest.sha256 } };
       } finally { await rm(work, { recursive: true, force: true }); }
     }
