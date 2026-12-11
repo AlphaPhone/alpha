@@ -340,6 +340,120 @@ public final class AlphaOverlayAnchorTransitionTest {
         ));
     }
 
+    @Test public void stowedVerticalClearanceShiftGlidesWithoutAlphaBlinkOrCrossTransition() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        controller.onForegroundWindowChanged("com.example.reader", "ReaderActivity", false, false);
+        advanceMs(200);
+        layoutDockRoot();
+
+        controller.stowDockForTest();
+        advanceMs(300);
+        assertTrue(controller.isPillStowed());
+        assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, controller.currentPlacement().yMarginDp());
+        android.view.WindowManager.LayoutParams lp = getField(controller, "layoutParams");
+        assertNotNull(lp);
+        int lowNavPx = getField(controller, "navBottomInsetPx");
+        int lowMarginPx = lp.y - lowNavPx;
+        assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, lowMarginPx);
+
+        controller.onOverlayEnvironmentChanged(false, false, true);
+        advanceMs(128);
+        assertFalse(Boolean.TRUE.equals(getField(controller, "dockAnchorTransitionActive")));
+        assertNotNull(getField(controller, "dockYAnimator"));
+        FrameLayout ring = getField(controller, "pillRingFrame");
+        assertNotNull(ring);
+        assertEquals(1f, ring.getAlpha(), 0.001f);
+
+        advanceMs(64);
+        assertFalse(Boolean.TRUE.equals(getField(controller, "dockAnchorTransitionActive")));
+        assertEquals(1f, ring.getAlpha(), 0.001f);
+
+        advanceMs(300);
+        assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, controller.currentPlacement().yMarginDp());
+        assertEquals(64, AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP);
+        int liftedNavPx = getField(controller, "navBottomInsetPx");
+        assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, lp.y - liftedNavPx);
+        assertEquals(1f, ring.getAlpha(), 0.001f);
+
+        controller.onOverlayEnvironmentChanged(false, false, false);
+        advanceMs(128);
+        assertFalse(Boolean.TRUE.equals(getField(controller, "dockAnchorTransitionActive")));
+        assertNotNull(getField(controller, "dockYAnimator"));
+        assertEquals(1f, ring.getAlpha(), 0.001f);
+        advanceMs(360);
+        int finalNavPx = getField(controller, "navBottomInsetPx");
+        assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, lp.y - finalNavPx);
+        assertEquals(1f, ring.getAlpha(), 0.001f);
+    }
+
+    @Test public void stowedDownwardDragKeepsPillAnchoredWithoutTranslationJiggle() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+        advanceMs(200);
+        layoutDockRoot();
+        controller.stowDockForTest();
+        advanceMs(300);
+        assertTrue(controller.isPillStowed());
+
+        View root = controller.debugRootView();
+        FrameLayout ring = getField(controller, "pillRingFrame");
+        assertNotNull(root);
+        assertNotNull(ring);
+        assertEquals(0f, ring.getTranslationY(), 0.001f);
+
+        long downTime = 1000L;
+        android.view.MotionEvent down = android.view.MotionEvent.obtain(downTime, downTime, android.view.MotionEvent.ACTION_DOWN, 540f, 2200f, 0);
+        android.view.MotionEvent move = android.view.MotionEvent.obtain(downTime, downTime + 32L, android.view.MotionEvent.ACTION_MOVE, 540f, 2260f, 0);
+        android.view.MotionEvent up = android.view.MotionEvent.obtain(downTime, downTime + 64L, android.view.MotionEvent.ACTION_UP, 540f, 2260f, 0);
+        root.dispatchTouchEvent(down);
+        root.dispatchTouchEvent(move);
+        assertEquals(0f, ring.getTranslationY(), 0.001f);
+        root.dispatchTouchEvent(up);
+        down.recycle();
+        move.recycle();
+        up.recycle();
+        advanceMs(160);
+        assertTrue(controller.isPillStowed());
+        assertEquals(0f, ring.getTranslationY(), 0.001f);
+    }
+
+    @Test public void stowOverAppBarGlidesYAndMorphsWithoutRootMinimumWidthPop() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        controller.onForegroundWindowChanged("com.example.chat", "ChatActivity", false, false);
+        controller.onOverlayEnvironmentChanged(false, false, true);
+        advanceMs(200);
+        layoutDockRoot();
+
+        View root = controller.debugRootView();
+        FrameLayout ring = getField(controller, "pillRingFrame");
+        android.view.WindowManager.LayoutParams lp = getField(controller, "layoutParams");
+        assertNotNull(root);
+        assertNotNull(ring);
+        assertNotNull(lp);
+        int startY = lp.y;
+        ring.setTranslationY(12f);
+
+        controller.stowDockForTest();
+        assertEquals(0, root.getMinimumWidth());
+        assertNotNull(getField(controller, "pillWidthAnimator"));
+        assertNotNull(getField(controller, "dockYAnimator"));
+        assertEquals(startY, lp.y);
+
+        advanceMs(64);
+        assertEquals(0, root.getMinimumWidth());
+        assertTrue(lp.y > startY);
+        assertTrue(ring.getTranslationY() > 0f && ring.getTranslationY() < 12f);
+        assertEquals(1f, ring.getAlpha(), 0.001f);
+
+        advanceMs(300);
+        assertEquals(0, root.getMinimumWidth());
+        assertNull(getField(controller, "pillWidthAnimator"));
+        assertNull(getField(controller, "dockYAnimator"));
+        assertEquals(0f, ring.getTranslationY(), 0.001f);
+        assertTrue(lp.y > startY);
+        assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, controller.currentPlacement().yMarginDp());
+    }
+
     private void layoutDockRoot() {
         View root = controller.debugRootView();
         assertNotNull(root);
