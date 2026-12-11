@@ -962,7 +962,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     write("Hi");
     await press("Send");
     await until(alpha, runtime, Reply, (s) => s.turn === 4 && s.status === "Interrupted");
-    expect([(document.querySelector("section[aria-label='Ask Alpha'] [role=log]")?.textContent ?? "").includes("You’re out of plan allowance and credits, so I couldn’t reply."), Boolean(button("Manage plan"))]).toEqual([true, true]);
+    expect([(document.querySelector("section[aria-label='Ask Alpha'] [role=log]")?.textContent ?? "").includes("Alpha Cloud couldn’t authorize this reply."), Boolean(button("Manage plan"))]).toEqual([true, true]);
     world.ask.refusal = undefined;
 
     // spec/app/assistant/reply.md, "At most five reply notices of at most 500 units reach the conversation, and only the latest system notice stays, until a real reply follows it": a runtime error the agent stored in answer to the owner's message is v119's one line, "Agent error · Send again", with no control of its own.
@@ -974,9 +974,9 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect(lines().slice(0, 2)).toEqual(["Hello", "You said: Hello"]);
     const log = () => document.querySelector("section[aria-label='Ask Alpha'] [role=log]")?.textContent ?? "";
     expect([log().includes("Agent error · Send again"), log().includes(systemNoticeText("runtime-error")), button("Send again")]).toEqual([true, false, undefined]);
-    // spec/app/assistant/reply.md, "Out of funds is refused before any output, is never spoken, and offers only Manage plan": read again from history, the refused reply is the same one line, never "Out of credits".
+    // spec/app/assistant/reply.md, "Out of funds is refused before any output, is never spoken, and offers only Manage plan": read again from history, the refused reply is the same one line, never "The AI provider declined this request.".
     const reopened = document.querySelector("[role=log] [data-alpha-message-id='m4a']");
-    const fundingLine = "You’re out of plan allowance and credits, so I couldn’t reply.";
+    const fundingLine = "Alpha Cloud couldn’t authorize this reply.";
     const refusedRows = [...document.querySelectorAll("[role=log] article")].filter((line) => line.textContent?.includes(fundingLine));
     const managePlan = [...(reopened?.querySelectorAll("button") ?? [])].some((control) => control.textContent === "Manage plan");
     expect([reopened?.textContent?.includes(fundingLine), managePlan, refusedRows.length]).toEqual([true, true, 1]);
@@ -1424,7 +1424,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect(document.querySelector("[role=log]")?.textContent).toContain("Too many requests. Wait a moment, then try again");
     // spec/app/assistant/reply.md, "Out of funds is refused before any output, is never spoken, and offers only Manage plan"; spec/app/assistant/reply.md, "A failure refused before any output replaces the streamed text; any other failure is added after it": spent credits stored without Cloud's code keep their own words, and only the reply stored with it reads as the one out-of-funds line.
     const kept = [...document.querySelectorAll("[role=log] article")].map((line) => line.textContent ?? "");
-    expect([kept.filter((text) => text.includes("Out of credits")).length, kept.filter((text) => text.includes("You’re out of plan allowance and credits, so I couldn’t reply.")).length]).toEqual([1, 1]);
+    expect([kept.filter((text) => text.includes("The AI provider declined this request.")).length, kept.filter((text) => text.includes("Alpha Cloud couldn’t authorize this reply.")).length]).toEqual([1, 1]);
     // spec/app/assistant/reply.md, "At most five reply notices of at most 500 units reach the conversation, and only the latest system notice stays, until a real reply follows it": a runtime error stored after the agent's own reply, with nothing of the owner's waiting, is v119's "Agent degraded".
     expect([kept.filter((text) => text.includes("Agent degraded")).length, kept.some((text) => text.includes("Agent error"))]).toEqual([1, false]);
 

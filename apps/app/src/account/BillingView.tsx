@@ -66,7 +66,7 @@ const codesNotices: Partial<Record<CodesNotice, string>> = {
 };
 
 /** Gift/promo code redemption and referral sharing/application card. */
-function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRuntime; readonly signIn: number; readonly elsewhere: boolean }) {
+function CodesCard({ runtime, signIn, elsewhere, showRedemption }: { readonly runtime: AccountRuntime; readonly signIn: number; readonly elsewhere: boolean; readonly showRedemption: boolean }) {
   const codes = useTimed(runtime, useCodes);
   const shelf = useAccountShelf(runtime);
   const [redeemInput, setRedeemInput] = useState("");
@@ -78,8 +78,8 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
 
   return (
     <Card className="space-y-3 p-4">
-      <CardTitle>Gift & referral codes</CardTitle>
-      <form
+      <CardTitle>{showRedemption ? "Gift & referral codes" : "Referral codes"}</CardTitle>
+      {showRedemption && <form
         noValidate
         className="flex items-end gap-2"
         onSubmit={(event) => {
@@ -108,7 +108,7 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
         >
           Redeem
         </Button>
-      </form>
+      </form>}
 
       <form
         noValidate
@@ -301,7 +301,9 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const signIn = currentSignIn(sesState);
   const isMember = planState.standing === "Member";
   const personalCompute = shelf.subscription?.complimentaryCompute && (isMember || planState.standing === "Funded");
-  const includedUsage = isMember && shelf.snapshot?.includedPlanUsage === true;
+  const includedUsage = shelf.snapshot?.includedPlanUsage === true;
+  const meteredUsage = shelf.snapshot !== undefined && !includedUsage
+    && (isMember || planState.standing === "Funded" || planState.standing === "Unfunded");
   const lifetimePlan = includedUsage && shelf.snapshot?.plan.source === "grant" && shelf.snapshot.plan.effectiveUntil === null;
   const managingSubscription = isMember ? billingSubscription(shelf.snapshot) : undefined;
   const billingTier = managingSubscription?.planKey === "pro_monthly" ? "Pro" : "Plus";
@@ -347,7 +349,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         {planState.standing === "Grace" && planState.kept.until > 0 ? (
           <p className="text-caption text-muted-foreground">Grace until {formatDate(planState.kept.until)}</p>
         ) : null}
-        {!includedUsage && planState.usage >= 0 ? (
+        {meteredUsage && planState.usage >= 0 ? (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-caption text-muted-foreground">
               <span>Allowance</span>
@@ -356,7 +358,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
             <Progress aria-label="Allowance used" value={planState.usage} />
           </div>
         ) : null}
-        {!includedUsage && shelf.snapshot ? (
+        {meteredUsage && shelf.snapshot ? (
           <div className="flex items-baseline justify-between text-sm">
             <span className="text-muted-foreground">Credits</span>
             <span className="font-semibold tabular-nums">{formatUsdMicros(shelf.snapshot.balance.usdMicros)}</span>
@@ -480,15 +482,15 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
 
       <OffersAndInvoices
         runtime={runtime}
-        offers={includedUsage ? [] : shelf.offers}
+        offers={meteredUsage ? shelf.offers : []}
         invoices={shelf.invoices}
         offersTicket={billState.offers.ticket}
         billing={billing}
       />
 
-      {!includedUsage && <AddCredits billing={billing} signIn={signIn} elsewhere={changeBusy || codesBusy} />}
+      {meteredUsage && <AddCredits billing={billing} signIn={signIn} elsewhere={changeBusy || codesBusy} />}
 
-      <CodesCard runtime={runtime} signIn={signIn} elsewhere={billingBusy || changeBusy} />
+      <CodesCard showRedemption={meteredUsage} runtime={runtime} signIn={signIn} elsewhere={billingBusy || changeBusy} />
 
       <ConfirmDialog
         open={chgState.step === "Quoted" && chgState.change.showing}

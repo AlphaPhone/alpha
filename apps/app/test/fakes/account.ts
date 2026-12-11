@@ -248,8 +248,8 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
     (req, url) => (req.method === "DELETE" && url.pathname === "/api/v1/api-keys/current" ? new Response(null, { status: 204 }) : undefined),
     (req, url) => {
       if (req.method !== "GET" || url.pathname !== "/api/v1/billing/limits") return undefined;
-      if (scene.snapshotStatus !== 200) return Response.json({ error: { code: "credential_invalid", reason: "token_revoked" } }, { status: scene.snapshotStatus });
-      const response = Response.json({ data: scene.snapshot });
+      const error = scene.snapshotStatus === 401 ? { code: "credential_invalid", reason: "token_revoked" } : { code: "service_unavailable" };
+      const response = Response.json(scene.snapshotStatus === 200 ? { data: scene.snapshot } : { error }, { status: scene.snapshotStatus });
       const held = scene.holdSnapshot;
       scene.holdSnapshot = undefined;
       return held === undefined ? response : held.then(() => response);

@@ -10,9 +10,9 @@ import {
 } from "./localModelReadiness.ts";
 
 const failures: Record<Failure, string> = {
-  CredentialInvalid: "Provider refused key", InsufficientCredits: "Out of credits", LimitReached: "Too many requests",
+  CredentialInvalid: "Provider refused key", InsufficientCredits: "The AI provider declined this request.", LimitReached: "Too many requests",
   ProviderIssue: "Provider error", TimedOut: "Reply timed out", MissingCapability: "Not supported yet",
-  NoProvider: "No AI provider", OutOfFunds: "You’re out of plan allowance and credits, so I couldn’t reply.",
+  NoProvider: "No AI provider", OutOfFunds: "Alpha Cloud couldn’t authorize this reply.",
   OtherFailure: "Reply stopped",
 };
 

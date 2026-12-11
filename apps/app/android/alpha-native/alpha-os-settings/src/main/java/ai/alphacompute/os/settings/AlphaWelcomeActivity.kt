@@ -1355,7 +1355,7 @@ private fun PowerYourAiStepContent(
                             }
 
                             val plan = accountState.plan
-                            if (plan != null && !plan.lifetimePro && accountState.offers.isNotEmpty()) {
+                            if (plan != null && !plan.includedPlanUsage && accountState.offers.isNotEmpty()) {
                                 accountState.offers.take(3).forEach { offer ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1382,7 +1382,7 @@ private fun PowerYourAiStepContent(
                                         }
                                     }
                                 }
-                            } else if (plan != null && !plan.lifetimePro) {
+                            } else if (plan != null && !plan.includedPlanUsage) {
                                 Button(
                                     onClick = { onChoosePlan("pro") },
                                     enabled = accountState.busyAction == null,
@@ -1407,7 +1407,7 @@ private fun PowerYourAiStepContent(
 
                             HorizontalDivider(color = HairlineBorder)
 
-                            if (plan?.lifetimePro != true) {
+                            if (plan != null && !plan.includedPlanUsage) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
