@@ -65,6 +65,52 @@ class RemindersLogicTest {
     )
 
     @Test
+    fun malformedAndIncompleteSnapshotsAreNeverTreatedAsAnEmptyList() {
+        val invalid = listOf(
+            "{}",
+            """{"snapshot":{"version":1,"updatedAtMs":1,"lists":[]}}""",
+            """{"version":1,"updatedAtMs":1,"lists":[],"items":[{}]}""",
+            """{"version":1,"updatedAtMs":1,"lists":[],"items":[{"id":"x","title":"a"},{"id":"x","title":"b"}]}""",
+        )
+        invalid.forEach { assertNull(RemindersJsonCodec.parseSnapshot(it)) }
+        assertNull(RemindersJsonCodec.parseItemResponse("""{"snapshot":{}}""").second)
+    }
+
+    @Test
+    fun staleSnapshotsCannotReplaceOfflineCreationsOrResurrectLocalDeletesAfterRestart() = runTest {
+        val persistence = InMemoryRemindersPersistence()
+        val offline = newStore(persistence)
+        val list = offline.createList("Waiting", "blue", "list")!!
+        val local = offline.createReminder(title = "Created offline", listId = list.id)
+        var version = 4
+        var items = """[{"id":"known","title":"Confirmed","revision":3}]"""
+        val probe = FakeRemindersProbe { frame ->
+            if (frame.method != "GET" || frame.path != RemindersApiRoutes.BASE) null
+            else BrokerResponseFrame(frame.callId, 200, """{"version":$version,"updatedAtMs":1999999999999,"lists":[],"items":$items}""")
+        }
+        val store = newStore(persistence, probe)
+        assertTrue(store.syncWithAgent())
+        assertTrue(store.uiState.value.lists.any { it.id == list.id })
+        assertTrue(store.uiState.value.items.any { it.id == local.id })
+        assertTrue(store.deleteReminder("known"))
+        val reopened = newStore(persistence, probe)
+        assertTrue(reopened.syncWithAgent())
+        assertEquals(listOf(local.id), reopened.uiState.value.items.map { it.id })
+        version = 3
+        items = """[{"id":"stale","title":"Stale","revision":1}]"""
+        reopened.syncWithAgent()
+        assertEquals(listOf(local.id), reopened.uiState.value.items.map { it.id })
+        version = 5
+        items = """[{"id":"fresh","title":"New","revision":1}]"""
+        reopened.syncWithAgent()
+        assertTrue(reopened.uiState.value.items.any { it.id == "fresh" })
+        version = 6
+        items = "[]"
+        reopened.syncWithAgent()
+        assertEquals(listOf(local.id), reopened.uiState.value.items.map { it.id })
+    }
+
+    @Test
     fun freshStoreStartsEmptyWithDefaultList() {
         val persistence = InMemoryRemindersPersistence()
         val store = newStore(persistence = persistence)

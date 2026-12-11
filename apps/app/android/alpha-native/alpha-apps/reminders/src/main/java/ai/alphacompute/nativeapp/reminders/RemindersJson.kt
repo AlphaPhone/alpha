@@ -188,33 +188,28 @@ object RemindersJsonCodec {
     fun parseSnapshot(json: String?): RemindersSnapshot? {
         val root = RemindersJsonParser.parse(json) as? RJsonValue.Obj ?: return null
         val target = root.obj("snapshot") ?: root
-        val lists = target.arr("lists").mapNotNull { parseList(it as? RJsonValue.Obj) }
-        val items = target.arr("items").mapNotNull { parseItem(it as? RJsonValue.Obj) }
-        val deletedTaskIds = target.arr("deletedAgentTaskIds")
-            .mapNotNull { (it as? RJsonValue.Str)?.value }
-            .filter { it.isNotBlank() }
-        return RemindersSnapshot(
-            version = target.int("version") ?: 0,
-            updatedAtMs = target.long("updatedAtMs") ?: 0L,
-            lists = lists,
-            items = items,
-            deletedAgentTaskIds = deletedTaskIds,
-        )
+        return parseSnapshotObject(target)
+    }
+
+    private fun parseSnapshotObject(target: RJsonValue.Obj): RemindersSnapshot? {
+        val version = (target.entries["version"] as? RJsonValue.Num)?.raw?.toIntOrNull()?.takeIf { it >= 0 } ?: return null
+        val updated = (target.entries["updatedAtMs"] as? RJsonValue.Num)?.raw?.toLongOrNull()?.takeIf { it >= 0 } ?: return null
+        val rawLists = (target.entries["lists"] as? RJsonValue.Arr)?.items ?: return null
+        val rawItems = (target.entries["items"] as? RJsonValue.Arr)?.items ?: return null
+        val lists = rawLists.map { parseList(it as? RJsonValue.Obj) ?: return null }
+        val items = rawItems.map { parseItem(it as? RJsonValue.Obj) ?: return null }
+        if (lists.distinctBy { it.id }.size != lists.size || items.distinctBy { it.id }.size != items.size) return null
+        val deleted = target.entries["deletedAgentTaskIds"]
+        if (deleted != null && deleted !is RJsonValue.Arr) return null
+        val deletedTaskIds = target.arr("deletedAgentTaskIds").map {
+            (it as? RJsonValue.Str)?.value?.takeIf(String::isNotBlank) ?: return null
+        }
+        return RemindersSnapshot(version, updated, lists, items, deletedTaskIds)
     }
 
     fun parseItemResponse(json: String?): Pair<ReminderItem?, RemindersSnapshot?> {
         val root = RemindersJsonParser.parse(json) as? RJsonValue.Obj ?: return null to null
-        val item = parseItem(root.obj("item"))
-        val snapshot = root.obj("snapshot")?.let { snapObj ->
-            RemindersSnapshot(
-                version = snapObj.int("version") ?: 0,
-                updatedAtMs = snapObj.long("updatedAtMs") ?: 0L,
-                lists = snapObj.arr("lists").mapNotNull { parseList(it as? RJsonValue.Obj) },
-                items = snapObj.arr("items").mapNotNull { parseItem(it as? RJsonValue.Obj) },
-                deletedAgentTaskIds = snapObj.arr("deletedAgentTaskIds").mapNotNull { (it as? RJsonValue.Str)?.value },
-            )
-        }
-        return item to snapshot
+        return parseItem(root.obj("item")) to root.obj("snapshot")?.let(::parseSnapshotObject)
     }
 
     fun parseScheduledTasks(json: String?): List<ScheduledReminderTask> {

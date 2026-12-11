@@ -13,6 +13,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ClockAgentSyncTest {
+    @Test
+    fun incompleteAndMalformedSnapshotsCannotEraseClockState() {
+        val patch = """{"version":1,"stopwatch":{"status":"reset","startedAtMs":null,"accumulatedMs":0,"laps":[],"revision":1,"updatedAtMs":1}}"""
+        assertNotNull(ClockJsonCodec.parseSnapshot(patch))
+        assertNull(ClockJsonCodec.parseSnapshot(patch, requireFull = true))
+        assertNull(ClockJsonCodec.parseSnapshot("""{"version":1,"timers":[]}"""))
+        assertNull(ClockJsonCodec.parseSnapshot("""{"version":1,"timers":[],"alarms":[{}],"world":[]}"""))
+        assertNull(ClockJsonCodec.parseSnapshot("""{"version":1,"timers":[],"alarms":[{"id":"x","hour":30,"minute":2}],"world":[]}"""))
+        assertNotNull(ClockJsonCodec.parseSnapshot("""{"version":1,"timers":[],"alarms":[],"world":[]}"""))
+    }
+
 
     private class FakeClockBrokerProbe(
         var connected: Boolean = true,

@@ -628,33 +628,49 @@ class RemindersStore(
     ) {
         val now = nowProvider()
         val zone = zoneProvider()
-        val mergedLists = if (snapshot.lists.isNotEmpty()) snapshot.lists else persistence.loadLists()
+        val prior = persistence.loadRevisions()
+        if (snapshot.version < prior.version) return
+        val localLists = persistence.loadLists().associateBy { it.id }
+        val lists = snapshot.lists.associateByTo(linkedMapOf()) { it.id }
+        for ((id, updated) in prior.lists) {
+            if (id !in localLists && lists[id]?.updatedAtMs == updated) lists.remove(id)
+        }
+        for ((id, local) in localLists) {
+            val acknowledged = prior.lists[id]
+            val remote = lists[id]
+            if (remote == null && (acknowledged == null || local.updatedAtMs > acknowledged) ||
+                acknowledged != null && local.updatedAtMs > acknowledged && remote?.updatedAtMs == acknowledged
+            ) lists[id] = local
+        }
         val localItems = persistence.loadItems()
+        val localIds = localItems.mapTo(hashSetOf()) { it.id }
         val deletedTaskIds = snapshot.deletedAgentTaskIds.toSet()
         val byId = LinkedHashMap<String, ReminderItem>()
         for (item in snapshot.items) {
+            if (item.id !in localIds && prior.items[item.id] == item.revision) continue
             byId[item.id] = item
         }
         for (local in localItems) {
             val remote = byId[local.id]
             if (remote == null) {
-                if (local.updatedAtMs > snapshot.updatedAtMs && snapshot.version > 0) {
-                    byId[local.id] = local
-                }
+                val acknowledged = prior.items[local.id]
+                if (local.agentTaskId !in deletedTaskIds &&
+                    ((acknowledged == null && local.agentTaskId == null) ||
+                        (acknowledged != null && local.revision > acknowledged))
+                ) byId[local.id] = local
             } else if (local.revision == remote.revision && local.notifiedAtMs != null &&
                 ReminderTimeMath.alertTriggerMs(local, zone) == ReminderTimeMath.alertTriggerMs(remote, zone)) {
                 byId[local.id] = remote.copy(notifiedAtMs = local.notifiedAtMs)
-            } else if (local.revision > remote.revision && local.updatedAtMs > remote.updatedAtMs) {
+            } else if (local.revision > remote.revision) {
                 byId[local.id] = local
             }
         }
         mergeTasksIntoMap(byId, scheduledTasks, deletedTaskIds, now, zone)
         val mergedItems = byId.values.toList()
+        persistence.commitSnapshot(lists.values.toList(), mergedItems, ReminderRevisions(snapshot))
         for (local in localItems) {
             if (local.id !in byId) alarmScheduler.cancel(local.id)
         }
-        persistence.replaceAllLists(mergedLists)
-        persistence.replaceAllItems(mergedItems)
         alarmScheduler.syncAll(mergedItems, now, zone)
         _uiState.update { state ->
             state.copy(
