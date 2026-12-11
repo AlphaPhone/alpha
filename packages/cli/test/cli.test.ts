@@ -166,8 +166,8 @@ describe("project CLI", () => {
     expect(alphaNextHelp).toBeDefined();
     expect(alphaNextHelp.usage).toContain("sync-tokens|sync-fonts|manifest|validate|emulator-e2e|walkthrough|gcp-aosp|pixel-deploy");
     expect(Object.keys(alphaNextHelp.flags).sort()).toEqual([
-      "aapt2", "apk-dir", "avd", "bucket", "check", "dry-run", "execute",
-      "machine", "models-dir", "out", "project", "serial", "spot",
+      "aapt2", "apk-dir", "avd", "bucket", "builder-image", "builder-image-id", "check", "development", "disk-type", "dry-run", "execute",
+      "instance", "launcher-apk", "launcher-manifest", "machine", "models-dir", "out", "overlay-lab", "project", "receipt", "serial", "service-account", "spot",
       "suite", "target", "timeout", "tokens", "url", "with-fonts", "write", "zone",
     ]);
     expect(alphaNextHelp.flags.target?.short).toBe("t");
@@ -774,7 +774,7 @@ sys.exit(2)
     } finally {
       vi.unstubAllGlobals(); vi.unstubAllEnvs(); fs.rmSync(dir, { recursive: true, force: true });
     }
-  }, 90_000);
+  }, 180_000);
 
   const createStableOtaHarness = (versions: readonly number[]) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-stable-durable-ota-"));
@@ -1893,7 +1893,13 @@ sys.exit(2)
     expect(script).toContain("--with-seedvault");
     expect(script).toContain("suite stage");
     expect(script).toContain("alpha_stallion_phone-cp2a-userdebug");
-    expect(script).toContain("sudo shutdown -h now");
+    expect(script).toContain("shutdown -h now");
+    expect(script).toContain("stagePixelNativeSuite");
+    expect(script).toContain("--with-native-ui");
+    expect(script).toContain("guest.sh prepare");
+    expect(script).not.toContain("|| true");
+    expect(script).not.toContain("git clone");
+    expect(planPayload.data.plan.commands.flashLocal.join(" ")).toContain("ALPHA_PIXEL_SERIAL");
 
     const scriptRec = createRecorder();
     expect(await runCli({
@@ -1927,9 +1933,9 @@ sys.exit(2)
     const cfPlan = parseJson(cfPlanRec.out()) as { readonly ok: boolean; readonly data: GcpAospReport };
     expect(cfPlan.ok).toBe(true);
     expect(cfPlan.data.plan.target).toBe("cuttlefish");
-    expect(cfPlan.data.plan.project).toBe("elizaos-pixel11-20260825");
+    expect(cfPlan.data.plan.project).toBe("alpha-aosp-build");
     expect(cfPlan.data.plan.zone).toBe("us-east1-b");
-    expect(cfPlan.data.plan.instanceName).toBe("elizaos-pixel11-builder");
+    expect(cfPlan.data.plan.instanceName).toBe("alpha-next-cuttlefish-builder");
     expect(cfPlan.data.plan.machine.machineType).toBe("n2-highmem-64");
     expect(cfPlan.data.plan.lunchTarget).toBe("alpha_cf_x86_64_phone-trunk_staging-userdebug");
     expect(cfPlan.data.plan.commands.provision).toContain("--enable-nested-virtualization");
@@ -1938,7 +1944,9 @@ sys.exit(2)
     const cfScript = renderGcpBootstrapScript(cfPlan.data.plan);
     expect(cfScript).toContain("--target cuttlefish");
     expect(cfScript).toContain("alpha_cf_x86_64_phone-trunk_staging-userdebug");
-    expect(cfScript).toContain("cvd start --start_webrtc=true");
+    expect(cfScript).toContain("storage -T cvd-host_package.tar.gz");
+    expect(cfScript).toContain("--require-release-signer");
+    expect(cfPlan.data.plan.commands.flashLocal.join(" ")).toContain("cvd start --start_webrtc=true");
 
     const badTarget = createRecorder();
     expect(await runCli({

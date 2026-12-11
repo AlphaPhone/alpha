@@ -1102,6 +1102,20 @@ export function checkPlatformModule(
   return { present, problems: [...missing.map((relative) => `${module} missing ${relative}`), ...binaries, ...content] };
 }
 
+/** Apply the same digest-verified system patches to both native AOSP products. */
+export function applyNativeSuitePatches(repoRoot: string, aospRoot: string | undefined) {
+  const patch = (manifest: string) => aospRoot === undefined ? "skipped" as const : applyVerifiedSourcePatch(repoRoot, aospRoot, manifest);
+  return {
+    screenshotActionPatch: patch(SCREENSHOT_ACTION_MANIFEST),
+    launcherNoBouncePatch: patch(LAUNCHER_NO_BOUNCE_MANIFEST),
+    launcherHotseatPatch: patch(LAUNCHER_HOTSEAT_MANIFEST),
+    launcherHiddenHandlePatch: patch(LAUNCHER_HIDDEN_HANDLE_MANIFEST),
+    nativeAppOpsPatch: patch(NATIVE_APPOPS_MANIFEST),
+    provisionOobePatch: patch(PROVISION_OOBE_MANIFEST),
+    provisionPrivappPatch: patch(PROVISION_PRIVAPP_MANIFEST),
+  };
+}
+
 /** Stages verified Headless Core, Launcher3, all 21 pure-native APKs, and SystemUI branding onto Pixel 10a. */
 export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): PixelNativeSuiteStageResult {
   const signerFile = path.join(options.repoRoot, "apps/app/aosp/signing/release-signer.json");
@@ -1143,27 +1157,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
   }
   assertHeadlessCoreManifest(headlessCoreApk, options.aapt);
 
-  const screenshotActionPatch = options.aospRoot === undefined
-    ? "skipped"
-    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, SCREENSHOT_ACTION_MANIFEST);
-  const launcherNoBouncePatch = options.aospRoot === undefined
-    ? "skipped"
-    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, LAUNCHER_NO_BOUNCE_MANIFEST);
-  const launcherHotseatPatch = options.aospRoot === undefined
-    ? "skipped"
-    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, LAUNCHER_HOTSEAT_MANIFEST);
-  const launcherHiddenHandlePatch = options.aospRoot === undefined
-    ? "skipped"
-    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, LAUNCHER_HIDDEN_HANDLE_MANIFEST);
-  const nativeAppOpsPatch = options.aospRoot === undefined
-    ? "skipped"
-    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, NATIVE_APPOPS_MANIFEST);
-  const provisionOobePatch = options.aospRoot === undefined
-    ? "skipped"
-    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, PROVISION_OOBE_MANIFEST);
-  const provisionPrivappPatch = options.aospRoot === undefined
-    ? "skipped"
-    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, PROVISION_PRIVAPP_MANIFEST);
+  const { screenshotActionPatch, launcherNoBouncePatch, launcherHotseatPatch, launcherHiddenHandlePatch, nativeAppOpsPatch, provisionOobePatch, provisionPrivappPatch } = applyNativeSuitePatches(options.repoRoot, options.aospRoot);
 
   const headlessCoreSha256 = digests.get(HEADLESS_CORE_APK_NAME);
   if (headlessCoreSha256 === undefined) throw new Error("Verified Headless Core digest missing");
