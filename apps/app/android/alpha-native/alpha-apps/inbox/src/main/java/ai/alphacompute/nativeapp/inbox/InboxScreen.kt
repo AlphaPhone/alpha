@@ -41,16 +41,20 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Forward
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.ReplyAll
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.HideImage
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MarkEmailUnread
+import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MailOutline
@@ -74,20 +78,26 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,6 +121,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -134,9 +145,14 @@ internal fun InboxScreen(
     onToggleStar: (String) -> Unit,
     onArchive: (String) -> Unit,
     onTrash: (String) -> Unit,
+    onRestore: (String) -> Unit,
+    onUndoAction: () -> Unit,
+    onClearPendingUndo: (Long) -> Unit,
     onMarkUnread: (String) -> Unit,
+    onDownloadAttachment: (String, MailAttachment) -> Unit,
     onOpenCompose: () -> Unit,
     onOpenReply: (MailSummary, Boolean) -> Unit,
+    onOpenForward: (MailSummary) -> Unit,
     onUpdateDraft: ((ComposeDraft) -> ComposeDraft) -> Unit,
     onSendDraft: () -> Unit,
     onCloseCompose: () -> Unit,
@@ -147,11 +163,29 @@ internal fun InboxScreen(
     onClearNotice: () -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(uiState.statusNotice) {
+    LaunchedEffect(uiState.statusNotice, uiState.pendingUndo?.id) {
         val notice = uiState.statusNotice
         if (!notice.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(notice, duration = SnackbarDuration.Short)
+            val activeUndo = uiState.pendingUndo?.takeIf { it.notice == notice }
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = try {
+                snackbarHostState.showSnackbar(
+                    message = notice,
+                    actionLabel = if (activeUndo != null) "Undo" else null,
+                    duration = SnackbarDuration.Short,
+                )
+            } catch (ce: CancellationException) {
+                activeUndo?.let { onClearPendingUndo(it.id) }
+                throw ce
+            }
             onClearNotice()
+            if (activeUndo != null) {
+                if (result == SnackbarResult.ActionPerformed) {
+                    onUndoAction()
+                } else {
+                    onClearPendingUndo(activeUndo.id)
+                }
+            }
         }
     }
 
@@ -176,10 +210,13 @@ internal fun InboxScreen(
                 onBack = onCloseMessage,
                 onReply = { summary -> onOpenReply(summary, false) },
                 onReplyAll = { summary -> onOpenReply(summary, true) },
+                onForward = onOpenForward,
                 onArchive = onArchive,
                 onTrash = onTrash,
+                onRestore = onRestore,
                 onToggleStar = onToggleStar,
                 onMarkUnread = onMarkUnread,
+                onDownloadAttachment = onDownloadAttachment,
                 onShowImages = onShowImages,
                 onOpenLink = onOpenLink,
                 onRetryLoad = { uiState.selectedMessageId?.let(onOpenMessage) },
@@ -198,12 +235,32 @@ internal fun InboxScreen(
                 onRefresh = onRefresh,
                 onLoadMore = onLoadMore,
                 onOpenMessage = onOpenMessage,
+                onArchive = onArchive,
                 onToggleStar = onToggleStar,
                 onOpenCompose = onOpenCompose,
                 onConnectGoogle = onConnectGoogle,
                 onOpenSettings = onOpenSettings,
             )
         }
+    }
+}
+
+@Composable
+private fun InboxSnackbarHost(
+    hostState: SnackbarHostState,
+    modifier: Modifier = Modifier,
+) {
+    SnackbarHost(
+        hostState = hostState,
+        modifier = modifier,
+    ) { data ->
+        Snackbar(
+            snackbarData = data,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            actionColor = Color(0xFF8A93FF),
+            shape = RoundedCornerShape(14.dp),
+        )
     }
 }
 
@@ -220,6 +277,7 @@ private fun InboxListView(
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onOpenMessage: (String) -> Unit,
+    onArchive: (String) -> Unit,
     onToggleStar: (String) -> Unit,
     onOpenCompose: () -> Unit,
     onConnectGoogle: () -> Unit,
@@ -235,7 +293,7 @@ private fun InboxListView(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
-            SnackbarHost(
+            InboxSnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier
                     .navigationBarsPadding()
@@ -482,18 +540,35 @@ private fun InboxListView(
                     )
                 }
             } else {
+                val canSwipeArchiveFolder = uiState.folder == MailFolder.INBOX ||
+                    uiState.folder == MailFolder.STARRED ||
+                    uiState.folder == MailFolder.ALL
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
                 ) {
                     items(visible, key = { it.id }) { item ->
-                        MailThreadRow(
-                            message = item,
-                            avatarLoader = avatarLoader,
-                            allowRemoteAvatars = uiState.loadRemoteImages,
-                            onClick = { onOpenMessage(item.id) },
-                            onToggleStar = { onToggleStar(item.id) },
-                        )
+                        val isDraft = !item.draftId.isNullOrBlank() || item.labels.contains("DRAFT")
+                        if (canSwipeArchiveFolder && !isDraft) {
+                            SwipeableArchiveRow(
+                                message = item,
+                                removesFromCurrentFolder = uiState.folder == MailFolder.INBOX,
+                                isOperating = uiState.isOperating,
+                                avatarLoader = avatarLoader,
+                                allowRemoteAvatars = uiState.loadRemoteImages,
+                                onClick = { onOpenMessage(item.id) },
+                                onArchive = { onArchive(item.id) },
+                                onToggleStar = { onToggleStar(item.id) },
+                            )
+                        } else {
+                            MailThreadRow(
+                                message = item,
+                                avatarLoader = avatarLoader,
+                                allowRemoteAvatars = uiState.loadRemoteImages,
+                                onClick = { onOpenMessage(item.id) },
+                                onToggleStar = { onToggleStar(item.id) },
+                            )
+                        }
                     }
                     if (!uiState.nextPageToken.isNullOrBlank()) {
                         item(key = "load-more") {
@@ -657,6 +732,81 @@ private fun InboxSenderAvatar(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeableArchiveRow(
+    message: MailSummary,
+    removesFromCurrentFolder: Boolean,
+    isOperating: Boolean,
+    avatarLoader: InboxSenderAvatarLoader,
+    allowRemoteAvatars: Boolean,
+    onClick: () -> Unit,
+    onArchive: () -> Unit,
+    onToggleStar: () -> Unit,
+) {
+    val currentIsOperating by rememberUpdatedState(isOperating)
+    val currentRemovesFromFolder by rememberUpdatedState(removesFromCurrentFolder)
+    val currentOnArchive by rememberUpdatedState(onArchive)
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { target ->
+            if (target == SwipeToDismissBoxValue.EndToStart && !currentIsOperating) {
+                currentOnArchive()
+                currentRemovesFromFolder
+            } else {
+                false
+            }
+        },
+        positionalThreshold = { totalDistance -> totalDistance * 0.35f },
+    )
+    LaunchedEffect(dismissState.currentValue, isOperating) {
+        if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart && !isOperating) {
+            dismissState.reset()
+        }
+    }
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = !isOperating,
+        backgroundContent = {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(AlphaBrandBlue.copy(alpha = 0.22f))
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Archive",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Icon(
+                        imageVector = Icons.Outlined.Archive,
+                        contentDescription = "Archive",
+                        tint = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        },
+    ) {
+        Box(modifier = Modifier.background(MaterialTheme.colorScheme.background)) {
+            MailThreadRow(
+                message = message,
+                avatarLoader = avatarLoader,
+                allowRemoteAvatars = allowRemoteAvatars,
+                onClick = onClick,
+                onToggleStar = onToggleStar,
+            )
+        }
+    }
+}
+
 @Composable
 private fun MailThreadRow(
     message: MailSummary,
@@ -665,6 +815,7 @@ private fun MailThreadRow(
     onClick: () -> Unit,
     onToggleStar: () -> Unit,
 ) {
+    val isDraft = !message.draftId.isNullOrBlank() || message.labels.contains("DRAFT")
     val senderName = remember(message.from) { MailTextUtils.decodeHtmlEntities(MailTextUtils.senderDisplayName(message.from)) }
     val timeLabel = remember(message.receivedAt) { MailTextUtils.formatListTimestamp(message.receivedAt) }
     val decodedSubject = remember(message.subject) { MailTextUtils.decodeHtmlEntities(message.subject) }
@@ -706,6 +857,15 @@ private fun MailThreadRow(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (isDraft) {
+                        Text(
+                            text = "Draft",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF8A93FF),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
                     Text(
                         text = senderName,
                         style = MaterialTheme.typography.titleSmall,
@@ -725,14 +885,16 @@ private fun MailThreadRow(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                     }
-                    Text(
-                        text = timeLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (message.isUnread) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (message.isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                    if (timeLabel.isNotBlank()) {
+                        Text(
+                            text = timeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (message.isUnread) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (message.isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(2.dp))
@@ -763,21 +925,23 @@ private fun MailThreadRow(
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(8.dp))
+                    if (!isDraft) {
+                        Spacer(modifier = Modifier.width(8.dp))
 
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onToggleStar),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (message.isStarred) Icons.Rounded.Star else Icons.Outlined.StarBorder,
-                            contentDescription = if (message.isStarred) "Unstar" else "Star",
-                            tint = if (message.isStarred) AlphaTheme.colors.warn else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onToggleStar),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (message.isStarred) Icons.Rounded.Star else Icons.Outlined.StarBorder,
+                                contentDescription = if (message.isStarred) "Unstar" else "Star",
+                                tint = if (message.isStarred) AlphaTheme.colors.warn else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -800,21 +964,26 @@ private fun InboxMessageViewer(
     onBack: () -> Unit,
     onReply: (MailSummary) -> Unit,
     onReplyAll: (MailSummary) -> Unit,
+    onForward: (MailSummary) -> Unit,
     onArchive: (String) -> Unit,
     onTrash: (String) -> Unit,
+    onRestore: (String) -> Unit,
     onToggleStar: (String) -> Unit,
     onMarkUnread: (String) -> Unit,
+    onDownloadAttachment: (String, MailAttachment) -> Unit,
     onShowImages: (String) -> Unit,
     onOpenLink: (String) -> Unit,
     onRetryLoad: () -> Unit,
 ) {
     val activeSummary = uiState.threadMessages.lastOrNull()?.summary
         ?: uiState.messages.firstOrNull { it.id == uiState.selectedMessageId }
+    val inTrash = uiState.folder == MailFolder.TRASH || activeSummary?.labels?.contains("TRASH") == true
+    val inArchive = uiState.folder == MailFolder.ARCHIVE
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { InboxSnackbarHost(snackbarHostState) },
         topBar = {
             Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
                 TopAppBar(
@@ -831,8 +1000,20 @@ private fun InboxMessageViewer(
                     title = {},
                     actions = {
                         if (activeSummary != null) {
-                            IconButton(onClick = { onArchive(activeSummary.id) }, enabled = !uiState.isOperating) {
-                                Icon(Icons.Outlined.Archive, contentDescription = "Archive")
+                            if (inTrash || inArchive) {
+                                IconButton(
+                                    onClick = { onRestore(activeSummary.id) },
+                                    enabled = !uiState.isOperating,
+                                ) {
+                                    Icon(
+                                        imageVector = if (inTrash) Icons.Outlined.RestoreFromTrash else Icons.Outlined.Unarchive,
+                                        contentDescription = "Restore to Inbox",
+                                    )
+                                }
+                            } else {
+                                IconButton(onClick = { onArchive(activeSummary.id) }, enabled = !uiState.isOperating) {
+                                    Icon(Icons.Outlined.Archive, contentDescription = "Archive")
+                                }
                             }
                             IconButton(onClick = { onToggleStar(activeSummary.id) }) {
                                 Icon(
@@ -844,8 +1025,10 @@ private fun InboxMessageViewer(
                             IconButton(onClick = { onMarkUnread(activeSummary.id) }) {
                                 Icon(Icons.Outlined.MarkEmailUnread, contentDescription = "Mark unread")
                             }
-                            IconButton(onClick = { onTrash(activeSummary.id) }, enabled = !uiState.isOperating) {
-                                Icon(Icons.Outlined.Delete, contentDescription = "Trash")
+                            if (!inTrash) {
+                                IconButton(onClick = { onTrash(activeSummary.id) }, enabled = !uiState.isOperating) {
+                                    Icon(Icons.Outlined.Delete, contentDescription = "Trash")
+                                }
                             }
                         }
                     },
@@ -866,30 +1049,42 @@ private fun InboxMessageViewer(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Button(
                                 onClick = { onReply(activeSummary) },
                                 shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = AlphaBrandBlue,
                                     contentColor = Color.White,
                                 ),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Reply")
+                                Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("Reply", maxLines = 1, softWrap = false)
                             }
                             FilledTonalButton(
                                 onClick = { onReplyAll(activeSummary) },
                                 shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.ReplyAll, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Reply all")
+                                Icon(Icons.AutoMirrored.Rounded.ReplyAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("Reply all", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = { onForward(activeSummary) },
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Forward, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("Forward", maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -933,10 +1128,12 @@ private fun InboxMessageViewer(
                     MessageBodySection(
                         msg = msg,
                         loadRemoteImages = uiState.loadRemoteImages || msg.summary.id in uiState.shownImageMessageIds,
+                        downloadingAttachmentKey = uiState.downloadingAttachmentKey,
                         remoteImageLoader = remoteImageLoader,
                         avatarLoader = avatarLoader,
                         onShowImages = { onShowImages(msg.summary.id) },
                         onOpenLink = onOpenLink,
+                        onDownloadAttachment = { att -> onDownloadAttachment(msg.summary.id, att) },
                     )
                 }
                 if (uiState.threadMessages.isEmpty() && activeSummary != null) {
@@ -1094,10 +1291,12 @@ private sealed interface MessageBodyRendering {
 private fun MessageBodySection(
     msg: MailFullMessage,
     loadRemoteImages: Boolean,
+    downloadingAttachmentKey: String?,
     remoteImageLoader: InboxRemoteImageLoader,
     avatarLoader: InboxSenderAvatarLoader,
     onShowImages: () -> Unit,
     onOpenLink: (String) -> Unit,
+    onDownloadAttachment: (MailAttachment) -> Unit,
 ) {
     val darkTheme = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
     val rendering by produceState<MessageBodyRendering>(MessageBodyRendering.Parsing, msg.bodyHtml) {
@@ -1158,7 +1357,11 @@ private fun MessageBodySection(
         if (msg.attachments.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 msg.attachments.forEach { att ->
+                    val attKey = "${msg.summary.id}:${att.partId}"
+                    val isDownloading = downloadingAttachmentKey == attKey
                     Surface(
+                        onClick = { onDownloadAttachment(att) },
+                        enabled = downloadingAttachmentKey == null,
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
@@ -1175,19 +1378,36 @@ private fun MessageBodySection(
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = att.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = MailTextUtils.formatSize(att.sizeBytes),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = att.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (isDownloading) "Saving to Files / Downloads..." else MailTextUtils.formatSize(att.sizeBytes),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            if (isDownloading) {
+                                CircularProgressIndicator(
+                                    color = AlphaBrandBlue,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.Download,
+                                    contentDescription = "Save ${att.name}",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -1675,7 +1895,7 @@ private fun InboxComposeView(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { InboxSnackbarHost(snackbarHostState) },
         topBar = {
             Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
                 TopAppBar(
@@ -1826,6 +2046,48 @@ private fun InboxComposeView(
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp),
                 )
+            }
+            draft.forwardAttachments?.attachments?.forEach { att ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AttachFile,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = att.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = MailTextUtils.formatSize(att.sizeBytes),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(
+                        enabled = !isSending,
+                        onClick = {
+                            onUpdateDraft { current ->
+                                val carried = current.forwardAttachments
+                                val kept = carried?.attachments.orEmpty().filterNot { it.partId == att.partId }
+                                current.copy(forwardAttachments = carried?.takeIf { kept.isNotEmpty() }?.copy(attachments = kept))
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Remove ${att.name}")
+                    }
+                }
             }
         }
     }
