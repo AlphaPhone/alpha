@@ -117,7 +117,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                         }
                     },
                     onOpenSettings = ::openAlphaSettings,
-                    onOpenLink = ::openExternalLink,
+                    onOpenLink = ::openSafeHttpsUrl,
                     onAskAlphaAboutMessage = { summary ->
                         val sender = MailTextUtils.senderDisplayName(summary.from)
                         AlphaCrossAppIntents.launchAskAlpha(
@@ -230,16 +230,6 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     }
 
     private fun openSafeHttpsUrl(url: String) {
-        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
-        if (!"https".equals(uri.scheme, ignoreCase = true) || uri.host.isNullOrBlank()) return
-        val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-            addCategory(Intent.CATEGORY_BROWSABLE)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { startActivity(viewIntent) }
-    }
-
-    private fun openExternalLink(url: String) {
         val safeUrl = InboxRichBodyParser.sanitizeLinkHref(url) ?: return
         val uri = runCatching { Uri.parse(safeUrl) }.getOrNull() ?: return
         val nativeBrowser = Intent(Intent.ACTION_VIEW, uri).apply {
@@ -247,12 +237,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
             addCategory(Intent.CATEGORY_BROWSABLE)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (runCatching { startActivity(nativeBrowser) }.isSuccess) return
-        val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
-            addCategory(Intent.CATEGORY_BROWSABLE)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { startActivity(fallback) }
+        runCatching { startActivity(nativeBrowser) }
     }
 
     private fun openAlphaSettings() {

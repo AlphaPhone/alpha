@@ -154,6 +154,7 @@ class InboxHtmlAndAvatarTest {
         assertFalse(InboxRichBodyParser.linkTextNamesOtherDestination("Read the release notes", "https://evil.example/"))
     }
 
+    // spec/app/inbox/message.md, "Story: Read a message"
     @Test
     fun senderAvatarPaletteResolvesDeterministicMutedTonesAndInitials() {
         val stripeAlerts = InboxSenderAvatarPalette.resolve("Stripe <alerts@stripe.com>", "Stripe")
@@ -179,6 +180,7 @@ class InboxHtmlAndAvatarTest {
         assertEquals("?", InboxSenderAvatarPalette.computeInitials("   "))
     }
 
+    // spec/app/inbox/message.md, "Story: Read a message"
     @Test
     fun jsonCodecParsesBothNestedAndFlatSingleMessagesPreservingBodyHtml() {
         val flatJson = """
