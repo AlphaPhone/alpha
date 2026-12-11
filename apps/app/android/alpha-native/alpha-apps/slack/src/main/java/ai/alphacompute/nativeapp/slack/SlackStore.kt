@@ -71,6 +71,7 @@ data class SlackUiState(
     val newDmQuery: String = "",
     val newDmUsers: List<SlackUser> = emptyList(),
     val signOutConfirmOpen: Boolean = false,
+    val signingOut: Boolean = false,
     val channelsCollapsed: Boolean = false,
     val directMessagesCollapsed: Boolean = false,
     val workspaceSwitcherOpen: Boolean = false,
@@ -117,12 +118,17 @@ class SlackStore(
         )
     }
 
+    private var accountRevision = 0L
+
     suspend fun refreshAll(isBackgroundPoll: Boolean = false) {
+        val revision = accountRevision
         val expiredOAuthMessage = expirePendingOAuthIfNeeded()
         if (!isBackgroundPoll) {
             _uiState.update { it.copy(loadingAccounts = true) }
         }
-        when (val res = api.listAccounts()) {
+        val res = api.listAccounts()
+        if (revision != accountRevision) return
+        when (res) {
             is SlackApiResult.Ok -> {
                 val accounts = res.value.accounts
                 val nextAccountId = _uiState.value.activeAccountId
@@ -136,6 +142,7 @@ class SlackStore(
                         else -> null
                     }
                     workspace.copy(
+                        signingOut = current.signingOut,
                         accounts = accounts,
                         signInState = res.value.signInState,
                         activeAccountId = nextAccountId,
@@ -296,6 +303,7 @@ class SlackStore(
         return when (val res = api.completeOAuth(callback.code, pendingState)) {
             is SlackApiResult.Ok -> {
                 val connected = res.value
+                accountRevision++
                 _uiState.update {
                     SlackUiState(
                         accounts = it.accounts.filterNot { previous -> previous.accountId == connected.accountId } + connected,
@@ -735,21 +743,34 @@ class SlackStore(
     }
 
     suspend fun signOutActiveWorkspace(): Boolean {
-        val accountId = _uiState.value.activeAccount?.accountId ?: return false
-        _uiState.update { it.copy(signOutConfirmOpen = false) }
-        return when (val res = api.signOut(accountId)) {
-            is SlackApiResult.Ok -> {
-                refreshAll()
-                true
+        val state = _uiState.value
+        val accountId = state.activeAccount?.accountId ?: return false
+        if (state.signingOut) return false
+        _uiState.update { it.copy(signOutConfirmOpen = false, signingOut = true) }
+        try {
+            return when (val res = api.signOut(accountId)) {
+                is SlackApiResult.Ok -> {
+                    accountRevision++
+                    _uiState.update { current ->
+                        val remaining = current.accounts.filterNot { it.accountId == accountId }
+                        if (current.activeAccount?.accountId == accountId) {
+                            SlackUiState(accounts = remaining, activeAccountId = remaining.firstOrNull()?.accountId, signingOut = true)
+                        } else current.copy(accounts = remaining)
+                    }
+                    refreshAll()
+                    true
+                }
+                is SlackApiResult.Error -> {
+                    _uiState.update { it.copy(errorBanner = res.message) }
+                    false
+                }
+                is SlackApiResult.Unreachable -> {
+                    _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+                    false
+                }
             }
-            is SlackApiResult.Error -> {
-                _uiState.update { it.copy(errorBanner = res.message) }
-                false
-            }
-            is SlackApiResult.Unreachable -> {
-                _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
-                false
-            }
+        } finally {
+            _uiState.update { it.copy(signingOut = false) }
         }
     }
 
@@ -882,21 +903,23 @@ object SlackContextBuilder {
             )
         }
         val conv = state.activeConversation
+        if (!state.canOfferScreen()) {
+            return ForegroundContextSnapshot(view = "slack", route = "/slack", screen = "private", sensitive = true)
+        }
         if (conv != null) {
             val activeMsgs = if (state.activeThreadTs != null) state.threadReplies else state.messages
-            val sensitive = SlackStore.isSensitiveThread(conv.id, activeMsgs)
             return ForegroundContextSnapshot(
                 view = "slack",
-                route = if (sensitive) "/slack/channel/redacted" else "/slack/channel/${conv.id}",
+                route = "/slack/channel/${conv.id}",
                 screen = if (state.activeThreadTs != null) "thread" else "conversation",
-                focusedEntityId = if (sensitive) null else conv.id,
-                summary = if (sensitive) "Slack verification thread (redacted)" else "${account.teamName} ${conv.displayTitle}",
-                sensitive = sensitive,
+                focusedEntityId = conv.id,
+                summary = "${account.teamName} ${conv.displayTitle}",
+                sensitive = false,
                 metadata = mapOf(
                     "workspace" to account.teamName,
                     "kind" to conv.kind,
                     "messageCount" to activeMsgs.size.toString(),
-                    "redacted" to sensitive.toString(),
+                    "redacted" to "false",
                 ),
             )
         }

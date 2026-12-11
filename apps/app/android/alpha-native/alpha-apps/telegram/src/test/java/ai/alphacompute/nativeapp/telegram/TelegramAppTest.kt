@@ -33,6 +33,7 @@ class TelegramAppTest {
         var proposalPending = false
         var proposalApproved = false
         var proposalDeclined = false
+        var onHistory: () -> Unit = {}
 
         override val isConnected: Boolean = true
 
@@ -154,6 +155,7 @@ class TelegramAppTest {
                     """.trimIndent(),
                 )
                 "/api/telegram/account/history" -> {
+                    onHistory()
                     val chat = frame.path.substringAfter("chat=").substringBefore('&')
                     val json = if (chat == "user%3A777000" || chat == "user:777000") {
                         """{"messages":[{"id":99,"chat":"user:777000","date":1700000300,"text":"Login code: 55119","out":false}]}"""
@@ -338,6 +340,7 @@ class TelegramAppTest {
         assertNull(actions.offer(assistant, frameCache.frame(store.uiState.value)))
         val otpSnapshot = TelegramContextBuilder.fromState(store.uiState.value)
         assertTrue(otpSnapshot.sensitive)
+        assertNull(otpSnapshot.focusedEntityId)
         assertFalse(otpSnapshot.toBoundedSnapshotJson().contains("55119"))
         assertFalse(store.generateAiDraftReply())
 
@@ -350,7 +353,15 @@ class TelegramAppTest {
             payload = null,
             replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
         )
+        var withheldDuringLoad = false
+        probe.onHistory = {
+            val context = TelegramContextBuilder.fromState(store.uiState.value)
+            withheldDuringLoad = context.sensitive && context.focusedEntityId == null &&
+                !context.toBoundedSnapshotJson().contains("Alex Rivera")
+        }
         assertTrue(TelegramAgentOpenHandler.apply(store, verified))
+        assertTrue(withheldDuringLoad)
+        assertFalse(TelegramContextBuilder.fromState(store.uiState.value).sensitive)
         assertEquals("user:2", store.uiState.value.activeChatId)
         assertEquals("On my way", store.uiState.value.composerText)
         act(TELEGRAM_CHAT_SEARCH_LABEL)

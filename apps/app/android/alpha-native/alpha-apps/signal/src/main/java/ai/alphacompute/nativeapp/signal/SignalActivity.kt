@@ -40,6 +40,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: SignalStore
     private val frameCache = SignalScreenFrameCache()
+    private var screenForeground = false
     private var renderedState: SignalUiState? = null
     private var isActivityResumed by mutableStateOf(false)
     private var pendingIntent: Intent? = null
@@ -180,7 +181,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
                 SideEffect {
                     renderedState = uiState
-                    currentScreen()
+                    publishScreen()
                 }
             }
         }
@@ -213,6 +214,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        publishScreen()
         contextPublisher.clear()
         super.onPause()
     }
@@ -228,11 +230,18 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
         super.onDestroy()
     }
 
-    override fun currentScreen(): SignalScreenFrame? {
-        return frameCache.frame(store.uiState.value.takeIf { it === renderedState }).also(::screenRendered)
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        screenForeground = topResumed
+        publishScreen()
     }
 
-    override fun describeScreen(state: SignalScreenFrame) = store.signalScreenSurface(state)
+    private fun publishScreen() {
+        screenRendered(frameCache.rendered(renderedState?.takeIf { screenForeground && isActivityResumed }))
+    }
+
+    override fun currentScreen(): SignalScreenFrame? = frameCache.current(store.uiState.value)
+
+    override fun describeScreen(state: SignalScreenFrame) = store.signalScreenSurface(state, frameCache)
 
     private fun launchPhotoPicker() {
         val launched = runCatching {

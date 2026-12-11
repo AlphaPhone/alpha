@@ -11,6 +11,9 @@ import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import java.util.Base64
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -304,9 +307,11 @@ class SignalAppTest {
         store.refreshStatusAndData()
 
         val frameCache = SignalScreenFrameCache()
-        val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it) }
+        val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it, frameCache) }
         val assistant = Any()
-        fun frame() = frameCache.frame(store.uiState.value)
+        fun frame() = frameCache.rendered(store.uiState.value)
+        var autoDraw = true
+        backgroundScope.launch { store.uiState.collect { if (autoDraw) frameCache.rendered(it) } }
         assertNotNull(store.uiState.value.pendingProposal)
         assertNull(actions.offer(assistant, frame()))
         assertTrue(store.approvePendingProposal())
@@ -336,8 +341,21 @@ class SignalAppTest {
         val searchField = offer().targets.single { it.label == SIGNAL_CHAT_SEARCH_FIELD }
         assertEquals(true, actions.perform(assistant, frame(), searchField.id, ScreenInput.Fill("studio")))
         assertEquals(1, store.uiState.value.inChatSearchResults.size)
-        val draftField = offer().targets.single { it.label == SIGNAL_MESSAGE_FIELD_LABEL }
-        assertEquals(true, actions.perform(assistant, frame(), draftField.id, ScreenInput.Fill("Still a draft")))
+        autoDraw = false
+        fun fillDraft(value: String) = async(start = CoroutineStart.UNDISPATCHED) {
+            val draftField = offer().targets.single { it.label == SIGNAL_MESSAGE_FIELD_LABEL }
+            actions.perform(assistant, frame(), draftField.id, ScreenInput.Fill(value))
+        }
+        val interrupted = fillDraft("Interrupted")
+        assertFalse(interrupted.isCompleted)
+        frameCache.rendered(null)
+        frame()
+        assertNull(interrupted.await())
+        val filled = fillDraft("Still a draft")
+        assertFalse(filled.isCompleted)
+        frame()
+        assertEquals(true, filled.await())
+        autoDraw = true
         assertEquals("Still a draft", store.uiState.value.composerText)
         val back = offer().targets.single { it.label == SIGNAL_BACK_LABEL }
         assertEquals(true, actions.perform(assistant, frame(), back.id, ScreenInput.Press))
@@ -363,7 +381,9 @@ class SignalAppTest {
         store.setUnlinkConfirmOpen(true)
         assertNull(actions.offer(assistant, frame()))
         var withheldWhileUnlinking = false
-        probe.onSignOut = { withheldWhileUnlinking = actions.offer(assistant, frame()) == null }
+        probe.onSignOut = {
+            withheldWhileUnlinking = actions.offer(assistant, frame()) == null && SignalContextBuilder.fromState(store.uiState.value).sensitive
+        }
         assertTrue(store.unlinkDevice())
         assertTrue(withheldWhileUnlinking)
         assertNull(actions.offer(assistant, frame()))
@@ -438,8 +458,9 @@ class SignalAppTest {
         assertNull(ctx.focusedEntityId)
         assertFalse(ctx.toBoundedSnapshotJson().contains("884210"))
 
-        val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it) }
-        assertNull(actions.offer(Any(), SignalScreenFrameCache().frame(store.uiState.value)))
+        val frameCache = SignalScreenFrameCache()
+        val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it, frameCache) }
+        assertNull(actions.offer(Any(), frameCache.rendered(store.uiState.value)))
         assertFalse(store.generateAiDraftReply())
     }
 

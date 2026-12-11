@@ -862,21 +862,23 @@ object SignalContextBuilder {
                 sensitive = true,
             )
         }
+        if (!state.canOfferScreen()) {
+            return ForegroundContextSnapshot(view = "signal", route = "/signal", screen = "private", sensitive = true)
+        }
         val active = state.activeChat
         if (active != null) {
-            val sensitive = SignalStore.isSensitiveThread(active.id, state.messages)
             return ForegroundContextSnapshot(
                 view = "signal",
-                route = if (sensitive) "/signal/chat/redacted" else "/signal/chat/${active.id}",
+                route = "/signal/chat/${active.id}",
                 screen = "conversation",
-                focusedEntityId = if (sensitive) null else active.id,
-                summary = if (sensitive) "Signal verification thread (redacted)" else active.title,
-                sensitive = sensitive,
+                focusedEntityId = active.id,
+                summary = active.title,
+                sensitive = false,
                 metadata = mapOf(
                     "type" to active.type,
                     "e2ee" to "true",
                     "messageCount" to state.messages.size.toString(),
-                    "redacted" to sensitive.toString(),
+                    "redacted" to "false",
                 ),
             )
         }

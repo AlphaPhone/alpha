@@ -22,6 +22,7 @@ class SlackAppTest {
 
     private class FakeSlackProbe : BinderBrokerProbe {
         var connectedWorkspace = false
+        var onSignOut: () -> Unit = {}
         var activeState = "state_valid_1234567890abcdef"
         val postedMessages = mutableListOf<String>()
         val markedChannels = mutableListOf<String>()
@@ -70,6 +71,7 @@ class SlackAppTest {
                     }
                 }
                 "/api/slack/accounts/T1/sign-out" -> {
+                    onSignOut()
                     connectedWorkspace = false
                     BrokerResponseFrame(frame.callId, 200, """{"ok":true,"revoked":true}""")
                 }
@@ -322,6 +324,18 @@ class SlackAppTest {
         assertEquals(true, act("Back to channels"))
         assertEquals("slack-channels", offer()?.layer)
         assertTrue(probe.postedMessages.isEmpty())
+
+        val beforeSignOut = requireNotNull(offer()).targets.single { it.label == SLACK_SEARCH_LABEL }
+        store.setSignOutConfirmOpen(true)
+        assertNull(offer())
+        var withheldWhileSigningOut = false
+        probe.onSignOut = {
+            withheldWhileSigningOut = offer() == null && SlackContextBuilder.fromState(store.uiState.value).sensitive
+        }
+        assertTrue(store.signOutActiveWorkspace())
+        assertTrue(withheldWhileSigningOut)
+        assertNull(offer())
+        assertEquals(false, actions.perform(assistant, frameCache.frame(store.uiState.value), beforeSignOut.id, ScreenInput.Fill("stale")))
     }
 
     @Test

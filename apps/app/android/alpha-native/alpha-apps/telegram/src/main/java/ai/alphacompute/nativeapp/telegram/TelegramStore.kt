@@ -723,7 +723,7 @@ class TelegramStore(
 
 object TelegramContextBuilder {
     fun fromState(state: TelegramUiState): ForegroundContextSnapshot {
-        if (!state.isSignedIn) {
+        if (!state.isSignedIn || state.authBusy || state.signOutConfirmOpen) {
             return ForegroundContextSnapshot(
                 view = "telegram",
                 route = "/telegram/auth",
@@ -734,19 +734,24 @@ object TelegramContextBuilder {
             )
         }
         val active = state.activeChat
+        if (state.notOffered || state.unreachable || state.pendingProposal != null ||
+            (state.activeChatId != null && (active == null || state.loadingMessages ||
+                state.loadedChatId != active.chat || TelegramStore.isChatSensitive(active, state.messages)))
+        ) {
+            return ForegroundContextSnapshot(view = "telegram", route = "/telegram", screen = "private", sensitive = true)
+        }
         if (active != null) {
-            val sensitive = TelegramStore.isChatSensitive(active, state.messages)
             return ForegroundContextSnapshot(
                 view = "telegram",
-                route = if (sensitive) "/telegram/chat/redacted" else "/telegram/chat/${active.chat}",
+                route = "/telegram/chat/${active.chat}",
                 screen = "conversation",
-                focusedEntityId = if (sensitive) null else active.chat,
-                summary = if (sensitive) "Telegram verification chat (redacted)" else active.title,
-                sensitive = sensitive,
+                focusedEntityId = active.chat,
+                summary = active.title,
+                sensitive = false,
                 metadata = mapOf(
                     "kind" to active.kind,
                     "messageCount" to state.messages.size.toString(),
-                    "redacted" to sensitive.toString(),
+                    "redacted" to "false",
                 ),
             )
         }

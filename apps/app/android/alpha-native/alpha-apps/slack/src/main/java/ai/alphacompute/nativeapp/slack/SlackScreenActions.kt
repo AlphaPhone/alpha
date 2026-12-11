@@ -25,16 +25,23 @@ internal class SlackScreenFrameCache {
         }.also { presented = it }
 }
 
+internal fun SlackUiState.canOfferScreen(): Boolean {
+    if (isOAuthInProgress || signOutConfirmOpen || signingOut || unreachable || draftBusy) return false
+    val channel = activeConversation ?: return activeChannelId == null && openDrafts.isEmpty()
+    return historyLoaded && !loadingMessages && !SlackStore.isSensitiveThread(channel.id, messages) &&
+        (activeThreadTs == null || (repliesLoaded && !SlackStore.isSensitiveThread(channel.id, threadReplies)))
+}
+
 internal fun SlackStore.slackScreenSurface(
     frame: SlackScreenFrame,
     confirm: suspend ((SlackUiState) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
     val state = frame.state
     val account = state.activeAccount?.accountId ?: return null
-    if (state.isOAuthInProgress || state.signOutConfirmOpen || state.unreachable || state.draftBusy) return null
+    if (!state.canOfferScreen()) return null
 
     suspend fun drawn(matches: (SlackUiState) -> Boolean) = confirm {
-        it.activeAccount?.accountId == account && !it.isOAuthInProgress && !it.signOutConfirmOpen && matches(it)
+        it.activeAccount?.accountId == account && it.canOfferScreen() && matches(it)
     }
 
     if (state.newDmDialogOpen) {
@@ -52,10 +59,7 @@ internal fun SlackStore.slackScreenSurface(
     val conversation = state.activeConversation
     if (conversation != null) {
         val thread = state.activeThreadTs
-        if (!state.historyLoaded || state.loadingMessages || state.sendingMessage || state.draftingReply ||
-            (thread != null && !state.repliesLoaded) || SlackStore.isSensitiveThread(conversation.id, state.messages) ||
-            (thread != null && SlackStore.isSensitiveThread(conversation.id, state.threadReplies))
-        ) return null
+        if (state.sendingMessage || state.draftingReply) return null
         val controls = buildList {
             if (state.composerText.isEmpty()) {
                 add(ScreenControl.Button(if (thread != null) SLACK_BACK_CHANNEL_LABEL else SLACK_BACK_LABEL) {
@@ -75,7 +79,6 @@ internal fun SlackStore.slackScreenSurface(
         }
         return ScreenSurface("slack", if (thread != null) "slack-thread" else "slack-conversation", controls)
     }
-    if (state.activeChannelId != null || state.openDrafts.isNotEmpty()) return null
     if (state.menuOpen) {
         return ScreenSurface("slack", "slack-menu", listOf(ScreenControl.Button(SLACK_REFRESH_LABEL) {
             setMenuOpen(false)
