@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.lifecycleScope
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CancellationException
@@ -37,6 +38,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     private lateinit var agentClient: ResidentAgentClient
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: SlackStore
+    private lateinit var avatarLoader: SlackAvatarLoader<ImageBitmap>
     private val frameCache = SlackScreenFrameCache()
     private var renderedState: SlackUiState? = null
     private var isActivityResumed by mutableStateOf(false)
@@ -57,6 +59,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
 
         agentClient = BinderResidentAgentClient.create(applicationContext, "slack")
         contextPublisher = AlphaContextPublisher.create(applicationContext, "slack")
+        avatarLoader = SlackAvatarLoader.createBitmapLoader()
         store = SlackStore(
             api = SlackApiClient(agentClient),
             oauthStateStore = SharedPrefsSlackOAuthStateStore(applicationContext),
@@ -129,6 +132,12 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                     }
                 }
 
+                LaunchedEffect(uiState.isConnected) {
+                    if (!uiState.isConnected) {
+                        avatarLoader.clear()
+                    }
+                }
+
                 BackHandler(enabled = uiState.activeChannelId != null) {
                     when {
                         uiState.editingMessage != null -> store.cancelEditMessage()
@@ -139,6 +148,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
 
                 SlackScreen(
                     uiState = uiState,
+                    avatarLoader = avatarLoader,
                     onRetry = { lifecycleScope.launch { store.refreshAll() } },
                     onConnectWorkspace = { lifecycleScope.launch { store.startWorkspaceConnect() } },
                     onCancelConnect = store::cancelWorkspaceConnect,

@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.chatkit.ChatClipboardHelper
 import ai.alphacompute.nativeapp.chatkit.ChatComposerBar
 import ai.alphacompute.nativeapp.chatkit.ChatListRow
 import ai.alphacompute.nativeapp.chatkit.ChatTimeFormatter
+import ai.alphacompute.nativeapp.chatkit.CircularAvatarImage
 import ai.alphacompute.nativeapp.chatkit.CountBadgePill
 import ai.alphacompute.nativeapp.chatkit.EmptyCenterMessage
 import ai.alphacompute.nativeapp.chatkit.HairlineCard
@@ -93,6 +94,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -105,6 +107,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun SlackScreen(
     uiState: SlackUiState,
+    avatarLoader: SlackAvatarLoader<ImageBitmap>? = null,
     onRetry: () -> Unit,
     onConnectWorkspace: () -> Unit,
     onCancelConnect: () -> Unit,
@@ -202,6 +205,7 @@ internal fun SlackScreen(
             SlackConversationScreen(
                 conversation = uiState.activeConversation!!,
                 uiState = uiState,
+                avatarLoader = avatarLoader,
                 onBack = {
                     if (uiState.activeThreadTs != null) onCloseThread() else onCloseConversation()
                 },
@@ -222,6 +226,7 @@ internal fun SlackScreen(
         else -> {
             SlackChannelsListScreen(
                 uiState = uiState,
+                avatarLoader = avatarLoader,
                 onSelectWorkspace = onSelectWorkspace,
                 onWorkspaceSwitcherChange = onWorkspaceSwitcherChange,
                 onToggleChannelsCollapsed = onToggleChannelsCollapsed,
@@ -265,7 +270,15 @@ internal fun SlackScreen(
                     } else {
                         Column {
                             uiState.newDmUsers.take(6).forEach { user ->
+                                val userAvatar = rememberSlackAvatar(avatarLoader, SlackAvatarResolver.forUser(user))
                                 ListItem(
+                                    leadingContent = {
+                                        CircularAvatarImage(
+                                            name = user.displayName,
+                                            avatarBitmap = userAvatar,
+                                            size = 36.dp,
+                                        )
+                                    },
                                     headlineContent = { Text(user.displayName) },
                                     supportingContent = { Text("@${user.name}") },
                                     modifier = Modifier.clickable { onSelectDmUser(user.id) },
@@ -487,6 +500,7 @@ private fun SlackOnboardingScreen(
 @Composable
 private fun SlackChannelsListScreen(
     uiState: SlackUiState,
+    avatarLoader: SlackAvatarLoader<ImageBitmap>?,
     onSelectWorkspace: (String) -> Unit,
     onWorkspaceSwitcherChange: (Boolean) -> Unit,
     onToggleChannelsCollapsed: () -> Unit,
@@ -736,11 +750,16 @@ private fun SlackChannelsListScreen(
                     )
                 }
                 items(uiState.searchMatches, key = { "m-${it.channel}-${it.ts}" }) { match ->
+                    val matchAvatar = rememberSlackAvatar(
+                        avatarLoader = avatarLoader,
+                        rawUrl = SlackAvatarResolver.forUser(uiState.directory[match.user]),
+                    )
                     ChatListRow(
                         title = if (match.channel.startsWith("D")) match.channelName else "#${match.channelName.trimStart('#')}",
                         preview = "${match.userName}: ${SlackTextFormatter.formatMessageText(match.text, uiState.directory)}",
                         timeLabel = ChatTimeFormatter.formatListTimestamp(match.epochMs),
                         unreadCount = 0,
+                        avatarBitmap = matchAvatar,
                         onClick = { onOpenConversation(match.channel) },
                     )
                 }
@@ -814,6 +833,8 @@ private fun SlackChannelsListScreen(
                         items(groups.directMessages, key = { "dm-${it.id}" }) { conv ->
                             SlackDirectMessageRow(
                                 conversation = conv,
+                                directory = uiState.directory,
+                                avatarLoader = avatarLoader,
                                 onClick = { onOpenConversation(conv.id) },
                             )
                         }
@@ -995,10 +1016,16 @@ private fun SlackChannelRow(
 @Composable
 private fun SlackDirectMessageRow(
     conversation: SlackConversation,
+    directory: Map<String, SlackUser>,
+    avatarLoader: SlackAvatarLoader<ImageBitmap>?,
     onClick: () -> Unit,
 ) {
     val isUnread = conversation.unread > 0
     val timeLabel = ChatTimeFormatter.formatListTimestamp(SlackTextFormatter.tsToEpochMs(conversation.latestTs))
+    val peerAvatar = rememberSlackAvatar(
+        avatarLoader = avatarLoader,
+        rawUrl = SlackAvatarResolver.forConversation(conversation, directory),
+    )
 
     Row(
         modifier = Modifier
@@ -1007,7 +1034,11 @@ private fun SlackDirectMessageRow(
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ContactMonogramAvatar(name = conversation.displayTitle, size = 38.dp)
+        CircularAvatarImage(
+            name = conversation.displayTitle,
+            avatarBitmap = peerAvatar,
+            size = 38.dp,
+        )
         Spacer(modifier = Modifier.width(14.dp))
         Row(
             modifier = Modifier.weight(1f),
@@ -1079,6 +1110,7 @@ private fun SlackAvatarBadge(
 private fun SlackConversationScreen(
     conversation: SlackConversation,
     uiState: SlackUiState,
+    avatarLoader: SlackAvatarLoader<ImageBitmap>?,
     onBack: () -> Unit,
     onOpenThread: (String) -> Unit,
     onComposerChange: (String) -> Unit,
@@ -1170,7 +1202,15 @@ private fun SlackConversationScreen(
                                     )
                                 }
                             } else {
-                                ContactMonogramAvatar(name = conversation.displayTitle, size = 32.dp)
+                                val dmHeaderAvatar = rememberSlackAvatar(
+                                    avatarLoader = avatarLoader,
+                                    rawUrl = SlackAvatarResolver.forConversation(conversation, uiState.directory),
+                                )
+                                CircularAvatarImage(
+                                    name = conversation.displayTitle,
+                                    avatarBitmap = dmHeaderAvatar,
+                                    size = 32.dp,
+                                )
                             }
                             Column {
                                 Text(
@@ -1359,6 +1399,7 @@ private fun SlackConversationScreen(
                         SlackMessageRow(
                             message = threadPresentation.parent,
                             directory = uiState.directory,
+                            avatarLoader = avatarLoader,
                             groupedWithPrev = false,
                             isThread = true,
                             onOpenThread = null,
@@ -1409,6 +1450,7 @@ private fun SlackConversationScreen(
                 SlackMessageRow(
                     message = msg,
                     directory = uiState.directory,
+                    avatarLoader = avatarLoader,
                     groupedWithPrev = groupedPrev,
                     isThread = isThread,
                     onOpenThread = if (!isThread) ({ onOpenThread(msg.ts) }) else null,
@@ -1608,6 +1650,7 @@ private fun SlackDateDivider(label: String) {
 private fun SlackMessageRow(
     message: SlackMessage,
     directory: Map<String, SlackUser>,
+    avatarLoader: SlackAvatarLoader<ImageBitmap>?,
     groupedWithPrev: Boolean,
     isThread: Boolean,
     onOpenThread: (() -> Unit)?,
@@ -1617,6 +1660,14 @@ private fun SlackMessageRow(
     val haptic = LocalHapticFeedback.current
     val senderName = directory[message.user]?.displayName
         ?: message.userName.ifBlank { "Member" }
+    val senderAvatar = if (!groupedWithPrev) {
+        rememberSlackAvatar(
+            avatarLoader = avatarLoader,
+            rawUrl = SlackAvatarResolver.forMessage(message, directory),
+        )
+    } else {
+        null
+    }
     val formattedText = SlackTextFormatter.formatMessageText(message.text, directory)
     val timeLabel = ChatTimeFormatter.formatBubbleTime(message.epochMs)
 
@@ -1640,6 +1691,12 @@ private fun SlackMessageRow(
     ) {
         if (groupedWithPrev) {
             Spacer(modifier = Modifier.width(36.dp))
+        } else if (senderAvatar != null) {
+            CircularAvatarImage(
+                name = senderName,
+                avatarBitmap = senderAvatar,
+                size = 36.dp,
+            )
         } else {
             SlackAvatarBadge(
                 monogram = SlackTextFormatter.workspaceMonogram(senderName),
