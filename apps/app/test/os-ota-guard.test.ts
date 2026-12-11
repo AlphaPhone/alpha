@@ -15,6 +15,7 @@ import {
   ReleaseRefused,
   assertOsChannelEnrollmentCompatible,
   checkOsChannelStatus,
+  createGithubOsChannel,
   isCompatibleOsBuildTransition,
   ledger,
   osArchiveTagOf,
@@ -338,18 +339,15 @@ describe("OS OTA cross-key channel guards (#2391)", () => {
     };
     const testKeysManifestFile = join(work, "test-keys-next.json");
     writeFileSync(testKeysManifestFile, encodeJson(testKeysManifest));
-    const pilotAllowed = await Effect.runPromiseExit(
-      publishOsRelease({
-        run: ledger<Os.Os, Os.Event>(Os, join(work, "pilot-same-key.json")),
-        port: pilotChannel.port,
-        ota: testKeysZip,
-        manifestFile: testKeysManifestFile,
-        assetName: "alpha-os-pilot-next.zip",
-        manifest: testKeysManifest,
-        modelManifest: osManifestFacts(testKeysManifest, 0, true),
-        tag: "os-pilot",
-      }),
-    );
+    const publishPilot = (port: ChannelPort) => Effect.runPromiseExit(publishOsRelease({
+      run: ledger<Os.Os, Os.Event>(Os, join(work, "pilot-same-key.json")), port,
+      ota: testKeysZip, manifestFile: testKeysManifestFile, assetName: "alpha-os-pilot-next.zip",
+      manifest: testKeysManifest, modelManifest: osManifestFacts(testKeysManifest, 0, true), tag: "os-pilot",
+    }));
+    const unverified = await publishPilot({ ...createGithubOsChannel("os-pilot"), ...pilotChannel.port });
+    expect(failureMessage(unverified)).toContain("verify-pilot-delivery");
+    expect(pilotChannel.uploaded).toEqual([]);
+    const pilotAllowed = await publishPilot(pilotChannel.port);
     expect(Exit.isSuccess(pilotAllowed)).toBe(true);
     expect(pilotChannel.uploaded).toEqual(["alpha-os-pilot-next.zip", "alpha-os-update.json"]);
 
