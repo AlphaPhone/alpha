@@ -1772,9 +1772,10 @@ or conversation text.
   permissions and roles, `adb shell pm get-app-links --user cur ai.alphacompute.alphaphone`
   showing the sign-in host verified, an external browser on the image that
   can sign in to Google (the AOSP WebView Shell cannot), the crash buffer and
-  any SELinux denials of Alpha's. OS A/B updates stay off
-  (`os_update_enabled` false) until their signed image, channel, trust,
-  SELinux, engine and recovery gates pass. Then compare with the baseline:
+  any SELinux denials of Alpha's. On each new image, open System updates,
+  verify it checks the reviewed OS channel, and confirm that Android scheduled
+  the updater after reboot. Use the qualified channel for the preserving A/B
+  update. Compare the phone with its baseline after the update, including
   the signed-in screen, account and plan kept; Home, the app library,
   conversations, workflows and reminders; Notes, Files, Calendar and Inbox
   content present, without copying private data; Browser and Camera; and on

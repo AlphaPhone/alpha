@@ -3,7 +3,7 @@
 // spec/release/os.md, "A private Pixel qualification image requires every disabled-device drill and an applied published release"
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
-import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,7 +22,7 @@ import {
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
 import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, soongNativePatch } from "./pixel-source.ts";
-import { ReleaseRefused, dispatch, ledger, osKept, runCli } from "./release.ts";
+import { ReleaseRefused, checkImageUpdater, checkPilotUpdater, dispatch, ledger, osKept, runCli } from "./release.ts";
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -423,7 +423,7 @@ const OTA_COMMANDS: Readonly<Record<string, OtaCommand>> = {
 };
 
 const USAGE = [
-  "pnpm aosp stage --target cuttlefish|pixel10a --apk FILE --aosp-source DIR --output NEW_DIR [--development] [--descriptor FILE] [--factory-image FILE (pixel10a)] [--listener-apk FILE --listener-descriptor FILE [--listener-qualification FILE --listener-voice-host FILE --listener-voice-host-sha256 SHA256 --listener-models FILE --listener-models-sha256 SHA256]] [--patch chip|ops|assist|protected-power|soong-memory|sense-policy ...] [--aapt PATH] [--apksigner PATH]",
+  "pnpm aosp stage --target pixel10a --apk FILE --aosp-source DIR --output NEW_DIR [--purpose release|qualification] [--updater-build-date-utc UTC_SECONDS] [--development] [--descriptor FILE] [--factory-image FILE (pixel10a)] [--listener-apk FILE --listener-descriptor FILE [--listener-qualification FILE --listener-voice-host FILE --listener-voice-host-sha256 SHA256 --listener-models FILE --listener-models-sha256 SHA256]] [--patch chip|ops|assist|protected-power|soong-memory|sense-policy ...] [--aapt PATH] [--apksigner PATH]",
   "pnpm aosp source-request --aosp-source DIR --factory-image FILE",
   "pnpm aosp descriptor --apk-sha256 SHA256 --certificate-sha256 SHA256 --output NEW_FILE",
   "pnpm aosp ota check|apply|status|fallback|stock-archive|verify-stock|retain-known-good [eliza's operator options]",
@@ -436,6 +436,7 @@ const USAGE = [
   "pnpm aosp enrollment-check",
   "pnpm aosp qualification-check",
   "pnpm aosp review-ota-journal --journal PRIVATE_SDK_JOURNAL --device-salt PRIVATE_LAB_SALT --output NEW_REVIEW_FILE",
+  "pnpm aosp sign-input-check --target-files FILE",
   "pnpm aosp pilot-input-check --target-files FILE [--aapt2 PATH]",
   "pnpm aosp publication-check --candidate SIGNED_RECORD [--prior PREVIOUS_SIGNED_RECORD]",
   "pnpm aosp os --ledger FILE stage | pass --gate GATE | enable | check --from RECORD|stock --to RECORD | start | interrupt | resume | finish | retain-known-good | fallback --to stock --image FILE | fallback --to known-good | drill --drill DRILL --passed|--failed",
@@ -493,16 +494,21 @@ const productComplete = (target: Target) =>
 const patchReference = (name: string, manifest: string, file: string) =>
   ({ name, manifestFile: place(manifest), manifestSha256: sha256File(place(manifest)), patchFile: place(file) });
 
+function imageTarget(name: string): Target {
+  if (name === "pixel10a") return "Pixel10a";
+  if (name === "cuttlefish") return "Cuttlefish";
+  throw new UsageError({ message: "--target must be cuttlefish or pixel10a" });
+}
+
 /** The stage a command line asks for, read before any APK, descriptor or source. */
 export function stageRequest(argv: readonly string[]) {
   const found = flags(argv, {
-    valued: ["target", "apk", "aosp-source", "output", "descriptor", "factory-image", "listener-apk", "listener-descriptor", "listener-qualification", "listener-voice-host", "listener-voice-host-sha256", "listener-models", "listener-models-sha256", "aapt", "apksigner"],
+    valued: ["target", "apk", "aosp-source", "output", "descriptor", "factory-image", "listener-apk", "listener-descriptor", "listener-qualification", "listener-voice-host", "listener-voice-host-sha256", "listener-models", "listener-models-sha256", "aapt", "apksigner", "purpose", "updater-build-date-utc"],
     switches: ["development"],
     repeated: ["patch"],
   });
   const [targetName = "", apk = "", source = "", output = ""] = required(found, "target", "apk", "aosp-source", "output");
-  if (targetName !== "cuttlefish" && targetName !== "pixel10a") throw new UsageError({ message: "--target must be cuttlefish or pixel10a" });
-  const target: Target = targetName === "pixel10a" ? "Pixel10a" : "Cuttlefish";
+  const target = imageTarget(targetName);
   if (found.values["factory-image"] !== undefined && target !== "Pixel10a") throw new UsageError({ message: "--factory-image belongs to --target pixel10a" });
   if (target === "Pixel10a" && found.values["factory-image"] === undefined) throw new UsageError({ message: "--target pixel10a needs --factory-image" });
   if (found.values["listener-descriptor"] !== undefined && found.values["listener-apk"] === undefined) throw new UsageError({ message: "--listener-descriptor needs --listener-apk" });
@@ -592,10 +598,17 @@ export const stageCameraSource = (
 });
 
 const stage = (argv: readonly string[]) => Effect.gen(function* () {
-  const { found, stage, apk, source, output, speech } = yield* attempt(() => stageRequest(argv));
+  const { found, stage, apk, source, output: requestedOutput, speech } = yield* attempt(() => stageRequest(argv));
   const aapt = found.values.aapt ?? "aapt";
   const apksigner = found.values.apksigner ?? "apksigner";
   const { descriptor, launcher } = yield* launcherDescriptor(found, stage, apk, apksigner);
+  if (stage.target === "Cuttlefish") return yield* new UsageError({ message: CUTTLEFISH_UPDATER_UNAVAILABLE });
+  if (found.values.purpose !== undefined && found.values.purpose !== "release" && found.values.purpose !== "qualification") {
+    return yield* new UsageError({ message: "--purpose must be release or qualification" });
+  }
+  const reviewed = yield* attempt(() => found.values.purpose === "qualification" ? reviewedPixelQualification(app) : reviewedPixelEnrollment(app));
+  const buildDate = found.values["updater-build-date-utc"] === undefined ? Math.floor(Date.now() / 1000) : Number(found.values["updater-build-date-utc"]);
+  if (!Number.isSafeInteger(buildDate) || buildDate <= 0) return yield* new UsageError({ message: "The updater needs a positive OS build date in UTC seconds" });
   const production = stage.mode === "Production" || listenerImage(stage);
   const patches = yield* attempt(() => [...(stage.target === "Pixel10a" ? pixelImagePatches() : [soongNativePatch()]),
     ...(found.repeated.patch ?? []).flatMap((name) => { const known = PATCHES[name]; return known === undefined ? [] : [patchReference(known.patch === "ProtectedPower" ? "power" : name, known.manifest, known.file)]; })]);
@@ -607,8 +620,15 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
   });
   const camera = yield* stageCameraSource(sourceOptions);
   const provisioning = launcherProvisioning(listenerImage(stage));
-  const scratch = yield* attempt(() => mkdtempSync(join(tmpdir(), "alpha-aosp-")));
+  const destination = resolve(requestedOutput);
+  const scratch = yield* attempt(() => {
+    if (existsSync(destination)) throw new UsageError({ message: `Stage output already exists: ${destination}` });
+    mkdirSync(dirname(destination), { recursive: true });
+    return mkdtempSync(join(dirname(destination), ".alpha-aosp-"));
+  });
   return yield* Effect.ensuring(Effect.gen(function* () {
+    const output = join(scratch, "vendor", "alphaphone");
+    yield* attempt(() => mkdirSync(dirname(output), { recursive: true }));
     const descriptorFile = join(scratch, "launcher.json");
     yield* attempt(() => writeFileSync(descriptorFile, `${JSON.stringify(descriptor, null, 2)}\n`, { flag: "wx", mode: 0o600 }));
     const staged = yield* stageLauncher({
@@ -620,6 +640,10 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
     const contribution = yield* prepareProductContribution((features) => Effect.gen(function* () {
       if (stage.target === "Pixel10a") yield* attempt(() => stageStallionVerifiedBoot(source, features));
       yield* writeLauncherPolicy(features, launcher.packageName, tree);
+      yield* attempt(() => {
+        copyFileSync(place("aosp/branding/require-system-updater.mk"), join(features, "require-system-updater.mk"));
+        appendFileSync(join(features, "product.mk"), `\n${PIXEL_UPDATER_REQUIRED}\n`);
+      });
       yield* attempt(() => stageKeyboardAndNavigationDefaults(features));
       yield* requireClockProduct(features);
       yield* writeSecureCameraOverlay(features, camera.source);
@@ -639,12 +663,25 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
         ...(qualification === undefined ? {} : { activation: provisioning, qualification: { file: qualification, sha256: yield* attempt(() => sha256File(qualification)) } }),
       });
     }));
-    const product = yield* composeProduct({
+    const composition = {
       output, descriptor: place(PRODUCTS[stage.target]), source: sourceOptions,
-      purpose: production ? "Production" : "Development", provisioning, contribution, aapt,
-    });
+      purpose: production ? "Production" as const : "Development" as const, provisioning, contribution, aapt,
+      updaterBuildDateUtc: buildDate,
+    };
+    const product = yield* composeProduct(composition);
+    if (product.systemUpdater === null || !("versionCode" in product.systemUpdater) ||
+        typeof product.systemUpdater.versionCode !== "number" || !Number.isSafeInteger(product.systemUpdater.versionCode) || product.systemUpdater.versionCode <= 0) {
+      return yield* new UsageError({ message: "The staged Alpha OS needs a system updater version bound to its build date" });
+    }
     const launcherPolicy = yield* refuseUnheldLauncher(output, launcherApk, source, aapt, launcher.packageName);
-    return { staged: staged.evidence, product, launcherPolicy, claims: "staging only: not an image build, a boot, an update or acceptance" };
+    const enrollment = yield* applyReviewedPixelEnrollment(scratch, place("aosp/signing/public/releasekey.x509.pem"),
+      reviewed, join(output, "enrollment.json"), true);
+    if (enrollment.outcome !== "EnrollmentWritten") return yield* new UsageError({ message: "The stage requires a written OS updater enrollment" });
+    yield* attempt(() => {
+      if (existsSync(destination)) throw new UsageError({ message: `Stage output already exists: ${destination}` });
+      renameSync(output, destination);
+    });
+    return { staged: staged.evidence, product, launcherPolicy, enrollment, claims: "staging only: not an image build, a boot, an update or acceptance" };
   }), Effect.sync(() => rmSync(scratch, { recursive: true, force: true })));
 });
 
@@ -1126,6 +1163,20 @@ function requestOf(argv: readonly string[], switches: readonly string[], reserve
   return { request, switches: found.switches };
 }
 
+/** Uses the image build identity to select the reviewed fleet or private qualification ledger. */
+async function verifyPixelSigningUpdater(archive: string) {
+  const props = execFileSync("unzip", ["-p", resolve(archive), "SYSTEM/build.prop"], { encoding: "utf8", maxBuffer: 1 << 20 });
+  const ids = [...props.matchAll(/^ro\.build\.version\.incremental=([^\s]+)$/gm)];
+  if (ids.length !== 1) throw new Error("Missing or ambiguous Pixel build number");
+  const reviewed = /^alpha\.qual\.[1-9]\d*\.[1-9]\d*$/.test(ids[0]?.[1] ?? "") ? reviewedPixelQualification(app) : reviewedPixelEnrollment(app);
+  return checkImageUpdater(archive, { ...reviewed, product: Os.pinned.product, device: Os.pinned.device });
+}
+
+const signInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
+  const [archive = ""] = yield* attempt(() => required(flags(argv, { valued: ["target-files"] }), "target-files"));
+  return yield* Effect.tryPromise({ try: () => verifyPixelSigningUpdater(archive), catch: cause => new InputUnreadable({ message: String(cause) }) });
+});
+
 const sign = (argv: readonly string[]) => Effect.gen(function* () {
   const signer = yield* attempt(() => json(RELEASE_SIGNER));
   if (!signerRecordAdmitted({ rotation: typeof signer === "object" && signer !== null && Object.hasOwn(signer, "apkSigningRotation") }))
@@ -1137,6 +1188,7 @@ const sign = (argv: readonly string[]) => Effect.gen(function* () {
   const options = yield* signReleaseRequest({ ...request, ...alpha }, switches.has("dry-run"));
   const remapped = sources.find(({ source, role }) => Object.hasOwn(options.keyMap, source) && options.keyMap[source] !== role);
   if (remapped) return yield* new UsageError({ message: `Pixel APK source ${remapped.source} must use its enrolled ${remapped.role} identity` });
+  yield* Effect.tryPromise({ try: () => verifyPixelSigningUpdater(options.targetFiles), catch: cause => new InputUnreadable({ message: String(cause) }) });
   return yield* signRelease(options);
 });
 
@@ -1170,10 +1222,15 @@ const enroll = (argv: readonly string[]) => Effect.gen(function* () {
   if (productMakefileSha256 !== reviewed.productMakefileSha256) {
     return yield* new UsageError({ message: "The Pixel enrollment applies to a different staged product makefile" });
   }
+  return yield* applyReviewedPixelEnrollment(checkout, certificate, reviewed, receipt, found.switches.has("execute"));
+});
+
+function applyReviewedPixelEnrollment(checkout: string, certificate: string, reviewed: ReturnType<typeof reviewedPixelEnrollment>, receipt: string, execute: boolean) {
   const channel = { manifestUrl: reviewed.manifestUrl, hosts: reviewed.hosts, product: Os.pinned.product,
     device: Os.pinned.device, otaCertificateSha256: reviewed.certificateSha256 };
-  return yield* enrollUpdater({ checkout, descriptor: place(PRODUCTS.Pixel10a), channel, certificate, productMakefileSha256, receipt, execute: found.switches.has("execute") });
-});
+  return enrollUpdater({ checkout, descriptor: place(PRODUCTS.Pixel10a), channel, certificate,
+    productMakefileSha256: reviewed.productMakefileSha256, receipt, execute });
+}
 
 const GATES: Readonly<Record<string, Os.Gate>> = {
   "signed-image": "SignedImage", "channel": "ChannelGate", "trust": "Trust", "selinux": "Selinux", "engine": "Engine",
@@ -2301,6 +2358,9 @@ function writeSuitePrivappPermissions(outputDir: string, apps: readonly SuiteApp
   return ["permissions/privapp-permissions-alpha-suite.xml"];
 }
 
+const CUTTLEFISH_UPDATER_UNAVAILABLE = "Alpha Cuttlefish needs a qualified system update feed and matching OTA certificate before building an OS";
+const PIXEL_UPDATER_REQUIRED = "include vendor/alphaphone/brand/image-features/require-system-updater.mk";
+
 function writeCuttlefishProductFiles(outputDir: string): { readonly androidProducts: string; readonly productMakefile: string } {
   const androidProductsContent = [
     "PRODUCT_MAKEFILES := \\",
@@ -2313,6 +2373,7 @@ function writeCuttlefishProductFiles(outputDir: string): { readonly androidProdu
   ].join("\n");
   const productMakefileContent = [
     "# Alpha NEXT Cuttlefish x86_64 phone product definition.",
+    `$(error ${CUTTLEFISH_UPDATER_UNAVAILABLE})`,
     "alpha_product_dir := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))",
     "",
     "$(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit_only.mk)",
@@ -2391,6 +2452,7 @@ function renderSuiteMakefile(
   const lines: string[] = [
     `# Alpha NEXT multi-APK suite product configuration (${target}).`,
     "alpha_suite_dir := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))",
+    target === "Pixel10a" ? PIXEL_UPDATER_REQUIRED : `$(error ${CUTTLEFISH_UPDATER_UNAVAILABLE})`,
     `$(call inherit-product, $(alpha_suite_dir)/${SUITE_LAUNCHER_DIR}/product.mk)`,
     `$(call inherit-product, $(alpha_suite_dir)/${SUITE_LAUNCHER_POLICY_DIR}/product.mk)`,
     "PRODUCT_PACKAGES += \\",
@@ -3030,10 +3092,10 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
       const requireReleaseSigner = found.switches.has("require-release-signer");
       const aapt = found.values.aapt ?? "aapt";
       const apksigner = found.values.apksigner ?? "apksigner";
-      if (targetName !== "cuttlefish" && targetName !== "pixel10a") {
-        return yield* new UsageError({ message: "--target must be cuttlefish or pixel10a" });
+      const target = yield* attempt(() => imageTarget(targetName));
+      if (target === "Pixel10a" && found.switches.has("with-heliboard")) {
+        return yield* new UsageError({ message: "Alpha Pixel images use the compact dark LatinIME. Remove --with-heliboard." });
       }
-      const target: Target = targetName === "pixel10a" ? "Pixel10a" : "Cuttlefish";
       const checked = yield* attempt(() => validateSuiteFor(found.switches, found.values.registry));
       const withNativeUi = checked.modules.nativeSuite.enabled;
       if (existsSync(output)) {
@@ -3211,6 +3273,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         skippedThinAppIds,
         nativeApps: stagedNativeApps,
         apps: effectiveStagedApps,
+        ...(target === "Cuttlefish" && { buildRefused: CUTTLEFISH_UPDATER_UNAVAILABLE }),
         claims: "suite staging only: not an image build, a boot, an update or acceptance",
       };
       yield* attempt(() => {
@@ -3260,6 +3323,7 @@ const pilotInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
       }
       if (LATIN_IME_APKS.filter(file => existsSync(join(work, file))).length !== 1) throw new Error("Pilot image must have exactly one LatinIME");
     });
+    yield* Effect.tryPromise({ try: () => checkPilotUpdater(archive, found.values.aapt2), catch: cause => new InputUnreadable({ message: cause instanceof Error ? cause.message : String(cause) }) });
     const problems = yield* builtKeyboardAndNavigationProblems(work, found.values.aapt2 ?? "aapt2", true);
     if (problems.length) return yield* new StageRefused({ problems, message: problems.join("; ") });
     return { verified: true };
@@ -3276,7 +3340,7 @@ const publicationCheck = (argv: readonly string[]) => Effect.gen(function* () {
   return { compatible: true };
 });
 
-const commands = { stage, "pilot-input-check": pilotInputCheck, "publication-check": publicationCheck, "launcher-check": launcherCheck, "source-request": pixelSource, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, "review-ota-journal": reviewOtaJournal, "field-offer": fieldOffer, os, suite } as const;
+const commands = { stage, "sign-input-check": signInputCheck, "pilot-input-check": pilotInputCheck, "publication-check": publicationCheck, "launcher-check": launcherCheck, "source-request": pixelSource, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, "review-ota-journal": reviewOtaJournal, "field-offer": fieldOffer, os, suite } as const;
 
 /** One `pnpm aosp` command, as an effect over Node's services. */
 export const aosp = (argv: readonly string[]) => dispatch(commands, argv, (message) => new UsageError({ message }));

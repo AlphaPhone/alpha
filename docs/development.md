@@ -281,7 +281,7 @@ this confirmed update took the public v1427 APK to v1444. Use the *next* strictl
 newer release to test unattended installation. A Pixel already on production v1174
 can take its first ordinary update directly from Alpha Settings.
 
-OS enrollment is separate. With `os_update_enabled = false`, the system updater
+On older Alpha images with `os_update_enabled = false`, the system updater
 reads no OS channel and `ota device` reports `updater-disabled`. See the
 [OS enrollment procedure](#os-updater-enrollment-on-gcp).
 
@@ -342,7 +342,7 @@ It checks that the public launcher channel still names that APK and records the 
 then publish while GCP builds and signs each admitted Pixel 10a image in turn. Each signed
 production image queues [the OS publication](../.github/workflows/release-os-ota-publish.yml),
 which publishes the signed OTA to the production OS channel and opens the versioned downloads. The
-image's own OS updater starts disabled. The compile and signing machines are created
+image must carry the enabled updater for the reviewed production channel. The compile and signing machines are created
 for the run and deleted afterwards. Compute Engine also enforces a shutdown deadline with
 automatic deletion if the runner disappears. Before requesting a compiler, the build job
 logs its unique instance name and records an owner ID for that job attempt. On cancellation,
@@ -382,8 +382,10 @@ To check what a phone can download, run
 `pnpm cli ota verify-channel --kind all --download --json`. Compare the
 reported OS build and signing identity with the production release ledger.
 The versioned release stays a draft while the Pixel assets are outstanding.
-GitHub’s [Latest release](https://github.com/AlphaPhone/alpha/releases/latest) opens the highest
-published launcher version with its signed Pixel downloads. Phones continue to use their stable channel URLs.
+GitHub’s [Latest release](https://github.com/AlphaPhone/alpha/releases/latest) is the entry point for new Pixel installations.
+During the [Pixel installation hold](https://github.com/AlphaPhone/alpha/releases/tag/pixel-installation-notice-20261211), it serves a notice with no phone image.
+The publisher can replace the notice with a qualified signed bundle after verifying its protected enrollment.
+Installed phones continue to use their stable channel URLs.
 
 **Set up the GCP project once.** The administrator needs Compute Engine, service enablement,
 service-account and workload identity administration, project and artifact-bucket IAM, and
@@ -654,14 +656,15 @@ GitHub requires in that case. [GitHub release API](https://docs.github.com/en/re
    Its pointer writer also checks the exact manifest bytes against the pending
    protected reservation. The publisher compares each candidate's security patch level and rollback
    locations to the preceding protected signed record. On first publication it
-   checks the enrolled trust profile and verifies that no predecessor exists. No recovery drill holds
-   publication back; the drills and
-   [OS updater enrollment on GCP](#os-updater-enrollment-on-gcp) govern only
-   whether later images turn their own updater on.
+   checks the enrolled trust profile and verifies that no predecessor exists. Before
+   publishing a new Pixel download or advancing the stable OS feed, the publisher
+   checks the compiled keyboard and gesture defaults and matches the build and
+   signing receipts to the protected fleet enrollment for that build.
 
-Physical QA stays useful after the fact: a backed-up spare can take the
-published launcher and OTA and record the four recovery drills under the build
-and recovery issues. [Upgrade paths](https://github.com/AlphaPhone/alpha/issues/2077)
+Use a backed-up spare for the four recovery drills and the unattended updater test.
+Their results support [OS updater enrollment on GCP](#os-updater-enrollment-on-gcp).
+Phones can receive a launcher update while OS qualification is in progress.
+[Upgrade paths](https://github.com/AlphaPhone/alpha/issues/2077)
 · [Physical QA handoff](https://github.com/AlphaPhone/alpha/issues/2146)
 
 If the launcher publication moved the public manifest and then failed while reading it
@@ -689,8 +692,13 @@ OTA at or above 2 GiB holds OS publication before any public OS upload or
 manifest change. The handset's general limit for the archive described by an OS
 update manifest is 12 GiB.
 
-Open `alpha-v<version>` in GitHub Releases, or download its assets to an empty
-directory. Set `VERSION` to the launcher version printed by the release.
+For a new Pixel installation, use a release that passed fleet updater enrollment.
+The v1427, v1431, v1435, v1440, v1487, v1497, v1508, v1518 and v1532 factory
+images all ship with the OS updater disabled. Keep those versions for historical
+recovery. A launcher update on one of those phones can leave its OS version unchanged.
+
+Open the qualified `alpha-v<version>` release on GitHub, or download its assets to
+an empty directory. Set `VERSION` to the launcher version printed by the release.
 
 ```sh
 release_dir=$(mktemp -d)
@@ -729,6 +737,17 @@ them in index order and checks the complete image. Each file is checked against 
     case "$name" in ''|.*|*/*) exit 1 ;; esac
     check_file "./$name" "$bytes" "$sha"
   done < "$rows"
+  if ! jq -e --slurpfile signed release-record.json '
+    .systemUpdater.packageName == "ai.eliza.systemupdater"
+    and (.systemUpdater.versionCode | type == "number" and . > 37)
+    and (.systemUpdater.certificateSha256 | strings | test("^[0-9a-f]{64}$"))
+    and .systemUpdater.certificateSha256 == $signed[0].certificates.platform
+    and (.pixel.inputDefaultsTargetFilesSha256 | strings | test("^[0-9a-f]{64}$"))
+    and .pixel.inputDefaultsTargetFilesSha256 == $signed[0].inputs.unsignedTargetFilesSha256
+  ' "$index" >/dev/null; then
+    echo "This archive lacks the system updater and input verification required for a new installation." >&2
+    exit 1
+  fi
   image=$(jq -er '.fastboot.name | select(test("^alpha-pixel10a-[A-Za-z0-9._-]+-fastboot[.]zip$"))' "$index")
   bytes=$(jq -er .fastboot.bytes "$index")
   digest=$(jq -er .fastboot.sha256 "$index")
@@ -922,8 +941,8 @@ export BUILD_NUMBER="$REVIEWED_BUILD_NUMBER"
 m target-files-package otatools-package dist
 ```
 
-Build a disabled production baseline and a newer compatible update with a
-higher build timestamp. Give each its own build number and release record.
+Use the retained signed releases for historical disabled-device drills. Build
+new images only with the enrolled updater and a higher build timestamp. Give each its own build number and release record.
 Retain the staging output and the
 `launcher.json` and `physical-product.json` records. Keep the Alpha, Eliza,
 and AOSP revisions, build number, launcher digest, and unsigned target-files
@@ -1000,8 +1019,8 @@ on the backed-up spare. [Build issue](https://github.com/AlphaPhone/alpha/issues
 
 ### Qualify the native updater on one spare
 
-Complete all four recovery drills on the disabled production image and publish its
-qualified production OS OTA. The four drills exercise physical recovery. Measuring
+Use the retained public images to complete all four recovery drills on the
+historical disabled baseline. The four drills exercise physical recovery. Measuring
 the native updater's cache and its handling of an already-applied update requires a
 spare that actually runs the updater.
 
@@ -1173,7 +1192,9 @@ and identifiers private. Commit redacted evidence receipts that identify the obs
 and image digests, and that the release owner can match to the raw evidence.
 
 Submit one reviewed main change with `apps/app/aosp/pixel10a-enrollment.json` and the evidence.
-While that record is absent, GCP builds ship with `os_update_enabled = false`. The enrollment
+Production builds require this record before allocating a build machine. Private
+qualification builds require their own reviewed lab record. Both require an
+enabled updater in the compiled target files before signing. The enrollment
 record uses `schema` `1` and these fields.
 
 | Field | Value |
