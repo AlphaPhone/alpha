@@ -38,12 +38,16 @@ public final class AlphaRecognitionService extends RecognitionService {
     private static final float PCM16_SCALE = 32768.0f;
     private static final float MUTED_PEAK_TO_PEAK = 16f / PCM16_SCALE;
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor(task -> {
-        Thread thread = new Thread(task, "AlphaRecognitionWorker");
-        thread.setDaemon(true);
-        return thread;
-    });
-    private final ExecutorService partialWorker = Executors.newSingleThreadExecutor();
+    private static ExecutorService recognitionWorker(String name) {
+        return Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, name);
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    private final ExecutorService executor = recognitionWorker("AlphaRecognitionWorker");
+    private final ExecutorService partialWorker = recognitionWorker("AlphaInterimWorker");
     private final Object sessionLock = new Object();
     private CaptureSession activeSession;
 
@@ -54,7 +58,6 @@ public final class AlphaRecognitionService extends RecognitionService {
             if (!android.os.Process.myUserHandle().equals(android.os.UserHandle.getUserHandleForUid(uid))
                 || !AlphaCameraCaptureHandoff.signedOnlyPackage(this, uid, "ai.alphacompute.native.assistant")) return null;
             var owner = AlphaCoreSpeechHost.brokerOwner(getApplicationContext());
-            if (!owner.getAsBoolean()) return null;
             return () -> owner.getAsBoolean() && AlphaIpcContract.isInteractiveAndUnlocked(this)
                 && !PasswordSurfaces.visible() && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         } catch (RuntimeException unavailable) {
@@ -68,10 +71,9 @@ public final class AlphaRecognitionService extends RecognitionService {
             deliverError(listener, SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS);
             return;
         }
-        CaptureSession session = new CaptureSession(listener);
         var owner = assistantOwner(recognizerIntent, listener);
+        CaptureSession session = new CaptureSession(listener, owner);
         if (owner != null) {
-            session.owner = owner;
             session.partials = new AssistantPartials(partialWorker,
                 () -> AssistantPartials.open(getApplicationContext(), SAMPLE_RATE_HZ), session::current, session::partial);
         }
@@ -133,6 +135,10 @@ public final class AlphaRecognitionService extends RecognitionService {
             }
             audio = capture(session);
             if (session.cancelled || audio == null) return;
+            if (!session.current()) {
+                session.error(SpeechRecognizer.ERROR_CLIENT);
+                return;
+            }
             if (session.partials != null) session.requestStop();
             deliverEndOfSpeech(session.listener);
             if (!hasSignal(audio)) {
@@ -198,7 +204,7 @@ public final class AlphaRecognitionService extends RecognitionService {
                 return null;
             }
             if (!lease.opened()) return new float[0];
-            if (session.cancelled) return null;
+            if (!session.current()) return new float[0];
             deliverReadyForSpeech(session.listener);
             var noiseGate = new AlphaVoiceNoiseGate.PcmSpeechGate();
             chunk = new short[1024];
@@ -206,7 +212,7 @@ public final class AlphaRecognitionService extends RecognitionService {
             long deadline = SystemClock.elapsedRealtime() + MAX_CAPTURE_SAMPLES * 1000L / SAMPLE_RATE_HZ;
             int count = 0;
             int buffered = 0;
-            while (!session.stopRequested && count < samples.length && SystemClock.elapsedRealtime() < deadline) {
+            while (count < samples.length && SystemClock.elapsedRealtime() < deadline && session.canRead()) {
                 int frameSize = Math.min(chunk.length, samples.length - count);
                 int read = recorder.read(chunk, buffered, frameSize - buffered, AudioRecord.READ_NON_BLOCKING);
                 if (session.cancelled) return null;
@@ -228,7 +234,7 @@ public final class AlphaRecognitionService extends RecognitionService {
                 if (decision.shouldEndSpeech()) break;
                 if (decision.speechActive() && session.partials != null) session.partials.offer(samples, count);
             }
-            if (session.cancelled) return null;
+            if (!session.current()) return new float[0];
             for (int i = 0; i < buffered; i++) samples[count++] = chunk[i] / PCM16_SCALE;
             if (count < samples.length) return Arrays.copyOf(samples, count);
             float[] complete = samples;
@@ -278,7 +284,8 @@ public final class AlphaRecognitionService extends RecognitionService {
                 deliverError(session.listener, SpeechRecognizer.ERROR_NO_MATCH);
             } else {
                 synchronized (session) {
-                    if (!session.cancelled) deliverResults(session.listener, words(cleaned));
+                    if (session.current()) deliverResults(session.listener, words(cleaned));
+                    else session.error(SpeechRecognizer.ERROR_CLIENT);
                 }
             }
         } catch (Exception | LinkageError failed) {
@@ -349,7 +356,7 @@ public final class AlphaRecognitionService extends RecognitionService {
         private volatile boolean stopRequested;
         private volatile boolean cancelled;
         private Runnable cancelInference;
-        private BooleanSupplier owner;
+        private final BooleanSupplier owner;
         private AssistantPartials partials;
         private volatile boolean retired;
 
@@ -375,7 +382,16 @@ public final class AlphaRecognitionService extends RecognitionService {
         }
 
         CaptureSession(Callback listener) {
+            this(listener, null);
+        }
+
+        CaptureSession(Callback listener, BooleanSupplier owner) {
             this.listener = listener;
+            this.owner = owner;
+        }
+
+        boolean canRead() {
+            return !stopRequested && current();
         }
 
         LocalMicrophoneLease reserveMicrophone(LocalMicrophoneLease.Slot slot) {
@@ -383,7 +399,7 @@ public final class AlphaRecognitionService extends RecognitionService {
         }
 
         synchronized boolean startIfWanted(Runnable start) {
-            if (stopRequested) return false;
+            if (!canRead()) return false;
             start.run();
             return true;
         }

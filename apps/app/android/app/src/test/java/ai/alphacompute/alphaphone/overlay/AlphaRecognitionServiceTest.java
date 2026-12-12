@@ -109,6 +109,31 @@ public final class AlphaRecognitionServiceTest {
         assertEquals(1, starts.get());
     }
 
+    @Test public void silenceCannotKeepTheRecorderAfterTheOwnerOrDeviceChanges() {
+        for (boolean unavailable : new boolean[] { false, true }) {
+            var allowed = new java.util.concurrent.atomic.AtomicBoolean(true);
+            var session = new AlphaRecognitionService.CaptureSession(null, () -> {
+                if (!allowed.get() && unavailable) throw new IllegalStateException("Owner unavailable");
+                return allowed.get();
+            });
+            var slot = new LocalMicrophoneLease.Slot();
+            var mic = session.reserveMicrophone(slot);
+            var starts = new AtomicInteger();
+            assertTrue(session.startIfWanted(starts::incrementAndGet));
+            assertTrue(mic.opened());
+            assertTrue(session.canRead());
+            allowed.set(false);
+            assertFalse(session.canRead());
+            allowed.set(true);
+            assertFalse(session.current());
+            assertFalse(session.startIfWanted(starts::incrementAndGet));
+            assertEquals(1, starts.get());
+            AlphaRecognitionService.releaseMicrophone(mic, () -> {});
+            var draft = slot.reserve(LocalMicrophoneLease.User.DRAFT_RECORDER, false, null);
+            assertTrue(draft.release());
+        }
+    }
+
     @Test public void draftWaitsForPhysicalReleaseBeforeTakingTheMicFromTheNativeRecognizer() {
         for (boolean recording : new boolean[] { false, true }) {
             var slot = new LocalMicrophoneLease.Slot();
