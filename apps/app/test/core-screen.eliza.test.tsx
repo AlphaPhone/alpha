@@ -11,6 +11,10 @@ const resident = elizaOwner("core-screen");
 
 it('Sends Core screen proposals to current Android controls (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const mine = resident();
+  for (const status of [503, 201]) {
+    await expect(createResidentConversation(mine, () => () => Promise.resolve(Response.json({ error: "private reply" }, { status }))))
+      .rejects.toThrow(new Error(`POST /api/conversations failed (HTTP ${status})`));
+  }
   const { world, enrollment, exchanges, agent: connected, conversation } = await createResidentConversation(mine);
   let statusAvailable = true;
   const agent = (request: Request) => !statusAvailable && new URL(request.url).pathname === "/api/status"

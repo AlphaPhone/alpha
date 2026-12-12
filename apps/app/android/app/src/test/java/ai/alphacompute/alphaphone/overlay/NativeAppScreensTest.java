@@ -166,6 +166,10 @@ public final class NativeAppScreensTest {
         assertNotNull(parse("calendar", "calendar-month", button("Schedule")));
         assertNull(parse("calendar", "calendar-agenda", button("Schedule")));
         assertNotNull(parse("reminders", "reminders-overview", button("Scheduled")));
+        assertNotNull(parse("reminders", "reminders-overview", button("Reminders")));
+        assertNull(parse("reminders", "reminders-list", button("Reminders")));
+        assertNull(parse("reminders", "reminders-overview", field("Reminders")));
+        assertNull(parse("reminders", "reminders-overview", button("Private errands")));
         assertNotNull(parse("maps", "maps-main", button("Zoom in")));
         assertNotNull(parse("photos", "photos-album", button("Back to albums")));
         assertNull(parse("photos", "photos-albums", button("Back to albums")));

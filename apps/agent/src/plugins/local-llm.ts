@@ -9,6 +9,7 @@ import { deviceTurnFor, plannerProfileOf, viewHostServiceKey, type DeviceTurn } 
 import { getTrajectoryContext, SecretSwapSession, serviceOf, validateUuid, type IAgentRuntime, type Memory } from "@elizaos/core";
 import { Option, Schema } from "effect";
 import { brainPin, localLlmControlLimit, localTextProvider } from "../../gen/agent.ts";
+import { homeTileInstructions } from "./app-guide.ts";
 import { CONTROL_ACTION_NAME } from "./control.ts";
 import { type AgentRoute, asRecord, readString } from "./types.ts";
 
@@ -707,8 +708,23 @@ function ownerPrefix(latest: Record<string, unknown> | undefined): string {
 const dedicatedPress = /^(?:send|resend|call|dial|place call|voice call|video call|approve|confirm|allow|authorize)$/iu;
 const withheldFill: UnavailableControl = { type: "unavailable", action: "screen_fill", label: "" };
 
-/** Resolve a natural qualifier only for one control that still requires the owner's review. */
-function reviewedScreenRequest(request: string, { controls, view, truncated }: ScreenDescription): string | undefined {
+/** Resolve field aliases and reviewed qualifiers against the current screen only. */
+function namedScreenRequest(request: string, { controls, view, truncated }: ScreenDescription): string | undefined {
+  if (view === "inbox") {
+    const subject = /^edit (?:the )?email (?:title|subject) to (?:be )?"([^"]+)"$/iu.exec(request)?.[1];
+    const body = /^draft email (?:text|body) "([^"]+)"$/iu.exec(request)?.[1];
+    if (subject || body) {
+      if (truncated || !["Subject", "Message"].every((label) => controls.filter((c) => c.role === "field" && c.label === label && !c.disabled).length === 1)) return undefined;
+      return subject ? "Fill Subject with " + subject : "Fill Message with " + body;
+    }
+  }
+  const search = /^(?:tap|click|press)(?: on)? (?:the )?search (?:bar|field) and (?:type|enter) (.+)$/iu.exec(request)?.[1];
+  if (search !== undefined) {
+    if (truncated || /(?:\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|send|type|enter))\b|["“”]| (?:in|into) |[.!?]$)/iu.test(search)
+      || controls.some(({ role, label }) => role !== "field" && /^search (?:bar|field)$/iu.test(label))
+      || controls.filter(({ role, label }) => role === "field" && /\bsearch\b/iu.test(label)).length !== 1) return undefined;
+    return "Type " + search + " into the search field";
+  }
   if (/^fill /iu.test(request)) {
     const fields = (lead: string) => controls.filter(({ role, label }) => {
       const prefix = lead + label + " with ";
@@ -732,7 +748,7 @@ function reviewedScreenRequest(request: string, { controls, view, truncated }: S
 
 function screenCommand(original: string, screen: ScreenDescription): NamedScreenOperation | UnavailableControl | undefined {
   const { controls, truncated } = screen;
-  const request = reviewedScreenRequest(original, screen);
+  const request = namedScreenRequest(original, screen);
   if (request === undefined) return withheldFill;
   const press = /^(?:press|tap|click) (.+)$/iu.exec(request)?.[1];
   const fill = literalScreenFill(controls, request);
@@ -766,7 +782,8 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
 }
 
 function exactScreenRequest(request: string): boolean {
-  return request.length <= 4_500 && !/[\r\n\u2028\u2029]/u.test(request) && /^(?:press|tap|click|fill|type|enter|set) .+/iu.test(request);
+  return request.length <= 4_500 && !/[\r\n\u2028\u2029]/u.test(request)
+    && /^(?:press|tap|click|fill|type|enter|set|edit (?:the )?email|draft email) .+/iu.test(request);
 }
 
 function contactReference({ placeholder, kind }: DeviceTurn["swapped"][number]): boolean {
@@ -816,16 +833,22 @@ async function liveDeviceTurn(runtime: IAgentRuntime, signal: AbortSignal | unde
 
 type ScreenTarget = { readonly turn: DeviceTurn; readonly tool: Record<string, unknown> } & (
   | { readonly name: "VIEWS"; readonly view: string }
+  | { readonly name: "INBOX_COMPOSE_EMAIL"; readonly recipient: string }
+  | { readonly name: typeof PROPOSE_DEVICE_ACTION; readonly review: Extract<DeviceOperation, { type: "sms_compose"; target: unknown }>; readonly branch: Record<string, unknown> }
   | { readonly name: typeof PROPOSE_DEVICE_ACTION; readonly operation: NamedScreenOperation }
 );
 
 async function screenTarget(
-  runtime: IAgentRuntime, request: string, tools: readonly unknown[], signal?: AbortSignal, roomId?: string,
-): Promise<ScreenTarget | UnavailableControl | undefined> {
-  const opening = /^(?:open|show) ([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1]
+  runtime: IAgentRuntime, request: string, tools: readonly unknown[], provider: "local" | "hosted", signal?: AbortSignal, roomId?: string,
+): Promise<ScreenTarget | UnavailableControl | { readonly type: "home-edit" } | undefined> {
+  const opening = /^(?:open|show) (?:my )?([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1]
     ?? /^go (home)[.!]?$/iu.exec(request)?.[1];
-  if (!opening && !exactScreenRequest(request)) return undefined;
-  const name = opening ? "VIEWS" : PROPOSE_DEVICE_ACTION;
+  const recipient = /^(?:create|start|compose) (?:a )?new email to (__ELIZA_CONTACT_\S+__|[a-z\d_+.-]{1,64}@[a-z\d.-]{1,190}\.[a-z]{2,63})$/iu.exec(request)?.[1];
+  const sms = /^send ([\p{L}][\p{L}'’-]*(?: [\p{L}][\p{L}'’-]*){0,3}) a text "([^"\r\n]{1,1600})"$/iu.exec(request);
+  const homeEdit = /^(?:put|add|move|remove) [\p{L}\p{N} ]{1,100} (?:on|to|from) (?:my |the )?home(?: screen)?[.!]?$/iu.test(request)
+    && !/\b(?:and|then|instead|unless|without)\b/iu.test(request);
+  if (!opening && !homeEdit && !recipient && !sms && !exactScreenRequest(request)) return undefined;
+  const name = opening ? "VIEWS" : recipient ? "INBOX_COMPOSE_EMAIL" : PROPOSE_DEVICE_ACTION;
   const [tool, ...duplicates] = tools.map(asRecord).filter((item) => item.name === name);
   if (!tool || duplicates.length) return undefined;
   const message = await liveTurnMessage(runtime, signal);
@@ -834,7 +857,9 @@ async function screenTarget(
   if (!turn || turn.message.content.inReplyTo || turn.message.content.attachments?.length || Date.now() - turn.startedAt >= SCREEN_TURN_MS) return undefined;
   const { observation, screen, voiceUi } = readTurnContext(turn.message);
   if (observation?.sensitive === true && /^fill /iu.test(request) && /^fill /iu.test(turn.ownerText)) return withheldFill;
-  if (!screen || observation?.sensitive !== false) return undefined;
+  if (observation?.sensitive !== false) return undefined;
+  if (homeEdit) return screen?.view === "home" && screen.layer === undefined && turn.ownerText === request
+    && turn.message.content.text === request ? { type: "home-edit" } : undefined;
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);
   if (schema.type !== "object" || asRecord(properties.cue).type !== "string") return undefined;
@@ -842,14 +867,68 @@ async function screenTarget(
     if (!turn.completedActionNavigation || turn.ownerText !== request || turn.message.content.text !== request
       || asRecord(properties.view).type !== "string" || !Array.isArray(schema.required)
       || !schema.required.includes("view") || schema.required.some((key) => key !== "cue" && key !== "view")) return undefined;
-    if ((screen.view !== "home" || screen.layer !== undefined) && (screen.truncated
-      || [opening, request].some((label) => chooseScreenControl(screen.controls, label, false).kind !== "none"))) return undefined;
     const view = opening.toLowerCase();
+    if (!screen) {
+      const metadata = asRecord(turn.message.content.metadata);
+      if (provider !== "local" || observation.view !== "home" || metadata.screen !== undefined
+        || turn.message.content.source !== "device" || message.content.text !== request
+        || message.agentId !== runtime.agentId || message.entityId !== turn.message.entityId
+        || metadata.quote !== undefined || metadata.pendingReviews !== undefined || metadata.askBeforeActing === true
+        || voiceUi?.viewDelivery !== "completed-action" || !voiceUi.uiClientId || voiceUi.uiClientId !== metadata.viewClientId
+        || !voiceUi.uiViews || view === "home" || view === "back") return undefined;
+    } else if ((screen.view !== "home" || screen.layer !== undefined) && (screen.truncated
+      || [opening, request].some((label) => chooseScreenControl(screen.controls, label, false).kind !== "none"))) return undefined;
     const allowed = asRecord(properties.view).enum;
     if (Array.isArray(allowed) && !allowed.includes(view)) return undefined;
     const names = serviceOf(runtime, viewHostServiceKey)?.declaredNames?.();
     if (!names?.includes(view) || (voiceUi?.uiViews && !voiceUi.uiViews.includes(view))) return undefined;
     return { turn, tool, name: "VIEWS", view };
+  }
+  if (!screen) return undefined;
+  if (sms) {
+    const [, query, body] = sms;
+    const offered = asRecord(properties.operation).anyOf;
+    if (!query || !body?.trim() || query.length > 128 || /\b(?:and|or|then|to|not|all)\b/iu.test(query)
+      || screen.view !== "home" || screen.layer !== undefined || turn.ownerText !== request || turn.message.content.text !== request
+      || asRecord(turn.message.content.metadata).pendingReviews !== undefined || !Array.isArray(offered)
+      || request.includes("__ELIZA_") || new SecretSwapSession().substituteText(request) !== request) return undefined;
+    const [branch, other] = offered.map(asRecord).filter((item) => {
+      const fields = asRecord(item.properties);
+      const types = asRecord(fields.type).enum;
+      const target = asRecord(asRecord(fields.target).properties);
+      const kinds = asRecord(target.kind).enum;
+      return Array.isArray(types) && types.length === 1 && types[0] === "sms_compose"
+        && Array.isArray(kinds) && kinds.includes("contact") && asRecord(target.query).type === "string"
+        && asRecord(fields.body).type === "string";
+    });
+    if (!branch || other) return undefined;
+    const review = { type: "sms_compose", target: { kind: "contact", query }, body } as const satisfies DeviceOperation;
+    const admitted = turn.admit(review)?.operation;
+    if (admitted?.type !== "sms_compose" || !("target" in admitted) || admitted.target.kind !== "contact"
+      || admitted.target.query !== query || admitted.body !== body || "draft" in admitted) return undefined;
+    return { turn, tool, name: PROPOSE_DEVICE_ACTION, review, branch };
+  }
+  if (recipient) {
+    const to = asRecord(properties.to);
+    const entry = turn.swapped.find((swap) => swap.kind === "email" && swap.placeholder === recipient);
+    const compose = chooseScreenControl(screen.controls, "Compose", false);
+    if (screen.view !== "inbox" || screen.layer !== undefined || screen.truncated || compose.kind !== "one"
+      || compose.control.role !== "button" || compose.control.disabled || compose.control.label !== "Compose"
+      || to.type !== "array" || asRecord(to.items).type !== "string" || !Array.isArray(schema.required)
+      || schema.required.some((key) => key !== "cue") || turn.message.content.text !== turn.ownerText) return undefined;
+    const swaps = getTrajectoryContext()?.secretSwapSession;
+    if (entry?.value) {
+      if (request.replace(recipient, () => entry.value) !== turn.ownerText) return undefined;
+      try {
+        if (swaps?.restoreText(request, { failOnUnresolved: true }) !== turn.ownerText) return undefined;
+      } catch {
+        return undefined;
+      }
+    } else if (request !== turn.ownerText || recipient.includes("__ELIZA_") || !recipient.includes("@")
+      || (swaps && swaps.substituteText(request) !== request) || turn.swapped.some((swap) => swap.value === recipient)) {
+      return undefined;
+    }
+    return { turn, tool, name: "INBOX_COMPOSE_EMAIL", recipient };
   }
   const command = authenticatedScreenCommand(request, turn, screen);
   if (!command || !offersNamedScreenAction({ type: "function", function: { name, parameters: schema } },
@@ -895,10 +974,12 @@ async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unk
     params.toolChoice = "none";
     return;
   }
-  const target = await screenTarget(runtime, question, params.tools, signal, roomId);
+  const target = await screenTarget(runtime, question, params.tools, "hosted", signal, roomId);
   if (!target) return;
   if ("type" in target) {
-    params.messages = [{ role: "user", content: unavailableControlPrompt(target) }];
+    const content = target.type === "home-edit"
+      ? `Give only these instructions. No action was taken. ${homeTileInstructions(question)}` : unavailableControlPrompt(target);
+    params.messages = [{ role: "user", content }];
     params.tools = [];
     params.toolChoice = "none";
     return;
@@ -909,7 +990,24 @@ async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unk
   const properties = asRecord(schema.properties);
   const narrowed: Record<string, unknown> = { ...properties, cue: { ...asRecord(properties.cue), enum: [""] } };
   let instruction: string;
-  if (target.name === "VIEWS") {
+  if (target.name === "INBOX_COMPOSE_EMAIL") {
+    const to = { type: "array", minItems: 1, maxItems: 1, items: { type: "string", enum: [target.recipient] } };
+    params.tools = [{ ...tool, parameters: { type: "object", additionalProperties: false, required: ["cue", "to"], properties: { cue: narrowed.cue, to } } }];
+    params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + "Call INBOX_COMPOSE_EMAIL with the exact single recipient in to and an empty cue. Open a local draft only." }];
+    params.toolChoice = "required";
+    return;
+  }
+  if ("review" in target) {
+    const { review, branch } = target;
+    if (review.target.kind !== "contact") return;
+    const to = { type: "object", additionalProperties: false, required: ["kind", "query"], properties: {
+      kind: { type: "string", enum: ["contact"] }, query: { type: "string", enum: [review.target.query] },
+    } };
+    narrowed.operation = { anyOf: [{ ...branch, required: ["type", "target", "body"], additionalProperties: false, properties: {
+      type: asRecord(branch.properties).type, target: to, body: { type: "string", enum: [review.body] },
+    } }] };
+    instruction = "Propose sms_compose for the owner's review. Copy the contact name and quoted body exactly. No message has been sent.";
+  } else if (target.name === "VIEWS") {
     delete narrowed.note;
     narrowed.view = { ...asRecord(properties.view), enum: [target.view] };
     instruction = "Open the requested view with VIEWS using the view id from the schema.";
@@ -1429,13 +1527,23 @@ async function exactScreenTool(
   if (runtime === undefined || params.toolChoice !== "auto" || params.responseSchema !== undefined) return undefined;
   if (params.attachments?.length) return undefined;
   const request = ownerPrefix(params.messages?.at(-1));
-  const target = await screenTarget(runtime, request, tools.map((tool) => tool.function), params.signal);
+  const target = await screenTarget(runtime, request, tools.map((tool) => tool.function), "local", params.signal);
   if (!target) return undefined;
-  if ("type" in target) return explain(unavailableControlPrompt(target));
+  if ("type" in target) return target.type === "home-edit"
+    ? { text: "[answer] " + homeTileInstructions(request), finishReason: "stop", toolCalls: [] }
+    : explain(unavailableControlPrompt(target));
   const id = `${EXACT_SCREEN_CALL}${randomUUID().replaceAll("-", "")}`;
+  if (target.name === "INBOX_COMPOSE_EMAIL") {
+    if (!plannerProfileOf(runtime).coreTools?.includes(target.name)) return undefined;
+    return { text: "", finishReason: "tool_calls", toolCalls: [{ id, name: target.name, arguments: { cue: "", to: [target.recipient] } }] };
+  }
   if (target.name === "VIEWS") {
     if (!plannerProfileOf(runtime).coreTools?.includes(target.name)) return undefined;
     return { text: "", finishReason: "tool_calls", toolCalls: [{ id, name: target.name, arguments: { cue: "", view: target.view } }] };
+  }
+  if ("review" in target) {
+    if (!plannerProfileOf(runtime).coreTools?.includes(target.name)) return undefined;
+    return { text: "", finishReason: "tool_calls", toolCalls: [{ id, name: target.name, arguments: { cue: "", operation: target.review } }] };
   }
   const { turn, operation } = target;
   calls.set(turn, { id, operation });

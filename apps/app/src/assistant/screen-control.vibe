@@ -4,7 +4,7 @@ import { fillNamedChoice } from "@repo/ui"
 import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
 import { describesAnswer, describesScreen, screenStepAllowed, statesSensitive, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
-import { performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
+import { type Agent, performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
 import { parseView } from "../surface.ts"
 import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, scanPageMoveOf, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenSubviews, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts"
@@ -16,9 +16,11 @@ export interface InboxScreenDraft {
   readonly revision: string
 }
 
+const inboxComposer = () => frontDocument()?.querySelector("[data-alpha-shell-page] [data-alpha-subview='inbox-composing']")
+
 /** The Inbox composer in front, with a local draft identity and revision that never enter turn metadata. */
 export function inboxDraftOnScreen(): InboxScreenDraft | undefined {
-  const composer = frontDocument()?.querySelector("[data-alpha-shell-page] [data-alpha-subview='inbox-composing']")
+  const composer = inboxComposer()
   const key = composer?.getAttribute("data-alpha-draft")
   const revision = composer?.getAttribute("data-alpha-draft-revision")
   return key == null || revision == null ? undefined : { key, revision }
@@ -27,6 +29,15 @@ export function inboxDraftOnScreen(): InboxScreenDraft | undefined {
 export function sameInboxScreenDraft(draft: InboxScreenDraft, checkRevision: boolean): boolean {
   const current = inboxDraftOnScreen()
   return current?.key === draft.key && (!checkRevision || current.revision === draft.revision)
+}
+
+type PrepareInboxReview = (current: () => boolean) => Promise<boolean>
+const inboxReviews = new WeakMap<Element, PrepareInboxReview>()
+
+/** Bind only Inbox's first send review to this mounted composer. */
+export function bindInboxReview(element: Element, prepare: PrepareInboxReview): () => void {
+  inboxReviews.set(element, prepare)
+  return () => { if (inboxReviews.get(element) === prepare) inboxReviews.delete(element) }
 }
 
 /** How a press or fill of the control a label names may run now: at once, after the owner's review, or not at all. */
@@ -70,6 +81,9 @@ export interface ScreenVisit {
 }
 
 const explicitScreenRead = /^(?:(?:Please |Can you )?Describe (?:(?:the current|the|this|my) )?screen|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on) (?:(?:the current|the|this|my) )?screen|Look at my screen|What (?:do|can) you see|What controls are (?:visible|available))(?: right now)?[?.!]?$/iu
+const listSections = /^(?:please )?(?:(?:name|list|show) (?:the |my )?(?:wallet )?(?:tabs|sections)|(?:what|which) (?:wallet )?(?:tabs|sections) (?:are (?:visible|available)|can (?:I|you) see))(?: here)?[.!?]?$/iu
+const nameViewAndPair = /^(?:please )?(?:name|describe|identify) (?:this|the current|my current) (?:view|screen|app) and (?:list|name|show) (?:two|2) (?:controls|things I can interact with)(?: here)?[.!?]?$/iu
+const readAgenda = /^(?:(?:please )?(?:read|describe) (?:the |my )?(?:home )?agenda card|what does (?:the |my )?(?:home )?agenda card(?: on (?:my |the )?home(?: screen)?)? say)[.!?]?$/iu
 const explicitPress = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?(?:press|tap|click) (.+?)[.!?]*$/iu
 const explicitFill = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?fill (.+)$/isu
 
@@ -92,6 +106,7 @@ function requestedControl(seen: SeenScreen, words: string): SeenControl | undefi
 
 export type ScreenRead = { readonly kind: "unavailable" } | {
   readonly kind: "describe"
+  readonly focus: "screen" | "sections" | "agenda"
   readonly view: string
   readonly revision: number
   readonly place: DomScreenPlace
@@ -104,10 +119,18 @@ function hasScreenWords(description: ScreenDescription): boolean {
 
 /** A whole request to read the active view from the same observation the turn could send. */
 export function screenReadCommand(words: string, captured: CapturedScreen | undefined): ScreenRead | undefined {
-  if (!explicitScreenRead.test(words.trim())) return undefined
+  const request = words.trim()
+  const pair = nameViewAndPair.test(request)
+  const listNotes = pair && captured?.description.view === "notes" && captured.place?.kind === "dom"
+    && captured.place.layer === undefined && captured.description.text.split("\n").includes("No notes")
+    && captured.place.root.querySelector('[data-alpha-subview="notes-list"]') !== null
+  const focus = readAgenda.test(request) ? "agenda" : listSections.test(request) || (pair && !listNotes) ? "sections" : "screen"
+  if (focus === "screen" && !listNotes && !explicitScreenRead.test(request) && !/^what am I looking at(?: right now)?[?.!]?$/iu.test(request)) return undefined
+  if (focus === "sections" && captured !== undefined && captured.description.layer !== walletSectionsLayer) return undefined
   if (captured === undefined || !hasScreenWords(captured.description)) return { kind: "unavailable" }
+  if (focus === "agenda" && (captured.description.view !== "home" || captured.description.layer !== undefined)) return { kind: "unavailable" }
   if (captured.place?.kind !== "dom") return undefined
-  return { kind: "describe", view: captured.description.view, revision: captured.description.revision, place: captured.place,
+  return { kind: "describe", focus, view: captured.description.view, revision: captured.description.revision, place: captured.place,
     subviews: screenSubviews(captured.place.root) }
 }
 
@@ -125,6 +148,153 @@ function currentScreenRead(read: Extract<ScreenRead, { kind: "describe" }>): See
     ? seen : undefined
 }
 
+type PreferenceReview = (enabled: boolean) => Promise<boolean>
+const preferenceReviews = new WeakMap<Element, PreferenceReview>()
+
+/** The mounted Privacy page alone can offer the owner a review of its switch. */
+export function bindPreferenceReview(element: Element, open: PreferenceReview): () => void {
+  preferenceReviews.set(element, open)
+  return () => { if (preferenceReviews.get(element) === open) preferenceReviews.delete(element) }
+}
+
+function preferenceReviewCommand(text: string) {
+  const direction = /^(?:turn|switch) (on|off) (?:the )?Ask before Alpha acts(?: switch)?[.!]?$/iu.exec(text)?.[1]?.toLowerCase()
+  if (!direction) return undefined
+  const label = "Ask before Alpha acts"
+  const page = frontDocument()
+  const root = page?.querySelector("[data-alpha-shell-page] [data-ask-first-settings]")
+  const button = root?.querySelector<HTMLButtonElement>(`[role="switch"][data-screen-label="${label}"]`)
+  const visit = button && layerVisit(button)
+  const opposite = direction === "on" ? "off" : "on"
+  const open = effect (captured: CapturedScreen | undefined): boolean!! => {
+    if (!button || !root || visit == null || captured?.description.view !== "settings" || captured.description.truncated
+      || captured.place?.kind !== "dom" || captured.place.layer !== undefined || layerVisit(button) !== visit) return false
+    const current = named({ type: "screen_press", label }, screenVisit(captured, text))?.target
+    const before = captured.place.exposed.get(button)
+    const review = preferenceReviews.get(root)
+    if (!review || current?.element !== button || !current.near || current.control.role !== "toggle"
+      || current.control.value !== opposite || before?.control.value !== opposite || before.control.disabled
+      || current.control.disabled || current.control.consequence !== "outward") return false
+    return tryPromise(() => review(direction === "on")) catch () => false
+  }
+  return { open, success: `Review turning ${direction} Ask before Alpha acts in Privacy. Only you can confirm.`,
+    failure: "I couldn’t open the switch review. Check Ask before Alpha acts in Privacy." }
+}
+
+// spec/app/notes/editor.md, "Only the owner discards an unsaved draft, or a new note open in the editor, and never one being saved"
+const noteDiscards = new WeakMap<Element, () => object | undefined>()
+
+/** The identity returned here remains local to the open editor. */
+export function bindNoteDiscard(trigger: Element, read: () => object | undefined): () => void {
+  noteDiscards.set(trigger, read)
+  return () => { if (noteDiscards.get(trigger) === read) noteDiscards.delete(trigger) }
+}
+
+function noteReviewCommand(text: string) {
+  if (!/^discard this note[.!]?$/iu.test(text)) return undefined
+  const editor = frontDocument()?.querySelector('[data-alpha-shell-page] [data-alpha-subview="notes-editor"]')
+  const revision = editor?.getAttribute("data-note-revision")
+  const visit = editor && layerVisit(editor)
+  const trigger = editor?.querySelector('button[aria-label="More"]')
+  const read = () => trigger ? noteDiscards.get(trigger)?.() : undefined
+  const draft = read()
+  const sameDraft = () => draft !== undefined && read() === draft && editor?.isConnected
+    && editor.getAttribute("data-note-revision") === revision
+  const open = effect (captured: CapturedScreen | undefined, current: boolean!!Agent): boolean!!Agent => {
+    if (!editor || !trigger || !revision || visit == null || captured?.description.view !== "notes"
+      || captured.place?.kind !== "dom" || captured.place.layer !== undefined || !(try current)
+      || screenSubviews(captured.place.root).get(editor) !== visit || !sameDraft()) return false
+    const target = named({ type: "screen_press", label: "More" }, screenVisit(captured, text))?.target
+    if (!target?.near || target.element !== trigger || target.control.disabled || target.control.consequence !== undefined
+      || !(Effect.try(() => trigger.getAttribute("aria-expanded") === "false") catch () => false)
+      || isScreenTargetProtected(target.element)) return false
+    pressElement(target.element)
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try sleep(Duration.millis(settleMillis))
+      if (!(try current) || !sameDraft()) return false
+      const ready = Effect.try(() => {
+        const menu = editor.ownerDocument.getElementById(trigger.getAttribute("aria-controls") ?? "")
+        const item = menu?.querySelector('[role="menuitem"][data-note-delete]:not([data-disabled]):not([aria-disabled="true"])')
+        return editor.contains(trigger) && trigger.getAttribute("aria-expanded") === "true"
+          && menu?.getAttribute("data-state") === "open" && menu.getAttribute("aria-label") === "Note actions"
+          && item?.getAttribute("data-note-delete") === revision
+      }) catch () => false
+      if (ready) return true
+    }
+    return false
+  }
+  return { open, success: "Choose Delete in More to discard this note. Only you can do that.",
+    failure: "I can only show the discard option for a new note still open in the same editor." }
+}
+
+// spec/app/messages/index.md, "Back returns from a conversation or the picker to the list, and reads it again"
+function conversationsCommand(text: string) {
+  if (!/^(?:go )?back to (?:my |the )?conversations[.!]?$/iu.test(text)) return undefined
+  const draft = frontDocument()?.querySelector("[data-alpha-shell-page] [data-alpha-messages] [data-messages-return]")
+  const revision = draft?.getAttribute("data-messages-return")
+  const root = draft?.closest("[data-alpha-messages]")
+  const pickerState = () => draft?.getAttribute("data-recipient-picker")
+  const picker = pickerState() === "open"
+  const sameDraft = () => draft && root?.contains(draft) && draft.getAttribute("data-messages-return") === revision
+  const open = effect (captured: CapturedScreen | undefined, current: boolean!!Agent): boolean!!Agent => {
+    const place = captured?.place
+    if (!draft || !revision || place?.kind !== "dom" || place.layer !== undefined || captured?.description.view !== "messages") return false
+    const visit = screenVisit(captured, text)
+    const back = { type: "screen_press", label: "Back" } as const
+    const button = named(back, visit)?.target.element
+    if (!root || !button || !(Effect.try(() => draft.contains(button)) catch () => false)) return false
+    for (const state of picker ? ["open", "closed"] : ["closed"]) {
+      if (!(try current) || !sameDraft() || pickerState() !== state || named(back, visit)?.target.element !== button
+        || isScreenTargetProtected(button) || screenRunNow(back, false, visit) !== "ControlRunsNow") return false
+      pressElement(button)
+      for (let wait = 0; wait < 8; wait++) {
+        try sleep(Duration.millis(settleMillis))
+        if (!root.isConnected || !draft.isConnected || pickerState() !== state) break
+      }
+    }
+    return root.isConnected && !draft.isConnected && (Effect.try(() => root.querySelector("[data-alpha-messages-header]") !== null) catch () => false)
+  }
+  return { open, success: "Your conversations are open.", failure: "I couldn’t return to your conversations. Check Messages." }
+}
+
+/** Commands bound to the currently offered panel never press the owner's confirmation button. */
+export function screenPanelCommand(text: string, view: string) {
+  if (view === "messages") return conversationsCommand(text)
+  if (view === "settings") return preferenceReviewCommand(text)
+  if (view === "notes") return noteReviewCommand(text)
+  if (view !== "inbox") return undefined
+  const open = inboxReviewCommand(text)
+  return open && { open, success: "Review the draft in Inbox. Only you can send it.", failure: "I couldn’t open the send review. Check the draft in Inbox." }
+}
+
+// spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
+/** The typed request can only open the review for the draft in front at the start of the turn. */
+function inboxReviewCommand(text: string) {
+  if (!/^(?:press|tap|click) send(?: email)?[.!]?$/iu.test(text)) return undefined
+  const element = inboxComposer()
+  const draft = inboxDraftOnScreen()
+  const visit = element && layerVisit(element)
+  const prepare = element && inboxReviews.get(element)
+  return effect (captured: CapturedScreen | undefined): boolean!! => {
+    const place = captured?.place
+    if (!element || !draft || visit == null || !prepare || captured?.description.view !== "inbox"
+      || place?.kind !== "dom" || place.layer !== undefined) return false
+    const page = element.ownerDocument
+    const current = () => inboxComposer() === element && sameInboxScreenDraft(draft, true)
+      && inboxReviews.has(element) && sameScreenPlace(seeScreen(page), place) && screenSubviews(place.root).get(element) === visit
+    if (!current()) return false
+    const prepared = tryPromise(() => prepare(current)) catch () => false
+    if (!prepared) return false
+    for (let check = 0; check < 8; check++) {
+      try sleep(Duration.millis(settleMillis))
+      if (inboxComposer() !== element || !sameInboxScreenDraft(draft, true)) return false
+      const shown = Effect.try(() => seeScreen(page)?.root?.hasAttribute("data-inbox-send-review") === true) catch () => false
+      if (shown) return true
+    }
+    return false
+  }
+}
+
 /** Whether audio queued from a screen read still belongs to the foreground view. */
 export function screenReadCurrent(read: ScreenRead): boolean {
   return read.kind === "unavailable" || currentScreenRead(read) !== undefined
@@ -138,13 +308,20 @@ export function screenReadReply(read: ScreenRead, allowed: boolean): string {
   if (seen === undefined) return unavailable
   const description = describeScreen(seen, read.view, read.revision)
   if (!hasScreenWords(description)) return unavailable
-  const controls = description.controls.map(({ label, role, value, disabled }) => {
+  if (read.focus === "agenda") {
+    const [card, another] = seen.controls.filter(({ element, control }) => element.matches('[data-home-card="agenda"]') && description.controls.includes(control))
+    return card && !another ? card.control.label : "I can’t see an agenda card on Home."
+  }
+  const offered = read.focus === "sections" ? description.controls.filter(({ role }) => role === "tab") : description.controls
+  const controls = offered.map(({ label, role, value, disabled }) => {
     const state = role === "toggle" && (value === "on" || value === "off") ? value
       : (role === "tab" || role === "option") && value === "selected" ? value : undefined
     const details = [role === "field" ? "field" : undefined, state, disabled ? "unavailable" : undefined].filter(Boolean)
     return details.length === 0 ? label : `${label} (${details.join(", ")})`
   })
-  return [description.layer === undefined || description.text.split("\n").includes(description.layer) ? "" : description.layer,
+  if (read.focus === "sections") return controls.length === 0 ? unavailable : `${description.text}. ${controls.join(" and ")}.`
+  const heading = description.layer ?? parseView(read.view)
+  return [heading === undefined || description.text.split("\n").includes(heading) ? "" : heading,
     description.text, controls.length === 0 ? "" : `Controls: ${controls.join(", ")}.`,
     description.truncated ? "Some screen content was omitted." : ""].filter(Boolean).join("\n\n")
 }

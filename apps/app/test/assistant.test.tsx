@@ -2800,6 +2800,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
   // spec/app/assistant/cards.md, "A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn"; spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
   it("keeps a folder review offered on Home under its reply, withdrawn and saying why, once a newer message is sent and once Notes opens", async () => {
     const world = { ...scene(), phone: true, image: true };
+    world.ask.metadata = [];
     const review = textReview(world.notes.owner, "page-0", { type: "browser_navigate", url: "https://example.com/" });
     alsoPending(review, "folder-1", { type: "notes_folder_create", name: "main notes folder" });
     world.telephony.textReview = review;
@@ -2816,6 +2817,17 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     await until(alpha, opened.runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
     await drawn(() => vi.waitFor(() => expect(button("Approve")?.disabled).toBe(false)));
 
+    const offered = rowOrder().indexOf("media folder-1");
+    for (const [index, prompt] of ["Press Approve", "Approve it"].entries()) {
+      await until(alpha, opened.runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
+      write(prompt);
+      await until(alpha, opened.runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text && !s.long);
+      await press("Send");
+      await until(alpha, opened.runtime, Conversation, (s) => s.turn.send.id === index + 2 && s.turn.reply === "Complete");
+      await drawn(() => vi.waitFor(() => expect(button("Approve")?.disabled).toBe(false)));
+      expect([rowOrder().indexOf("media folder-1"), review.decisions, world.ask.metadata?.length]).toEqual([offered, [], 1]);
+    }
+
     await sendTurn(opened, "Is that the only folder?");
     await drawn(() => vi.waitFor(() => expect(logText()).toContain("main notes folder. Withdrawn because a newer message was sent. Ask again to review it.")));
     const order = rowOrder();
@@ -2828,6 +2840,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Notes"));
     if (detent(alpha) !== "Sheet") await sheet(alpha);
     await drawn(() => vi.waitFor(() => expect(logText()).toContain("main notes folder. Withdrawn because the screen changed. Ask again from this screen.")));
+    expect(world.ask.metadata?.at(-1)).not.toHaveProperty("pendingReviews");
     expect([button("Approve"), review.decisions, rowOrder().filter((id) => id === "media folder-1")]).toEqual([undefined, [], ["media folder-1"]]);
   });
 

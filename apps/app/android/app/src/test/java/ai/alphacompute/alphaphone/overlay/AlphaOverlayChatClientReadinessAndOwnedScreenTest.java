@@ -339,12 +339,15 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         assertEquals(0, notesClear.readableNodes);
         assertEquals("", notesClear.summary);
         AtomicReference<AlphaAccessibilityService.CapturedObservation> visible = new AtomicReference<>(clear);
+        AtomicReference<AlphaAccessibilityService.CapturedObservation> atRead = new AtomicReference<>(clear);
         AtomicReference<AlphaAccessibilityService.CapturedObservation> afterRead = new AtomicReference<>(clear);
         try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(
             app, new RecordingListener(), null, visible::get,
-            () -> {
+            (packageName, windowId) -> {
                 captureCalls.incrementAndGet();
+                var target = atRead.get();
                 visible.set(afterRead.get());
+                if (!target.packageName.equals(packageName) || target.primaryWindowId != windowId) return null;
                 return new byte[] {(byte) 0xFF, (byte) 0xD8, 1, 2, (byte) 0xFF, (byte) 0xD9};
             }
         )) {
@@ -383,9 +386,19 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             assertNull(withoutAttachment);
             assertEquals(1, captureCalls.get());
 
+            var otherApp = captureTarget("com.example.other", AlphaControlPolicy.ScreenProtection.ScreenClear);
+            var otherWindow = new AlphaAccessibilityService.CapturedObservation(1, clear.packageName, "", null,
+                clear.protection, 1, clear.primaryWindowId + 1, Collections.emptyList());
+            for (var switched : List.of(otherApp, otherWindow)) {
+                atRead.set(switched);
+                assertNull(chooseScreen(client, notesClear));
+            }
+            assertEquals(3, captureCalls.get());
+            atRead.set(clear);
+            assertNotNull(chooseScreen(client, notesClear));
             for (AlphaAccessibilityService.CapturedObservation unavailable : java.util.Arrays.asList(
                 null, captureTarget("", AlphaControlPolicy.ScreenProtection.ScreenClear),
-                captureTarget("com.example.other", AlphaControlPolicy.ScreenProtection.ScreenClear),
+                otherApp, otherWindow,
                 captureTarget(notesClear.packageName, AlphaControlPolicy.ScreenProtection.SecureFlag)
             )) {
                 visible.set(unavailable);
@@ -541,6 +554,50 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         } finally {
             release.countDown();
             channel.retire(1L);
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    // spec/app/assistant/index.md, "A restart or a reload ends the turn in flight as losing the agent does, and posts nothing again"
+    @Test
+    public void replacedScreenTurnsCannotFinishOrFailTheNextPrompt() throws Exception {
+        var requests = new CopyOnWriteArrayList<JSONObject>();
+        var channel = newTestChannel("Fresh answer", requests);
+        var listener = new RecordingListener();
+        var metadata = new JSONObject().put("screen", new JSONObject().put("view", "notes")
+            .put("controls", new JSONArray().put(new JSONObject().put("role", "button").put("label", "Edit"))));
+        AlphaOverlayChatClient.NotesReader offer = (current, reply) -> reply.accept(
+            new AlphaNativeScreen.Description(metadata, "Notes", current));
+        assertTrue(channel.open(1, "first", Path.of("/tmp/first.sock")));
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            var started = new CompletableFuture<AlphaCoreScreenTurn>();
+            var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                started::complete, () -> null);
+            client.sendPrompt("Edit the note", null, true, false, offer, access);
+            var previous = started.get(5, TimeUnit.SECONDS);
+            client.sendPrompt("Tell me a story", null, false, false, null, null);
+            assertFalse(previous.current());
+            assertTrue(listener.settled.await(5, TimeUnit.SECONDS));
+            assertTrue(listener.errors.isEmpty());
+            assertEquals(List.of("Fresh answer"), listener.replies);
+            assertEquals(1, requests.size());
+
+            var restarted = new CountDownLatch(1);
+            listener.nextSettled.set(restarted);
+            var replacing = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false, turn -> {
+                channel.retire(1);
+                channel.open(2, "second", Path.of("/tmp/second.sock"));
+                turn.end(AlphaCoreScreenTurn.End.FINISHED, "Old answer");
+            }, () -> null);
+            client.sendPrompt("Edit the note again", null, true, false, offer, replacing);
+            assertTrue(restarted.await(5, TimeUnit.SECONDS));
+            assertEquals(2L, channel.policy().servingEpoch());
+            assertEquals(List.of("Fresh answer"), listener.replies);
+            assertEquals(1, listener.errors.size());
+            assertEquals(1, requests.size());
+        } finally {
+            channel.retire(channel.policy().servingEpoch());
         }
     }
 

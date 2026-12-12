@@ -24,7 +24,7 @@ public final class AlphaSuitePolicy {
     private static final Set<String> READ_ONLY_SIGN_IN_METHODS = Set.of("status", "serviceInfo");
     private static final Set<String> MAIL_LEASE_SIGN_IN_METHODS = Set.of("upgradeMailLease", "cancelMailLeaseUpgrade");
     private static final Set<String> COMMUNICATIONS_BAR_APP_IDS = Set.of(
-        "phone", "messages", "contacts", "native_phone", "native_messages"
+        "phone", "messages", "contacts", "native_phone", "native_messages", "native_contacts"
     );
     private static final Set<String> PRIV_PREFERENCE_WRITERS = Set.of(
         AlphaIpcContract.CORE_PACKAGE,

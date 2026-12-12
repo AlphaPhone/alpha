@@ -3,7 +3,8 @@
 // spec/app/voice/index.md, "Story: Go where the conversation takes me"
 import { expect, test, vi } from "vitest";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
-import { initialBlocker, liveJourneys, overlayState, parseLiveWindow, stableReply } from "../src/commands/qa/native.ts";
+import { isSerial } from "../src/commands/qa/device-adb.ts";
+import { hostResult, initialBlocker, liveJourneys, liveWindow, lockedOverlayResult, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, transcriptFrame, voiceControl } from "../src/commands/qa/native.ts";
 import { runOverlayLab } from "../src/commands/alpha-next-overlay-lab.ts";
 
 const flags = { serial: "emulator-5630", avd: "alpha_disposable_36", dryRun: false };
@@ -13,6 +14,21 @@ const assistant = "ai.alphacompute.native.assistant";
 const clock = "com.android.deskclock";
 const notes = "ai.alphacompute.native.notes";
 const sheet = "AskAlphaOverlaySheet";
+
+function packageDump(pkg: string, granted = true) {
+  return [
+    "Packages:",
+    `  Package [${pkg}] (abc):`,
+    "    requested permissions:",
+    "      android.permission.RECORD_AUDIO",
+    "      ai.alphacompute.permission.AGENT_IPC",
+    "    install permissions:",
+    ...(granted ? ["      ai.alphacompute.permission.AGENT_IPC: granted=true, flags=[ SYSTEM_FIXED ]"] : []),
+    "    User 0: installed=true",
+    "      runtime permissions:",
+    "        android.permission.RECORD_AUDIO: granted=true",
+  ].join("\n");
+}
 
 test("a preview or non-emulator target never sends an ADB command", async () => {
   const adb = vi.fn(() => "");
@@ -70,6 +86,7 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
   let expanded = false;
   let tray = false;
   let attachment = false;
+  let revision = 0;
   let listening = false;
   let recordingChecks = 0;
   const actions: string[] = [];
@@ -82,18 +99,23 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
     if (command.startsWith("shell cmd role")) return core;
     if (command.startsWith("shell cmd package query-activities")) {
       return [...PIXEL_NATIVE_SUITE_ENTRIES.map(app => app.applicationId), clock, "com.android.gallery3d", "com.android.calendar"]
-        .map(pkg => "  " + pkg + "/.Activity").join("\n");
+        .map(pkg => "  " + pkg + "/" + (PIXEL_NATIVE_SUITE_ENTRIES.find(app => app.applicationId === pkg)?.launcherActivity ?? ".Activity"))
+        .concat("  ai.alphacompute.native.files/ai.alphacompute.nativeapp.files.drive.DriveActivity").join("\n");
     }
     if (command.startsWith("shell am start")) {
       if (!args.includes("-n") || args.includes("-p")) throw new Error("Requires an explicit component");
-      host = args[args.indexOf("-n") + 1].split("/")[0];
+      const component = args[args.indexOf("-n") + 1];
+      if (component.endsWith("DriveActivity")) throw new Error("Wrong Files launcher");
+      host = component.split("/")[0];
       return "Status: ok";
     }
     if (command === "shell dumpsys window displays") return "mCurrentFocus=Window{42 u0 " + (expanded ? sheet : host + "/.Activity") + "}";
-    if (command.startsWith("shell dumpsys package")) return "android.permission.RECORD_AUDIO: granted=true";
+    if (command === "shell dumpsys activity activities") return "topResumedActivity=ActivityRecord{42 u0 " + host + "/.Activity t1}";
+    if (command.startsWith("shell dumpsys package")) return packageDump(args[3]);
     if (command.startsWith("shell dumpsys activity service")) {
       if (recorder === "ended" && host === notes && listening && recordingChecks++ > 0) listening = false;
       return [
+        "pid=314 interactionGeneration=0 servingEpoch=7 composerRevision=" + String(revision),
         "mode=" + (expanded ? "SHEET" : "PILL"), "sheet=" + (expanded ? bounds(12) : "none"),
         "composerBusy=" + String(attachment || listening), "voiceListening=" + String(listening), "voiceSpeaking=false",
         "recorderStarted=" + String(listening && recorder !== "missing"),
@@ -121,8 +143,8 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
         break;
       case "10": consent = !consent; break;
       case "20": tray = !tray; break;
-      case "30": attachment = true; tray = false; break;
-      case "40": attachment = false; break;
+      case "30": attachment = true; tray = false; revision++; break;
+      case "40": attachment = false; revision++; break;
       case "50": listening = true; break;
       case "60": listening = false; break;
       default: throw new Error("Unexpected input");
@@ -149,6 +171,22 @@ test("the lab restores both initial consent states after explicit capture, activ
     expect(fixture.actions.slice(-2)).toEqual(["50", "60"]);
     expect(fixture.restored()).toBe(true);
   }
+});
+
+test("an intervening keyboard prevents an attachment tap from typing in the composer", async () => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => {
+    const dump = read(...args);
+    if (!dump.includes("mCurrentFocus=") || !dump.includes(sheet)) return dump;
+    return dump + "\nDisplay: mDisplayId=0\nWindowInsetsStateController\n"
+      + "InsetsSource id=1 type=ime frame=[0,1][100,100] visible=true\nControl map:";
+  };
+  const result = await exercise(fixture);
+  expect(result.ok).toBe(false);
+  expect(JSON.stringify(result)).toContain("keyboard covers");
+  expect(fixture.actions).not.toContain("20");
+  expect(fixture.restored()).toBe(true);
 });
 
 test("Back dismisses the keyboard, full-height sheet and detent without sending Back into the underlying app", async () => {
@@ -185,6 +223,28 @@ test("all hosts cover every native launcher plus three Android activities with r
   expect(fixture.restored()).toBe(true);
 });
 
+test("Google API emulators exercise the installed external apps and keep both Clock repetitions", async () => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => {
+    const reply = read(...args);
+    return args.join(" ").startsWith("shell cmd package query-activities")
+      ? reply.replace(clock, "com.google.android.deskclock")
+        .replace("com.android.calendar", "com.google.android.calendar")
+        .replace("com.android.gallery3d", "com.google.android.apps.photos")
+      : reply;
+  };
+  const result = await exercise(fixture, "all");
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+  const { hosts, entries } = result.data as { hosts: string[]; entries: Array<{ restored: number }> };
+  expect(hosts).toHaveLength(23);
+  expect(hosts).toContain("com.google.android.calendar");
+  expect(hosts).toContain("com.google.android.apps.photos");
+  expect(hosts[0]).toBe("com.google.android.deskclock");
+  expect(entries[0].restored).toBe(2);
+  expect(fixture.restored()).toBe(true);
+});
+
 test("consent violations restore the original preference and cannot continue to voice", async () => {
   const fixture = lab(true, true, true, 3);
   const stages = await rejectedRun(fixture);
@@ -192,6 +252,63 @@ test("consent violations restore the original preference and cannot continue to 
   expect(stages).toContainEqual(expect.objectContaining({ stage: "restore-consent", status: "passed" }));
   expect(fixture.actions).not.toContain("50");
   expect(fixture.restored()).toBe(true);
+});
+
+test.each([
+  ["same screenshot", "", ""],
+  ["new owner", "servingEpoch=7", "servingEpoch=8"],
+  ["new interaction", "interactionGeneration=0", "interactionGeneration=1"],
+  ["new process", "pid=314", "pid=315"],
+  ["replaced attachment", "composerRevision=1", "composerRevision=3"],
+  ["added attachment", "attachments=1", "attachments=2"],
+  ["another window", "Window{42", "Window{43"],
+  ["different host", clock + "/.Activity", notes + "/.Activity"],
+])("a lost Remove tap retries only the lab's own screenshot with %s (spec/app/assistant/context.md, \"Story: Let my agent see the screen in front and work its controls\")", async (scenario, before, after) => {
+  const fixture = lab(false, true);
+  const read = fixture.adb;
+  let interrupted = false;
+  fixture.adb = (...args) => {
+    if (!interrupted && args.join(" ") === "shell input tap 40 15") {
+      interrupted = true;
+      throw new Error("Lost the first tap");
+    }
+    const result = read(...args);
+    return interrupted && before ? result.replace(before, after) : result;
+  };
+  const stages = await rejectedRun(fixture);
+  const safe = scenario === "same screenshot";
+  expect(interrupted).toBe(true);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-handoff", status: "failed" }));
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "restore-consent", status: safe ? "passed" : "failed" }));
+  expect(fixture.restored()).toBe(safe);
+  expect(fixture.actions.slice(fixture.actions.indexOf("30") + 1)).toEqual(safe ? ["40", "KEYCODE_BACK", "10"] : []);
+});
+
+test('observing another resident once ends the lab (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const fixture = lab(false, true);
+  const read = fixture.adb;
+  let switched = false;
+  fixture.adb = (...args) => {
+    const result = read(...args);
+    if (!switched && result.includes("attachments=1")) {
+      switched = true;
+      return result.replace("servingEpoch=7", "servingEpoch=8");
+    }
+    return result;
+  };
+  const stages = await rejectedRun(fixture);
+  expect(switched).toBe(true);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "restore-consent", status: "failed" }));
+  expect(fixture.actions.at(-1)).toBe("30");
+});
+
+test('old debug builds block before changing consent (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const fixture = lab(false, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => read(...args).replace("composerRevision=0", "");
+  const stages = await rejectedRun(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "preflight", status: "blocked" }));
+  expect(fixture.actions).toEqual([]);
 });
 
 test.each([
@@ -206,6 +323,25 @@ test.each([
   if (recorder === "ended") expect(fixture.actions).not.toContain("60");
   else expect(fixture.actions.slice(-2)).toEqual(["50", "60"]);
   if (recorder === "unverified") expect(fixture.restored()).toBe(true);
+});
+
+test.each([
+  ["an unreadable package dump", "", "Cannot verify ai.alphacompute.permission.AGENT_IPC request for "],
+  ["an undeclared permission", packageDump(assistant).replace("      ai.alphacompute.permission.AGENT_IPC\n", ""), "Cannot verify ai.alphacompute.permission.AGENT_IPC request for "],
+  ["a grant only in a hidden copy", [
+    packageDump(assistant, false),
+    "        ai.alphacompute.permission.AGENT_IPC: granted=true",
+    packageDump(assistant).replace("Packages:", "Hidden system packages:"),
+  ].join("\n"), "Missing ai.alphacompute.permission.AGENT_IPC install grant for "],
+])("voice is blocked before Talk when Assistant has %s", async (_, dump, reason) => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => args.join(" ") === `shell dumpsys package ${assistant}` ? dump : read(...args);
+  expect(await rejectedRun(fixture)).toContainEqual(expect.objectContaining({
+    stage: "voice-cross-app", status: "blocked", detail: reason + assistant,
+  }));
+  expect(fixture.actions).not.toContain("50");
+  expect(fixture.restored()).toBe(true);
 });
 
 test("an unconfigured resident blocks microphone input and prevents a false acceptance report", async () => {
@@ -238,6 +374,116 @@ const liveAnswer = (messages: string) => liveUi(core, liveNode("Ask Alpha sheet"
   + liveNode("Ask Alpha messages") + messages + liveNode("Add attachment") + liveField("Message Alpha")
   + liveNode("", `content-desc="Minimize chat" enabled="true" clickable="true" resource-id="${core}:id/alpha_overlay_minimize"`, "ImageButton"));
 const idleSheet = overlayState("mode=SHEET turnInFlight=false");
+
+test('dock coverage reports every launchable host and never passes a partial install (spec/app/assistant/dock.md, "Story: Keep the app\'s screen while Ask Alpha rests")', () => {
+  const surface = "ai.alphacompute.native.assistant";
+  const entries = PIXEL_NATIVE_SUITE_ENTRIES.filter(app => app.launcherActivity).map(app => app.applicationId);
+  expect([...NATIVE_DOCK_HOSTS, surface, "ai.alphacompute.native.camera"].sort()).toEqual(entries.sort());
+  expect(new Set(NATIVE_DOCK_HOSTS).size).toEqual(NATIVE_DOCK_HOSTS.length);
+  expect(NATIVE_DOCK_HOSTS).toContain("ai.alphacompute.native.contacts");
+  expect(NATIVE_DOCK_HOSTS).toContain(settings);
+  expect(hostResult("ok", [], []).verdict).toBe("pass");
+  expect(hostResult("ok", ["missing"], []).verdict).toBe("needs-setup");
+  const failed = hostResult("ok", ["missing"], ["lost focus"]);
+  expect(failed.verdict).toBe("fail");
+  expect(failed.evidence).toMatch(/lost focus.*missing/);
+});
+
+test('voice requires a current recorder and a visible stop control (spec/app/voice/index.md, "Story: Go where the conversation takes me")', () => {
+  const host = { left: 10, top: 20, right: 200, bottom: 100 };
+  const active = overlayState("mode=VOICE_ACTIVE voiceListening=true recorderStarted=true recorderReleased=false stop=[22,33][42,53]");
+  if (!active) throw new Error("missing voice state");
+  expect(active.recording).toBe(true);
+  expect(active.released).toBe(false);
+  expect(voiceControl(active, host, "stop")).toEqual({ x: 32, y: 43 });
+  expect(voiceControl(active, { ...host, top: 45 }, "stop")).toBeUndefined();
+  expect(voiceControl(active, host, "talk")).toBeUndefined();
+  expect(overlayState("mode=PILL voiceListening=true recorderReleased=false")?.recording).toBe(false);
+  expect(overlayState("mode=PILL voiceListening=false")?.released).toBe(false);
+  expect(overlayState("mode=PILL voiceListening=false voiceSpeaking=false recorderStarted=false recorderReleased=true")?.released).toBe(true);
+});
+
+test('screen replies exclude old messages and unreadable prompts (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+  const state = overlayState("mode=SHEET sheet=[0,729][1080,2993] composer=[163,1369][896,1454]");
+  if (!state) throw new Error("missing sheet");
+  expect(transcriptFrame(state)).toEqual({ left: 0, top: 729, right: 1080, bottom: 1369 });
+  for (const dump of ["", "composer=[163,729][896,800]", "composer=[0,2600][1090,2700]", "composer=[0,3000][990,3085]"]) {
+    const unstable = overlayState("mode=SHEET sheet=[0,729][1080,2993] " + dump);
+    if (!unstable) throw new Error("missing sheet");
+    expect(transcriptFrame(unstable)).toBeUndefined();
+  }
+  const prompt = "What is on my screen?";
+  expect(replyAfterPrompt("Files\nMessage Alpha", prompt)).toBe("");
+  expect(replyAfterPrompt([prompt, "Files", prompt, "Clock", "Message Alpha"].join("\n"), prompt)).toBe("Clock");
+});
+
+const visible = "isOnScreen=true isVisible=true mViewVisibility=0x0 frame=[70,1100][820,1260]";
+const windowBlock = (title: string, state = visible) => "\n  Window #1 Window{a1 u0 " + title + "}:\n    " + state + "\n";
+
+test('the dock opens over Calendar and Back must restore its activity (spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone")', async () => {
+  const journey = NATIVE_CRITERIA.find(entry => entry.id === "calendar-dock-and-back");
+  const { serial } = flags;
+  if (!journey || !isSerial(serial)) throw new Error("Missing Calendar journey or serial");
+  const activity = "ai.alphacompute.native.calendar/ai.alphacompute.nativeapp.calendar.CalendarActivity";
+  for (const variant of ["restored", "wrong host", "other sheet", "did not close"]) {
+    let opened = false;
+    const read = (command: string) => {
+      if (command === "input tap 40 4" || command.startsWith("am start -W ")) return "";
+      if (command.startsWith("input swipe ")) opened = true;
+      else if (command === "input keyevent KEYCODE_BACK" && opened) opened = variant === "did not close";
+      else if (command === "dumpsys window windows") return windowBlock(opened ? sheet : "AskAlphaOverlay");
+      else if (command.includes("mCurrentFocus")) {
+        const focus = variant === "other sheet" ? "ai.alphacompute.os.overlay/.SheetActivity" : sheet;
+        return "mCurrentFocus=Window{42 u0 " + (opened ? focus : activity) + "}";
+      } else if (command.includes("topResumedActivity=")) {
+        return "topResumedActivity=ActivityRecord{42 u0 " + (opened && variant === "wrong host" ? notes : activity) + " t1}";
+      } else if (command.startsWith("dumpsys activity service")) {
+        return "windowType=2032 " + (opened ? "mode=SHEET sheet=[0,300][800,1200] composer=[30,600][620,670]" : "mode=PILL");
+      } else throw new Error("Unexpected command " + command);
+      return "";
+    };
+    const shell = (command: string) => Promise.resolve(read(command));
+    const unsupported = () => Promise.reject(new Error("Unexpected device input"));
+    const adb = { serial, shell, capture: async () => {}, host: unsupported, root: unsupported };
+    vi.useFakeTimers();
+    try {
+      const running = journey.run({ adb, outDir: ".", replyMs: 300, density: 1, height: 1400 });
+      await vi.runAllTimersAsync();
+      expect((await running).verdict, variant).toBe(variant === "restored" ? "pass" : "fail");
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+});
+
+test('the lock screen must conceal both Core windows (spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone")', () => {
+  const locked = "isKeyguardShowing=true" + windowBlock("NotificationShade");
+  expect(lockedOverlayResult("isKeyguardShowing=true").verdict).toBe("fail");
+  expect(lockedOverlayResult(windowBlock("NotificationShade")).verdict).toBe("needs-setup");
+  expect(lockedOverlayResult(locked).verdict).toBe("pass");
+  for (const title of [sheet, "AskAlphaOverlay"]) {
+    const hidden = locked + windowBlock(title, "isOnScreen=false isVisible=false mViewVisibility=0x8");
+    expect(lockedOverlayResult(hidden).verdict).toBe("pass");
+    expect(lockedOverlayResult(hidden + windowBlock(title)).verdict).toBe("fail");
+    expect(lockedOverlayResult(locked + windowBlock(title, "")).verdict).toBe("fail");
+  }
+});
+
+test('live inspection stops before it can disconnect an accessibility service (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const pkg = "ai.alphacompute.native.clock";
+  const dump = vi.fn(() => Promise.resolve(`<hierarchy><node package="${pkg}" text="World" bounds="[0,0][40,40]"/></hierarchy>`));
+  let services = "null\r\n0\r\n";
+  const adb = { shell: () => Promise.resolve(services), host: dump };
+  expect((await liveWindow(adb, pkg))?.has("World")).toBe(true);
+  for (const state of [`${core}/ai.alphacompute.control.AlphaAccessibilityService\n1\n`, "other/.Reader\n0\n", "null\n1\n", ""]) {
+    services = state;
+    await expect(liveWindow(adb, core)).rejects.toThrow(/accessibility services/);
+    await expect(liveWindow(adb, pkg)).rejects.toThrow(/accessibility services/);
+  }
+  expect(dump).toHaveBeenCalledTimes(1);
+  services = "\n0\n";
+  expect((await liveWindow(adb, pkg))?.has("World")).toBe(true);
+});
 
 test('live drafts require the exact host controls and an inert Continue (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
   const messages = liveStep("messages-draft");

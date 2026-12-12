@@ -280,8 +280,52 @@ that a control worked.
 ALPHA_DEV_MODEL='http://127.0.0.1:18461/v1#qwen2.5-7b-instruct' pnpm cli qa run --only screen.open-clock,screen.see-clock,screen.press-add-city,screen.see-city-sheet,screen.fill-city-search --jobs 1 --no-cache
 ```
 
-On a disposable API 36 emulator, install Core, Alpha OS Settings and Clock
-from the same Android foundation Core run, signed with one lab key.
+For a split Android debug build, use the same checkout for Core and the
+native suite. Run the commands in either order. Both create or reuse the
+debug key in the generated `.android-user` directory under
+`apps/app/android`. The example leaves out
+Telegram credentials. For direct Gradle diagnostics in the generated
+Core project, set `ANDROID_USER_HOME` to that same absolute directory.
+A different signer prevents signature-protected communication with Core.
+
+```sh
+pnpm --filter @repo/app android build --without-telegram --flavor core
+(cd apps/app/android/alpha-native && ./gradlew assembleDebug)
+```
+
+Use an empty disposable emulator for the following checks. They switch
+apps, take screenshots, and exercise the microphone. Start with no draft
+or active chat turn. Select Core as the assistant and enable its
+accessibility service. Finish the welcome screens, grant microphone access
+to Core and Assistant, and wait for the resident agent to start. Replace
+both example identifiers with the AVD name and serial for that emulator.
+
+```sh
+pnpm cli qa native --only floats-native-apps,stowed-over-app-bar-apps,calendar-dock-and-back,hidden-on-lock-screen --serial emulator-5632
+pnpm cli alpha-next emulator-e2e --overlay-lab --target all --avd AlphaReview --serial emulator-5632
+```
+
+The first command checks all 20 native launchers. Camera and the full
+Assistant screen keep the resting dock hidden. Phone, Messages and Contacts
+reserve a small pill above their controls. A missing app or unavailable
+lock screen leaves the run incomplete. The second command also opens Ask
+Alpha over Android Clock, Calendar and Photos or Gallery. It toggles See
+screen, stages and removes an unsent screenshot, restores consent and
+checks the microphone handoff. After any interruption, check the reported
+consent and recording state before continuing. A changed account, window
+or draft can prevent safe cleanup.
+
+For the `live-*` journeys, use a separate disposable API 36 emulator
+with accessibility services off. Keep accessibility enabled for the
+overlay lab above.
+These journeys inspect the focused window with `uiautomator dump`, which
+can disconnect an accessibility service and close the sheet it hosts.
+The driver checks before each inspection and leaves those settings
+unchanged.
+
+Install Core, Alpha OS Settings and Clock from the same Android
+foundation Core run, signed with one lab key. Grant Core permission
+to display over other apps.
 Use the `android-core-lab-apks`, `alpha-native-settings-debug` and
 `alpha-native-companion-debug` artifacts. Core needs the signed Settings
 provider to read the See screen preference. Finish Alpha's welcome setup

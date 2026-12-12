@@ -39,10 +39,8 @@ fun resolveSharedDebugKeystore(projectDir: File): File? {
         if (candidate.isFile) return candidate
     }
     val coreDebug = File(projectDir, "../.android-user/debug.keystore").canonicalFile
-    if (coreDebug.isFile) return coreDebug
-    val userHomeDebug = File(System.getProperty("user.home"), ".android/debug.keystore")
-    if (userHomeDebug.isFile) return userHomeDebug
-    return null
+    // On a clean checkout AGP generates its default key under ANDROID_USER_HOME.
+    return coreDebug.takeIf { it.isFile }
 }
 
 // Keep linked Phase 1 library build outputs isolated inside alpha-native/build/.

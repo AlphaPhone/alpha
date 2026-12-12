@@ -127,6 +127,8 @@ public final class AlphaFloatingOverlayController implements
     private static final long PANEL_TRANSITION_DURATION_MS = 150L;
     private static final long SHEET_RISE_DURATION_MS = AlphaOverlayMotion.DURATION_SHEET_RISE_MS;
     private static final long WINDOW_HANDOVER_FALLBACK_MS = 48L;
+    /** Allow the host to regain focus from child popups before checking the original window. */
+    private static final long SCREENSHOT_SETTLE_MS = 230L;
     private static final int TUCKED_PILL_WIDTH_DP = 156;
     private static final int STOWED_PILL_WIDTH_DP = 64;
     private static final int STOWED_PILL_HEIGHT_DP = 20;
@@ -1005,8 +1007,11 @@ public final class AlphaFloatingOverlayController implements
             out.println("composerBusy=" + composerBusy() + " attachments=" + pendingAttachments.size()
                 + " attach=" + screenBounds(attachButton) + " capture=" + screenBounds(attachScreenshotTile)
                 + " captureEnabled=" + capturing + " remove=" + screenBounds(remove));
-            out.println("talk=" + screenBounds(sendButton != null && "Talk".equals(sendButton.getContentDescription())
-                ? sendButton : null) + " stop=" + screenBounds(isVoiceSessionActive() && !controlActive
+            out.println("interactionGeneration=" + interactionGeneration.get() + " composerRevision=" + composerRevision
+                + " servingEpoch=" + ai.eliza.os.agent.AgentService.channel().policy().servingEpoch());
+            View talk = mode == Mode.SHEET ? sendButton : pillMicButton;
+            out.println("talk=" + screenBounds(talk != null && talk.isEnabled() && "Talk".equals(talk.getContentDescription())
+                ? talk : null) + " stop=" + screenBounds(isVoiceSessionActive() && !controlActive
                 ? (mode == Mode.SHEET ? sheetVoiceStopButton : pillCancelButton) : null));
         }
     }
@@ -7324,7 +7329,7 @@ public final class AlphaFloatingOverlayController implements
                 }
                 applyVisibilityState();
             }));
-        }, 60L);
+        }, SCREENSHOT_SETTLE_MS);
     }
 
     private void handlePickedAttachments(List<AlphaOverlayAttachments.AttachmentItem> items) {

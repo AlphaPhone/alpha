@@ -124,6 +124,7 @@ export function hasPendingEmailDraft(board: Board, conversation: number, convers
  */
 export effect function capturePendingReviews(input: {
   readonly seen: Seen
+  readonly lastSentId: string
   readonly conversation: number
   readonly conversationId: string | undefined
   readonly revision: number
@@ -138,6 +139,8 @@ export effect function capturePendingReviews(input: {
   for (const card of seen.media) {
     if (card.conversation !== input.conversation || card.revision !== input.revision
       || card.decision !== undefined || card.asked === true || card.notice !== undefined || now >= card.expiresAt) continue
+    if (card.spoken === undefined && card.spokenSms === undefined && card.reviewRequest !== undefined
+      && card.reviewRequest !== input.lastSentId) continue
     if (card.phone?.tag === "Unavailable") continue
     const id = `media:${card.id}`
     if (targets.has(id)) continue

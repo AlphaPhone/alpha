@@ -347,6 +347,12 @@ pure def canPlanAnswered(b: Billing): bool = b.unsettled
 
 pure def planAnswered(b: Billing): Billing = { ...b, unsettled: false }
 
+pure val eval_witness_canPlanAnswered = (
+  ("askOffers", 1), ("offersRead", 1, true), ("reviewPlan", P::Plus, 1),
+  ("choosePlan", P::Plus, 1, 1, P::Unfunded, O::ByOwner, false, 10),
+  ("checkoutCompleted", 1, 1, "command1"), "planAnswered"
+)
+
 pure def asksCloud(out: List[Effect]): bool =
   out.some(e => match e { | OpenCheckout(x) => true | OpenFunds(x) => true | ConfirmCheckout(x) => true | _ => false })
 
@@ -406,12 +412,27 @@ pure def sometimesPayingAnInvoice(b: Billing): bool = b.visit.open and b.goal ==
 
 ```quint
 pure def sometimesResumedWhileAway(b: Billing): bool = b.visit.open and b.resumedFor == b.visit.number and b.confirm.outcome == A::Sent
+
+pure val eval_witness_sometimesResumedWhileAway = (
+  ("askOffers", 1), ("offersRead", 1, true), ("reviewPlan", P::Pro, 1),
+  ("choosePlan", P::Pro, 1, 1, P::Unfunded, O::ByOwner, false, 10),
+  ("checkoutOpened", 1, 1, "command1", "session1", 86400000, 200),
+  ("resumed", 5000)
+)
 ```
 
 ### A checkout can be confirmed on return
 
 ```quint
 pure def sometimesConfirmedOnReturn(b: Billing): bool = b.notice == PlanActive and not(b.pending) and not(b.visit.open)
+
+pure val eval_witness_sometimesConfirmedOnReturn = (
+  ("askOffers", 1), ("offersRead", 1, true), ("reviewPlan", P::Plus, 1),
+  ("choosePlan", P::Plus, 1, 1, P::Unfunded, O::ByOwner, false, 10),
+  ("checkoutOpened", 1, 1, "command1", "session1", 86400000, 200),
+  ("returned", 1, 1, "session1", 5000),
+  ("checkoutConfirmed", 1, 1, "command1", Settled)
+)
 ```
 
 ### A checkout not yet paid waits for the next return
@@ -437,12 +458,28 @@ pure def sometimesAPageDidNotOpen(b: Billing): bool = b.notice == BrowserUnopene
 ```quint
 pure def sometimesAnUnopenedCheckoutWaits(b: Billing): bool =
   b.notice == BrowserUnopened and b.goal == Subscribe and b.pending and b.confirm.outcome == A::Refused
+
+pure val eval_witness_sometimesAnUnopenedCheckoutWaits = (
+  ("askOffers", 1), ("offersRead", 1, true), ("reviewPlan", P::Plus, 1),
+  ("choosePlan", P::Plus, 1, 1, P::Unfunded, O::ByOwner, false, 10),
+  ("checkoutOpened", 1, 1, "command1", "session1", 86400000, 200),
+  ("unopened", 1, 1, "session1", 5000),
+  ("checkoutConfirmed", 1, 1, "command1", NotPaid)
+)
 ```
 
 ### A confirmation's outcome can be unknown until the plan is checked
 
 ```quint
 pure def sometimesAConfirmationIsUnknown(b: Billing): bool = b.unsettled and b.confirm.outcome == A::Unknown
+
+pure val eval_witness_sometimesAConfirmationIsUnknown = (
+  ("askOffers", 1), ("offersRead", 1, true), ("reviewPlan", P::Plus, 1),
+  ("choosePlan", P::Plus, 1, 1, P::Unfunded, O::ByOwner, false, 10),
+  ("checkoutOpened", 1, 1, "command1", "session1", 86400000, 200),
+  ("returned", 1, 1, "session1", 5000),
+  ("checkoutConfirmed", 1, 1, "command1", NotKnown)
+)
 ```
 
 ## Story: Keep billing to its sign-in
@@ -460,6 +497,8 @@ visit cannot interrupt a newer one.
 ```quint
 pure def canReset(b: Billing, signIn: int): bool = signIn >= 0
 
+pure val eval_refuse_canReset = { signIn: -1 }
+
 pure def reset(b: Billing, signIn: int): Billing =
   { ...b, review: NoPurchaseReview, visit: O::ended(b.visit), pending: false, checkout: noCheckout, unsettled: false, notice: Quiet, offers: O::retire(b.offers),
     confirm: if (b.confirm.outcome == A::Sent) A::conclude(b.confirm, false, false) else b.confirm }
@@ -468,6 +507,12 @@ pure def canCheckoutOwnerLost(b: Billing, visit: int, signIn: int): bool =
   b.pending and visit == b.visit.number and signIn > 0 and signIn == b.checkout.signIn
 
 pure def checkoutOwnerLost(b: Billing, visit: int, signIn: int): Billing = reset(b, 0)
+
+pure val eval_witness_canCheckoutOwnerLost = (
+  ("askOffers", 1), ("offersRead", 1, true), ("reviewPlan", P::Pro, 1),
+  ("choosePlan", P::Pro, 1, 1, P::Declined, O::ByOwner, false, 10),
+  ("checkoutUnopened", 1, 1, true), ("checkoutOwnerLost", 1, 1)
+)
 
 pure def stepANewSignInLeavesNothingUnderWay(before: Billing, via: str, after: Billing): bool =
   via == "reset" implies and {

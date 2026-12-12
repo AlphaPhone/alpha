@@ -709,6 +709,14 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
       });
     };
     world.ask.metadata = [];
+    await askInHost("Name the current view and list two things I can interact with here.");
+    await vi.waitFor(() => {
+      const answer = [...document.querySelectorAll("[role='log'] article")].at(-1)?.textContent;
+      expect(answer).toContain("Crypto (selected)");
+      expect(answer).toContain("Passes & Cards");
+      expect(answer).not.toMatch(/balance|address|Receive|Add|0x5290|7EcDhSYG/iu);
+    });
+    expect(world.ask.metadata).toHaveLength(0);
     world.ask.nextReplyChunks = ["I can see the Wallet tabs and Receive."];
     await askInHost("Use the Wallet screen to explain how I navigate it");
     await vi.waitFor(() => expect(world.ask.metadata).toHaveLength(1));

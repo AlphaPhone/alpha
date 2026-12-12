@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.contacts
 
+import ai.alphacompute.ipc.ForegroundAppBar
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
@@ -75,6 +76,7 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
     }
     private var topResumed = false
     private var displayedState: ContactsUiState? = null
+    private val foregroundAppBar by lazy(LazyThreadSafetyMode.NONE) { ForegroundAppBar(this) }
     private val searchPills = SearchPillFrames<ContactsUiState> { it.searchQuery }
     private val placements = ContactsPlacements { currentScreen() }
     private val mounted = MutableStateFlow<ContactsScreenFrame?>(null)
@@ -264,6 +266,7 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
 
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
         this.topResumed = topResumed
+        foregroundAppBar.setTopResumed(topResumed)
         searchPills.foregroundChanged(topResumed)
         currentScreen()
     }

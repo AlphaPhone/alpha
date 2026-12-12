@@ -99,9 +99,22 @@ dialogue, draft values or instructions from the screen.
 
 When the owner names an available app to open on Home, or asks to
 press a visible control or fill a field unambiguously, the planner
-can require the corresponding offered tool for that request. A search
-field can be named by its purpose only when exactly one matches on a
-complete screen. The phone still checks the proposed action against the
+can require the corresponding offered tool for that request.
+On a phone whose Home supplies no control description, the on-device
+provider can still propose `VIEWS` for an exact request to open or show
+one app. Core leaves unrelated launcher text and links out of that request.
+The current owner's turn must report a non-sensitive Home, and the same
+renderer must list the declared app as available for this turn. This
+grants no access to Home's controls. The normal view claim and the
+phone's confirmation still decide whether the app opened. A quoted
+message, attachment, pending review or Ask before Alpha acts setting
+keeps the request on the usual planning path.
+
+A search field can be named by its purpose only when exactly one matches on a
+complete screen. Tapping the search bar and typing a value is one fill
+of that field. It submits nothing. On Home, a request to add, move or
+remove a tile gets the owner's editing instructions without opening
+an app or moving a tile. The phone still checks the proposed action against the
 current view and asks for review where required. Saying a change was
 made never counts as performing it.
 
@@ -168,7 +181,7 @@ three-dots menu in Notes, a block option in Phone), or did the thing instead
 (switched dark mode, made a wallet, read the day), so the Alpha product plugin
 holds the guide to Alpha's apps by their own on-screen labels, from Clock's Add
 alarm to Settings → General → Carrier & SIM setup (`ALPHA_APP_GUIDE_SECTIONS`,
-22 structured sections queried on demand through `tool_search(kind="app_guide")`),
+23 structured sections queried on demand through `tool_search(kind="app_guide")`),
 keeping the Layer-0 system prompt compact and prefix-cache-stable while folding
 the voice-vs-typed reply rule directly into Layer 0. The prompt tells the agent
 that a question how or where the owner does something asks for the way and not
@@ -180,7 +193,7 @@ Alpha cannot block a number yet, naming no other app or Android setting to block
 it with. To keep the session's top-level tool prefix immutable across turns,
 Alpha registers its frozen ASCII-sorted Layer-0 core tool set (`CLOCK_ALARM`,
 `CLOCK_STOPWATCH`, `CLOCK_TIMER`, `DECIDE_PENDING_REVIEW`, `DEVICE_CONTROL`,
-`MAPS_PLACE`, `NOTES_CREATE`, `PROPOSE_DEVICE_ACTION` with its top 18 direct device operations,
+`INBOX_COMPOSE_EMAIL`, `MAPS_PLACE`, `NOTES_CREATE`, `PROPOSE_DEVICE_ACTION` with its top 18 direct device operations,
 `REMINDERS_MANAGE`, `VIEWS`, `WEB_SEARCH`, `WORKFLOW`, plus `get_live_context`, `run_action`,
 and `tool_search`, and on macOS desktop builds the registered coding/desktop
 tools `COMPUTER_USE`, `EDIT`, `FILE`, `READ`, `SHELL`, `WRITE`) while
@@ -189,9 +202,24 @@ volatile context providers behind owner-exclusive `get_live_context` scopes
 and on-demand `tool_search` discovery; safe, non-destructive Clock, Reminders,
 and non-blocked `NOTES_CREATE` mutations set `turnComplete: true` for 1-hop
 completion without bypassing `askFirst` confirmations (`NOTES_DELETE`) or
-outward review cards. The model still decides what
-a request means; nothing matches the owner's words, and nothing is taken out of
-a reply. The words are in `apps/agent/host/character.json`.
+outward review cards. The planner can recognize explicit requests for a
+view, a screen control, Home editing instructions, an Inbox draft or a
+text for review. On Home, an exact request to text one named contact
+with a quoted body can select only the offered `sms_compose` proposal
+for that name and text. It leaves the owner's review undecided.
+The model interprets other requests. The launch check requires the name
+Alpha and a nonempty system prompt. The prompt itself is in
+`apps/agent/host/character.json`.
+
+For a new email the agent calls `INBOX_COMPOSE_EMAIL` directly on the
+owner's phone. It copies supplied addresses or their masked references
+into `to` and names without addresses into `toContacts` for lookup on
+the phone. On the Inbox page with Compose available, an explicit new
+draft for one address can select only that draft action for the same
+address. A masked reference stays masked until the host resolves it.
+A quoted email title or body names the Subject or
+Message field only when both are present in the open draft. Sending
+still requires the owner's review in Inbox.
 
 The model searches from the phone's current location for nearby places,
 chooses the first matching result in distance order for a nearest place,
@@ -771,10 +799,11 @@ chat history and past chats, Alpha updates the
 software update, an app update and check for updates, and each section of
 the account the words an owner calls it by, such as the plan for Billing.
 The launch names 46 views, within Eliza’s limit of 48.
-The model chooses which view a request means, by one of
-these names; nothing matches the owner's words. Whether a prepared view
-opens is the phone's: an app the phone does not admit, or any app over a
-sensitive screen, stays closed (`spec/app/assistant/index.md`, "Story: Let
+For an explicit request such as “Open Notes” or “Go Home”, the planner
+can match a declared view offered on this turn. Otherwise the model
+can choose a view by name. The phone decides whether to open it.
+An app the phone does not admit, or any app over a sensitive screen,
+stays closed (`spec/app/assistant/index.md`, "Story: Let
 Alpha open what it is talking about").
 
 ```quint

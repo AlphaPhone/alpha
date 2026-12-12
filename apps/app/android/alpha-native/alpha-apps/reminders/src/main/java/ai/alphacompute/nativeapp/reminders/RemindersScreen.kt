@@ -565,6 +565,7 @@ internal fun RemindersScreen(
                         }
 
                         item(key = "my-lists-group") {
+                            val defaultList = uiState.defaultListControl()
                             OgListGroup(palette = palette) {
                                 uiState.lists.forEachIndexed { idx, list ->
                                     if (idx > 0) {
@@ -582,6 +583,9 @@ internal fun RemindersScreen(
                                         onRename = { onOpenListEditor(list) },
                                         onDelete = { deletingList = list },
                                         onCoverChanged = onCoverChanged,
+                                        modifier = if (list === defaultList) {
+                                            Modifier.onRemindersControlPlaced(DEFAULT_REMINDER_LIST_NAME, onControlPlaced)
+                                        } else Modifier,
                                     )
                                 }
                             }
@@ -1228,12 +1232,13 @@ private fun MyListRow(
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onCoverChanged: (Any, RemindersCover?) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val (badgeBg, badgeFg) = listColorBadge(list.color, list.isDefault, palette)
     var menuExpanded by remember { mutableStateOf(false) }
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 58.dp)
             .clickable(role = Role.Button, onClick = onOpen)

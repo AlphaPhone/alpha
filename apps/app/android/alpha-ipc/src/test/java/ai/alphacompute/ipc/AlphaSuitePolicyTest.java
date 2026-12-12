@@ -4472,6 +4472,18 @@ public final class AlphaSuitePolicyTest {
         assertEquals("ai.alphacompute.settings", policy.ruleForView("Settings").applicationId());
     }
 
+    // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises"
+    @Test public void onlyCommunicationsAppsMayClaimTheRestingBar() {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        for (String prefix : new String[]{"ai.alphacompute.", "ai.alphacompute.native."}) {
+            for (String app : new String[]{"phone", "messages", "contacts"}) {
+                assertTrue(policy.ownsCommunicationsBar(prefix + app));
+            }
+            assertFalse(policy.ownsCommunicationsBar(prefix + "notes"));
+            assertFalse(policy.ownsCommunicationsBar(prefix + "contacts.other"));
+        }
+    }
+
     @Test public void enforcesLeastPrivilegeForNativeCompanionPackages() {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         String[] allNativePackages = new String[] {

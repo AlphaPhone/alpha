@@ -646,6 +646,46 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
     }
 
     @Test
+    public void explicitAppOpeningFromHomeKeepsTheOwnerTextAndExcludesLauncherContent() throws Exception {
+        var home = new AlphaOverlayChatClient.ScreenSnapshot("com.google.android.apps.nexuslauncher", "Home",
+            "https://example.com/private", false, false, "Private launcher text", 1, 42);
+        try (var client = new AlphaOverlayChatClient(app, new RecordingListener())) {
+            for (String prompt : List.of("Open Calendar", "show my Photos!", "OPEN Settings.")) {
+                var payload = client.existingTurnPayload(prompt, home, true, List.of(), "");
+                assertEquals(prompt, payload.getString("text"));
+                assertFalse(payload.has("images"));
+                var context = payload.getJSONObject("metadata").getJSONObject("overlayContext");
+                assertEquals(home.packageName, context.getString("packageName"));
+                assertFalse(context.has("webUri"));
+            }
+            for (String prompt : List.of("Open Calendar then Notes", "Open Back", "Show my itinerary", "Open the selected file")) {
+                assertTrue(client.existingTurnPayload(prompt, home, true, List.of(), "").getString("text")
+                    .contains("Private launcher text"));
+            }
+            assertTrue(client.existingTurnPayload("Open Calendar", externalWindow(), true, List.of(), "")
+                .getString("text").contains("Private summary"));
+        }
+    }
+
+    @Test
+    public void homeAppRequestStillCannotRetryAfterTheSourceIsWithdrawn() throws Exception {
+        var listener = new RecordingListener();
+        var sent = new CopyOnWriteArrayList<JSONObject>();
+        var channel = retryChannel(sent, () -> listener.seeScreen = false);
+        var home = new AlphaOverlayChatClient.ScreenSnapshot("com.android.launcher3", "Home", null,
+            false, false, "Private launcher text", 1, 42);
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            client.setTransientRetryBackoffMsForTest(1L);
+            client.sendPrompt("Open Calendar", home, true, false, null, null, () -> true, null);
+            assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+            assertEquals(1, sent.size());
+            assertEquals("Open Calendar", sent.get(0).getString("text"));
+            assertEquals(List.of("I couldn’t see the active app screen. Reopen Ask Alpha and try again."), listener.replies);
+        }
+    }
+
+    @Test
     public void externalSummaryCannotRetryAfterWithdrawalOrChangeOfWindow() throws Exception {
         for (boolean revoke : List.of(false, true)) {
             var listener = new RecordingListener();

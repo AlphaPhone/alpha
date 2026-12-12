@@ -65,7 +65,7 @@ import { type Job, answer, applying, asides, contained, fieldsOf, filledStore, f
 import { Time } from "../runtime/index.vibe"
 import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, noteTalkTurn } from "../voice/voice.vibe"
 import { FileContext, documentObservation } from "./file-context.vibe"
-import { inboxDraftOnScreen, nativeScreenShown, screenReadCommand, screenReadReply, screenSensitive, screenShown, screenVisit, type CapturedScreen, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
+import { inboxDraftOnScreen, nativeScreenShown, screenReadCommand, screenReadReply, screenPanelCommand, screenSensitive, screenShown, screenVisit, type CapturedScreen, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
 import { MapsContext, mapsDirectionsIn, openMapsDirections, relayingMaps } from "./maps-context.vibe"
 import { type MediaCard, MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
 import {
@@ -77,7 +77,7 @@ import { TelegramDesk } from "../telegram/desk.vibe"
 import { agentWarmUp } from "./warm-up.vibe"
 import { type Locating, heldForTurn } from "./locating.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
-import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type StoredNotice, Talk, keepUpTo, recentVoiceTurnsPayload, talk } from "./talk.vibe"
+import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type Seen, type StoredNotice, Talk, keepUpTo, recentVoiceTurnsPayload, talk } from "./talk.vibe"
 import { Views, carried, carriedAloud, delivery, handoffs, openingReceipt, pageIn, preparedIn, resendWithoutMode } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
 import { readMessage, readPage } from "./read-aloud.vibe"
@@ -284,6 +284,16 @@ function replied(turn: number, result: TurnResult | undefined, untold: readonly 
   if (result.kind === "AgentFailed") return isCloudFundsRefusal(result) || result.code === "allowance_exhausted" ? { type: "failed", turn, kind: "OutOfFunds" } : failed(result.reply, result.code)
   if (result.kind === "StoppedByOwner") return { type: "stop", turn }
   return { type: "failed", turn, kind: "OtherFailure" }
+}
+
+function replyEndingChange(ending: Reply.Event, result: TurnResult | undefined, messageId: string | undefined): Partial<Seen> {
+  const keepStreamed = ending.type === "stop" || (ending.type === "failed" && !Reply.refusedBeforeOutput(ending.kind))
+  return {
+    ...(keepStreamed ? {} : { reply: "", replyUntold: [] }), label: "", steps: [],
+    ...(ending.type === "failed" ? { failure: {
+      kind: ending.kind, fix: fixOf(result), waitMs: waitOf(result), cutOff: cutOffOf(result), ...(messageId === undefined ? {} : { messageId }),
+    } } : {}),
+  }
 }
 
 function fixOf(result: TurnResult | undefined): Reply.Fix {
@@ -857,6 +867,7 @@ effect function bindArchiveAuthority(board: Board, authority: Attachments.Archiv
 
 /** Record a settled typed reply, offer any recording summary or device reviews, and hold post-reply view handoffs. */
 effect function settleReplied(input: {
+  readonly newNote: boolean
   readonly ticket: number
   readonly told: boolean
   readonly context: Conversation.Context
@@ -960,7 +971,11 @@ effect function settleReplied(input: {
     const ownView = prepared !== undefined && ["browser", "phone", "contacts", "calendar", "messages"].includes(prepared.navigationBinding.viewId.toLowerCase())
     try views.hold(ticket, { asked, openAsked, ...(prepared === undefined ? {} : { handoff: prepared, handoffAfter: !ownView }) })
   }
-  else if (prepared !== undefined) try views.hold(ticket, { asked, handoff: prepared })
+  else if (prepared !== undefined) {
+    const newNote = input.newNote && prepared.navigationBinding.viewId.toLowerCase() === "notes" && prepared.subview === undefined
+      && result.reply.failureKind === undefined && result.reply.actionResults.length === 1
+    try views.hold(ticket, { asked, handoff: prepared, ...(newNote ? { press: "New note" as const } : {}) })
+  }
   else if (result.reply.failureKind === undefined) {
     const directions = mapsDirectionsIn(result.reply.actionResults)
     if (directions !== undefined) try views.hold(ticket, { asked, directions })
@@ -1046,7 +1061,10 @@ effect function turnReviews(
 ): PendingReviewSnapshot!! {
   if (!effectiveTold) return emptyPendingReviews
   const seen = board.snapshot()
-  return try capturePendingReviews({ seen: { ...seen, media: keptReviews(seen.media, conversation) }, conversation, conversationId, revision, sensitive })
+  return try capturePendingReviews({
+    seen: { ...seen, media: keptReviews(seen.media, conversation) }, lastSentId: board.lastSentId,
+    conversation, conversationId, revision, sensitive,
+  })
 }
 
 function dropUnkeptReviews(board: Board, conversation: number): void {
@@ -1062,8 +1080,22 @@ effect function endRefused(queue: Queue.Queue<Conversation.Event, Cause.Done>, t
   Queue.endUnsafe(queue)
 }
 
+// spec/app/phone/comms.md, "Each subject keeps one request to Alpha, separate from its draft"
+function sameRequest(state: Comms.Comms, request: CommsRequest): boolean {
+  return state.requests.some((one) => one.about === request.about && one.request === request.text)
+}
+
+effect function clearAcceptedRequest(board: Board, request: CommsRequest): void!!Comms.Machine {
+  const draft = request.contact?.draft
+  const comms = try Comms.Machine
+  try contained(comms.send({ type: "requestSent", about: request.about }, From.owner, (state) =>
+    (draft === undefined || board.snapshot().contactDraft === draft) && sameRequest(state, request)), "clearing the accepted request")
+  if (draft !== undefined && board.snapshot().contactDraft === draft) board.change({ contactDraft: undefined })
+}
+
 function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType: string }>(
   plainWords: string | undefined,
+  request: CommsRequest | undefined,
   current: Conversation.Conversation,
   ticket: number,
   text: string,
@@ -1072,18 +1104,37 @@ function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType:
   openFile: F | undefined,
   files: readonly { readonly id: string }[],
   captured: Parameters<typeof screenReadCommand>[1],
+  review: ReturnType<typeof screenPanelCommand>,
+  pending: PendingReviewSnapshot,
 ) {
-  const plainCommand = plainWords !== undefined && Conversation.canFinishCommand(current, ticket)
+  const finish: Conversation.Event = request === undefined ? { type: "finishCommand", ticket } : { type: "finishCommsCommand", ticket }
+  const mayFinish = Conversation.enabled(current, finish)
+  const plainCommand = plainWords !== undefined && mayFinish
   const mode = plainCommand && !current.context.sensitive ? voiceModeCommand(text) : undefined
   const readableOpenFile = openFile !== undefined && openFile.mimeType === "text/plain" && !files.some((one) => one.id === openFile.id) ? openFile : undefined
   const filesShowing = context.showing.tag === "App" && context.showing.view === "Files"
   const attachesOpenFile = Locator.sendsOpenDocument("Typed", {
     filesShowing, readable: readableOpenFile !== undefined, sensitive: context.sensitive, currentTurn: true,
   })
-  const screenRead = plainCommand && attachedPage === undefined && !attachesOpenFile ? screenReadCommand(text, captured) : undefined
+  const plainScreen = mayFinish && (plainWords !== undefined || (request !== undefined && request.contact === undefined))
+    && attachedPage === undefined && !attachesOpenFile
+  const screenRead = plainScreen ? screenReadCommand(text, captured) : undefined
+  const ownerReview = plainCommand && plainScreen && /^(?:approve it|(?:tap|press|click) approve)[.!]?$/iu.test(text)
+    && pending.summaries.some((item) => item.status === "awaiting_decision" && pending.targets.get(item.id)?.target === "media")
   const command = mode !== undefined ? { kind: "mode", mode } as const
+    : ownerReview ? { kind: "ownerReview" } as const
+    : plainScreen && review !== undefined ? { kind: "panel", ...review } as const
     : screenRead === undefined ? undefined : { kind: "screen", read: screenRead } as const
-  return { readableOpenFile, attachesOpenFile, command }
+  return { readableOpenFile, attachesOpenFile, command, finish }
+}
+
+function outgoingLine(ticket: number, text: string, quote: string | undefined, files: readonly Attached[], phoneCommand: boolean): Line {
+  return {
+    id: `sent ${ticket}`, mine: true, text,
+    ...(quote === undefined ? {} : { quote }),
+    ...(files.length === 0 ? {} : { attachments: files }),
+    ...(phoneCommand ? { phoneCommand: true } : {}),
+  }
 }
 
 function postTurn(ticket: number, told: boolean, context: Conversation.Context) {
@@ -1098,6 +1149,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const chats = try history.get()
     const known = board.known(chats.chosen)
     const text = (request?.text ?? board.outgoing).trim()
+    const localPanel = request?.contact === undefined ? screenPanelCommand(text, viewOf(context.showing)) : undefined
     const composer = try (try Composer.Machine).get()
     const held = request === undefined ? composer.held : Composer.blankMessage
     const stage = board.staged
@@ -1160,35 +1212,45 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     try addFinalizer(() => Effect.map(history.get(), (selected) =>
       releasePage(selected.chosen === chats.chosen && selected.page.ticket === pageTicket)))
     // spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"
-    const { readableOpenFile, attachesOpenFile, command } = phoneCommandForTurn(
-      plainWords, current, ticket, text, context, attachedPage, openFile, files, captured,
+    // spec/app/assistant/index.md, "A screen command from Messages, Phone or Contacts can finish on this phone"
+    const { readableOpenFile, attachesOpenFile, command, finish } = phoneCommandForTurn(
+      plainWords, request, current, ticket, text, context, attachedPage, openFile, files, captured, localPanel, pendingBeforeTurn,
     )
-    const mine: Line = {
-      id: `sent ${ticket}`, mine: true, text,
-      ...(quoted === undefined ? {} : { quote: quoted.text }),
-      ...(files.length === 0 ? {} : { attachments: files }),
-      ...(command === undefined ? {} : { phoneCommand: true }),
-    }
+    const mine = outgoingLine(ticket, text, quoted?.text, files, command !== undefined)
     board.append(pageTicket, chats.chosen, mine)
     board.lastSent = text
     if (command !== undefined) {
       board.change({ reply: "", replyUntold: [], label: "", failure: undefined })
-      board.lastPost = undefined
+      if (command.kind !== "ownerReview") board.lastPost = undefined
       const live = effect {
         const state = try conversation.get()
-        return Conversation.canFinishCommand(state, ticket) && state.context.revision === context.revision
+        return Conversation.enabled(state, finish) && state.context.revision === context.revision
           && (try ownsSeat(board, seat)) && (try history.get()).chosen === chats.chosen
       }
+      if (request !== undefined) {
+        const subject = try (try Comms.Machine).get()
+        if (subject.key !== request.about || !sameRequest(subject, request)) {
+          board.drop(pageTicket, mine)
+          return try endRefused(queue, ticket, true)
+        }
+      }
       const voiceAnswer = command.kind === "mode" ? (try executeVoiceModeCommand(command.mode, live)).text : undefined
+      // spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
+      const openedPanel = command.kind === "panel" && enrolled !== undefined && current.observing
+        && pendingBeforeTurn.summaries.length === 0 && (try live) && (try screenReadingAllowed(current.context)) && (try command.open(captured, live))
       if (!(try live)) {
         board.drop(pageTicket, mine)
         Queue.offerUnsafe(queue, { type: "lose", ticket })
       } else {
         const state = try conversation.get()
-        const answer = command.kind === "screen" ? screenReadReply(command.read, state.observing && (try screenReadingAllowed(state.context))) : voiceAnswer ?? ""
+        const answer = command.kind === "screen" ? screenReadReply(command.read, state.observing && (try screenReadingAllowed(state.context)))
+          : command.kind === "ownerReview" ? "Only you can tap Approve on the review card. I didn’t approve it."
+          : command.kind === "panel" ? openedPanel ? command.success : command.failure
+          : voiceAnswer ?? ""
         board.append(pageTicket, chats.chosen, { id: `phone-command-${ticket}-answer`, mine: false, text: answer, phoneCommand: true })
         try ignore(reply.send({ type: "done", turn: ticket, units: answer.length }))
-        Queue.offerUnsafe(queue, { type: "finishCommand", ticket })
+        if (request !== undefined) try clearAcceptedRequest(board, request)
+        Queue.offerUnsafe(queue, finish)
       }
       Queue.endUnsafe(queue)
       return
@@ -1309,29 +1371,19 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     }
     const ending = replied(ticket, result, untold)
     if (ending.type === "failed" && ending.kind === "OutOfFunds") try allowanceSpent(chargedTo)
-    const keepStreamed = ending.type === "stop" || (ending.type === "failed" && !Reply.refusedBeforeOutput(ending.kind))
-    show(ending, () => board.change({
-      ...(keepStreamed ? {} : { reply: "", replyUntold: [] }), label: "", steps: [],
-      ...(ending.type === "failed" ? { failure: {
-        kind: ending.kind, fix: fixOf(result), waitMs: waitOf(result), cutOff: cutOffOf(result), ...(messageId === undefined ? {} : { messageId }),
-      } } : {}),
-    }))
+    show(ending, () => board.change(replyEndingChange(ending, result, messageId)))
     const pendingShow = shown
     if (pendingShow !== undefined) try promise(() => pendingShow)
     // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"
     const stoppedAt = try reply.get()
     if (result?.kind === "StoppedByOwner" && stoppedAt.turn === ticket && stoppedAt.stopped) board.ownerStops.set(result.clientMessageId, !Reply.stoppedBeforeSettled(stoppedAt))
-    if (request !== undefined && (heard || event.type !== "refuse")) {
-      const comms = try Comms.Machine
-      const current = (try comms.get()).requests.find((one) => one.about === request.about)
-      const sameDraft = contactDraft === undefined || board.snapshot().contactDraft === contactDraft
-      if (sameDraft && current?.request === request.text) try contained(comms.send({ type: "requestSent", about: request.about }, From.owner), "clearing the accepted request")
-      if (contactDraft !== undefined && board.snapshot().contactDraft === contactDraft) board.change({ contactDraft: undefined })
-    }
+    if (request !== undefined && (heard || event.type !== "refuse")) try clearAcceptedRequest(board, request)
     const finishing = Conversation.canFinish(try conversation.get(), ticket)
     if (result?.kind === "Replied" && finishing) {
       if (recentVoice.ids.length > 0) board.markUnifiedSynced(known.record.id, recentVoice.ids)
       try settleReplied({
+        newNote: plainWords !== undefined && !context.sensitive && attachedPage === undefined && openFile === undefined
+          && pendingBeforeTurn.summaries.length === 0 && /^open notes and (?:press|tap|click) (?:the )?new note(?: button)?[.!]?$/iu.test(plainWords.trim()),
         ticket, told, context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, visit, asked,
         directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, inboxDraft, transcript, result, untold, pendingBeforeTurn,
       })
@@ -2647,8 +2699,7 @@ const bound = started(effect {
 // spec/app/phone/comms.md, "Each subject keeps one request to Alpha, separate from its draft"
 effect function postRequest(request: CommsRequest): void!!ContactAttachmentScope {
   const comms = try (try Comms.Machine).get()
-  const text = comms.requests.find((one) => one.about === request.about)?.request ?? ""
-  if (comms.key !== request.about || text !== request.text) return
+  if (comms.key !== request.about || !sameRequest(comms, request)) return
   const conversation = try Conversation.Machine
   const where = try conversation.get()
   const ticket = where.turn.send.id + 1
