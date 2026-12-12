@@ -203,6 +203,7 @@ export interface PostedMessage {
 
 export interface Board {
   draftSeat: DraftSeat | undefined
+  createdChat: { ticket: number; conversation: number } | undefined
   /** Inbox's opener for an email draft the agent just handed over, set while Inbox can be asked. */
   emailDraftHanded?: (offer: EmailDraftOffer) => void!!
   phoneDrafts: { kind: "encrypted" } | { kind: "temporary"; values: Map<string, string> } | undefined
@@ -607,6 +608,7 @@ export const talk = Layer.effect(Talk, effect {
   }
   const board: Board = {
     draftSeat: undefined,
+    createdChat: undefined,
     phoneDrafts: undefined,
     snapshot: () => seen,
     subscribe: (listener) => {
@@ -802,6 +804,7 @@ export const talk = Layer.effect(Talk, effect {
     readLines = []
     previewOrigin = undefined
     board.draftSeat = next
+    board.createdChat = undefined
     board.phoneDrafts = undefined
     board.outgoing = ""
     board.lastSent = ""

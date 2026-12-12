@@ -1859,7 +1859,12 @@ effect function making(ticket: number, request: HttpClientRequest.HttpClientRequ
     if (!(try ownsSeat(board, seat))) return { type: "made", ticket, confirmed: false, known: true, conversation: chats.chosen + 1 }
     const { conversation } = try ask(Agent, request, made())
     if (!(try ownsSeat(board, seat))) return { type: "made", ticket, confirmed: false, known: false, conversation: chats.chosen + 1 }
-    return { type: "made", ticket, confirmed: true, known: true, conversation: board.numberOf({ id: conversation.id, roomId: conversation.roomId } as ConversationRecord, conversation.title) }
+    const number = board.numberOf({ id: conversation.id, roomId: conversation.roomId } as ConversationRecord, conversation.title)
+    // spec/app/assistant/composer.md, "A message written before its conversation existed moves into the new one, then its old slot is cleared on the exact revision read"
+    if (chats.chosen === 0 && chats.make.id === ticket && !chats.ids.includes(number)) {
+      board.createdChat = { ticket, conversation: number }
+    }
+    return { type: "made", ticket, confirmed: true, known: true, conversation: number }
   } catch (failure) => {
     const { confirmed, known } = outcomeOf(failure)
     return { type: "made", ticket, confirmed: false, known: known && !confirmed, conversation: chats.chosen + 1 }
@@ -2602,12 +2607,16 @@ const bound = started(effect {
     const here = writing.binding.conversation
     if (shown.chosen !== here) {
       board.change({ reply: "", replyUntold: [], label: "", failure: undefined })
-      const moving = here === 0 && shown.chosen > 0 && (Composer.content(writing.editor) || Composer.attached(writing.editor) || writing.draft.sync !== "Kept")
+      const created = board.createdChat
+      const madeHere = created !== undefined && created.ticket === live.make.id && live.make.outcome === "Confirmed"
+        && created.conversation === shown.chosen && live.chosen === shown.chosen
+      const moving = here === 0 && madeHere && (Composer.content(writing.editor) || Composer.attached(writing.editor) || writing.draft.sync !== "Kept")
       const carrying = here > 0 && shown.chosen === 0 && !shown.ids.includes(here) && Composer.canCarry(writing)
       const event: Composer.Event = moving ? { type: "adopt", conversation: shown.chosen }
         : carrying ? { type: "carry" }
         : { type: "bind", conversation: shown.chosen }
       const bound = try contained(composer.send(event), "binding the composer")
+      if (bound && board.createdChat === created) board.createdChat = undefined
       if (bound && sameBinding(board.snapshot().filesBinding, writing.binding)) {
         board.change(moving ? { filesBinding: { owner: writing.binding.owner, conversation: shown.chosen } } : { files: [], filesBinding: undefined, filesAuthority: undefined, attachmentNotice: "" })
       }
