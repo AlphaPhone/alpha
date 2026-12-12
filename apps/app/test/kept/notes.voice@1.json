@@ -1,0 +1,63 @@
+{
+  "key": "alpha/app/notes/voice@1",
+  "spec": "spec/app/notes/voice.md",
+  "shape": "8b94e0ceffc10057",
+  "sealed": {
+    "shape": "8b94e0ceffc10057",
+    "state": "98980d3c47931ac7"
+  },
+  "state": {
+    "owner": 1,
+    "note": 2,
+    "revision": 2,
+    "opened": 1,
+    "segments": 3,
+    "showing": false,
+    "listen": {
+      "status": "Idle",
+      "ticket": 1
+    },
+    "asked": 2,
+    "heard": 2,
+    "deaf": false,
+    "quiet": false,
+    "added": 2,
+    "review": {
+      "showing": false,
+      "revision": 0,
+      "shown": 0
+    },
+    "summarising": {
+      "status": "Idle",
+      "ticket": 1
+    },
+    "upTo": 0,
+    "summary": 0,
+    "sharing": false,
+    "handoff": {
+      "status": "Idle",
+      "ticket": 1
+    },
+    "shareNotice": "NoShareNotice",
+    "writing": {
+      "id": 1,
+      "outcome": "Unknown"
+    },
+    "writtenNote": 2,
+    "part": "Pin",
+    "writeUpTo": 0,
+    "play": {
+      "status": "Idle",
+      "ticket": 1
+    },
+    "from": 0,
+    "halting": false,
+    "unconfirmed": false
+  },
+  "kept": [
+    "writing.id",
+    "writing.outcome",
+    "writtenNote",
+    "added"
+  ]
+}

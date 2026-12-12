@@ -57,6 +57,7 @@ export interface NotesScene {
   /** The note a claim of a prepared saved-note editor names, as eliza's view host hands it to the renderer it is bound to. */
   target?: string;
   restoreRequests?: string[];
+  updateRequests?: string[];
   interactGate?: Promise<void>;
   /** Holds each command Android's recorder is given until it settles, as a phone that has not yet carried it out. */
   commandGate?: Promise<void>;
@@ -682,6 +683,7 @@ export function notesRoutes(scene: NotesScene, now: () => number): Route[] {
       if (request.method === "POST" && url.pathname === "/api/notes/interact") {
         return request.json().then((body: unknown) => {
           const found = decoded(body);
+          if (found._tag === "Some" && found.value.capability === "update-note") scene.updateRequests?.push(found.value.params.id ?? "");
           if (found._tag === "Some" && found.value.capability === "restore-note") scene.restoreRequests?.push(found.value.params.id ?? "");
           const gate = scene.discardGate !== undefined && found._tag === "Some" && found.value.capability === "delete-note" ? scene.discardGate : scene.interactGate;
           return gate === undefined ? interact(scene, body, now) : gate.then(() => interact(scene, body, now));

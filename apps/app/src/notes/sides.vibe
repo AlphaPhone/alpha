@@ -309,4 +309,10 @@ function voiceOut(fx: Voice.Effect): Job<Voice.Event, NotesSelection | MediaHand
 // spec/app/notes/voice.md, "Story: Leave a voice note"
 const leaves = following(Shell, (shell) => showing(shell, "Notes"), Voice.Machine, (front): Voice.Event | undefined => front ? undefined : { type: "left" }, phone)
 
-export const sides = together(reacting(Link, { keep: 1, open: [{ type: "restart" }, phone], carry: linkOut }), reacting(Voice, { carry: voiceOut }), review, leaves)
+// spec/app/notes/voice.md, "Story: Come back to a voice note after a restart"
+export const sides = together(
+  reacting(Link, { keep: 1, open: [{ type: "restart" }, phone], carry: linkOut }),
+  reacting(Voice, { keep: 1, open: [{ type: "restart" }, phone], carry: voiceOut }),
+  review,
+  leaves,
+)
