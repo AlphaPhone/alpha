@@ -59,7 +59,7 @@ export const sheetCommerce = Layer.provide(Layer.unwrap(effect {
   const shelf = try profileShelf
   return Layer.provideMerge(
     profileLive(shelf, { checkPurchase: accountAccess, open: openCatalog(), retire: closeCatalog(shelf.publishCatalog) }),
-    together(accountWrites, managePlan(shelf.refresh), Layer.provideMerge(codes(shelf.refresh), checkout(shelf.refresh, shelf.publishCatalog))),
+    together(accountWrites, managePlan(shelf.refresh), Layer.provideMerge(codes(shelf.refresh), checkout(shelf))),
   )
 }), accountProfile)
 

@@ -12,7 +12,7 @@ import { bindCommand, type CommandBinding, CommandBindingSchema, matchesCommand,
 import { accountIsInFront, AccountWrites, billingSubscription, type Buyer, buyerOf, sameBuyer, signInOf } from "./profile.vibe"
 
 type Choice = "Upgrade" | "Downgrade" | "Cancel" | "Keep"
-type Selection = { readonly choice: Choice; readonly buyer: Buyer; readonly subscription: SnapshotSubscription }
+type Selection = { readonly choice: Choice | "Portal"; readonly buyer: Buyer; readonly subscription: SnapshotSubscription }
 type Work = { readonly attempt: number; readonly action: PlanAction }
 type Payment = { readonly buyer: Buyer; readonly command: SubscriptionCommand }
 
@@ -65,7 +65,7 @@ effect function liveSelection(selection: Pick<Selection, "buyer" | "subscription
     sameBuyer(buyer, try reviewedBuyer(cloud))
 }
 
-const directionOf = (choice: Choice): PlanDirection | undefined =>
+const directionOf = (choice: Selection["choice"]): PlanDirection | undefined =>
   choice === "Upgrade" ? "upgrade" : choice === "Downgrade" ? "downgrade" : undefined
 
 const billingAuthorityKey = "alpha/account/plan-change-authority"
@@ -120,6 +120,15 @@ export effect function manageSubscription(buyer: Buyer, subscription: SnapshotSu
     return try contained(machine.send({ type: "manageBilling", signIn: signInOf(buyer), origin: "ByOwner",
       elsewhere: false, eligible: true, now: untimed }), "opening subscription billing")
   })
+}
+
+/** Ask for fresh account proof without staging a plan change or a payment. */
+export effect function requestPortalVerification(buyer: Buyer, subscription: SnapshotSubscription) {
+  const machine = try Change.Machine
+  if (!(try accountIsInFront) || (try changeIsOpen())) return
+  try (try BillingSession).retire()
+  try (try ChangeReviewPort).set({ selection: { choice: "Portal", buyer, subscription } })
+  try contained(machine.send({ type: "askToVerify", member: true, authorized: false }), "confirming the portal owner")
 }
 
 /** Elect a control for the exact displayed subscription. The effect is still guarded by the server's fresh session. */
@@ -283,6 +292,14 @@ export effect function settleBillingVerification(typed: string, factor?: "sms" |
   if (result.tag !== "Verified") return result
   return try (try AccountWrites).admission.withPermits(1)(effect {
     if (selected !== (try shelf.get()).selection || (try holdingAccount()) || !(try liveSelection(selected))) return { tag: "Unavailable" } as const
+    if (selected.choice === "Portal") {
+      const billing = try Billing.Machine
+      const state = try billing.get()
+      if (state.goal === "Portal" && state.notice === "BrowserUnopened") try ignore(billing.send({ type: "dismissNotice" }))
+      try shelf.set({})
+      try ignore((try Change.Machine).send({ type: "dismissNotice" }))
+      return result
+    }
     if (selected.choice === "Cancel") {
       const machine = try Change.Machine
       return (try contained(machine.send({ type: "askCancel", member: true, ending: selected.subscription.cancelAtPeriodEnd, elsewhere: false }), "restoring the cancellation review"))

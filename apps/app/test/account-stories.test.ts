@@ -19,11 +19,11 @@ import * as Shell from "../gen/app__shell.effect.vibe";
 import * as Layers from "../gen/app__shell__layers.effect.vibe";
 import * as UpdatePage from "../gen/app__update__page.effect.vibe";
 import { allowanceOwner, allowanceSpent } from "../src/account/allowance.vibe";
-import { accountMachines } from "../src/account/account.vibe";
-import { checkout, storedBilling } from "../src/account/billing.vibe";
+import { accountMachines, sheetCommerce } from "../src/account/account.vibe";
+import { choosePurchase, storedBilling } from "../src/account/billing.vibe";
 import { AccountShelf } from "../src/account/bridge.vibe";
-import { accountIdNumber } from "../src/account/clock.vibe";
-import { accountProfile, openAccount } from "../src/account/profile.vibe";
+import { manageSubscription } from "../src/account/change.vibe";
+import { accountProfile, closeCatalog, openAccount, openCatalog, profileShelf } from "../src/account/profile.vibe";
 import { From, rooted, together, untimed, whole } from "../src/runtime/index.vibe";
 import { type AccountScene, accountPlatform, accountScene, makeSnapshot } from "./fakes/account.ts";
 
@@ -105,6 +105,33 @@ function deferred() {
   return { promise, release };
 }
 
+async function compactAccount(scene: AccountScene) {
+  const root = rooted(Layer.provideMerge(whole(together(
+    Shell.machine(), Layers.machine(), Pages.machine(), accountProfile, sheetCommerce,
+  )), accountPlatform(scene)));
+  cleanups.push(() => root.dispose());
+  const { runtime } = root;
+  const shelf = await runtime.runPromise(profileShelf);
+  await runtime.runPromise(Shell.Machine.use((m) => m.send({ type: "openView", view: "Settings" })));
+  const open = async () => {
+    await runtime.runPromise(openAccount("Settings"));
+    await vi.waitFor(() => expect(shelf.snapshot()).toMatchObject({ tag: "Read", plan: { tag: "PlanRead" } }));
+    await runtime.runPromise(openCatalog());
+    return vi.waitFor(() => {
+      const catalog = shelf.catalog();
+      if (!catalog?.buyer) throw new Error("Plans have no current owner");
+      return { ...catalog, buyer: catalog.buyer };
+    });
+  };
+  const catalog = await open();
+  const reopen = async () => {
+    await runtime.runPromise(Layers.Machine.use((m) => m.send({ type: "closeLayer", id: "account" })));
+    await vi.waitFor(() => expect(shelf.catalog()).toBeUndefined());
+    expect((await open()).ticket).toBeGreaterThan(catalog.ticket);
+  };
+  return { runtime, shelf, catalog, reopen };
+}
+
 describe("Account story specifications", () => {
   it('allows only the eligible owner to manage billing (spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account")', async () => {
     const { scene, runtime, wait, signIn } = await startSignedInAccount();
@@ -127,28 +154,22 @@ describe("Account story specifications", () => {
     expect(portal.body).toBeUndefined();
   });
 
-  it.each(["allowed", "reauth", "replaced"] as const)('binds a compact billing portal to the native owner (%s) (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (outcome) => {
+  it.each(["allowed", "reauth", "replaced", "reopened", "collapsed"] as const)('binds a compact billing portal to the native owner (%s) (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (outcome) => {
     const scene = accountScene({ portalStatus: outcome === "reauth" ? 428 : 200 });
-    const root = rooted(Layer.provideMerge(whole(together(
-      Shell.machine(), Layers.machine(), Pages.machine(), checkout(() => undefined, () => undefined),
-    )), accountPlatform(scene)));
-    cleanups.push(() => root.dispose());
-    const { runtime } = root;
-    await runtime.runPromise(Shell.Machine.use((m) => m.send({ type: "openView", view: "Settings" })));
-    await runtime.runPromise(openAccount("Settings"));
-    const signIn = accountIdNumber(scene.credentialId);
+    const { runtime, shelf, catalog, reopen } = await compactAccount(scene);
+    if (!scene.snapshot.subscription) throw new Error("Expected a paid plan");
     const gate = deferred();
     scene.holdPortal = gate.promise;
     try {
-      await runtime.runPromise(Billing.Machine.use((m) => m.send({
-        type: "manageBilling", signIn, origin: "ByOwner", eligible: true, elsewhere: false, now: untimed,
-      })));
+      expect(await runtime.runPromise(manageSubscription(catalog.buyer, scene.snapshot.subscription, catalog.ticket))).toBe(true);
       await vi.waitFor(() => expect(scene.holdPortal).toBeUndefined());
       expect(scene.billingRequests[0]).toMatchObject({ target: "/api/v1/subscriptions/portal", expectedSessionCredentialId: scene.credentialId });
       window.dispatchEvent(new Event("alpha-billing-return"));
       await runtime.runPromise(TestClock.adjust(1));
       expect(await runtime.runPromise(Billing.Machine.use((m) => m.get()))).toMatchObject({ goal: "Portal", visit: { open: true } });
       if (outcome === "replaced") scene.credentialId = "replacement";
+      if (outcome === "reopened") await reopen();
+      if (outcome === "collapsed") await runtime.runPromise(closeCatalog(shelf.publishCatalog));
     } finally {
       gate.release();
     }
@@ -161,6 +182,31 @@ describe("Account story specifications", () => {
       expect(scene.openedExternalUrls).toEqual([]);
     }
     expect(scene.billingRequests).toHaveLength(1);
+  });
+
+  it('keeps the original checkout but never launches it from a reopened sheet (spec/app/account/billing.md, "Story: Pay in the browser")', async () => {
+    const scene = accountScene({ confirmCheckoutStatus: "open" });
+    scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "free" });
+    const { runtime, catalog, shelf, reopen } = await compactAccount(scene);
+    const offer = catalog.offers.find((offer) => offer.key === "plus_monthly");
+    if (!offer) throw new Error("Expected a Plus offer");
+    const review = await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "reviewPlan", tier: "Plus", ticket: catalog.ticket })));
+    const gate = deferred();
+    scene.holdAccountReply = { target: "/api/v1/subscriptions/checkout", wait: gate.promise };
+    try {
+      await runtime.runPromise(choosePurchase(catalog, offer, review.state.reviewNumber, shelf.refresh));
+      await vi.waitFor(() => expect(scene.holdAccountReply).toBeUndefined());
+      await reopen();
+    } finally {
+      gate.release();
+    }
+    await vi.waitFor(async () => expect(await runtime.runPromise(Billing.Machine.use((m) => m.get()))).toMatchObject({
+      goal: "Subscribe", visit: { open: false }, notice: "BrowserUnopened", pending: true,
+    }));
+    expect(scene.openedExternalUrls).toEqual([]);
+    await vi.waitFor(() => expect(scene.billingRequests.map((request) => request.target)).toEqual([
+      "/api/v1/subscriptions/checkout", "/api/v1/subscriptions/checkout/confirm",
+    ]));
   });
 
   it(`reports a missing invoice without opening a portal (spec/app/account/billing.md, "A payment a plan change needs opens Stripe's invoice page")`, async () => {

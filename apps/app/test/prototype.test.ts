@@ -232,6 +232,37 @@ it.each(["index", "workflows"])('Reviews the newest missed morning digest and re
   expect(await results.innerText()).toBe(kept);
 });
 
+it('Discards muted speech and finishes one reply in the native Talk pill across apps (spec/app/voice/index.md, "Story: Mute, interrupt and stop"; spec/app/voice/index.md, "Story: Go where the conversation takes me")', async () => {
+  const { action, phone, scenario, page } = await preview("assistant");
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
+  await scenario("voice");
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const interim = phone.locator('[data-proto-id="asst-voice-interim"]');
+  await interim.waitFor();
+  await action("mute").click();
+  expect(await interim.count()).toBe(0);
+  await button("Voice activity").click();
+  await button("Voice activity").click();
+  expect(await action("sendTurn").isDisabled()).toBe(true);
+  expect(await interim.count()).toBe(0);
+  await action("unmute").click();
+  await button("Voice activity").click();
+  await action("sendTurn").click();
+  await button("Minimize Ask Alpha").click();
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Notes");
+  const voice = phone.getByRole("region", { name: "Voice conversation" });
+  await page.clock.runFor(2000);
+  expect(await voice.getByRole("status").textContent()).toBe("Speaking");
+  await page.clock.runFor(4000);
+  expect(await voice.getByRole("status").textContent()).toBe("Listening");
+  await button("Open conversation").click();
+  expect(await phone.getByRole("button", { name: /Move my 2 PM review/ }).count()).toBe(0);
+  expect(await button("What is next on my schedule today?").count()).toBe(1);
+  expect(await phone.getByRole("button", { name: /Want me to join 5 minutes early/ }).count()).toBe(1);
+});
+
 it('Keeps Read aloud out of Talk and dictation (spec/app/voice/output.md, "Story: Listen to a message, a note or a page"; spec/app/voice/index.md, "Story: Hold a spoken conversation")', async () => {
   const { action, phone } = await preview("assistant");
   const reply = phone.getByRole("button", { name: /Here is your morning snapshot/ });
@@ -378,6 +409,38 @@ it('Keeps the session when signing out is cancelled (spec/app/account/session.md
   await signOut.click();
   await phone.getByRole("button", { name: "Keep signed in" }).click();
   await signOut.waitFor();
+});
+
+it('Withholds the native signed-out Inbox during Search and keeps the query across Account (spec/app/inbox/index.md, "Story: See my mail"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { action, phone, scenario, page } = await preview("inbox");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await scenario("signed-out");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Inbox");
+  const describe = async () => {
+    await page.locator('[data-proto-id="proto-ask-alpha"]').click();
+    const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
+    await prompt.fill("Describe this screen");
+    await prompt.press("Enter");
+    const answer = await phone.locator("[data-screen-reply]").last().innerText();
+    await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
+    return answer;
+  };
+  expect(await action("compose").count()).toBe(0);
+  expect(await phone.getByRole("button", { name: "Mail options" }).count()).toBe(0);
+  expect(await describe()).toMatch(/Sign in to Alpha\s+No controls are available/);
+  await action("openSearch").click();
+  const query = phone.getByRole("searchbox", { name: "Search mail" });
+  await query.fill("private subject");
+  expect((await describe()).trim()).toBe("I can’t use this screen.");
+  await query.press("Enter");
+  const account = phone.getByRole("dialog", { name: "Account", exact: true });
+  await account.getByRole("button", { name: "Sign in", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  expect(await account.count()).toBe(0);
+  expect(await query.inputValue()).toBe("private subject");
+  await phone.getByRole("button", { name: "Back to inbox" }).click();
+  await phone.getByRole("button", { name: "Sign in", exact: true }).click();
+  await account.waitFor();
 });
 
 it('Leaves search and starts a new draft (spec/app/inbox/index.md, "Story: See my mail"; spec/app/inbox/drafts.md, "Story: Write a message")', async () => {

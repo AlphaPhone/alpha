@@ -994,7 +994,6 @@ public final class AlphaAgentService extends AgentService {
       return;
     }
     if (("signed-in-as".equals(normalized) || normalized.isEmpty()) && hasCloudCredentials(appContext)) {
-      clearOwnerStopped(appContext);
       onCloudCredentialNotice(appContext, true);
     }
   }

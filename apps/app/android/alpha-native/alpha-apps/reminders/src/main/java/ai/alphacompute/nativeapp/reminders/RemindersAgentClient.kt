@@ -97,6 +97,50 @@ class RemindersAgentClient(
         return RemindersJsonCodec.parseItemResponse(resp.bodyJson).second
     }
 
+    internal suspend fun syncBanner(
+        action: ReminderBannerAction,
+        before: ReminderItem,
+        after: ReminderItem,
+    ): ReminderItem? {
+        if (!probe.isConnected) return null
+        val attempt = "rem-banner-${UUID.randomUUID()}"
+        val path = when (action) {
+            ReminderBannerAction.COMPLETE -> RemindersApiRoutes.complete(before.id)
+            ReminderBannerAction.SNOOZE -> RemindersApiRoutes.snooze(before.id)
+            ReminderBannerAction.DISMISS -> RemindersApiRoutes.item(before.id)
+        }
+        val body = buildString {
+            append("""{"expectedRevision":${before.revision},"idempotencyKey":"$attempt"""")
+            when (action) {
+                ReminderBannerAction.COMPLETE -> Unit
+                ReminderBannerAction.SNOOZE -> append(""","untilMs":${requireNotNull(after.snoozedUntilMs)}""")
+                ReminderBannerAction.DISMISS -> append(""","notifiedAtMs":${requireNotNull(after.notifiedAtMs)}""")
+            }
+            append('}')
+        }
+        val frame = BrokerRequestFrame(
+            callId = attempt,
+            method = if (action == ReminderBannerAction.DISMISS) "PATCH" else "POST",
+            path = path,
+            bodyJson = body,
+        )
+        val response = probe.request(frame, timeoutMs = 3_000L) ?: return null
+        if (!probe.isConnected || !response.isSuccess || response.callId != attempt) return null
+        val (item, snapshot) = RemindersJsonCodec.parseItemResponse(response.bodyJson)
+        if (item == null || item.id != after.id || item.revision < after.revision ||
+            snapshot?.items?.singleOrNull { it.id == item.id } != item
+        ) return null
+        return item.takeIf {
+            when (action) {
+                ReminderBannerAction.COMPLETE -> it.completed ||
+                    (before.recurrence != ReminderRecurrence.NONE && before.dueDate != null &&
+                        it.dueDate != null && it.dueDate > before.dueDate)
+                ReminderBannerAction.SNOOZE -> !it.completed && it.snoozedUntilMs == after.snoozedUntilMs
+                ReminderBannerAction.DISMISS -> !it.completed && it.notifiedAtMs == after.notifiedAtMs
+            }
+        }
+    }
+
     suspend fun completeItem(itemId: String): RemindersSnapshot? {
         if (!probe.isConnected) return null
         val resp = probe.request(
