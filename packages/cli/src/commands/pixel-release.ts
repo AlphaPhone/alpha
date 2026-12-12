@@ -1051,6 +1051,16 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
   return receipt(path.join(workRoot, "sign-receipt.json"), run.bucket, `${run.prefix}/sign/receipt.json`, body);
 }
 
+async function withReleaseDirectory<T>(action: Request["action"], perform: (work: string) => Promise<T>) {
+  await mkdir(workRoot, { recursive: true, mode: 0o700 });
+  const work = await mkdtemp(path.join(workRoot, `${action}-`));
+  try {
+    return await perform(work);
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+}
+
 export const pixelReleaseCommand = defineCommand({
   name: "pixel-release",
   summary: "Build or sign a Pixel 10a image on its prepared release guest",
@@ -1073,27 +1083,25 @@ export const pixelReleaseCommand = defineCommand({
   run: async ({ flags, positionals }, ctx) => {
     const request = readRequest(flags, positionals);
     const { run } = request;
-    const signer = request.action !== "build" && request.signer !== undefined ? await signerProvenance(request.signer) : undefined;
-    await mkdir(workRoot, { recursive: true, mode: 0o700 });
-    const work = await mkdtemp(path.join(workRoot, `${request.action}-`));
-    try {
-      let data;
-      if (request.action === "historical") {
-        if (signer?.privateBridgeSelection !== "original-v1508-v1532") throw new Error("Historical signing requires the protected original-pair selection");
-        const guest = await readGuestIdentity(ctx.rootDir, run, signer.toolCommit, true);
-        data = await signHistorical(guest, run, signer, work);
-      } else {
-        if (signer?.privateBridgeSelection === "original-v1508-v1532") throw new Error("The original pair must use the historical signer");
-        const file = path.resolve(ctx.cwd, request.receipt);
-        const controller = request.action === "sign" ? request.controllerCommit : run.commit;
-        const guest = await readGuest(ctx.rootDir, run, signer?.toolCommit ?? controller, signer !== undefined);
-        data = request.action === "build" ? await build(guest, run, await readDelivery(file), work,
-          request.suiteApks === undefined ? undefined : path.resolve(ctx.cwd, request.suiteApks)) :
-          await sign(guest, run, controller, await readBuild(file, request), work, signer);
-      }
-      return { ok: true, data, lines: [`Pixel release receipt gs://${data.stored.bucket}/${data.stored.object}#${data.stored.generation}`] };
-    } finally {
-      await rm(work, { recursive: true, force: true });
+    let data;
+    if (request.action === "historical") {
+      const signer = await signerProvenance(request.signer);
+      if (signer.privateBridgeSelection !== "original-v1508-v1532") throw new Error("Historical signing requires the protected original-pair selection");
+      const guest = await readGuestIdentity(ctx.rootDir, run, signer.toolCommit, true);
+      data = await withReleaseDirectory(request.action, work => signHistorical(guest, run, signer, work));
+    } else {
+      const file = path.resolve(ctx.cwd, request.receipt);
+      const input = request.action === "build"
+        ? { kind: "build" as const, delivery: await readDelivery(file), suiteApks: request.suiteApks === undefined ? undefined : path.resolve(ctx.cwd, request.suiteApks) }
+        : { kind: "sign" as const, receipt: await readBuild(file, request) };
+      const signer = request.action === "sign" && request.signer !== undefined ? await signerProvenance(request.signer) : undefined;
+      if (signer?.privateBridgeSelection === "original-v1508-v1532") throw new Error("The original pair must use the historical signer");
+      const controller = request.action === "sign" ? request.controllerCommit : run.commit;
+      const guest = await readGuest(ctx.rootDir, run, signer?.toolCommit ?? controller, signer !== undefined);
+      data = await withReleaseDirectory(request.action, work => input.kind === "build"
+        ? build(guest, run, input.delivery, work, input.suiteApks)
+        : sign(guest, run, controller, input.receipt, work, signer));
     }
+    return { ok: true, data, lines: [`Pixel release receipt gs://${data.stored.bucket}/${data.stored.object}#${data.stored.generation}`] };
   },
 });
