@@ -25,6 +25,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
@@ -220,16 +221,18 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             ownerScope: String?, epoch: Long, tabId: String?, revision: String?, url: String?,
             reply: IAlphaBrowserPageReply?,
         ) {
+            val deadline = BrowserReadDeadline(SystemClock::elapsedRealtime)
             val host = browser.get() ?: return
             if (reply == null || ownerScope == null || tabId == null || revision == null || url == null ||
                 !AlphaCrossAppIntents.hasTrustedCore(host) ||
                 !AlphaCameraCaptureHandoff.signedOnlyPackage(host, Binder.getCallingUid(), AlphaIpcContract.CORE_PACKAGE)
             ) return
             host.lifecycleScope.launch {
-                fun foreground() = host.isActivityResumed && host.pendingAsk?.isActive != true &&
+                fun foreground() = deadline.remaining() > 0L && reply.asBinder().isBinderAlive &&
+                    host.isActivityResumed && host.pendingAsk?.isActive != true &&
                     !host.isFinishing && !host.isDestroyed && AlphaCrossAppIntents.isUnlocked(host)
                 val fresh = if (foreground()) {
-                    host.pageSharing.freshPage(ownerScope, epoch, tabId, revision, url, host.webViewPool::readPage)
+                    host.pageSharing.freshPage(ownerScope, epoch, tabId, revision, url, deadline, host.webViewPool::readPage)
                 } else null
                 runCatching { reply.onPage(fresh?.takeIf { foreground() }) }
             }

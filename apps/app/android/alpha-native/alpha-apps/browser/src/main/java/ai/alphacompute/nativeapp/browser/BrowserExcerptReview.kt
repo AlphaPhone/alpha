@@ -16,7 +16,6 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class BrowserReviewWords(
     val question: String,
@@ -40,7 +39,7 @@ internal class BrowserExcerptReview(private val read: suspend (BrowserTab) -> Ex
     private var choice: CompletableDeferred<String>? = null
 
     private suspend fun checked(page: BrowserTab): SanitizedPageText? {
-        val content = withTimeoutOrNull(1_500L) { read(page) } ?: return null
+        val content = BrowserReadDeadline().read { read(page) } ?: return null
         if (content.sensitiveWithheld) return null
         return BrowserPageTextSanitizer.sanitize(content.text, content.truncated).takeUnless { it.sensitiveWithheld }
     }

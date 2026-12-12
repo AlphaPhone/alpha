@@ -70,7 +70,11 @@ class AndroidBrowserOverlayBridge(context: Context) : BrowserAskAlphaDispatcher 
     override suspend fun begin(owner: ResidentSession): BrowserDraftTicket? {
         connect()
         val binding = connection ?: return null
-        val binder = withTimeoutOrNull(1_500L) { binding.ready.await() } ?: return null
+        val binder = withTimeoutOrNull(1_500L) { binding.ready.await() }
+        if (binder == null || !binder.isBinderAlive) {
+            if (connection === binding) disconnect()
+            return null
+        }
         fun current() = connection === binding && binder.isBinderAlive && AlphaCrossAppIntents.isUnlocked(appContext)
         val broker = IAlphaPlatformBroker.Stub.asInterface(binder) ?: return null
         val ticket = withContext(Dispatchers.IO) {

@@ -851,6 +851,19 @@ class BrowserLogicTest {
         assertNull(shown)
     }
 
+    @Test
+    fun pageReadBudgetIncludesMainThreadDelayAndRejectsLateResultsAndClockRollback() = runTest {
+        var now = 1_000L
+        val deadline = BrowserReadDeadline { now }
+        now = 2_499L
+        assertEquals(1L, deadline.remaining())
+        assertEquals("in time", deadline.read { "in time" })
+        assertNull(deadline.read { now++; "too late" })
+        assertNull(deadline.read<String> { error("Already expired") })
+        now = 999L
+        assertNull(deadline.read<String> { error("Clock moved backwards") })
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun onlyAnExplicitReadWithTheSameLiveGrantAndPageReturnsText() = runTest {
@@ -906,6 +919,36 @@ class BrowserLogicTest {
         }
         sharing.pause()
         assertEquals(1, reads)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun revokedReadDoesNotBlockAFreshGrantOrCompleteItsRequest() = runTest {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://reader.example.org/docs"
+        store.onWebPageFinished(id, url, "Story", false, false)
+        store.onWebPageTextExtracted(id, url, "")
+        val owner = session()
+        val sharing = BrowserPageSharing(backgroundScope, MutableStateFlow(owner), store.uiState, { true }, {}, {})
+        sharing.resume()
+        runCurrent()
+        fun read(reply: CompletableDeferred<ExtractedPagePayload?>) = async(start = CoroutineStart.UNDISPATCHED) {
+            sharing.freshPage(owner.ownerScope, owner.epoch, id, "1", url) { reply.await() }
+        }
+        val old = CompletableDeferred<ExtractedPagePayload?>()
+        val stale = read(old)
+        sharing.choiceChanged()
+        runCurrent()
+        val fresh = CompletableDeferred<ExtractedPagePayload?>()
+        val next = read(fresh)
+        assertTrue(next.isActive)
+        old.complete(ExtractedPagePayload("old", false, false))
+        assertNull(stale.await())
+        assertNull(read(CompletableDeferred()).await())
+        fresh.complete(ExtractedPagePayload("fresh", false, false))
+        assertTrue(requireNotNull(next.await()).contains("fresh"))
+        sharing.pause()
     }
 
     @Test

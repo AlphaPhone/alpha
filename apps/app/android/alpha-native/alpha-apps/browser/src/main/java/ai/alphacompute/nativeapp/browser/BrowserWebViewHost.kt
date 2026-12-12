@@ -49,8 +49,6 @@ object BrowserAutofillPolicy {
 }
 
 object BrowserPageExtractionCodec {
-    const val HYDRATION_RETRY_DELAY_MS: Long = 450L
-
     private val fieldChecks = """
         (()=>{
           const deadline=performance.now()+300,late=()=>performance.now()>deadline;
@@ -427,7 +425,6 @@ class BrowserWebViewPool(
                             tabId = tab.id,
                             expectedUrl = finishedUrl,
                             expectedGen = expectedGen,
-                            allowHydrationRetry = true,
                         )
                     }
                 }
@@ -500,7 +497,7 @@ class BrowserWebViewPool(
         val generation = managed.navigationGen
         val view = managed.webView
         fun current() = entries[page.id] === managed && !managed.isPrivate &&
-            managed.navigationGen == generation && view.isShown && view.url == page.url
+            managed.navigationGen == generation && view.isShown && BrowserUrlEngine.sanitizeWebUrl(view.url) == page.url
         if (!page.canAskAlpha || !current()) return null
         return suspendCancellableCoroutine { result ->
             runCatching {
@@ -517,7 +514,6 @@ class BrowserWebViewPool(
         tabId: String,
         expectedUrl: String,
         expectedGen: Long,
-        allowHydrationRetry: Boolean,
     ) {
         if (entries[tabId] !== managed || managed.isPrivate || managed.navigationGen != expectedGen) return
         val expectedCanonical = AlphaContextContract.canonicalHttpUrl(expectedUrl) ?: return
@@ -531,26 +527,7 @@ class BrowserWebViewPool(
                     return@evaluateJavascript
                 }
                 val parsed = BrowserPageExtractionCodec.parseEvaluateJavascriptResult(raw) ?: return@evaluateJavascript
-                if (parsed.sensitiveWithheld) {
-                    onPageTextExtracted(tabId, expectedCanonical, "", false, true)
-                    return@evaluateJavascript
-                }
-                if (parsed.text.isBlank() && allowHydrationRetry) {
-                    webView.postDelayed(
-                        {
-                            checkPageFields(
-                                managed = managed,
-                                tabId = tabId,
-                                expectedUrl = expectedCanonical,
-                                expectedGen = expectedGen,
-                                allowHydrationRetry = false,
-                            )
-                        },
-                        BrowserPageExtractionCodec.HYDRATION_RETRY_DELAY_MS,
-                    )
-                    return@evaluateJavascript
-                }
-                onPageTextExtracted(tabId, expectedCanonical, "", false, false)
+                onPageTextExtracted(tabId, expectedCanonical, "", false, parsed.sensitiveWithheld)
             }
         }
     }

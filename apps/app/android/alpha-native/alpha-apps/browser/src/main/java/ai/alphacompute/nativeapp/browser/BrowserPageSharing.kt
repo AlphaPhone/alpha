@@ -10,6 +10,19 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** Bounds both the main-thread queue and the WebView response, including late synchronous replies. */
+internal class BrowserReadDeadline(private val now: () -> Long = { System.nanoTime() / 1_000_000L }) {
+    private val started = now()
+
+    fun remaining(): Long {
+        val elapsed = now() - started
+        return if (elapsed in 0L until 1_500L) 1_500L - elapsed else 0L
+    }
+
+    suspend fun <T> read(action: suspend () -> T?): T? =
+        withTimeoutOrNull(remaining()) { action() }?.takeIf { remaining() > 0L }
+}
+
 /** Publishes a checked page only during a resumed visit with a live owner and current sharing choice. */
 internal class BrowserPageSharing(
     private val scope: CoroutineScope,
@@ -25,7 +38,7 @@ internal class BrowserPageSharing(
     private var ownerScope: String? = null
     private var approved: ResidentSession? = null
     private var grant = Any()
-    private var reading = false
+    private var reading: Any? = null
     private var held: BrowserUiState? = null
     private var previousTabs = emptyMap<String, Long>()
 
@@ -56,35 +69,38 @@ internal class BrowserPageSharing(
         tab: String,
         revision: String,
         address: String,
+        deadline: BrowserReadDeadline = BrowserReadDeadline(),
         read: suspend (BrowserTab) -> ExtractedPagePayload?,
     ): String? {
         val state = pages.value
         val page = state.activeTab ?: return null
         val owner = approved ?: return null
         val approval = grant
-        if (reading || owner.ownerScope != ownerScope || owner.epoch != epoch ||
+        if (reading != null || owner.ownerScope != ownerScope || owner.epoch != epoch ||
             page.id != tab || page.pageTextRevision.toString() != revision ||
             AlphaContextContract.publishableHttpUrl(page.url) != address ||
             state.activeSheet != BrowserSheet.NONE || state.clearing || state.isEditingOmnibox || state.findState.active
         ) return null
         fun current() = grant === approval && pages.value === state && held == null && permits(page)
         if (!current()) return null
-        reading = true
+        reading = approval
         return try {
-            val result = withTimeoutOrNull(1_500L) { read(page) } ?: return null
+            val result = deadline.read { read(page) } ?: return null
             if (!current() || result.sensitiveWithheld) return null
             val checked = BrowserPageTextSanitizer.sanitize(result.text, result.truncated)
             if (checked.sensitiveWithheld) return null
             val fresh = page.copy(pageText = checked.text, pageTextTruncated = checked.truncated)
             val snapshot = BrowserContextBuilder.fromState(state.copy(tabs = listOf(fresh)), browserPageShared = true)
             snapshot.takeUnless { it.sensitive || it.browserPage == null }?.toBoundedSnapshotJson()
+                ?.takeIf { current() && deadline.remaining() > 0L }
         } finally {
-            reading = false
+            if (reading === approval) reading = null
         }
     }
 
     fun withholdForDraft() {
         grant = Any()
+        reading = null
         held = pages.value
         clear()
     }
@@ -105,6 +121,7 @@ internal class BrowserPageSharing(
     private fun refresh(owner: ResidentSession?) {
         approved = null
         grant = Any()
+        reading = null
         held = null
         revokeReview()
         sharing?.cancel()
