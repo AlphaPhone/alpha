@@ -82,6 +82,13 @@ class MessageDraftTest {
         val store = MessagesStore()
         store.draftOwnerChanged(DEVICE_DRAFTS)
         store.openNewChatWithDraft(message = "device edit")
+        val original = requireNotNull(store.uiState.value.newChatDraft)
+        store.updateNewChatDraft(NewChatField.MESSAGE, "Edited")
+        val edited = requireNotNull(store.uiState.value.newChatDraft)
+        store.dismissNewChat(DEVICE_DRAFTS, original)
+        assertTrue(store.uiState.value.newChatDraft === edited)
+        store.openNewChatWithDraft(message = "device edit")
+        store.dismissNewChat(DEVICE_DRAFTS, edited)
         val state = store.uiState.value
         val access = MessagesScreenAccess(MessagesScreenMounts())
         assertNull(access.frame(state, null, false))
@@ -93,6 +100,11 @@ class MessageDraftTest {
         access.replace(null)
         assertNull(access.frame(state, null, false))
         assertEquals("device edit", store.uiState.value.newChatDraft?.message)
+        val shown = requireNotNull(state.newChatDraft)
+        store.dismissNewChat("other", shown)
+        assertTrue(store.uiState.value.newChatDraft === shown)
+        store.dismissNewChat(DEVICE_DRAFTS, shown)
+        assertNull(store.uiState.value.newChatDraft)
     }
 
     @Test
@@ -135,6 +147,38 @@ class MessageDraftTest {
         assertFalse(launches.waitingForOwner)
         assertTrue(launches.take(ordinary, DEVICE_DRAFTS, null))
         assertEquals(listOf(first, next, expired), rejected)
+    }
+
+    @Test
+    fun passiveNewConversationDismissalRequiresTheLatestMatchingSavedEdit() {
+        val blank = NewChatDraft()
+        val empty = MessageDraft()
+        val draft = NewChatDraft("Alex", phone, "New text")
+        val first = MessageDraft(draft.encodeFields())
+        val retry = first.copy()
+        fun allowed(
+            visible: NewChatDraft = draft,
+            latest: MessageDraft? = retry,
+            saved: MessageDraft? = retry,
+            ready: Boolean = true,
+            failed: Boolean = false,
+            conflict: Boolean = false,
+        ) = canLeaveNewChat(visible, latest, saved, ready, failed, conflict)
+
+        assertFalse(allowed(blank, null, null, ready = false))
+        assertTrue(allowed(blank, empty, empty))
+        assertFalse(allowed(latest = first, saved = null))
+        assertFalse(allowed(latest = first, saved = null, failed = true))
+        assertFalse(allowed(latest = null, saved = null))
+        assertFalse(allowed(saved = first))
+        assertFalse(allowed(ready = false))
+        assertFalse(allowed(failed = true))
+        assertFalse(allowed(conflict = true))
+        assertFalse(allowed(draft.copy(phoneNumber = "123")))
+        assertFalse(allowed(draft.copy(message = "Edited")))
+        val pending = retry.copy(pending = "operation")
+        assertFalse(allowed(draft, pending, pending))
+        assertTrue(allowed())
     }
 
     @Test

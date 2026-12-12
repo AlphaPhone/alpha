@@ -4,6 +4,10 @@ import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
+import ai.alphacompute.nativeapp.common.ui.AlphaEntryAction
+import ai.alphacompute.nativeapp.common.ui.AlphaEntryField
+import ai.alphacompute.nativeapp.common.ui.AlphaEntryHeader
+import ai.alphacompute.nativeapp.common.ui.AlphaEntrySheet
 import ai.alphacompute.nativeapp.common.ui.AlphaSectionLabel
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.ContactPhotoAvatar
@@ -35,7 +39,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -47,6 +50,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -87,7 +92,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -1976,7 +1980,6 @@ private fun BlockedNumbersBottomSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddContactBottomSheet(
     draft: NewContactDraft,
@@ -1991,12 +1994,7 @@ private fun AddContactBottomSheet(
     fun report(layout: ContactDraftLayout) {
         if (layout.attached) onDrawn(layout.drawn(draft))
     }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-    ) {
+    AlphaEntrySheet(onDismiss = onDismiss) {
         val view = LocalView.current
         val layout = layoutOf(view)
         DisposableEffect(layout) {
@@ -2009,71 +2007,48 @@ private fun AddContactBottomSheet(
         }
         SideEffect { report(layout) }
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            AlphaEntryHeader(
+                title = NEW_CONTACT_LABEL,
+                onCancel = onDismiss,
+                cancelLabel = CANCEL_CONTACT_LABEL,
+                cancelModifier = Modifier.onGloballyPositioned {
+                    layout.cancel.coordinates = it
+                    report(layout)
+                },
+            )
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
             ) {
-                Text(
-                    text = NEW_CONTACT_LABEL,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Outlined.Close, contentDescription = CANCEL_CONTACT_LABEL)
+                Column {
+                    for (field in NewContactField.entries) {
+                        if (field != NewContactField.entries.first()) {
+                            HorizontalDivider(Modifier.padding(start = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                        }
+                        AlphaEntryField(
+                            value = draft.value(field),
+                            onValueChange = { onChange(field, it) },
+                            label = field.label,
+                            keyboardOptions = if (field == NewContactField.PHONE) {
+                                KeyboardOptions(keyboardType = KeyboardType.Phone)
+                            } else KeyboardOptions.Default,
+                            modifier = Modifier.fillMaxWidth().onGloballyPositioned {
+                                layout.fields.getValue(field).coordinates = it
+                                report(layout)
+                            },
+                        )
+                    }
                 }
             }
-            for (field in NewContactField.entries) {
-                OutlinedTextField(
-                    value = draft.value(field),
-                    onValueChange = { onChange(field, it) },
-                    label = { Text(field.label) },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onGloballyPositioned {
-                            layout.fields.getValue(field).coordinates = it
-                            report(layout)
-                        },
-                )
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .weight(1f)
-                        .onGloballyPositioned {
-                            layout.cancel.coordinates = it
-                            report(layout)
-                        },
-                ) {
-                    Text(CANCEL_CONTACT_LABEL)
-                }
-                Button(
-                    onClick = onConfirm,
-                    enabled = draft.name.isNotBlank() && draft.phone.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Save")
-                }
-            }
+            AlphaEntryAction(
+                label = "Save",
+                enabled = draft.name.isNotBlank() && draft.phone.isNotBlank(),
+                onClick = onConfirm,
+            )
         }
     }
 }
