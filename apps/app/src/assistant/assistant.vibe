@@ -1196,7 +1196,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       } else {
         const state = try conversation.get()
         const answer = command.kind === "screen" ? screenReadReply(command.read, state.observing && (try screenReadingAllowed(state.context)))
-          : command.kind === "ownerReview" ? "Only you can tap Approve on the review card. I didn’t approve it."
+          : command.kind === "ownerReview" ? "Only you can approve an action on its review card. If the card was withdrawn, ask again to get a new one."
           : command.kind === "review" ? openedReview ? command.success : command.failure
           : voiceAnswer ?? ""
         board.append(pageTicket, chats.chosen, { id: `phone-command-${ticket}-answer`, mine: false, text: answer, phoneCommand: true })
