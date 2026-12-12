@@ -216,6 +216,7 @@ effect function onPhone(exact: CalendarOperation, act: Action, call: ExecutorCal
     return refused
   }
   const row = bound && !unbound ? shown.find(selectedEvent(try (try View.Machine).get())) : undefined
+  // spec/app/calendar/sharing.md, "Story: Delete only after I said yes"
   const reply = phone.review({ operation: exact, operationId: call.operationId }) catch () => ({ status: "unknown" })
   const moved = (try send(reviewEvent(reply.status))) ?? (try send({ type: "unanswered" }))
   const ending = moved ?? (try machine.get())

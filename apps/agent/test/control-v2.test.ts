@@ -253,6 +253,7 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
   });
 
   // spec/app/control/profile.md, "Story: Apply and restore reversible OS profiles while preserving manual edits"
+  // spec/app/control/profile.md, "Story: Enforce reversible profile invariants"
   it("routes profile_preview, profile_apply, and profile_restore through the native bridge and honors phone receipts", async () => {
     const { routes, action } = await startLeasedFirefoxSession(20_000);
 
@@ -323,6 +324,17 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
       success: true,
       data: { status: "done", result: { ok: true, receiptId: "profile-1", restoredKeys: ["dnd_mode"] } },
     });
+
+    const replay = action.handler(fakeRuntime, emptyMessage("restore focus again"), emptyState, {
+      parameters: { op: { type: "profile_restore", receiptId: "profile-1" } },
+    });
+    const repeated = await callControlRoute(routes, "GET", "/api/alpha-control/next");
+    const request = (repeated.body as { op: typeof restoreOp }).op;
+    expect(request.op).toEqual(restoreOp.op);
+    expect(request.opId).not.toBe(restoreOp.opId);
+    const receipt = { ok: true, receiptId: "profile-1", alreadyRestored: true, restoredKeys: ["dnd_mode"], preservedManualEdits: [] };
+    await callControlRoute(routes, "POST", "/api/alpha-control/receipt", { opId: request.opId, outcome: "done", result: receipt });
+    expect(await replay).toMatchObject({ success: true, data: { status: "done", result: receipt } });
 
     expect(await action.handler(fakeRuntime, emptyMessage("bad setting key"), emptyState, {
       parameters: { op: { type: "profile_apply", profileId: "focus", settings: { unknown_key: "1" } } },

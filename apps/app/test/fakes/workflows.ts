@@ -163,18 +163,6 @@ export const workflowNoticesHost = (scene: NativeApprovalNotices | undefined, sc
   };
 };
 
-const revision = "d".repeat(64);
-const hour = 3_600_000;
-
-/** A schedule the agent keeps for the morning digest, reading the reviewed phone source. */
-export const morningLoop = { id: "monthly-statement", versionId: "monthly-statement-v3", name: "Morning digest", active: true, removed: false,
-  spec: { version: 1, template: "morning", sourceId: "phone-day", sourceRevision: revision, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, localTime: "07:30", enabled: true } };
-
-/** The phone source the owner reviewed for the agent: Calendar and Reminders, current for five more days. */
-export const phoneSource = () => ({ id: "phone-day", revision, kind: "calendar", label: "Calendar and Reminders on this phone",
-  observedAt: new Date(Date.now() - hour).toISOString(), expiresAt: new Date(Date.now() + 120 * hour).toISOString(), revoked: false,
-  live: { provider: "native", ownerId: "owner-1", agentId: "agent-1", installationId: "install-1", enrollmentId: "enrol-1", sourceId: "phone-day", revision } });
-
 export interface NativeDigestScene {
   snapshot: NativeDigestSnapshot;
   incoming: readonly DigestResult[] | undefined;
@@ -304,8 +292,8 @@ function execution(world: WorkflowsScene) {
 function review(world: WorkflowsScene) {
   return {
     runId: receipt.id, workflowId: record.id, workflowVersionId: record.versionId,
-    finished: world.stage === "Done", cancellationRequested: false,
-    approvals: [{
+    finished: world.stage === "Done" || world.stage === "Stopped", cancellationRequested: world.stage === "Stopped",
+    approvals: world.stage === "Stopped" ? [] : [{
       runId: receipt.id, workflowId: record.id, workflowVersionId: record.versionId,
       nodeId: approvalNode, iteration: 0, requestDigest: approvalDigest,
       status: world.stage === "Done" || world.stage === "Device" ? "approved" : "pending", expiresAt: 60_000,
@@ -420,6 +408,13 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
     },
     (request, url) => {
       if (request.method !== "POST") return;
+      if (url.pathname === `${executionPath}/cancel`) {
+        world.stops.push(receipt.id);
+        if (world.stopReply !== undefined) return world.stopReply;
+        if (!world.run || world.refuseStop || world.stage === "Done" || world.stage === "Stopped") return Response.json({}, { status: 409 });
+        world.stage = "Stopped";
+        return Response.json({ execution: { ...execution(world), cancellationRequested: true } }, { status: 202 });
+      }
       const taskHit = /^\/api\/scheduled-tasks\/([^/]+)\/(fire|reopen|snooze|complete|dismiss|skip)$/.exec(url.pathname);
       if (taskHit !== null) {
         const id = decodeURIComponent(taskHit[1] ?? "");
@@ -501,13 +496,6 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
           world.saves.set(body.mutationId, receipt);
           return Response.json({ receipt });
         });
-      }
-      if (url.pathname === `${executionPath}/cancel`) {
-        world.stops.push(receipt.id);
-        if (world.stopReply !== undefined) return world.stopReply;
-        if (world.refuseStop || !world.run) return Response.json({}, { status: 409 });
-        if (world.stage !== "Done") world.stage = "Stopped";
-        return Response.json({ execution: execution(world) }, { status: 202 });
       }
       if (url.pathname === `${executionPath}/approvals/${approvalNode}/0`) {
         return readJsonBody(request).then(async (body) => {

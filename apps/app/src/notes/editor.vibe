@@ -128,6 +128,7 @@ const typing = Layer.effect(NoteEditor, effect {
   effect function keep() {
     const draft = try read.draft()
     if (draft === undefined || !Editor.canDraftKept(try editor.get(), phone)) return
+    // spec/kit/draft.md, "Story: Keep what I am writing"
     const ok = try read.keepDraft(draft)
     try ignore(editor.send({ type: "draftKept", ok }, phone))
   }

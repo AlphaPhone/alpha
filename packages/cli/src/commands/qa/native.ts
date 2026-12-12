@@ -737,7 +737,8 @@ const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-browser-library", app: "Browser", criterion: "Ask Alpha opens the browser menu and enters the empty Library",
-    initial: ({ has }) => has("Search Google or type a URL") && has("Menu") && !has("Back to page") && !has("Close menu"),
+    initial: ({ has, field }) => field?.text === "" && field.description === "Search Google or type a URL"
+      && has("Menu") && !has("Back to page") && !has("Close menu"),
     steps: [
       { prompt: "Press Menu", reply: /^Done\.$/, after: ({ has }) => has("Close menu") && has("Library") },
       { prompt: "Press Library", reply: /^Done\.$/, after: ({ has }) =>

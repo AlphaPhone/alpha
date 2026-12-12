@@ -253,36 +253,31 @@ function initialWorkflowsState() {
     digests: {
       backgroundChecks: true,
       notificationsEnabled: false,
-      selectedScheduleId: "dig-1",
+      observedAt: "2026-12-11",
+      selectedScheduleId: null,
       editor: null, // null | { template: "Morning" | "Evening", time: "07:00", sourceId: "src-1" }
       saveState: "Idle", // "Idle" | "Saving" | "Unconfirmed" | "NotSaved"
       missedRunState: "Idle", // "Idle" | "Running" | "Unconfirmed"
       selectedResultId: null,
       loadState: "Loaded", // "Loaded" | "Unavailable" | "Failed" | "Partial"
       schedules: [
-        { id: "dig-1", template: "Morning", localTime: "7:00 AM", timeZone: "PST", sourceLabel: "Calendar + Mail + Reminders", sourceId: "src-1", status: "Active" },
-        { id: "dig-2", template: "Evening", localTime: "6:30 PM", timeZone: "PST", sourceLabel: "Slack + Inbox", sourceId: "src-2", status: "Paused" },
+        { id: "dig-1", template: "Morning", localTime: "7:30 AM", timeZone: "PST", sourceId: "src-1", sourceRevision: 1, status: "Active" },
+        { id: "dig-2", template: "Evening", localTime: "6:30 PM", timeZone: "PST", sourceId: "src-2", sourceRevision: 1, status: "Paused" },
       ],
       sources: [
-        { id: "src-1", label: "Calendar + Mail + Reminders", kind: "Phone & Agent", expiry: "Expires Jan 8, 2027", revoked: false },
-        { id: "src-2", label: "Slack + Inbox", kind: "Connected accounts", expiry: "Expires Jan 15, 2027", revoked: false },
-        { id: "src-3", label: "Old Telegram Feed", kind: "Messaging", expiry: "", revoked: true },
+        { id: "src-1", revision: 1, label: "Calendar + Mail + Reminders", kind: "Phone & Agent", expiresAt: "2027-01-08", revoked: false },
+        { id: "src-2", revision: 1, label: "Slack + Inbox", kind: "Connected accounts", expiresAt: "2027-01-15", revoked: false },
+        { id: "src-3", revision: 1, label: "Old Telegram Feed", kind: "Messaging", expiresAt: "", revoked: true },
       ],
       results: [
         {
-          id: "dres-3", scheduleId: "dig-1", template: "Morning", outcome: "Missed",
-          at: "Missed today at 7:00 AM", shortAt: "7:00 AM",
-          summary: "This morning’s digest did not run.",
-          fullText: "You can review this morning’s digest and run it once while the schedule and source are current.",
-        },
-        {
-          id: "dres-1", scheduleId: "dig-1",
+          id: "dres-3", scheduleId: "dig-1",
           template: "Morning",
-          outcome: "Finished",
-          at: "Ran yesterday at 7:02 AM",
-          shortAt: "Yesterday 7:02 AM",
-          summary: "Four events today including Hardware Standup (10:00 AM) and Q1 Firmware Demo invitation (2:00 PM). One overdue reminder: Send EVT2 battery report.",
-          fullText: "Good morning.\n\nSchedule: 4 meetings today. Design Review (10:15 AM) overlaps Hardware Standup (10:00 AM) — a reschedule proposal is waiting in Ask Alpha.\n\nReminders: 'Send EVT2 battery report' was due at 9:00 AM.\n\nInbox: 3 unread messages from Maya Lin and Release Bot.",
+          outcome: "Missed",
+          at: "Missed Today 7:30 AM",
+          shortAt: "7:30 AM",
+          summary: "The scheduled time was missed.",
+          fullText: "The scheduled time was missed. No backlog was executed.",
         },
         {
           id: "dres-2", scheduleId: "dig-2",
@@ -292,6 +287,15 @@ function initialWorkflowsState() {
           shortAt: "Yesterday 6:31 PM",
           summary: "All PR checks green on prototype branch; zero urgent messages pending.",
           fullText: "Evening wrap-up.\n\nAll CI checks finished green. Two Slack threads mention tomorrow's EVT2 demo. No urgent emails left unanswered.",
+        },
+        {
+          id: "dres-1", scheduleId: "dig-1",
+          template: "Morning",
+          outcome: "Finished",
+          at: "Ran Yesterday 7:32 AM",
+          shortAt: "Yesterday 7:32 AM",
+          summary: "Four events today including Hardware Standup (10:00 AM) and Q1 Firmware Demo invitation (2:00 PM). One overdue reminder: Send EVT2 battery report.",
+          fullText: "Good morning.\n\nSchedule: 4 meetings today. Design Review (10:15 AM) overlaps Hardware Standup (10:00 AM) — a reschedule proposal is waiting in Ask Alpha.\n\nReminders: 'Send EVT2 battery report' was due at 9:00 AM.\n\nInbox: 3 unread messages from Maya Lin and Release Bot.",
         },
       ],
     },
@@ -820,18 +824,26 @@ function statusDotKind(status) {
   return "idle";
 }
 
-function missedDigest(dg, schedule) {
-  if (dg.loadState !== "Loaded" || dg.editor || dg.saveState !== "Idle" || dg.missedRunState !== "Idle" ||
-      schedule.template !== "Morning" || schedule.status !== "Active" || !dg.schedules.includes(schedule)) return null;
-  const source = dg.sources.find((row) => row.id === schedule.sourceId);
-  if (!source || source.revoked || source.expired) return null;
-  const latest = dg.results.find((row) => row.scheduleId === schedule.id);
-  return latest?.outcome === "Missed" ? latest : null;
+function digestSource(dg, schedule) {
+  return dg.sources.find((source) => source.id === schedule.sourceId && source.revision === schedule.sourceRevision);
 }
 
-function renderDigestsScreen(wf) {
+// spec/app/digests/schedules.md, "Run now is offered for the newest missed morning occurrence of an active schedule whose source is current, while no newer result was kept"
+function missedDigest(S, schedule) {
+  const dg = S.wf.digests;
+  if (S.confirmDialog || S.wf.screen !== "Digests" || !dg.schedules.includes(schedule)) return;
+  if (dg.loadState !== "Loaded" || dg.editor || dg.saveState !== "Idle" || dg.missedRunState !== "Idle" || schedule.id !== dg.selectedScheduleId) return;
+  if (schedule.template !== "Morning" || schedule.status !== "Active") return;
+  const source = digestSource(dg, schedule);
+  if (!source || source.revoked || source.expiresAt <= dg.observedAt) return;
+  const latest = dg.results.find((result) => result.scheduleId === schedule.id);
+  if (latest?.outcome === "Missed" && latest.id !== schedule.done) return latest;
+}
+
+function renderDigestsScreen(S) {
+  const wf = S.wf;
   const dg = wf.digests;
-  const selSched = dg.schedules.find((s) => s.id === dg.selectedScheduleId) || dg.schedules[0];
+  const selSched = dg.schedules.find((s) => s.id === dg.selectedScheduleId);
 
   if (wf.screen === "DigestResult" && dg.selectedResultId) {
     const res = dg.results.find((r) => r.id === dg.selectedResultId);
@@ -928,7 +940,7 @@ function renderDigestsScreen(wf) {
             : dg.schedules.map((s) => ui.listRow({
               id: `wf-dig-sch-${s.id}`,
               title: `${esc(s.template)} digest`,
-              detail: `${s.localTime} · ${s.timeZone} · ${s.sourceLabel}`,
+              detail: `${s.localTime} · ${s.timeZone} · ${digestSource(dg, s)?.label || "Source unavailable"}`,
               leading: ui.icon(s.template === "Morning" ? "sun" : "moon", "ico-sm"),
               trailing: ui.statusDot({ status: statusDotKind(s.status), label: s.status }),
               selected: selSched && selSched.id === s.id,
@@ -941,7 +953,7 @@ function renderDigestsScreen(wf) {
           ${selSched.status === "Active"
             ? ui.button({ label: "Pause", size: "sm", variant: "secondary", act: "wf-dig-sched-op", attrs: { "data-id": selSched.id, "data-op": "Pause" }, id: "wf-dig-pause-btn" })
             : ui.button({ label: "Resume", size: "sm", act: "wf-dig-sched-op", attrs: { "data-id": selSched.id, "data-op": "Resume" }, id: "wf-dig-resume-btn" })}
-          ${missedDigest(dg, selSched) ? ui.button({ label: "Run missed digest", size: "sm", variant: "secondary", act: "wf-dig-sched-op", attrs: { "data-id": selSched.id, "data-op": "Run missed" }, id: "wf-dig-missed-btn" }) : ""}
+          ${missedDigest(S, selSched) ? ui.button({ label: "Run missed digest", size: "sm", act: "wf-dig-review-run-now", attrs: { "data-id": selSched.id }, id: "wf-dig-missed-btn" }) : ""}
           ${ui.button({ label: "Remove", size: "sm", variant: "destructive", act: "wf-dig-sched-op", attrs: { "data-id": selSched.id, "data-op": "Remove" }, id: "wf-dig-remove-btn" })}
         </div>` : ""}
 
@@ -951,7 +963,7 @@ function renderDigestsScreen(wf) {
           rows: dg.sources.map((src) => ui.listRow({
             id: `wf-dig-src-${src.id}`,
             title: esc(src.label),
-            detail: `${src.kind}${src.expiry ? ` · ${src.expiry}` : ""}`,
+            detail: `${src.kind}${src.expiresAt ? ` · Expires ${src.expiresAt}` : ""}`,
             trailing: src.revoked ? ui.statusDot({ status: "error", label: "Revoked" }) : ui.statusDot({ status: "ok", label: "Active" }),
           })),
         })}
@@ -1381,7 +1393,7 @@ function renderWorkflowsView(S) {
   const listing = wf.screen === "List" && !wf.filterSheetOpen;
   if (P.nativeSuite && wf.screen === "NativeEditor" && wf.nativeEditor) return renderNativeWorkflowEditor(S);
 
-  if (wf.screen === "Digests" || wf.screen === "DigestResult") return renderDigestsScreen(wf);
+  if (wf.screen === "Digests" || wf.screen === "DigestResult") return renderDigestsScreen(S);
   if (wf.screen === "Builder" && wf.builder) return renderWorkflowBuilder(wf);
 
   if (wf.screen === "Add") {
@@ -1613,7 +1625,7 @@ P.registerDomain("notes-workflows", {
       const latest = S.wf.digests.results.find((row) => row.outcome !== "Missed");
       if (!latest) return "";
       const failed = latest.outcome === "RunFailed";
-      const status = failed ? `Failed ${latest.shortAt}` : `Ran ${latest.shortAt}`;
+      const status = `${failed ? "Failed" : latest.outcome === "Missed" ? "Missed" : "Ran"} ${latest.shortAt}`;
       const body = ui.homeCardLines({
         lines: [{ title: "Latest brief", detail: "" }],
         meta: { text: status, tone: failed ? "strong" : "quiet" },
@@ -2138,7 +2150,11 @@ P.registerDomain("notes-workflows", {
     "wf-dig-back": (S) => { S.wf.screen = "Digests"; S.wf.digests.selectedResultId = null; },
     "wf-dig-bg-toggle": (S) => { S.wf.digests.backgroundChecks = !S.wf.digests.backgroundChecks; },
     "wf-dig-enable-notif": (S, _el, ctx) => { S.wf.digests.notificationsEnabled = true; ctx.showToast("Digest notifications enabled"); },
-    "wf-dig-select": (S, el) => { S.wf.digests.selectedScheduleId = el.dataset.id; },
+    "wf-dig-select": (S, el) => {
+      const dg = S.wf.digests;
+      if (dg.selectedScheduleId !== el.dataset.id) dg.editor = null;
+      dg.selectedScheduleId = el.dataset.id;
+    },
     "wf-dig-new": (S) => { S.wf.digests.editor = { template: "Morning", time: "07:30", sourceId: "src-1" }; },
     "wf-dig-ed-set": (S, el) => { if (S.wf.digests.editor) S.wf.digests.editor[el.dataset.field] = el.dataset.val; },
     "wf-dig-ed-cancel": (S) => { S.wf.digests.editor = null; },
@@ -2154,7 +2170,7 @@ P.registerDomain("notes-workflows", {
         onConfirm: () => {
           S.wf.digests.schedules = [...S.wf.digests.schedules, {
             id: `dig-${Date.now()}`, template: ed.template, localTime: ed.time, timeZone: "PST",
-            sourceLabel: src.label, sourceId: src.id, status: "Active",
+            sourceId: src.id, sourceRevision: src.revision, status: "Active",
           }];
           S.wf.digests.editor = null;
           ctx.showToast("Scheduled digest");
@@ -2162,32 +2178,39 @@ P.registerDomain("notes-workflows", {
       });
       return false;
     },
+    "wf-dig-review-run-now": (S, el, ctx) => {
+      const schedule = S.wf.digests.schedules.find((s) => s.id === el.dataset.id);
+      const occurrence = schedule && missedDigest(S, schedule);
+      if (!occurrence) return;
+      ctx.openConfirm({
+        id: "wf-dig-run-review",
+        title: `Run missed “${schedule.template} digest” now?`,
+        description: "Runs missed digest once.",
+        cancelId: "wf-dig-missed-cancel",
+        confirmId: "wf-dig-missed-confirm",
+        confirmLabel: "Run now",
+        onConfirm: () => {
+          if (missedDigest(S, schedule)?.id !== occurrence.id) return;
+          schedule.done = occurrence.id;
+          ctx.showToast("Morning digest requested");
+        },
+      });
+      return false;
+    },
     "wf-dig-sched-op": (S, el, ctx) => {
       const s = S.wf.digests.schedules.find((x) => x.id === el.dataset.id);
       const op = el.dataset.op;
-      if (!s) return;
-      const missed = op === "Run missed" && missedDigest(S.wf.digests, s);
-      if (op === "Run missed" && !missed) return;
+      if (!s || !["Pause", "Resume", "Remove"].includes(op)) return;
       ctx.openConfirm({
         id: "wf-dig-op-confirm",
-        title: missed ? `Run missed “${s.template} digest” now?` : `${op} "${s.template} digest"?`,
-        description: `${s.localTime} · ${s.timeZone} · ${s.sourceLabel}`,
-        confirmLabel: missed ? "Run now" : op,
+        title: `${op} "${s.template} digest"?`,
+        description: `${s.localTime} · ${s.timeZone} · ${digestSource(S.wf.digests, s)?.label || "Source unavailable"}`,
+        confirmLabel: op,
         danger: op === "Remove",
         onConfirm: () => {
           if (op === "Pause") s.status = "Paused";
           else if (op === "Resume") s.status = "Active";
           else if (op === "Remove") S.wf.digests.schedules = S.wf.digests.schedules.filter((x) => x.id !== s.id);
-          else if (op === "Run missed") {
-            if (S.wf.screen !== "Digests" || S.wf.digests.selectedScheduleId !== s.id ||
-                missedDigest(S.wf.digests, s) !== missed) return;
-            S.wf.digests.results = [{
-              id: `dres-${Date.now()}`, scheduleId: s.id, template: s.template, outcome: "Finished",
-              at: "Ran just now", shortAt: "Just now",
-              summary: `Caught up missed ${s.template.toLowerCase()} digest from ${s.sourceLabel}.`,
-              fullText: `Missed ${s.template} digest caught up cleanly from ${s.sourceLabel}. No urgent items missed.`,
-            }, ...S.wf.digests.results];
-          }
           ctx.showToast(`${op} complete`);
         },
       });

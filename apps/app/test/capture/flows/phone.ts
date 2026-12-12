@@ -1300,20 +1300,22 @@ export const phone: AreaFlows = {
       stories: [roles, details],
       phone: (world) => {
         world.telephony.dialer = false;
-        world.telephony.smsRole = false;
+        world.telephony.defaultSms = false;
       },
       async run(capture) {
         const { page, shot } = capture;
         await phoneDetails(capture);
-        const row = page.getByRole("button", { name: "Set as default phone app" });
+        const row = page.getByRole("button", { name: /Set as default phone app/ });
         await row.scrollIntoViewIfNeeded();
         await shot("another app handles calls, Alpha offered back");
         await row.click();
-        await page.waitForTimeout(1500);
+        await row.waitFor({ state: "hidden" });
+        await page.getByRole("region", { name: "Phone details" }).getByText("Alpha", { exact: true }).first().waitFor();
         await shot("Alpha handles calls again");
-        const sms = page.getByRole("button", { name: "Set as default SMS app" });
+        const sms = page.getByRole("button", { name: /Set as default SMS app/ });
         await sms.click();
         await sms.waitFor({ state: "hidden" });
+        await page.getByRole("region", { name: "Phone details" }).getByText("Alpha", { exact: true }).nth(1).waitFor();
         await shot("Alpha handles texts again");
       },
     },

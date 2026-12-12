@@ -34,7 +34,8 @@ import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { button, choose as chooseMenu, closeAll, drawn, fill, hardware, later, only, open, press, pressOnTop, seen, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
-import { morningLoop, nativeApprovalNotices, phoneSource, workflowNoteOffer, workflowPhoneOffer } from "./fakes/workflows.ts";
+import { morningLoop, phoneSource } from "./fakes/digests.ts";
+import { nativeApprovalNotices, workflowNoteOffer, workflowPhoneOffer } from "./fakes/workflows.ts";
 
 underAct();
 afterEach(closeAll);
@@ -359,6 +360,23 @@ describe("Workflows", () => {
     return { alpha, area };
   };
 
+  // spec/app/workflows/runs.md, "Story: Stop a run"
+  it("offers Stop again after a refused cancellation, then retires it for the confirmed run", async () => {
+    const world = scene();
+    world.workflows.stage = "Running";
+    const { alpha, area } = await runStatement(world);
+    await until(alpha, area, Runs, (state) => state.latest.status === "Running");
+    world.workflows.stopReply = Promise.resolve(Response.json({}, { status: 409 }));
+    await press("Stop run", "stopRun");
+    await until(alpha, area, Runs, (state) => state.stop.outcome === "Refused");
+    expect(world.workflows.stops).toHaveLength(1);
+    delete world.workflows.stopReply;
+    await press("Stop run", "stopRun");
+    await until(alpha, area, Runs, (state) => state.stop.outcome === "Confirmed");
+    expect(world.workflows.stops).toHaveLength(2);
+    expect(button("Stop run")).toBeUndefined();
+  });
+
   it('Runs the reviewed version, follows its approval and opens its output (spec/app/workflows/runs.md, "Story: Run a workflow now"; spec/app/workflows/sheet.md, "Story: Read a run\'s sheet"; spec/app/workflows/approvals.md, "Story: Answer a run\'s approval on the phone"; spec/app/workflows/approvals.md, "Story: Confirm exactly what this workflow does on my phone"; spec/app/workflows/approvals.md, "Story: Open the run a notice names"; spec/app/workflows/sheet.md, "Story: Open a finished workflow from its notification")', async () => {
     // spec/app/assistant/index.md, "Stored attachments are posted with their message, and a message whose attachments could not be stored never left": the WebView's IndexedDB keeps the run attached to Ask Alpha.
     vi.stubGlobal("indexedDB", memoryIndexedDB());
@@ -379,7 +397,7 @@ describe("Workflows", () => {
     const stop = Promise.withResolvers<Response>();
     world.workflows.stopReply = stop.promise;
     await vi.waitFor(() => expect(button("Stop run")).toBeDefined());
-    await press("Stop run");
+    await press("Stop run", "stopRun");
     await until(alpha, area, Runs, (state) => state.stop.outcome === "Sent");
     expect(button("Stop run")).toBeUndefined();
     stop.resolve(Response.json({}, { status: 409 }));

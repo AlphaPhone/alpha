@@ -78,7 +78,6 @@ async function setShell(
   view: View | undefined,
   detent: Detent,
 ) {
-  // spec/app/shell/index.md, "Home leaves every app and the drawer at once, and keeps Ask Alpha's sheet or typing over Home"
   const home = () => drawn(() => alpha.runtime.runPromise(Effect.ignore(Effect.flatMap(Shell, (m) => m.send({ type: "goHome" })))));
   await home();
   await home();
@@ -125,6 +124,7 @@ describe("observation.chatHeight", () => {
     await until(alpha, area, Chats, (s) => s.chosen > 0);
     expect(metaAt(world, 0)?.observation).toMatchObject({ view: "home", sensitive: false, chatHeight: "sheet" });
 
+    // spec/app/shell/index.md, "Home leaves every app and the drawer at once, and keeps Ask Alpha's sheet or typing over Home": Home pressed on Home returns the sheet to the bar
     await setShell(alpha, undefined, "Bar");
     await until(alpha, area, Dock, (s) => s.stow !== "Stowed");
     await sendFromCurrentHeight(alpha, area, "From resting Home bar", 2);

@@ -651,6 +651,12 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
   const { alpha } = await openOver(fakeWorld(world, { nativePlugins: { AlphaOverlayHost: endpoint } }), only("assistant"), { world, surface: { mode: "overlay" } });
   const runtime = assistant.runtime(alpha);
   await until(alpha, runtime, Conversation, (state) => state.ready && state.observing);
+  // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
+  await drawn(() => window.dispatchEvent(new CustomEvent("alpha-overlay-hide")));
+  await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+  await drawn(() => window.dispatchEvent(new CustomEvent("alpha-overlay-show", { detail: { entrySource: "search-widget", startVoice: false } })));
+  await until(alpha, alpha.runtime, Shell, (state) => state.assistant !== "Bar");
+  expect([world.voice.startCloudSpeechCalls, world.voice.startLiveCaptureCalls]).toEqual([0, 0]);
   await drawn(() => window.dispatchEvent(new CustomEvent("alpha-assist-context", { detail: { packageName: "ai.alphacompute.native.notes", view: "Notes" } })));
   await until(alpha, runtime, Conversation, ({ context }) => context.showing.tag === "App" && context.showing.view === "Notes");
   await until(alpha, alpha.runtime, Prefs.Machine, (state) => state.document.read.status === "Loaded");

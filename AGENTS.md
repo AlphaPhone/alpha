@@ -22,7 +22,7 @@ the device. This branch rebuilds it on the stack below.
   `apps/app/test/<area>.*`, one file per area and runner so that areas built
   side by side do not meet in one file, and what it shows is built from
   components in `packages/ui`. Every area is built on `apps/app/src/runtime/`.
-  `spec/app/sample/` with `apps/app/test/sample/` holds the two worked areas,
+  `spec/app/sample/` with `apps/app/src/sample/` holds the two worked areas,
   which only their own journeys mount: the reminders (a read, a feed, an undo
   window, an attempt outside, kept across restarts) and the text size (events
   that name their sender, an opening that asks the phone, the phone's signals,

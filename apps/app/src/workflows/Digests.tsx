@@ -313,7 +313,8 @@ export function Digests({ runtime, owner, result, panelRef, thin, notice, onResu
     </ConfirmDialog>
     <ConfirmDialog open={state.runReview.showing}
       title={`Run missed “${selection?.name ?? "Digest"}” now?`}
-      confirmLabel="Run now"
+      cancelLabel={<span data-story='spec/app/digests/schedules.md, "Story: Run a missed digest"' data-quint="cancelRunNow">Cancel</span>}
+      confirmLabel={<span data-story='spec/app/digests/schedules.md, "Story: Run a missed digest"' data-quint="confirmRunNow">Run now</span>}
       onConfirm={() => tell({ type: "confirmRunNow", fresh: selectedSourceFresh, newer: newerThanMissed })}
       onCancel={() => tell({ type: "cancelRunNow" })}>
       Runs missed digest once.

@@ -100,6 +100,7 @@ effect function policy(ticket: number, change: boolean): Collection.Event!!ReadW
   const client = noticesOf()
   const previous = timeout(tryPromise(() => client.mirrorStatus()), "5 seconds") catch () => undefined
   if (!(try stillHere(ticket, scope))) return answerPolicy(ticket, undefined, false)
+  // spec/kit/review.md, "Story: Confirm what was shown"
   if (!change || previous === undefined || previous.revision !== panel.report.revision)
     return answerPolicy(ticket, previous, change)
   const applied = effect {
