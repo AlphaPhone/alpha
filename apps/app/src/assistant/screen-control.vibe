@@ -182,34 +182,49 @@ function preferenceReviewCommand(text: string) {
 }
 
 // spec/app/notes/editor.md, "Only the owner discards an unsaved draft, or a new note open in the editor, and never one being saved"
+const noteDiscards = new WeakMap<Element, () => object | undefined>()
+
+/** The identity returned here remains local to the open editor. */
+export function bindNoteDiscard(trigger: Element, read: () => object | undefined): () => void {
+  noteDiscards.set(trigger, read)
+  return () => { if (noteDiscards.get(trigger) === read) noteDiscards.delete(trigger) }
+}
+
 function noteReviewCommand(text: string) {
   if (!/^discard this note[.!]?$/iu.test(text)) return undefined
   const editor = frontDocument()?.querySelector('[data-alpha-shell-page] [data-alpha-subview="notes-editor"]')
   const revision = editor?.getAttribute("data-note-revision")
   const visit = editor && layerVisit(editor)
-  const sameDraft = () => editor?.isConnected && editor.getAttribute("data-note-revision") === revision
-  const open = effect (captured: CapturedScreen | undefined): boolean!! => {
-    if (!editor || !revision || visit == null || captured?.description.view !== "notes"
-      || captured.place?.kind !== "dom" || captured.place.layer !== undefined
+  const trigger = editor?.querySelector('button[aria-label="More"]')
+  const read = () => trigger ? noteDiscards.get(trigger)?.() : undefined
+  const draft = read()
+  const sameDraft = () => draft !== undefined && read() === draft && editor?.isConnected
+    && editor.getAttribute("data-note-revision") === revision
+  const open = effect (captured: CapturedScreen | undefined, current: boolean!!Agent): boolean!!Agent => {
+    if (!editor || !trigger || !revision || visit == null || captured?.description.view !== "notes"
+      || captured.place?.kind !== "dom" || captured.place.layer !== undefined || !(try current)
       || screenSubviews(captured.place.root).get(editor) !== visit || !sameDraft()) return false
     const target = named({ type: "screen_press", label: "More" }, screenVisit(captured, text))?.target
-    if (!target?.near || target.control.disabled || target.control.consequence !== undefined
-      || !(Effect.try(() => editor.contains(target.element)) catch () => false) || isScreenTargetProtected(target.element)) return false
+    if (!target?.near || target.element !== trigger || target.control.disabled || target.control.consequence !== undefined
+      || !(Effect.try(() => trigger.getAttribute("aria-expanded") === "false") catch () => false)
+      || isScreenTargetProtected(target.element)) return false
     pressElement(target.element)
     for (let attempt = 0; attempt < 8; attempt++) {
       try sleep(Duration.millis(settleMillis))
-      if (!sameDraft()) return false
+      if (!(try current) || !sameDraft()) return false
       const ready = Effect.try(() => {
-        const menu = editor.ownerDocument.getElementById(target.element.getAttribute("aria-controls") ?? "")
-        const item = menu?.querySelector('[role="menuitem"][data-note-delete]:not([data-disabled])')
-        return menu?.getAttribute("data-state") === "open" && item?.getAttribute("data-note-delete") === revision
+        const menu = editor.ownerDocument.getElementById(trigger.getAttribute("aria-controls") ?? "")
+        const item = menu?.querySelector('[role="menuitem"][data-note-delete]:not([data-disabled]):not([aria-disabled="true"])')
+        return editor.contains(trigger) && trigger.getAttribute("aria-expanded") === "true"
+          && menu?.getAttribute("data-state") === "open" && menu.getAttribute("aria-label") === "Note actions"
+          && item?.getAttribute("data-note-delete") === revision
       }) catch () => false
       if (ready) return true
     }
     return false
   }
   return { open, success: "Choose Delete in More to discard this note. Only you can do that.",
-    failure: "I couldn’t show Delete for this note. Check the editor before you discard it." }
+    failure: "I can only show the discard option for a new note still open in the same editor." }
 }
 
 // spec/app/messages/index.md, "Back returns from a conversation or the picker to the list, and reads it again"

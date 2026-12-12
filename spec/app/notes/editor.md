@@ -387,7 +387,9 @@ pure def close(e: Editor): Editor = if (D::unsaved(e.draft)) { ...e, showing: fa
 
 Delete in More over a new note discards it this way, with nothing asked
 first. When asked to discard this new note, Ask Alpha can show More
-for that same draft. Only the owner can choose Delete.
+for that same draft. The guidance remains available after autosave in
+the same editor. Closing the editor ends that permission, even if the
+owner opens the same note again. Only the owner can choose Delete.
 
 ```quint
 pure def canDiscardDraft(e: Editor, by: Actor): bool =

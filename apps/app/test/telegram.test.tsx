@@ -10,10 +10,10 @@ import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { type TimelineRuntime, useChatScroll } from "../src/messaging/timeline.tsx";
 import { mountsFor } from "../src/surface.ts";
-import { TelegramDesk } from "../src/telegram/desk.vibe";
+import { TelegramDesk, telegramSession } from "../src/telegram/desk.vibe";
 import { button, choose, closeAll, drawn, fill, goHome, hardware, later, only, open, openOver, pick, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { signInTelegram, tapNotice } from "./fakes/messaging.ts";
-import { scene } from "./fakes/scene.ts";
+import { scene, services } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 
 underAct();
@@ -168,6 +168,17 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await vi.waitFor(() => expect(world.telegram.proposal).toBeUndefined());
 
     await choose("Telegram options", "Sign out");
+    await vi.waitFor(() => expect(button("Sign out")).toBeDefined());
+    const account = alpha.runtime.runSync(TelegramDesk);
+    const oldSignOut = account.signOut(telegramSession(account.shown.get().status));
+    world.telegram.me = { id: 8, firstName: "Second owner" };
+    signInTelegram(world.telegram);
+    await desk((one) => one.look());
+    await vi.waitFor(() => expect(button("Sign out")).toBeUndefined());
+    await drawn(() => alpha.runtime.runPromise(oldSignOut));
+    expect(world.telegram.status.auth.stage).toBe("Authenticated");
+
+    await choose("Telegram options", "Sign out");
     await pressOnTop("Sign out");
     await vi.waitFor(() => expect(shownText()).toContain("Sign in to Telegram"));
     expect(world.telegram.status.auth.stage).toBe("SignedOut");
@@ -221,10 +232,17 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     expect(button("New code")).toBeUndefined();
   });
 
-  it("protects newer New chat edits and returns to the same filtered list when dismissed without submitting", async () => {
+  it("protects new chat edits and clears the draft on dismissal or account change", async () => {
     const world = signedInWorld(1_700_000_300_000);
     world.telegram.chats = [chat("user:2", "Alex", { archived: true })];
-    const { alpha } = await open(world, only("home", "view:Telegram"));
+    const { agent } = services(world);
+    const lookups: string[] = [];
+    const { alpha } = await openOver(fakeWorld(world, { agent: (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/telegram/account/resolve") lookups.push(url.searchParams.get("name") ?? "");
+      return agent(request);
+    } }), only("home", "view:Telegram"), world);
+    const person = () => document.querySelector<HTMLInputElement>("#telegram-person");
     await enterTelegram(alpha);
     await vi.waitFor(() => expect(shownText()).toContain("No chats"));
     await press("Archived");
@@ -232,9 +250,9 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     const list = document.querySelector("[data-alpha-telegram-list]");
 
     await choose("Telegram options", "New chat");
-    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#telegram-person")).not.toBeNull());
+    await vi.waitFor(() => expect(person()).not.toBeNull());
     await fill("Username or phone number", "@abandoned");
-    expect(document.querySelector<HTMLInputElement>("#telegram-person")?.value).toBe("@abandoned");
+    expect(person()?.value).toBe("@abandoned");
     const offered = screenShown("telegram", 3, false, true, false);
     const sheet = offered?.description;
     expect(sheet?.controls.map((control) => control.label)).toEqual(expect.arrayContaining(["Close new chat", "Username or phone number"]));
@@ -250,17 +268,34 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
 
     await pressOnTop("Close new chat");
     await vi.waitFor(() => {
-      expect(document.querySelector<HTMLInputElement>("#telegram-person")).toBeNull();
+      expect(person()).toBeNull();
       expect(screenShown("telegram", 4, false, true, false)?.description.tab).toBe("Archived");
     });
     expect(list?.isConnected).toBe(true);
     expect(shownText()).toContain("Alex");
 
     await choose("Telegram options", "New chat");
-    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#telegram-person")).not.toBeNull());
-    expect(document.querySelector<HTMLInputElement>("#telegram-person")?.value).toBe("");
-    await pressOnTop("Close new chat");
-    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#telegram-person")).toBeNull());
+    await vi.waitFor(() => expect(person()?.value).toBe(""));
+    await fill("Username or phone number", "@first_contact");
+    const desk = alpha.runtime.runSync(TelegramDesk);
+    const refresh = () => drawn(() => alpha.runtime.runPromise(desk.look()));
+    await refresh();
+    expect(person()?.value).toBe("@first_contact");
+    const oldOpen = desk.findPerson("@first_contact", telegramSession(desk.shown.get().status));
+    world.telegram.me = { id: 8, firstName: "Second owner" };
+    signInTelegram(world.telegram);
+    await refresh();
+    await vi.waitFor(() => expect(person()).toBeNull());
+    await drawn(() => alpha.runtime.runPromise(oldOpen));
+    expect(lookups).toEqual([]);
+
+    world.telegram.people.push({ id: 9, firstName: "Rae", username: "second_contact" });
+    await press("New chat");
+    await vi.waitFor(() => expect(person()?.value).toBe(""));
+    await fill("Username or phone number", "second_contact");
+    await pressOnTop("Open");
+    await vi.waitFor(() => expect(desk.shown.get().conversation.state.chat).toBe("user:9"));
+    expect(lookups).toEqual(["second_contact"]);
     expect(world.telegram.sent).toEqual([]);
   });
 
@@ -435,7 +470,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
 
     const desk = alpha.runtime.runSync(TelegramDesk);
     expect(desk.media.get().get("user:2:14")?.status).toBe("loading");
-    await drawn(() => alpha.runtime.runPromise(desk.signOut()));
+    await drawn(() => alpha.runtime.runPromise(desk.signOut(telegramSession(desk.shown.get().status))));
     expect(desk.media.get().size).toBe(0);
     await drawn(() => heldPhoto.resolve({ mime: "image/jpeg", base64: sampleJpeg }));
     await later(alpha, 50);

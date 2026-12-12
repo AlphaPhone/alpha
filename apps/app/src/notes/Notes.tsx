@@ -31,6 +31,7 @@ import { NoteDevice } from "../platform/index.vibe";
 import { unfinished } from "../../gen/app__notes__recording.ts";
 import { type Alpha, type Readable, shallow, useStore } from "../runtime/ui.tsx";
 import { bindScreenControlVisit, bindScreenFill, pressElement, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { bindNoteDiscard } from "../assistant/screen-control.vibe";
 import { thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import { externalStore, fresh } from "../runtime/index.vibe";
 import { untimed } from "../runtime/index.vibe";
@@ -545,13 +546,47 @@ function createEditorScreenBindings({
   return { bindFormat, formatChecklist, bindChecklistFormat, offerMore, describeActions, captureMore, bindMore, previewOffer, shareOpen, captureOpenShare, bindOpenShare, captureCloseShare, bindCloseShare };
 }
 
-const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNotesReturn }: {
+// spec/app/notes/editor.md, "Only the owner discards an unsaved draft, or a new note open in the editor, and never one being saved"
+/** Autosave clears fresh. A restored draft already has edits when its editor mounts. */
+function useNewDraftOrigin(opened: Editor.Editor, creation: string, content: Drafts) {
+  const [startedHere] = useState(() => {
+    const draft = content.snapshot().draft;
+    return opened.fresh && opened.made > 0 && opened.draft.edits === 0 && opened.kind === "Text"
+      && draft?.id === "" && draft.made === opened.made && draft.creation === creation
+      ? { owner: opened.owner, identity: draft.owner, creation } : undefined;
+  });
+  return startedHere;
+}
+
+const openSavedNote = (state: Editor.Editor) => state.showing && state.owner > 0 && state.note > 0 && !state.fresh
+  && state.link.tie === "NoLink" && !state.gone && !state.deleting;
+const ordinarySavedNote = (state: Editor.Editor) => openSavedNote(state) && !state.failed && state.draft.sync === "Kept";
+
+function bindCurrentDiscard(
+  trigger: HTMLButtonElement, origin: NonNullable<ReturnType<typeof useNewDraftOrigin>>,
+  current: Editor.Editor, readEditor: () => Editor.Editor,
+  content: Readable<{ readonly draft: DraftWords | undefined; readonly collection: Collection }>,
+) {
+  return bindNoteDiscard(trigger, () => {
+    const latest = readEditor();
+    const { draft, collection } = content.snapshot();
+    if (draft?.owner !== origin.identity || collection.owner !== draft.owner || draft.creation !== origin.creation
+      || draft.kind !== "Text" || !latest.showing || latest.owner !== current.owner || latest.note !== current.note
+      || latest.ticket !== current.ticket || latest.draft.base !== current.draft.base || latest.link.tie !== "NoLink"
+      || !(current.fresh ? latest.fresh && Editor.canDiscardDraft(latest, "Owner") : ordinarySavedNote(latest))) return undefined;
+    return draft;
+  });
+}
+
+const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, captureNotesReturn }: {
   readonly runtime: Runtime;
   readonly creation: string;
+  readonly opened: Editor.Editor;
   readonly captureNotesReturn: CaptureNotesReturn;
 }) {
   const content = useMemo(() => runtime.runSync(NoteContent), [runtime]);
   const writer = useMemo(() => runtime.runSync(NoteEditor), [runtime]);
+  const startedHere = useNewDraftOrigin(opened, creation, content);
   const kind = useDraft(content, kindOfDraft);
   const pinnedNew = useDraft(content, pinnedOfDraft);
   const writing = useEditor(runtime, editorState, sameButCount);
@@ -606,9 +641,6 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
   const menuOpen = menuBound ? actionsState.open : unboundMenu;
   const thinDraft = kind === "Text" && current.link.tie === "NoLink" && !current.gone && !current.deleting
     && current.draft.sync !== "Conflicted" && !reviewed && !menuOpen;
-  const openSavedNote = (state: Editor.Editor) => state.showing && state.owner > 0 && state.note > 0 && !state.fresh
-    && state.link.tie === "NoLink" && !state.gone && !state.deleting;
-  const ordinarySavedNote = (state: Editor.Editor) => openSavedNote(state) && !state.failed && state.draft.sync === "Kept";
   const savedDraft = ordinarySavedNote(current) ? content.snapshot().draft : undefined;
   const heldDraft = savedDraft?.creation === creation && savedDraft.kind === kind && savedDraft.id !== "" ? savedDraft : undefined;
   const readEditor = () => runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
@@ -699,9 +731,15 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
     : pinAsked ? undefined : organised.pin ?? (pinWhenSaved ? run(writer.pinWhenSaved(!organised.pinned)) : undefined);
   const deleteChoice = isFresh ? discarding ? run(writer.discard()) : undefined
     : deletable ? () => send(deletion) : deleteWhenSaved ? run(writer.deleteWhenSaved(ready)) : undefined;
-  const canShowDiscard = isFresh ? discarding : deletable && !current.binning && heldDraft !== undefined && heldDraft.id !== creation;
-  const deleteRevision = canShowDiscard && kind === "Text" && current.link.tie === "NoLink"
+  const deleteRevision = startedHere && startedHere.owner === current.owner && startedHere.creation === creation
+    && kind === "Text" && current.link.tie === "NoLink" && (isFresh ? discarding : deletable && ordinarySavedNote(current))
     ? JSON.stringify([current.owner, creation, current.note, current.ticket, current.draft.base, current.draft.edits]) : undefined;
+  const bindMore = (trigger: HTMLButtonElement | null) => {
+    const release = editorScreen().bindMore(trigger);
+    if (!trigger || !startedHere || !deleteRevision) return release;
+    const unbind = bindCurrentDiscard(trigger, startedHere, current, readEditor, content);
+    return () => { unbind(); release?.(); };
+  };
   const menu = (isFresh || current.note > 0) &&
     <Menu open={(menuBound && actionsState.open) || (!menuBound && unboundMenu)} onOpenChange={(open) => {
       if (open && actions.can(sharing, "Owner")) {
@@ -710,7 +748,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
       } else setUnboundMenu(open);
       if (!open && actions.can({ type: "closeMenu" }, "Owner")) void actions.send({ type: "closeMenu" }, From.owner);
     }}>
-      <MenuTrigger ref={(trigger) => editorScreen().bindMore(trigger)} aria-label="More" data-alpha-thin-control={offerMore ? editorActionsLayer : undefined}
+      <MenuTrigger ref={bindMore} aria-label="More" data-alpha-thin-control={offerMore ? editorActionsLayer : undefined}
         data-screen-press-receipt={offerMore ? "" : undefined}
         onPointerDown={(event) => {
           if (event.button !== 0 || event.ctrlKey) return;
@@ -1891,7 +1929,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
     : links.state?.showing ? { key: "link", page: <LinkedNote runtime={runtime} collection={collection} captureNotesReturn={captureDetailReturn} /> }
     : voice.state?.showing ? { key: "voice", page: <VoiceNote runtime={runtime} collection={collection} captureNotesReturn={captureDetailReturn} /> }
     : writing.showing && creation !== undefined ? { key: `note-${creation}`, page: <>
-      <EditorScreen key={creation} runtime={runtime} creation={creation} captureNotesReturn={captureNotesReturn} />
+      <EditorScreen key={creation} runtime={runtime} creation={creation} opened={writing} captureNotesReturn={captureNotesReturn} />
       {bin.state?.question === "AskFull" && <RecentlyDeleted runtime={runtime} collection={collection} />}
     </> } : undefined;
   if (over === undefined && recorder.state !== undefined && unfinished(recorder.state)) return <Recording runtime={runtime} />;

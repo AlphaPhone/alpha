@@ -25,13 +25,18 @@ press New chat, fill Username or phone number in that sheet, and press
 Close new chat. The launcher keeps Ask Alpha in the sheet while the
 owner types. Closing clears the unsubmitted draft and returns to
 the same mounted list and filter. Only the owner's Open starts a contact
-lookup. The screen offer uses the fixed labels and keeps account identity,
-the draft and chat rows private.
+lookup. A change of sign-in clears the draft and any sign-out confirmation
+and prevents a queued lookup or sign-out from acting on the new account.
+The screen offer uses the fixed labels and keeps account identity, the
+draft and chat rows private.
 
 The signed native Telegram activity offers its mounted search, ordinary
 chat filters and **New chat**. The native dialog offers **Username
 (e.g. @alex)** and **Cancel**, and the owner uses **Open** to resolve the
-username. In an ordinary loaded conversation **Search in chat** opens
+username. A reply can open a chat only while the original dialog and
+the same edit are current. Closing and reopening the dialog or editing
+the username cancels that opening, even if the final text matches.
+In an ordinary loaded conversation **Search in chat** opens
 or closes **Search messages in chat**. Opening is confirmed once the
 field appears. A search or clear can be confirmed only on the same field
 while it stays in front, even if a menu is opened and closed before

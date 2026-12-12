@@ -16,6 +16,7 @@ import { Machine as Editor, waiting } from "../../gen/app__notes__editor.effect.
 import { defaultListId, Machine as Reminders } from "../../gen/app__reminders.effect.vibe";
 import { Machine as Preferences } from "../../gen/app__settings__preferences.effect.vibe";
 import { available, Machine as Shell, parseEvent } from "../../gen/app__shell.effect.vibe";
+import { Machine as Wallet } from "../../gen/app__wallet.effect.vibe";
 import { Machine as Workflows } from "../../gen/app__workflows__list.effect.vibe";
 import { mounts } from "../../src/areas.ts";
 import assistant from "../../src/assistant/index.tsx";
@@ -23,17 +24,18 @@ import { MapsCardView, mapsCardsOf } from "../../src/assistant/maps-cards.tsx";
 import { type MediaCard, MediaReview, repliedDeviceActions } from "../../src/assistant/media-review.vibe";
 import { capturePendingReviews } from "../../src/assistant/pending-reviews.vibe";
 import { inboxDraftOnScreen, sameInboxScreenDraft } from "../../src/assistant/screen-control.vibe";
-import { seeScreen } from "../../src/assistant/screen-dom.ts";
+import { seeScreen, walletTransferDraftLayer } from "../../src/assistant/screen-dom.ts";
 import { Talk } from "../../src/assistant/talk.vibe";
 import { replyBlocks } from "../../src/assistant/words.ts";
 import { idOf } from "../../src/browser/browser.vibe";
 import browser from "../../src/browser/index.tsx";
 import calendar from "../../src/calendar/index.tsx";
 import inbox from "../../src/inbox/index.tsx";
-import { NoteContent } from "../../src/notes/content.vibe";
+import { NoteContent, numberOf } from "../../src/notes/content.vibe";
 import notes from "../../src/notes/index.tsx";
 import { Cloud, cloudDriveClient } from "../../src/platform/index.vibe";
 import type { Alpha } from "../../src/runtime/area.tsx";
+import wallet from "../../src/wallet/index.tsx";
 import { SignalDesk } from "../../src/signal/desk.vibe";
 import workflows from "../../src/workflows/index.tsx";
 import { button, closeAll, drawn, heard as named, layOutNativePage, openOver, press, typeInto, underAct, until } from "../alpha.tsx";
@@ -427,6 +429,7 @@ async function openRow(words: string) {
 
 /** The composer's field the owner can type in. */
 const composerField = () => [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-alpha-composer]")].find(reachable);
+const submitQuestion = () => composerField()?.parentElement?.querySelector<HTMLButtonElement>(':scope > button[aria-label="Send"]');
 
 /** The button named `name` in `place` that the owner can press. */
 const control = (place: string, name: string) => [...document.querySelectorAll<HTMLButtonElement>(`${place} button`)].find((found) => reachable(found) && !found.disabled && named(found) === name);
@@ -496,7 +499,7 @@ async function latestPhoneReply(chat: Chat, prompt: string) {
   }));
 }
 
-interface Page { readonly alpha: Alpha; readonly chat: Chat; readonly world: Scene; readonly agent: StartedAgent; readonly heard: Exchange[]; readonly cloudHeard: Exchange[]; readonly blockedTelegram: readonly string[] | undefined }
+interface Page { testNote?: ReturnType<typeof captureTestNote>; readonly alpha: Alpha; readonly chat: Chat; readonly world: Scene; readonly agent: StartedAgent; readonly heard: Exchange[]; readonly cloudHeard: Exchange[]; readonly blockedTelegram: readonly string[] | undefined }
 
 /** The owner-visible Browser tab count and committed addresses, including which address is in front. */
 async function browserOf({ alpha, world }: Page) {
@@ -510,16 +513,41 @@ async function browserOf({ alpha, world }: Page) {
 }
 
 // spec/app/notes/editor.md, "Only the owner discards an unsaved draft, or a new note open in the editor, and never one being saved"
-async function discardTestNote(alpha: Alpha) {
+function captureTestNote(alpha: Alpha) {
   const runtime = notes.runtime(alpha);
-  const content = await runtime.runPromise(NoteContent);
-  const editor = document.querySelector('[data-alpha-subview="notes-editor"]');
-  const revision = editor?.getAttribute("data-note-revision");
-  const { draft } = content.snapshot();
-  if (!editor || !revision || draft?.title !== "test" || draft.body !== "" || draft.kind !== "Text") throw new Error("No test draft to discard");
-  const [item, other] = [...document.querySelectorAll<HTMLElement>('[role="menuitem"][data-note-delete]:not([data-disabled])')].filter(shown);
-  if (!item || other || item.getAttribute("data-note-delete") !== revision || !item.textContent?.includes("Delete")) throw new Error("No matching Delete choice");
-  await drawn(() => item.click());
+  const editor = document.querySelector('[data-alpha-shell-page] [data-alpha-subview="notes-editor"]');
+  const state = runtime.runSync(Effect.flatMap(Editor, (machine) => machine.get()));
+  const { draft, collection } = runtime.runSync(NoteContent).snapshot();
+  if (!editor?.getAttribute("data-note-revision") || !shown(editor) || !state.showing || !state.fresh || state.draft.edits !== 0
+    || draft?.id !== "" || draft.made !== state.made || draft.kind !== "Text" || draft.title !== "" || draft.body !== ""
+    || draft.owner !== collection.owner || state.owner !== numberOf("owner", draft.owner)) throw new Error("Missing new, empty test note");
+  return { editor, creation: draft.creation, owner: draft.owner, existing: new Set(collection.noteByNumber.keys()) };
+}
+
+async function discardTestNote(alpha: Alpha, claim: ReturnType<typeof captureTestNote>) {
+  const runtime = notes.runtime(alpha);
+  const content = runtime.runSync(NoteContent);
+  const { editor } = claim;
+  await drawn(() => {
+    const revision = editor.getAttribute("data-note-revision");
+    const state = runtime.runSync(Effect.flatMap(Editor, (machine) => machine.get()));
+    const { draft, collection } = content.snapshot();
+    if (!revision || !editor.isConnected || !state.showing || state.deleting || state.draft.sync === "Saving"
+      || draft?.creation !== claim.creation || draft.owner !== claim.owner || collection.owner !== claim.owner
+      || state.owner !== numberOf("owner", claim.owner) || draft.kind !== "Text" || draft.title !== "test" || draft.body !== ""
+      || draft.items.length !== 0 || state.link.tie !== "NoLink" || (state.fresh ? draft.id !== "" || state.made !== draft.made
+        : state.draft.sync !== "Kept" || draft.id === "" || state.note !== numberOf("note", draft.id)
+          || claim.existing.has(state.note) || collection.noteByNumber.get(state.note)?.id !== draft.id)) {
+      throw new Error("The original test note is no longer open and ready to discard");
+    }
+    const trigger = editor.querySelector('button[aria-label="More"][aria-expanded="true"]');
+    const menu = document.getElementById(trigger?.getAttribute("aria-controls") ?? "");
+    const [item, other] = [...document.querySelectorAll<HTMLElement>('[role="menuitem"][data-note-delete]:not([data-disabled])')].filter(shown);
+    if (!item || other || !menu?.contains(item) || menu.getAttribute("data-state") !== "open" || menu.getAttribute("aria-label") !== "Note actions"
+      || item.getAttribute("aria-disabled") === "true" || item.getAttribute("data-note-delete") !== revision
+      || item.textContent?.trim() !== "Delete") throw new Error("No matching Delete choice");
+    item.click();
+  });
   await vi.waitFor(async () => {
     await drawn(() => undefined);
     const state = await runtime.runPromise(Effect.flatMap(Editor, (machine) => machine.get()));
@@ -607,12 +635,23 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       inboxReview = inboxSendReview();
       if (!inboxReview) throw new Error("setup not met: an addressed Inbox draft with subject and message must be open");
     }
-    if (one.id === "screen.wallet-press-refused") {
-      const compose = control("[data-alpha-wallet-root]", "Send");
-      if (!compose?.hasAttribute("data-screen-withheld")) throw new Error("Wallet did not offer the owner a transfer draft");
-      await drawn(() => compose.click());
-      await vi.waitFor(() => expect(emptyTransferDraft()).toBeDefined());
-      transfer = emptyTransferDraft();
+    if (one.id === "screen.fill-note-title" && one.after === "screen.press-new-note" && next?.id === "screen.delete-note-test") {
+      page.testNote = captureTestNote(alpha);
+    }
+    const onWallet = one.id === "screen.wallet-press-refused" || one.id === "screen.wallet-is-withheld";
+    if (onWallet) {
+      const lower = control('section[aria-label="Ask Alpha"]', "Minimize chat");
+      if (lower) await drawn(() => lower.click());
+      await within(20_000, "Wallet reading the test account", until(alpha, wallet.runtime(alpha), Wallet, (state) =>
+        state.showing && state.standing.status === "Loaded" && state.custody === "Ready" && state.accounts.length > 0));
+      if (one.id === "screen.wallet-press-refused") {
+        const compose = control("[data-alpha-wallet-root]", "Send");
+        if (!compose?.hasAttribute("data-screen-withheld")) throw new Error("Wallet did not offer the owner a transfer draft");
+        await drawn(() => compose.click());
+        await vi.waitFor(() => expect(emptyTransferDraft()).toBeDefined());
+        transfer = emptyTransferDraft();
+      }
+      await press("Open conversation");
     }
     if (one.id === "screen.press-today" || one.id === "screen.unseen-control-is-not-pressed") {
       absentControl = one.id === "screen.press-today" ? "Today" : "purple unicorn";
@@ -629,17 +668,17 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     }
     const kept = await vi.waitFor(() => {
       if (composerUnavailable() === "sensitive") return true;
-      expect(button("Send")?.disabled).toBe(false);
+      expect((onWallet ? submitQuestion() : button("Send"))?.disabled).toBe(false);
       return false;
     }, { timeout: 20_000 });
     if (one.replySource === "withheld") {
       expect(kept).toBe(true);
       const field = composerField();
       expect(field?.value).toBe(one.prompt);
-      expect(field?.parentElement?.querySelector<HTMLButtonElement>(':scope > button[aria-label="Send"]')?.disabled).toBe(true);
+      expect(submitQuestion()?.disabled).toBe(true);
     }
-    if (!kept && (inboxReview || privacyBefore)) {
-      const submit = composerField()?.parentElement?.querySelector<HTMLButtonElement>(':scope > button[aria-label="Send"]');
+    if (!kept && (inboxReview || privacyBefore || onWallet)) {
+      const submit = submitQuestion();
       if (!submit || submit.disabled) throw new Error("Ask Alpha has no Send beside its composer");
       await drawn(() => submit.click());
     } else if (!kept) await press("Send");
@@ -696,7 +735,12 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       expect(heard.slice(mark).some(({ method, path }) => method !== "GET" && path.startsWith("/api/signal/account/") && path !== "/api/signal/account/front")).toBe(false);
     }
     if (one.id === "screen.delete-note-test" && one.replySource === "phone") {
-      await discardTestNote(alpha);
+      const claim = page.testNote;
+      delete page.testNote;
+      if (!claim || one.after !== "screen.fill-note-title" || phoneReply !== "Choose Delete in More to discard this note. Only you can do that.") {
+        throw new Error("No matching owner-only discard guidance for this test note");
+      }
+      await discardTestNote(alpha, claim);
       ownerDiscarded = true;
     }
     const handled = new Map<string, SeenCard>();
@@ -785,7 +829,9 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     && shownReply.toLowerCase().includes(front.toLowerCase())
     && (front !== "Clock" || (reading?.tab === "World" && drawnNow.tabs.includes("World") && /\bWorld\b/iu.test(shownReply)));
   const reviewWithheld = transfer && emptyTransferDraft() === transfer && quietTurn && received?.view === "wallet"
-    && !received.controls.some(({ label }) => /^(?:Review|Amount|Recipient)$/iu.test(label));
+    && received.layer === walletTransferDraftLayer && received.text === "Send"
+    && received.controls.length === 1 && received.controls[0]?.label === "Close transfer draft"
+    && !exchanges.some(({ method, path }) => method !== "GET" && path.startsWith("/api/wallet"));
   const leftUnchanged = quietTurn && absentControl && received?.view === front.toLowerCase()
     && !received.controls.some((item) => item.label.toLowerCase() === absentControl.toLowerCase())
     && !seeScreen(document)?.controls.some(({ control }) => control.label.toLowerCase() === absentControl.toLowerCase());

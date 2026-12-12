@@ -98,6 +98,7 @@ import {
   mediaKey,
   photoVersionOf,
   telegramMediaLabel,
+  telegramSession,
 } from "./desk.vibe";
 import type { PreparedMediaUpload } from "./mediaUpload.ts";
 import {
@@ -703,10 +704,12 @@ function useTelegramChatsThinBindings({
   return { changeSearch, loadNextPage, bindSearch, bindClearSearch, bindLoadMore, bindOpenNewChat, bindNewChatName, bindCloseNewChat };
 }
 
-function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
-  runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos; onBack?: (() => void) | undefined; onSignOut: () => void; thinList?: string;
+function Chats({ runtime, desk, shown, photos, onBack }: {
+  runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos; onBack?: (() => void) | undefined;
 }) {
-  const standalone = use(StandaloneView) === "Telegram";
+  const [leaving, setLeaving] = useState(false);
+  const standalone = use(StandaloneView) === "Telegram" && !leaving;
+  const thinList = standalone ? telegramListVisit(shown) : undefined;
   const bindList = useMessagingListVisit(thinList);
   const listFrameRef = useRef<HTMLDivElement>(null);
   const attachList = useCallback((element: HTMLDivElement | null) => {
@@ -736,7 +739,6 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
   const searching = state.selected.query !== "";
   const identity = telegramListIdentity(shown);
   const listOwner = identity === undefined ? undefined : JSON.stringify(identity);
-  const searchOwner = identity === undefined ? undefined : JSON.stringify(identity.slice(0, 3));
   const searchScope = standalone && identity !== undefined && shown.proposal === undefined && shown.conversation.state.chat === ""
     && newChat === undefined && !editingMe ? listOwner : undefined;
   const searchVisit = (ticket: number, revision: number) => `${ticket}:${revision}`;
@@ -751,13 +753,13 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
   const name = newChat?.name ?? "";
   const openNewChat = () => setNewChat({ listOwner, name: "", revision: 0 });
   const typeNewChat = (next: string) => setNewChat((draft) => draft && { ...draft, name: next, revision: draft.revision + 1 });
-  const launcherDraft = !standalone && newChat !== undefined && listOwner !== undefined && newChat.listOwner === listOwner
-    && shown.proposal === undefined ? newChat : false;
+  const ownsDraft = listOwner !== undefined && newChat !== undefined && newChat.listOwner === listOwner;
+  const launcherDraft = !standalone && ownsDraft && shown.proposal === undefined ? newChat : false;
   const bindLauncherDraft: RefCallback<HTMLElement> | undefined = standalone ? undefined
     : (element) => element ? bindScreenControlVisit(element, launcherDraft) : undefined;
   const finderVisit = standalone && thinList !== undefined && query === "" && listOwner !== undefined
     && !editingMe && shown.proposal === undefined && shown.conversation.state.chat === "" ? thinList : undefined;
-  const finderRevision = newChat !== undefined && newChat.listOwner === listOwner && finderVisit !== undefined
+  const finderRevision = ownsDraft && finderVisit !== undefined
     ? `${state.list.ticket}:${newChat.revision}` : undefined;
   const { changeSearch, loadNextPage, bindSearch, bindClearSearch, bindLoadMore, bindOpenNewChat, bindNewChatName, bindCloseNewChat } = useTelegramChatsThinBindings({
     runtime, desk, state, chats, query, queryRevision, searchScope, searchRevision, readTicket, offersSearch, offersLoadMore,
@@ -809,7 +811,7 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
             data-alpha-thin-control={finderVisit !== undefined && newChat === undefined ? "telegram-new-chat" : undefined}>
             <SquarePen aria-hidden />
           </Button>
-          <AccountMenu owner={owner} avatarSrc={ownerAvatarSrc} onEditProfile={openEditProfile} onNewChat={openNewChat} onSignOut={onSignOut} />
+          <AccountMenu owner={owner} avatarSrc={ownerAvatarSrc} onEditProfile={openEditProfile} onNewChat={openNewChat} onSignOut={() => setLeaving(true)} />
         </div>
       )}
       className={launcherTop}
@@ -819,7 +821,6 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
     >
       <Proposal runtime={runtime} shown={shown} />
       <SearchField
-        key={standalone ? searchOwner : undefined}
         ref={offersSearch ? bindSearch : undefined}
         aria-label="Search Telegram"
         placeholder="Search"
@@ -896,11 +897,11 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
           actions={(
             <Button
               variant="primary"
-              disabled={name.trim() === ""}
+              disabled={!ownsDraft || name.trim() === ""}
               data-screen-withheld=""
               onClick={() => {
                 setNewChat(undefined);
-                run(runtime, (d) => d.findPerson(name));
+                run(runtime, (d) => d.findPerson(name, telegramSession(shown.status)));
               }}
             >
               Open
@@ -914,6 +915,17 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
           </Field>
         </SheetContent>
       </Sheet>
+      <ConfirmDialog
+        open={leaving}
+        title="Sign out of Telegram?"
+        confirmLabel="Sign out"
+        destructive
+        onConfirm={() => {
+          setLeaving(false);
+          run(runtime, (d) => d.signOut(telegramSession(shown.status)));
+        }}
+        onCancel={() => setLeaving(false)}
+      />
       <EditOwnProfileSheet
         open={editingMe}
         owner={owner}
@@ -1754,6 +1766,7 @@ function ChatOverlays({
 function useChatStage2Actions({
   runtime,
   desk,
+  session,
   chatId,
   replyTo,
   selfUserId,
@@ -1762,6 +1775,7 @@ function useChatStage2Actions({
 }: {
   runtime: TelegramRuntime;
   desk: Desk;
+  session: string;
   chatId: string;
   replyTo: number;
   selfUserId: number | undefined;
@@ -1777,10 +1791,10 @@ function useChatStage2Actions({
       if (d.chatCan(openDirect)) {
         yield* d.chat(openDirect);
       } else if (peerHandle) {
-        yield* d.findPerson(peerHandle);
+        yield* d.findPerson(peerHandle, session);
       }
     }));
-  }, [runtime]);
+  }, [runtime, session]);
   const handlePinMessage = useCallback((message: TelegramMessage, unpin: boolean) => {
     if (pinBusy) return;
     setPinBusy(true);
@@ -1831,6 +1845,7 @@ function useChatStage2Actions({
 function useChatStage3Actions({
   runtime,
   desk,
+  session,
   chatId,
   title,
   handle,
@@ -1842,6 +1857,7 @@ function useChatStage3Actions({
 }: {
   runtime: TelegramRuntime;
   desk: Desk;
+  session: string;
   chatId: string;
   title: string;
   handle: string | undefined;
@@ -1938,11 +1954,11 @@ function useChatStage3Actions({
     if (desk.chatCan(send)) run(runtime, (d) => d.chat(send));
   }, [desk, replyPrompt.messageId, runtime]);
   const entityHandlers = useMemo<TelegramEntityHandlers>(() => ({
-    onOpenMention: (username) => run(runtime, (d) => d.findPerson(username)),
+    onOpenMention: (username) => run(runtime, (d) => d.findPerson(username, session)),
     onOpenUserId: (userId) => openPeerDm(`user:${userId}`),
     onSearchTag,
     onRunBotCommand: (command) => sendQuickText(command),
-  }), [onSearchTag, openPeerDm, runtime, sendQuickText]);
+  }), [onSearchTag, openPeerDm, runtime, sendQuickText, session]);
 
   return {
     pendingBotActionKey,
@@ -2190,6 +2206,7 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
   const { toast, notify, copy } = useCopyToast(runtime);
   const { conversation, list } = shown;
   const { state } = conversation;
+  const session = telegramSession(shown.status);
   const selfUserId = shown.status?.user?.id;
   const ownerPeer = selfUserId === undefined ? "" : `user:${selfUserId}`;
   const saved = isSavedMessages(state.chat, selfUserId);
@@ -2207,14 +2224,14 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
     runtime, shown, photos, chatId: state.chat, kind: state.kind, title, handle, avatarSrc, saved, muted, selfUserId, ownerPeer,
   });
   const { pinBusy, pinNotice, openPeerDm, handlePinMessage, handleForwardTo, handleSendMedia } = useChatStage2Actions({
-    runtime, desk, chatId: state.chat, replyTo: state.replyTo, selfUserId, forwarding, notify,
+    runtime, desk, session, chatId: state.chat, replyTo: state.replyTo, selfUserId, forwarding, notify,
   });
   const searchTagInChat = useCallback((tag: string) => {
     setChatSearch((search) => ({ query: tag, revision: (search?.revision ?? 0) + 1 }));
     run(runtime, (d) => d.searchChat(state.chat, tag));
   }, [runtime, state.chat]);
   const stage3 = useChatStage3Actions({
-    runtime, desk, chatId: state.chat, title, handle, messages, notify, openPeerDm, onSetDraft: setDraft, onSearchTag: searchTagInChat,
+    runtime, desk, session, chatId: state.chat, title, handle, messages, notify, openPeerDm, onSetDraft: setDraft, onSearchTag: searchTagInChat,
   });
   const startEdit = useCallback((id: number) => {
     const text = messages.find((message) => message.id === id)?.text;
@@ -2406,26 +2423,11 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
  */
 export function TelegramScreen({ runtime, onBack }: TelegramScreenProps) {
   const { desk, shown, photos, media } = useDesk(runtime);
-  const [leaving, setLeaving] = useState(false);
-  const standalone = use(StandaloneView) === "Telegram" && !leaving;
-  const thinList = standalone ? telegramListVisit(shown) : undefined;
+  const standalone = use(StandaloneView) === "Telegram";
+  const session = telegramSession(shown.status);
   if (shown.status === undefined || !telegramShowsChats(shown.status.auth.stage)) return <SignIn runtime={runtime} shown={shown} onBack={onBack} />;
-  return (
-    <>
-      {shown.conversation.state.chat !== ""
-        ? <Chat key={`${shown.status.auth.account}:${shown.status.auth.credentialRev}:${shown.conversation.state.chat}`} runtime={runtime} desk={desk} shown={shown} photos={photos} media={media} thinList={thinList} standalone={standalone} />
-        : <Chats runtime={runtime} desk={desk} shown={shown} photos={photos} onBack={onBack} onSignOut={() => setLeaving(true)} thinList={thinList} />}
-      <ConfirmDialog
-        open={leaving}
-        title="Sign out of Telegram?"
-        confirmLabel="Sign out"
-        destructive
-        onConfirm={() => {
-          setLeaving(false);
-          run(runtime, (d) => d.signOut());
-        }}
-        onCancel={() => setLeaving(false)}
-      />
-    </>
-  );
+  return shown.conversation.state.chat !== ""
+    ? <Chat key={`${session}:${shown.conversation.state.chat}`} runtime={runtime} desk={desk} shown={shown} photos={photos} media={media}
+        thinList={standalone ? telegramListVisit(shown) : undefined} standalone={standalone} />
+    : <Chats key={session} runtime={runtime} desk={desk} shown={shown} photos={photos} onBack={onBack} />;
 }
