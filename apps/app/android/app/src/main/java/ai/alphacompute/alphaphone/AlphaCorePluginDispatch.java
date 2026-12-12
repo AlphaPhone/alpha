@@ -8,7 +8,6 @@ import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaActionCallback;
 import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
-import ai.alphacompute.localllm.AlphaLocalLlmCatalog;
 import ai.alphacompute.localllm.AlphaLocalLlmPlugin;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
 import ai.alphacompute.ipc.SystemAudioControls;
@@ -66,9 +65,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
@@ -87,32 +84,18 @@ public final class AlphaCorePluginDispatch {
     private static final double MAX_REVISION = 9_007_199_254_740_991d;
     private static final long SYNC_DISPATCH_TIMEOUT_MS = 25_000L;
     private static final Pattern DELETION_ID = Pattern.compile("[A-Za-z0-9_-]{1,128}");
-    private static final Set<Consumer<JSONObject>> localLlmProgressListeners = new CopyOnWriteArraySet<>();
     private static final AtomicInteger observedSignInSequence = new AtomicInteger();
 
     private AlphaCorePluginDispatch() {}
 
-    /** Subscribes to live {@code AlphaLocalLlm} download progress updates triggered through AlphaCore dispatch. */
-    public static AutoCloseable subscribeLocalLlmProgress(Consumer<JSONObject> listener) {
-        if (listener == null) return () -> {};
-        localLlmProgressListeners.add(listener);
-        return () -> localLlmProgressListeners.remove(listener);
-    }
-
-    private static void broadcastLocalLlmProgress(AlphaLocalModelManager.DownloadProgress progress) {
-        if (progress == null) return;
-        JSONObject payload;
-        try {
-            payload = progress.toJson();
-        } catch (JSONException ignored) {
-            return;
-        }
-        for (Consumer<JSONObject> listener : localLlmProgressListeners) {
+    /** Observes automatic and owner-requested transfers until the bridge or broker closes. */
+    public static AutoCloseable subscribeLocalLlmProgress(Context context, Consumer<JSONObject> listener) {
+        return AlphaLocalModelManager.shared(context).subscribeProgress(progress -> {
             try {
-                listener.accept(payload);
-            } catch (RuntimeException ignored) {
+                listener.accept(progress.toJson());
+            } catch (JSONException ignored) {
             }
-        }
+        });
     }
 
     /** Builds the {@code ElizaSignIn.status()} payload matching {@code @elizaos/os-bridges}'s schema. */
@@ -622,21 +605,6 @@ public final class AlphaCorePluginDispatch {
         BiConsumer<String, String> reject
     ) {
         try {
-            if ("download".equals(method)) {
-                String modelId = options.optString("modelId", AlphaLocalLlmCatalog.DEFAULT_MODEL_ID);
-                boolean allowMetered = options.optBoolean("allowMetered", false);
-                AlphaLocalModelManager manager = AlphaLocalModelManager.shared(context);
-                AlphaLocalModelManager.DownloadProgress started = manager.startDownload(
-                    modelId,
-                    allowMetered,
-                    AlphaCorePluginDispatch::broadcastLocalLlmProgress
-                );
-                resolve.accept(new JSONObject()
-                    .put("ok", true)
-                    .put("modelId", started.modelId())
-                    .put("status", started.toJson()));
-                return;
-            }
             AlphaDirectConfigStore.LlmConfig expected = null;
             if ("setMode".equals(method) && options.has("directConfig")) {
                 var revision = options.optJSONObject("directConfig");
