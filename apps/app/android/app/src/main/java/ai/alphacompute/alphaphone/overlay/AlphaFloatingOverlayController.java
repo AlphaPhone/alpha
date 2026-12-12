@@ -5507,10 +5507,8 @@ public final class AlphaFloatingOverlayController implements
             () -> launchMediaPicker(AlphaOverlayMediaPickerActivity.MODE_CAMERA)));
         tilesRow.addView(createAttachTile(ctx, "Files", "Files", R.drawable.ic_alpha_lucide_file_text,
             () -> launchMediaPicker(AlphaOverlayMediaPickerActivity.MODE_FILES)));
-        LinearLayout screenTile = createAttachTile(ctx, "Capture screenshot", "Screen", R.drawable.ic_alpha_lucide_scan,
-            () -> captureScreenshotIntoPending(currentDraftBinding()));
-        tilesRow.addView(screenTile);
-        attachScreenshotTile = screenTile;
+        attachScreenshotTile = createAttachTile(ctx, "Capture screenshot", "Screen", R.drawable.ic_alpha_lucide_scan);
+        tilesRow.addView(attachScreenshotTile);
         updateAttachScreenshotTileState();
         attachSearchTile = createAttachTile(ctx, "Search chat", "Search", R.drawable.ic_alpha_lucide_search,
             this::openSheetSearchBar);
@@ -6063,18 +6061,22 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private LinearLayout createAttachTile(Context ctx, String contentDesc, String label, int iconRes, Runnable action) {
+        LinearLayout tile = createAttachTile(ctx, contentDesc, label, iconRes);
+        tile.setOnClickListener(view -> {
+            if (!view.isEnabled() || !shownOnSheet(view)) return;
+            closeAttachMediaSheet();
+            action.run();
+        });
+        return tile;
+    }
+
+    private LinearLayout createAttachTile(Context ctx, String contentDesc, String label, int iconRes) {
         LinearLayout tile = new LinearLayout(ctx);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setGravity(Gravity.CENTER);
         tile.setContentDescription(contentDesc);
         tile.setPadding(dp(4), dp(10), dp(4), dp(10));
         tile.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(14)));
-        tile.setOnClickListener(view -> {
-            if (!view.isEnabled()) return;
-            if (view == attachScreenshotTile && showScreenOptions()) return;
-            closeAttachMediaSheet();
-            action.run();
-        });
 
         ImageView icon = new ImageView(ctx);
         icon.setImageResource(iconRes);
@@ -7252,6 +7254,7 @@ public final class AlphaFloatingOverlayController implements
             closeExpandedMessageActions();
             updateAttachScreenshotTileState();
             hideScreenOptions();
+            bindScreenTile();
             updateAttachButtonRotation(true, true);
             attachMediaSheet.animate().cancel();
             attachMediaSheet.setVisibility(View.VISIBLE);
@@ -7305,6 +7308,21 @@ public final class AlphaFloatingOverlayController implements
         updateAttachButtonRotation(false, wasVisible);
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    private void bindScreenTile() {
+        var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
+        long generation = interactionGeneration.get();
+        var binding = currentDraftBinding();
+        attachScreenshotTile.setOnClickListener(view -> {
+            if (view != attachScreenshotTile || !currentComposerControl(visit, view) || !isRootVisible()
+                || protectedForeground || controlActive || screenConsentHidden || isScreenshotTileBlockedOrFull()
+                || generation != interactionGeneration.get() || !java.util.Objects.equals(binding, currentDraftBinding())) return;
+            if (showScreenOptions()) return;
+            closeAttachMediaSheet();
+            captureScreenshotIntoPending(binding);
+        });
+    }
+
     private boolean showScreenOptions() {
         return screenContextButton != null && bindScreenContextButton(AlphaScreenContextActivity.access(appContext));
     }
@@ -7321,8 +7339,12 @@ public final class AlphaFloatingOverlayController implements
         hideScreenOptions();
         boolean requestable = access == AlphaScreenContextActivity.Access.REQUESTABLE;
         if (!requestable && access != AlphaScreenContextActivity.Access.BLOCKED) return false;
+        if (isScreenshotTileBlockedOrFull()) return true;
         var binding = currentDraftBinding();
-        if (binding == null || isScreenshotTileBlockedOrFull()) return true;
+        if (binding == null) {
+            Toast.makeText(appContext, "Connect to Alpha to use screen options.", Toast.LENGTH_SHORT).show();
+            return true;
+        }
         long generation = interactionGeneration.get();
         var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
         var source = capturedScreen;

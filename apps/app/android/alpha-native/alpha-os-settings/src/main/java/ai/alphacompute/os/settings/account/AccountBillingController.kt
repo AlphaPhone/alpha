@@ -7,6 +7,7 @@ import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsJsonValue
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
 import java.net.URI
+import java.security.MessageDigest
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -60,6 +61,8 @@ data class CloudUserProfile(
         get() = email.ifBlank { phone }.ifBlank { id }
 }
 
+enum class SubscriptionControl(val wireName: String) { CANCEL("cancel"), KEEP("undo") }
+
 data class BillingPlanSummary(
     val accountStatus: String,
     val planKey: String,
@@ -70,7 +73,9 @@ data class BillingPlanSummary(
     val subscriptionId: String?,
     val subscriptionPlanKey: String?,
     val subscriptionStatus: String?,
-    val subscriptionRevision: Int,
+    val subscriptionRevision: Long,
+    val subscriptionPeriodEndMs: Long?,
+    val subscriptionControl: SubscriptionControl?,
     val cancelAtPeriodEnd: Boolean,
     val allowanceGrantedMicros: Long?,
     val allowanceAvailableMicros: Long?,
@@ -199,6 +204,7 @@ data class AccountBillingUiState(
     val googleAccounts: List<GoogleAccountLink> = emptyList(),
     val awaitingGoogleReturn: Boolean = false,
     val awaitingSignInReturn: Boolean = false,
+    val awaitingPortalReturn: Boolean = false,
     val googleLeaseUpgradeNeeded: Boolean = false,
     val agentGmailChangesAllowed: Boolean = false,
     val agentCalendarEditsAllowed: Boolean = false,
@@ -211,6 +217,16 @@ data class AccountBillingUiState(
 ) {
     val isSignedIn: Boolean
         get() = signIn.signedIn || profile != null
+
+    val hasBillingCustomer: Boolean
+        get() = signIn.signedIn && !signIn.credentialId.isNullOrBlank() && plan?.accountStatus == "active" &&
+            (!plan.subscriptionId.isNullOrBlank() || invoices.isNotEmpty())
+
+    val availableSubscriptionControl: SubscriptionControl?
+        get() = plan?.subscriptionControl?.takeIf {
+            hasBillingCustomer && !signIn.userId.isNullOrBlank() && !signIn.organizationId.isNullOrBlank() &&
+                !awaitingPortalReturn && (profile == null || (profile.id == signIn.userId && profile.organizationId == signIn.organizationId))
+        }
 
     val hubStatusPill: String
         get() = when {
@@ -326,19 +342,20 @@ class AccountBillingController(
 
     fun onActivityResumed() {
         val current = _state.value
-        val signInPending = current.awaitingGoogleReturn || current.awaitingSignInReturn
+        val awaitingReturn = current.awaitingGoogleReturn || current.awaitingSignInReturn || current.awaitingPortalReturn
         val triggerRehandshake = current.awaitingSignInReturn
-        if (signInPending) {
+        if (awaitingReturn) {
             _state.update {
                 it.copy(
                     awaitingGoogleReturn = false,
                     awaitingSignInReturn = false,
+                    awaitingPortalReturn = false,
                 )
             }
         }
         when {
             pendingCheckout != null -> handleBillingReturned(null, triggerAgentRehandshake = triggerRehandshake)
-            signInPending -> refresh(force = true, triggerAgentRehandshake = triggerRehandshake)
+            awaitingReturn -> refresh(force = true, triggerAgentRehandshake = triggerRehandshake)
             else -> scope.launch { revalidateIdleAccount(current) }
         }
     }
@@ -385,6 +402,7 @@ class AccountBillingController(
 
     private fun handleBillingReturned(eventPayload: String?, triggerAgentRehandshake: Boolean = false) {
         if (billingReturnJob?.isActive == true) return
+        if (_state.value.awaitingPortalReturn) return
         val pending = pendingCheckout ?: return refresh()
         val receipt = pending.receipt
         if (eventPayload != null && (receipt == null || receipt.visit != BrowserVisit.OPEN ||
@@ -527,6 +545,7 @@ class AccountBillingController(
                         referral = null,
                         googleAccounts = emptyList(),
                         signIn = signInInfo,
+                        awaitingPortalReturn = false,
                         billingManagementNotice = null,
                         statusMessage = current.statusMessage.takeUnless { current.signIn.signedIn },
                         agentConnected = false,
@@ -600,7 +619,6 @@ class AccountBillingController(
                     val plansReply = bridge.cloudRequest(
                         method = "GET",
                         path = PATH_SUBSCRIPTION_PLANS,
-                        expectedCredentialId = signInInfo.credentialId,
                     )
                     if (plansReply.isSuccess) {
                         offers = parsePlanOffers(plansReply.body)
@@ -712,6 +730,7 @@ class AccountBillingController(
                     agentRecoveryStatus = if (resolvedSignIn.signedIn) active.status else AgentRecoveryStatus.SIGNED_OUT,
                     residentOwner = active.owner.takeIf { resolvedSignIn.signedIn },
                     signIn = resolvedSignIn,
+                    awaitingPortalReturn = current.awaitingPortalReturn && resolvedSignIn.sameAccount(current.signIn),
                     profile = if (cloudSignedOut) null else profile,
                     plan = if (cloudSignedOut) null else plan,
                     offers = if (cloudSignedOut) emptyList() else offers,
@@ -1076,6 +1095,7 @@ class AccountBillingController(
                         agentDriveChangesAllowed = false,
                         awaitingGoogleReturn = false,
                         awaitingSignInReturn = false,
+                        awaitingPortalReturn = false,
                         googleLeaseUpgradeNeeded = false,
                         cloudPolicyNotice = null,
                         billingManagementNotice = null,
@@ -1128,11 +1148,9 @@ class AccountBillingController(
     }
 
     fun startPlanCheckout(planKey: String, reviewed: AccountBillingUiState = _state.value) {
-        if (!canOpenBilling(reviewed) || reviewed.plan == null || reviewed.plan != _state.value.plan ||
-            planKey !in setOf("plus_monthly", "pro_monthly") || billingReturnJob?.isActive == true) return
+        if (reviewed.plan == null || reviewed.plan != _state.value.plan ||
+            planKey !in setOf("plus_monthly", "pro_monthly") || !beginBilling(reviewed)) return
         val startedAt = clockMs()
-        if (pendingCheckout?.let { startedAt < it.deadline } == true) return
-        pendingCheckout = null
         launchAction("checkout-$planKey") {
             if (!matchesReviewedAccount(reviewed.signIn)) return@launchAction
             val key = idempotencyKeyProvider()
@@ -1197,18 +1215,22 @@ class AccountBillingController(
     }
 
     fun openBillingPortal(reviewed: AccountBillingUiState = _state.value) {
-        if (!canOpenBilling(reviewed)) return
+        if (!reviewed.hasBillingCustomer || !_state.value.hasBillingCustomer || !beginBilling(reviewed)) return
         launchAction("portal") {
+            if (!matchesReviewedAccount(reviewed.signIn)) return@launchAction
             val reply = bridge.cloudRequest(
                 method = "POST",
                 path = PATH_SUBSCRIPTION_PORTAL,
                 bodyJson = "{}",
                 expectedCredentialId = reviewed.signIn.credentialId,
             )
-            if (!canOpenBilling(reviewed)) return@launchAction
+            if (!matchesReviewedAccount(reviewed.signIn) || !canOpenBilling(reviewed) ||
+                !_state.value.hasBillingCustomer) return@launchAction
             if (!reply.isSuccess) {
-                if (isFreshSessionBillingRefusal(reply)) {
-                    val latestInvoiceUrl = reviewed.invoices.firstNotNullOfOrNull { it.hostedInvoiceUrl }
+                if (reply.status == 428 || isFreshSessionBillingRefusal(reply)) {
+                    val latestInvoiceUrl = if (reply.status == 0 && reply.errorCode == "not-listed") {
+                        reviewed.invoices.firstNotNullOfOrNull { it.hostedInvoiceUrl }
+                    } else null
                     val opened = latestInvoiceUrl != null && openReviewedInvoice(reviewed, latestInvoiceUrl)
                     if (!canOpenBilling(reviewed)) return@launchAction
                     if (opened) {
@@ -1228,32 +1250,41 @@ class AccountBillingController(
                             )
                         }
                     }
+                    refresh()
                     return@launchAction
                 }
+                refresh()
                 reportCloudFailure(reply, "Could not open billing portal.")
                 return@launchAction
             }
-            val url = SettingsJson.parseObject(reply.body)?.str("url")
-            val opened = !url.isNullOrBlank() && openVerifiedUrl(url) { matchesReviewedAccount(reviewed.signIn) }
-            if (!canOpenBilling(reviewed)) return@launchAction
+            val url = parseStripeBillingUrl(SettingsJson.parseObject(reply.body)?.str("url"))
+                ?.takeIf { URI(it).host.equals("billing.stripe.com", ignoreCase = true) }
+            _state.update { it.copy(awaitingPortalReturn = true) }
+            val opened = url != null && openVerifiedUrl(url) {
+                matchesReviewedAccount(reviewed.signIn) && _state.value.awaitingPortalReturn && _state.value.hasBillingCustomer
+            }
+            if (!_state.value.awaitingPortalReturn || _state.value.signIn != reviewed.signIn) return@launchAction
             if (opened) {
-                _state.update {
-                    it.copy(
-                        billingManagementNotice = null,
-                        statusMessage = "Opened billing portal.",
-                    )
-                }
+                _state.update { it.copy(statusMessage = "Opened billing portal.") }
             } else {
+                _state.update { it.copy(awaitingPortalReturn = false) }
+                refresh()
                 _state.update { it.copy(errorMessage = "Billing portal link is unavailable.") }
             }
         }
     }
 
+    private fun beginBilling(reviewed: AccountBillingUiState): Boolean {
+        if (!canOpenBilling(reviewed) || actionJob?.isActive == true || billingReturnJob?.isActive == true) return false
+        val pending = pendingCheckout ?: return true
+        if (clockMs() < pending.deadline) return false
+        pendingCheckout = null
+        return true
+    }
+
     private fun canOpenBilling(reviewed: AccountBillingUiState): Boolean {
         val current = _state.value
-        val pending = pendingCheckout
-        if (pending != null && (pending.awaitingPlan || pending.receipt == null) && clockMs() < pending.deadline) return false
-        return !reviewed.loading && !current.loading && reviewed.signIn.signedIn &&
+        return !current.awaitingPortalReturn && !reviewed.loading && !current.loading && reviewed.signIn.signedIn &&
             !reviewed.signIn.credentialId.isNullOrBlank() && reviewed.signIn == current.signIn
     }
 
@@ -1265,7 +1296,7 @@ class AccountBillingController(
     }
 
     fun openInvoice(url: String, reviewed: AccountBillingUiState) {
-        if (!canOpenBilling(reviewed)) return
+        if (!beginBilling(reviewed)) return
         launchAction("invoice") {
             val opened = openReviewedInvoice(reviewed, url)
             if (!canOpenBilling(reviewed)) return@launchAction
@@ -1277,119 +1308,68 @@ class AccountBillingController(
         }
     }
 
-    fun cancelSubscription(reviewed: AccountBillingUiState = _state.value) {
-        val current = _state.value
-        if (current.loading || current.busyAction != null || current.signIn != reviewed.signIn ||
-            current.plan != reviewed.plan || !reviewed.signIn.signedIn || reviewed.signIn.credentialId.isNullOrBlank()) return
-        val currentPlan = reviewed.plan
-        val subscriptionId = currentPlan?.subscriptionId
-        if (subscriptionId.isNullOrBlank()) {
-            _state.update { it.copy(errorMessage = "No active subscription found to cancel.") }
-            return
-        }
-        launchAction("cancel-subscription") {
-            val key = idempotencyKeyProvider()
-            val body = SettingsJson.obj(
-                "subscriptionId" to SettingsJson.quote(subscriptionId),
-                "expectedSubscriptionRevision" to currentPlan.subscriptionRevision.toString(),
-                "idempotencyKey" to SettingsJson.quote(key),
-            )
-            val reply = bridge.cloudRequest(
-                method = "POST",
-                path = PATH_SUBSCRIPTION_CANCEL,
-                bodyJson = body,
-                expectedCredentialId = reviewed.signIn.credentialId,
-            )
-            if (_state.value.signIn != reviewed.signIn || _state.value.plan != currentPlan) return@launchAction
-            if (!reply.isSuccess) {
-                if (isFreshSessionBillingRefusal(reply)) {
-                    _state.update {
-                        it.copy(
-                            statusMessage = null,
-                            billingManagementNotice = BILLING_CANCEL_UNAVAILABLE_NOTICE,
-                            errorMessage = null,
-                        )
-                    }
-                    return@launchAction
-                }
-                reportCloudFailure(reply, "Could not cancel subscription.")
-                return@launchAction
-            }
-            _state.update {
-                it.copy(
-                    billingManagementNotice = null,
-                    statusMessage = "Subscription will end at the close of the current period.",
-                )
-            }
-            refresh()
-        }
-    }
+    fun cancelSubscription(reviewed: AccountBillingUiState = _state.value) = updateRenewal(reviewed, SubscriptionControl.CANCEL)
 
-    fun keepSubscription() {
-        val currentPlan = _state.value.plan
-        val subscriptionId = currentPlan?.subscriptionId
-        if (subscriptionId.isNullOrBlank()) {
-            _state.update { it.copy(errorMessage = "No subscription found to resume.") }
-            return
-        }
-        launchAction("keep-subscription") {
-            val reviewReply = bridge.cloudRequest(
-                method = "GET",
-                path = PATH_SUBSCRIPTION_CANCEL_UNDO_REVIEW,
-                expectedCredentialId = _state.value.signIn.credentialId,
-            )
-            if (!reviewReply.isSuccess) {
-                if (isFreshSessionBillingRefusal(reviewReply)) {
-                    _state.update {
-                        it.copy(
-                            statusMessage = null,
-                            billingManagementNotice = BILLING_KEEP_UNAVAILABLE_NOTICE,
-                            errorMessage = null,
-                        )
-                    }
-                    return@launchAction
+    fun keepSubscription(reviewed: AccountBillingUiState = _state.value) = updateRenewal(reviewed, SubscriptionControl.KEEP)
+
+    private fun updateRenewal(reviewed: AccountBillingUiState, action: SubscriptionControl) {
+        val plan = reviewed.plan ?: return
+        val subscriptionId = plan.subscriptionId ?: return
+        val owner = reviewed.signIn
+        val keep = action == SubscriptionControl.KEEP
+        fun sameReview() = _state.value.plan == plan && _state.value.availableSubscriptionControl == action
+        if (reviewed.availableSubscriptionControl != action || !sameReview() || !beginBilling(reviewed)) return
+        launchAction(if (keep) "keep-subscription" else "cancel-subscription") {
+            suspend fun current() = matchesReviewedAccount(owner) && sameReview()
+            fun finish(message: String) {
+                _state.update { it.copy(billingManagementNotice = message) }
+                refresh()
+            }
+            fun refused(reply: SettingsBrokerReply) {
+                val message = when {
+                    reply.isUnauthorized || reply.status == 428 || isFreshSessionBillingRefusal(reply) ->
+                        if (keep) BILLING_KEEP_UNAVAILABLE_NOTICE else BILLING_CANCEL_UNAVAILABLE_NOTICE
+                    reply.status in DECLINED -> CHANGE_DECLINED
+                    else -> CHANGE_UNCONFIRMED
                 }
-                reportCloudFailure(reviewReply, "Could not confirm renewal details.")
-                return@launchAction
+                finish(message)
             }
-            val quoteId = SettingsJson.parseObject(reviewReply.body)?.str("quoteId")
-            if (quoteId.isNullOrBlank()) {
-                _state.update { it.copy(errorMessage = "Renewal quote missing from Alpha Cloud.") }
-                return@launchAction
-            }
+            if (!current()) return@launchAction
+            val quoteId = if (keep) {
+                val review = bridge.cloudRequest(
+                    method = "GET",
+                    path = PATH_SUBSCRIPTION_CANCEL_UNDO_REVIEW,
+                    expectedCredentialId = owner.credentialId,
+                )
+                if (!current()) return@launchAction
+                if (!review.isSuccess) return@launchAction refused(review)
+                renewalQuote(review.body, plan, clockMs()) ?: return@launchAction finish("Renewal details changed. Review your plan again.")
+            } else null
+
             val key = idempotencyKeyProvider()
-            val body = SettingsJson.obj(
-                "subscriptionId" to SettingsJson.quote(subscriptionId),
-                "expectedSubscriptionRevision" to currentPlan.subscriptionRevision.toString(),
-                "idempotencyKey" to SettingsJson.quote(key),
-                "quoteId" to SettingsJson.quote(quoteId),
-            )
             val reply = bridge.cloudRequest(
                 method = "POST",
-                path = PATH_SUBSCRIPTION_CANCEL_UNDO,
-                bodyJson = body,
-                expectedCredentialId = _state.value.signIn.credentialId,
+                path = if (keep) PATH_SUBSCRIPTION_CANCEL_UNDO else PATH_SUBSCRIPTION_CANCEL,
+                bodyJson = SettingsJson.obj(
+                    "subscriptionId" to SettingsJson.quote(subscriptionId),
+                    "expectedSubscriptionRevision" to plan.subscriptionRevision.toString(),
+                    "idempotencyKey" to SettingsJson.quote(key),
+                    "quoteId" to quoteId?.let(SettingsJson::quote),
+                ),
+                expectedCredentialId = owner.credentialId,
             )
-            if (!reply.isSuccess) {
-                if (isFreshSessionBillingRefusal(reply)) {
-                    _state.update {
-                        it.copy(
-                            statusMessage = null,
-                            billingManagementNotice = BILLING_KEEP_UNAVAILABLE_NOTICE,
-                            errorMessage = null,
-                        )
-                    }
-                    return@launchAction
-                }
-                reportCloudFailure(reply, "Could not keep subscription active.")
+            if (!current()) {
+                if (_state.value.signIn == owner) refresh(force = true)
                 return@launchAction
             }
-            _state.update {
-                it.copy(
-                    billingManagementNotice = null,
-                    statusMessage = "Subscription renewal restored.",
-                )
+            if (!reply.isSuccess) return@launchAction refused(reply)
+            val message = when (commandResult(reply.body, action, owner, plan, key)) {
+                "succeeded" -> if (keep) "Subscription renewal restored." else "Subscription will end at the close of the current period."
+                "rejected" -> CHANGE_DECLINED
+                "dispatched" -> "Your plan change is pending. Checking your plan."
+                else -> CHANGE_UNCONFIRMED
             }
+            _state.update { it.copy(statusMessage = message) }
             refresh()
         }
     }
@@ -1707,6 +1687,37 @@ class AccountBillingController(
 
     companion object {
         private val DECLINED = setOf(400, 401, 402, 403, 404, 405, 406, 409, 410, 411, 412, 413, 414, 415, 416, 417, 422, 426, 428, 431, 451)
+        private const val CHANGE_UNCONFIRMED = "Could not confirm the plan change. Checking your plan."
+        private const val CHANGE_DECLINED = "Your plan change was declined. Review your plan before trying again."
+
+        private fun renewalQuote(raw: String, plan: BillingPlanSummary, now: Long): String? {
+            val quote = SettingsJson.parseObject(raw) ?: return null
+            val end = plan.subscriptionPeriodEndMs ?: return null
+            val expires = quote.integer("expiresAt") ?: return null
+            if (quote.str("kind") != "renewal_estimate" || quote.str("subscriptionId") != plan.subscriptionId ||
+                quote.integer("expectedSubscriptionRevision") != plan.subscriptionRevision ||
+                quote.str("planKey") != plan.subscriptionPlanKey || quote.integer("renewalAt") != end ||
+                expires <= now || expires > end) return null
+            return quote.str("quoteId")?.takeIf { it.isNotBlank() && it.length <= 128 }
+        }
+
+        private fun commandResult(
+            raw: String,
+            action: SubscriptionControl,
+            owner: SignInAccountInfo,
+            plan: BillingPlanSummary,
+            key: String,
+        ): String? {
+            val command = SettingsJson.parseObject(raw) ?: return null
+            val bytes = "${owner.organizationId}\n${owner.userId}\n$key".toByteArray()
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            val id = "cmd_" + digest.take(16).joinToString("") { "%02x".format(Locale.ROOT, it) }
+            if (command.str("commandId") != id || command.str("kind") != action.wireName ||
+                command.str("subscriptionId") != plan.subscriptionId || command.integer("expectedRevision") != plan.subscriptionRevision ||
+                command.integer("createdAt") == null) return null
+            return command.str("status")?.takeIf { it != "succeeded" || (command.integer("resultRevision") ?: 0L) > plan.subscriptionRevision }
+        }
+
         private const val CHECKOUT_LIFE_MS = 86_400_000L
         private const val CHECKOUT_EXPIRED = "Checkout expired. Checking your plan."
         private const val CHECKOUT_UNOPENED = "Could not open checkout link."
@@ -1722,8 +1733,7 @@ class AccountBillingController(
                 "expired", "stale_intent" -> CheckoutAnswer.Expired(command)
                 "open" -> {
                     val session = body.str("sessionId")?.takeIf(SESSION_ID::matches) ?: return null
-                    val expiresAt = (body.entries["expiresAt"] as? SettingsJsonValue.Num)?.raw?.toLongOrNull()
-                        ?.takeIf { it in 0L..9_007_199_254_740_991L } ?: return null
+                    val expiresAt = body.integer("expiresAt") ?: return null
                     val url = parseStripeBillingUrl(body.str("checkoutUrl")) ?: return null
                     if ("uiMode" in body.entries || !URI(url).host.equals("checkout.stripe.com", ignoreCase = true)) return null
                     CheckoutAnswer.Open(command, session, url, expiresAt)
@@ -1762,11 +1772,11 @@ class AccountBillingController(
         private const val BILLING_PORTAL_INVOICE_FALLBACK_NOTICE =
             "Opened your latest Stripe invoice. For payment method updates or plan changes, contact $BILLING_SUPPORT_EMAIL."
         private const val BILLING_PORTAL_UNAVAILABLE_NOTICE =
-            "Direct billing portal management requires step-up verification not yet enabled on this device. For payment updates or billing changes, contact $BILLING_SUPPORT_EMAIL."
+            "Sign in again to manage billing. If you still need help, contact $BILLING_SUPPORT_EMAIL."
         private const val BILLING_CANCEL_UNAVAILABLE_NOTICE =
-            "In-app plan cancellation requires step-up verification not yet enabled on this device. To cancel before your next renewal, contact $BILLING_SUPPORT_EMAIL."
+            "Sign in again to cancel before your next renewal. If you still need help, contact $BILLING_SUPPORT_EMAIL."
         private const val BILLING_KEEP_UNAVAILABLE_NOTICE =
-            "In-app subscription renewal changes require step-up verification not yet enabled on this device. To keep your plan active, contact $BILLING_SUPPORT_EMAIL."
+            "Sign in again to keep your plan active. If you still need help, contact $BILLING_SUPPORT_EMAIL."
         private val STRIPE_BILLING_HOSTS = setOf(
             "checkout.stripe.com",
             "billing.stripe.com",
@@ -1846,15 +1856,31 @@ class AccountBillingController(
             )
         }
 
+        private fun SettingsJsonValue.Obj.integer(key: String): Long? =
+            (entries[key] as? SettingsJsonValue.Num)?.raw?.toLongOrNull()?.takeIf { it in 0L..9_007_199_254_740_991L }
+
+        private fun subscriptionControl(subscription: SettingsJsonValue.Obj, revision: Long): SubscriptionControl? {
+            val control = subscription.obj("control") ?: return null
+            if (control.bool("eligible") != true || revision <= 0 || control.integer("expectedSubscriptionRevision") != revision ||
+                subscription.str("id").isNullOrBlank() || subscription.str("status") != "active" ||
+                subscription.str("planKey") !in setOf("pro_monthly", "plus_monthly") ||
+                (subscription.integer("periodEnd") ?: 0L) <= 0 || subscription.str("pendingPlanKey") != null) return null
+            val ending = subscription.bool("cancelAtPeriodEnd") ?: return null
+            val action = if (ending) SubscriptionControl.KEEP else SubscriptionControl.CANCEL
+            return action.takeIf { control.str("action") == it.wireName }
+        }
+
         fun parseBillingSnapshot(raw: String?): BillingPlanSummary? {
             val root = SettingsJson.parseObject(raw) ?: return null
             val data = root.obj("data") ?: root
-            val accountStatus = data.obj("account")?.str("status") ?: "active"
+            val accountStatus = data.obj("account")?.str("status") ?: "unknown"
             val balanceMicros = data.obj("balance")?.long("usdMicros") ?: 0L
             val planObj = data.obj("plan") ?: return null
             val planKey = planObj.str("key")?.takeIf { it == "free" || it == "plus_monthly" || it == "pro_monthly" } ?: return null
             val planSource = planObj.str("source") ?: "free"
             val subscriptionObj = data.obj("subscription")
+            val revision = subscriptionObj?.integer("revision") ?: 0L
+            val includedUsage = data.bool("includedPlanUsage") == true
             val grantObj = data.obj("grant")
             val allowanceObj = data.obj("allowance")
             val fundingObj = data.obj("funding")
@@ -1883,13 +1909,16 @@ class AccountBillingController(
                 subscriptionId = subscriptionObj?.str("id"),
                 subscriptionPlanKey = subscriptionObj?.str("planKey"),
                 subscriptionStatus = subscriptionObj?.str("status"),
-                subscriptionRevision = subscriptionObj?.int("revision") ?: 1,
+                subscriptionRevision = revision,
+                subscriptionPeriodEndMs = subscriptionObj?.integer("periodEnd"),
+                subscriptionControl = if (accountStatus == "active" && subscriptionObj != null &&
+                    (planSource == "subscription" || includedUsage)) subscriptionControl(subscriptionObj, revision) else null,
                 cancelAtPeriodEnd = subscriptionObj?.bool("cancelAtPeriodEnd") == true,
                 allowanceGrantedMicros = allowanceObj?.long("granted"),
                 allowanceAvailableMicros = allowanceObj?.long("available"),
                 allowanceResetsAtMs = allowanceObj?.long("resetsAt"),
                 fundingInference = fundingObj?.str("inference") ?: "unknown",
-                includedPlanUsage = data.bool("includedPlanUsage") == true,
+                includedPlanUsage = includedUsage,
             )
         }
 
@@ -1927,9 +1956,9 @@ class AccountBillingController(
                     amountPaidCents = obj.int("amountPaidCents") ?: 0,
                     currency = obj.str("currency") ?: "usd",
                     hostedInvoiceUrl = parseStripeBillingUrl(obj.str("hostedInvoiceUrl"))?.takeIf {
-                        val uri = URI(it)
+                        val uri = URI(it).normalize()
                         uri.host.equals("invoice.stripe.com", ignoreCase = true) &&
-                            uri.normalize().rawPath.startsWith("/i/")
+                            uri.rawPath.startsWith("/i/") && uri.rawPath.length > 3
                     },
                 )
             }

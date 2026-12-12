@@ -54,7 +54,7 @@ effect function holdingAccount(): boolean!!(Billing.Machine | Codes.Machine) {
   return bill.pending || bill.unsettled || bill.visit.open || codes.unsettled || codes.redeem.outcome === "Sent" || codes.apply.outcome === "Sent"
 }
 
-effect function liveSelection(selection: Selection): boolean!!(View | Cloud) {
+effect function liveSelection(selection: Pick<Selection, "buyer" | "subscription">): boolean!!(View | Cloud) {
   if (!(try accountIsInFront)) return false
   const cloud = try Cloud
   const buyer = selection.buyer
@@ -107,6 +107,19 @@ export effect function bindPlanChanges(owner: CloudProfile): void!!(Change.Machi
 export effect function changeIsOpen(): boolean!!Change.Machine {
   const current = try (try Change.Machine).get()
   return !Change.quiet(current) || current.notice === "ConfirmItIsYou" || current.notice === "FinishPayment"
+}
+
+// spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account"
+export effect function manageSubscription(buyer: Buyer, subscription: SnapshotSubscription, ticket: number): boolean!!Inputs {
+  if (!(try accountIsInFront)) return false
+  return try (try AccountWrites).admission.withPermits(1)(effect {
+    if ((try holdingAccount()) || (try changeIsOpen()) || !(try liveSelection({ buyer, subscription }))) return false
+    const machine = try Billing.Machine
+    const state = try machine.get()
+    if (state.offers.status !== "Loaded" || state.offers.ticket !== ticket || !(try accountIsInFront)) return false
+    return try contained(machine.send({ type: "manageBilling", signIn: signInOf(buyer), origin: "ByOwner",
+      elsewhere: false, eligible: true, now: untimed }), "opening subscription billing")
+  })
 }
 
 /** Elect a control for the exact displayed subscription. The effect is still guarded by the server's fresh session. */

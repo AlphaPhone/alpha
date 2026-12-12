@@ -654,7 +654,9 @@ describe("Account", () => {
       scene.holdAccountReply = { target, wait: gate.promise };
     }
     try {
-      if (step === "portal") await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "payInvoice", now: untimed })));
+      if (step === "portal") await runtime.runPromise(Billing.Machine.use((m) => m.send({
+        type: "manageBilling", eligible: true, signIn, origin: "ByOwner", elsewhere: false, now: untimed,
+      })));
       else await loadOffersAndChoosePro(runtime, signIn);
       if (confirming) {
         await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://checkout.stripe.com/session/cs_1"]));
@@ -674,6 +676,25 @@ describe("Account", () => {
     expect(settled.confirm.outcome).not.toBe("Confirmed");
     expect(scene.billingRequests).toHaveLength(step === "during confirmation" ? 2 : 1);
     expect(scene.openedExternalUrls).toHaveLength(confirming ? 1 : 0);
+  });
+
+  // spec/app/account/billing.md, "Story: Pay in the browser"
+  it("shows the Stripe portal only with evidence of a billing customer", async () => {
+    const { alpha, runtime, scene } = await bootFreeAccount({ invoices: [] });
+    await openAccountTab(alpha, "Billing");
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    expect(button("Manage billing")).toBeUndefined();
+    expect(document.querySelector("#account-funds-amount")).toBeNull();
+    expect(scene.billingRequests).toEqual([]);
+    scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "pro_monthly" });
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "checkNow", signIn })));
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await press("Manage billing");
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://billing.stripe.com/portal"]));
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "resumed", now: untimed })));
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open);
+    expect(scene.billingRequests).toHaveLength(1);
   });
 
   it.each(["account switch", "credential renewal"] as const)('retires invoice rows and delayed reads on %s (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (change) => {
@@ -906,14 +927,14 @@ describe("Account", () => {
   });
 
   // spec/app/account/codes.md, "Story: Keep codes to their sign-in"
-  it("clears unsubmitted codes and amounts when a billing credential is replaced", async () => {
+  it("clears unsubmitted codes when a billing credential is replaced", async () => {
     const { alpha, scene, runtime } = await bootFreeAccount();
     await openAccountTab(alpha, "Billing");
-    const fields = ["#account-redeem-code", "#account-referral-code", "#account-funds-amount"];
+    const fields = ["#account-redeem-code", "#account-referral-code"];
     const inputs = () => fields.map((selector) => document.querySelector<HTMLInputElement>(selector));
     await vi.waitFor(() => expect(inputs().every(Boolean)).toBe(true));
     const defaults = inputs().map((field) => field?.value);
-    const drafts = ["GIFT-ALPHA", "REF-123", "47"];
+    const drafts = ["GIFT-ALPHA", "REF-123"];
     for (const [index, field] of inputs().entries()) {
       if (field) await drawn(() => typeInto(field, drafts[index]));
     }
@@ -2494,7 +2515,7 @@ describe("Account", () => {
         expect(document.body.textContent).toContain("Unlimited cloud usage · Free for life");
         expectPurchasesHidden();
       } else {
-        expect(document.querySelector("#account-funds-amount")).not.toBeNull();
+        expect(document.querySelector("#account-funds-amount")).toBeNull();
         expect(document.querySelector("#account-redeem-code")).not.toBeNull();
         expect(button("Subscribe")).toBeDefined();
       }
@@ -2540,15 +2561,16 @@ describe("Account", () => {
     await openAccountTab(alpha, "Billing");
     await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
     expect(document.body.textContent).toContain("Alpha Plus - $20.00/month");
-    expect(document.body.textContent).toContain("Amount ($5 - $1000)");
+    expect(document.querySelector("#account-funds-amount")).toBeNull();
+    expect(button("Manage billing")).toBeDefined();
     expect(document.body.textContent).not.toContain("\u2014");
     expect(document.body.textContent).not.toContain("\u2013");
 
-    // spec/app/account/billing.md, "Adding from five to a thousand dollars of funds opens Stripe's page"
+    // spec/app/account/billing.md, "Story: Pay in the browser"
     // spec/app/account/billing.md, "A page the phone could not open in the browser is said so, and ends its visit as coming back does"
     scene.portalStatus = 503;
-    await submitInput("#account-funds-amount", "25");
-    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.goal === "Fund" && b.notice === "BrowserUnopened");
+    await press("Manage billing");
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.goal === "Portal" && b.notice === "BrowserUnopened");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Could not open Stripe billing. Try again."));
     await press("Dismiss");
     await vi.waitFor(() => expect(document.body.textContent).not.toContain("Could not open Stripe billing. Try again."));
@@ -2556,12 +2578,12 @@ describe("Account", () => {
     // spec/app/account/billing.md, "Coming back from the browser, giving up on it, or waiting too long for it, confirms a checkout of this sign-in with Cloud and checks the plan; the return itself changes nothing"
     const delayedPortal = Promise.withResolvers<void>();
     scene.holdPortal = delayedPortal.promise;
-    await press("Add funds");
+    await press("Manage billing");
     await vi.waitFor(() => expect(scene.holdPortal).toBeUndefined());
     await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "stopWaiting", now: untimed })));
     scene.portalStatus = 200;
-    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "payInvoice", now: untimed })));
-    await waitFor(runtime, Billing.Machine, (b) => b.visit.open && b.goal === "Pay");
+    await press("Manage billing");
+    await waitFor(runtime, Billing.Machine, (b) => b.visit.open && b.goal === "Portal");
     await vi.waitFor(() => expect(scene.openedExternalUrls).toContain("https://billing.stripe.com/portal"));
     const portal = scene.billingRequests.at(-1);
     expect(portal).toMatchObject({ target: "/api/v1/subscriptions/portal", expectedSessionCredentialId: scene.credentialId });
@@ -2599,10 +2621,10 @@ describe("Account", () => {
     await reviewAndChoosePro(runtime, signIn);
     await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.pending && b.notice === "ConfirmUnknown");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Rechecking plan…"));
-    const addFunds = await runtime.runPromise(Effect.exit(Billing.Machine.use((m) => m.send({
-      type: "addFunds", amount: 10, signIn, origin: "ByOwner", elsewhere: false, now: untimed,
+    const manage = await runtime.runPromise(Effect.exit(Billing.Machine.use((m) => m.send({
+      type: "manageBilling", eligible: true, signIn, origin: "ByOwner", elsewhere: false, now: untimed,
     }))));
-    expect(addFunds._tag).toBe("Failure");
+    expect(manage._tag).toBe("Failure");
   });
 
   it.each(["completed", "embedded"] as const)(`loads invoices and reconciles a %s checkout without opening a browser (spec/app/account/billing.md, "A checkout Cloud already completed closes its visit and waits for the plan read"; spec/app/account/billing.md, "Cloud opens only the current sign-in's exact checkout before its deadline")`, async (checkoutStatus) => {
@@ -2662,7 +2684,7 @@ describe("Account", () => {
       try {
         await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.unsettled && !b.pending && b.checkout.session === "" && b.notice === "Quiet");
         expect((await runtime.runPromise(Plan.Machine.use((m) => m.get()))).standing).toBe("Unfunded");
-        const next = await runtime.runPromiseExit(Billing.Machine.use((m) => m.send({ type: "addFunds", amount: 10, signIn, origin: "ByOwner", elsewhere: false, now: untimed })));
+        const next = await runtime.runPromiseExit(Billing.Machine.use((m) => m.send({ type: "manageBilling", eligible: true, signIn, origin: "ByOwner", elsewhere: false, now: untimed })));
         expect(Exit.isFailure(next)).toBe(true);
       } finally {
         planRead.resolve();

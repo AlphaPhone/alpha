@@ -318,10 +318,12 @@ class AccountBillingControllerTest {
         controller.close()
     }
 
+    // spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/billing.md, "Story: Pay in the browser"
     @Test
     fun checkoutPortalCancelKeepRedeemReferralGoogleConnectDisconnectAndConsentWork() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         var cancelAtPeriodEnd = false
+        var revision = 2
         var lifetimePro = false
         var googleConnected = true
         val bridge = FakeSettingsPlatformBridge().apply {
@@ -349,7 +351,7 @@ class AccountBillingControllerTest {
                     )
                     "GET" to "/api/v1/billing/limits" -> SettingsBrokerReply(
                         status = 200,
-                        body = """{"data":{"account":{"status":"active"},"balance":{"usdMicros":0},"includedPlanUsage":$lifetimePro,"plan":{"key":"${if (lifetimePro) "pro_monthly" else "plus_monthly"}","source":"${if (lifetimePro) "grant" else "subscription"}"},"subscription":{"id":"sub-1","planKey":"plus_monthly","status":"active","cancelAtPeriodEnd":$cancelAtPeriodEnd,"revision":2}}}""",
+                        body = """{"data":{"account":{"status":"active"},"balance":{"usdMicros":0},"includedPlanUsage":$lifetimePro,"plan":{"key":"${if (lifetimePro) "pro_monthly" else "plus_monthly"}","source":"${if (lifetimePro) "grant" else "subscription"}"},"subscription":{"id":"sub-1","planKey":"plus_monthly","status":"active","cancelAtPeriodEnd":$cancelAtPeriodEnd,"periodEnd":1900000000000,"revision":$revision,"control":{"eligible":true,"action":"${if (cancelAtPeriodEnd) "undo" else "cancel"}","expectedSubscriptionRevision":$revision}}}}""",
                     )
                     "POST" to "/api/v1/subscriptions/checkout" -> {
                         val req = SettingsJson.parseObject(body)
@@ -360,26 +362,35 @@ class AccountBillingControllerTest {
                             body = """{"status":"open","commandId":"cmd_1","sessionId":"cs_1","checkoutUrl":"https://checkout.stripe.com/c/pay/cs_1","expiresAt":2000}""",
                         )
                     }
+                    "POST" to "/api/v1/subscriptions/checkout/confirm" -> {
+                        assertEquals("""{"sessionId":"cs_1"}""", body)
+                        SettingsBrokerReply(status = 200, body = """{"status":"completed","commandId":"cmd_1"}""")
+                    }
                     "POST" to "/api/v1/subscriptions/portal" -> SettingsBrokerReply(
                         status = 200,
-                        body = """{"url":"https://billing.stripe.test/portal"}""",
+                        body = """{"url":"https://billing.stripe.com/p/session/portal"}""",
                     )
                     "POST" to "/api/v1/subscriptions/cancel" -> {
                         val req = SettingsJson.parseObject(body)
                         assertEquals("sub-1", req?.str("subscriptionId"))
                         assertEquals(2, req?.int("expectedSubscriptionRevision"))
+                        assertEquals("idem-cancel", req?.str("idempotencyKey"))
                         cancelAtPeriodEnd = true
-                        SettingsBrokerReply(status = 200, body = """{"status":"succeeded"}""")
+                        revision++
+                        SettingsBrokerReply(status = 200, body = """{"status":"succeeded","commandId":"cmd_0ca59ce67875fc1be32c51b518a62632","kind":"cancel","subscriptionId":"sub-1","expectedRevision":2,"resultRevision":3,"createdAt":1000}""")
                     }
                     "GET" to "/api/v1/subscriptions/cancel/undo/review" -> SettingsBrokerReply(
                         status = 200,
-                        body = """{"quoteId":"quote-undo-9"}""",
+                        body = """{"kind":"renewal_estimate","quoteId":"quote-undo-9","subscriptionId":"sub-1","expectedSubscriptionRevision":3,"planKey":"plus_monthly","renewalAt":1900000000000,"expiresAt":2000}""",
                     )
                     "POST" to "/api/v1/subscriptions/cancel/undo" -> {
                         val req = SettingsJson.parseObject(body)
                         assertEquals("quote-undo-9", req?.str("quoteId"))
+                        assertEquals("idem-undo", req?.str("idempotencyKey"))
+                        assertEquals(3, req?.int("expectedSubscriptionRevision"))
                         cancelAtPeriodEnd = false
-                        SettingsBrokerReply(status = 200, body = """{"status":"succeeded"}""")
+                        revision++
+                        SettingsBrokerReply(status = 200, body = """{"status":"succeeded","commandId":"cmd_e715b184f2b5ed33454ce3e5dc6da784","kind":"undo","subscriptionId":"sub-1","expectedRevision":3,"resultRevision":4,"createdAt":1000}""")
                     }
                     "POST" to "/api/v1/subscription/redeem" -> {
                         val req = SettingsJson.parseObject(body)
@@ -416,7 +427,7 @@ class AccountBillingControllerTest {
         val controller = AccountBillingController(
             bridge = bridge,
             dispatcher = dispatcher,
-            idempotencyKeyProvider = { "idem-key" },
+            idempotencyKeyProvider = { if (!lifetimePro) "idem-key" else if (cancelAtPeriodEnd) "idem-undo" else "idem-cancel" },
             clockMs = { 1000L },
         )
         controller.refresh()
@@ -427,20 +438,34 @@ class AccountBillingControllerTest {
 
         controller.startPlanCheckout("pro_monthly")
         advanceUntilIdle()
+        controller.openBillingPortal()
+        advanceUntilIdle()
+        assertTrue(bridge.recordedCloudCalls.none { it.second == AccountBillingController.PATH_SUBSCRIPTION_PORTAL })
         lifetimePro = true
-        controller.refresh()
+        controller.onActivityResumed()
         advanceUntilIdle()
         assertTrue(controller.state.value.plan?.lifetimePro == true)
         assertEquals("Alpha Plus", controller.state.value.plan?.subscriptionPlanName)
         controller.openBillingPortal()
         advanceUntilIdle()
-        controller.cancelSubscription()
+        controller.onActivityResumed()
+        advanceUntilIdle()
+        val beforeCancel = controller.state.value
+        controller.cancelSubscription(beforeCancel)
         advanceUntilIdle()
         assertTrue(controller.state.value.plan?.cancelAtPeriodEnd == true)
+        assertEquals("Subscription will end at the close of the current period.", controller.state.value.statusMessage)
+        controller.keepSubscription(beforeCancel)
+        advanceUntilIdle()
+        assertTrue(bridge.recordedCloudCalls.none { it.second == AccountBillingController.PATH_SUBSCRIPTION_CANCEL_UNDO_REVIEW })
 
         controller.keepSubscription()
         advanceUntilIdle()
         assertFalse(controller.state.value.plan?.cancelAtPeriodEnd == true)
+        assertEquals("Subscription renewal restored.", controller.state.value.statusMessage)
+        assertTrue(bridge.recordedCloudCredPairs.any { it.first == AccountBillingController.PATH_SUBSCRIPTION_PLANS && it.second == null })
+        assertTrue(bridge.recordedCloudCredPairs.filter { it.first.startsWith(AccountBillingController.PATH_SUBSCRIPTION_CANCEL) }
+            .all { it.second == "cred-1" })
 
         controller.redeemCode("abcd-2345 efgh")
         advanceUntilIdle()
@@ -461,7 +486,7 @@ class AccountBillingControllerTest {
         assertEquals(
             listOf(
                 "https://checkout.stripe.com/c/pay/cs_1",
-                "https://billing.stripe.test/portal",
+                "https://billing.stripe.com/p/session/portal",
                 "https://accounts.google.com/o/oauth2/v2/auth?state=ok",
             ),
             bridge.openedUrls,
@@ -1322,6 +1347,205 @@ class AccountBillingControllerTest {
         controller.close()
     }
 
+    // spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/change.md, "Story: Keep plan changes to their sign-in"
+    @Test
+    fun planChangesRequireTheCurrentControlQuoteAndMatchingCommandReceipt() = runTest {
+        val bridge = populatedAccountBridge()
+        val original = bridge.cloudHandler
+        val validControl = """{"eligible":true,"action":"cancel","expectedSubscriptionRevision":3}"""
+        var control = validControl
+        val validQuote = """{"kind":"renewal_estimate","quoteId":"q1","subscriptionId":"sub-1","expectedSubscriptionRevision":3,"planKey":"plus_monthly","renewalAt":1800000000000,"expiresAt":2000}"""
+        var quote = validQuote
+        val receipt = """{"status":"succeeded","commandId":"cmd_416c8219b65f76fe23792a2d5cba5832","kind":"cancel","subscriptionId":"sub-1","expectedRevision":3,"resultRevision":4,"createdAt":1000}"""
+        var answer = receipt
+        var status = 200
+        val recheck = CompletableDeferred<Unit>()
+        var switchOnQuote = false
+        var posted = 0
+        var reads = 0
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            when (path) {
+                AccountBillingController.PATH_BILLING_LIMITS -> {
+                    reads++
+                    if (posted == 1) recheck.await()
+                    val reply = original(method, path, query, headers, body)
+                    val ending = control.contains("undo")
+                    reply.copy(body = reply.body.replace("\"cancelAtPeriodEnd\":false", "\"cancelAtPeriodEnd\":$ending,\"control\":$control"))
+                }
+                AccountBillingController.PATH_SUBSCRIPTION_CANCEL_UNDO_REVIEW -> {
+                    if (switchOnQuote) {
+                        bridge.signInHandler = { _, _ -> """{"account":{"signedIn":true,"credentialId":"replacement"}}""" }
+                    }
+                    SettingsBrokerReply(status = 200, body = quote)
+                }
+                AccountBillingController.PATH_SUBSCRIPTION_CANCEL, AccountBillingController.PATH_SUBSCRIPTION_CANCEL_UNDO -> {
+                    posted++
+                    if (posted == 1) {
+                        val available = bridge.signInHandler
+                        bridge.signInHandler = { _, _ ->
+                            bridge.signInHandler = available
+                            null
+                        }
+                    }
+                    SettingsBrokerReply(status = status, body = answer)
+                }
+                else -> original(method, path, query, headers, body)
+            }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler),
+            idempotencyKeyProvider = { "idem-1" }, clockMs = { 1000L })
+        controller.start()
+        advanceUntilIdle()
+        val originalReview = controller.state.value
+        assertEquals(SubscriptionControl.CANCEL, originalReview.availableSubscriptionControl)
+        for (invalid in listOf("null", validControl.replace("true", "false"), validControl.replace(":3", ":3.5"), validControl.replace(":3", ":4"))) {
+            control = invalid
+            controller.refresh()
+            advanceUntilIdle()
+            assertNull(controller.state.value.availableSubscriptionControl)
+            controller.cancelSubscription(originalReview)
+            advanceUntilIdle()
+            assertEquals(0, posted)
+        }
+        control = validControl
+        controller.refresh()
+        advanceUntilIdle()
+        val beforeRecheck = reads
+        controller.cancelSubscription()
+        runCurrent()
+        assertEquals(beforeRecheck + 1, reads)
+        assertNull(controller.state.value.statusMessage)
+        controller.cancelSubscription()
+        runCurrent()
+        assertEquals(1, posted)
+        recheck.complete(Unit)
+        advanceUntilIdle()
+        status = 429
+        controller.cancelSubscription()
+        advanceUntilIdle()
+        assertEquals(2, posted)
+        assertEquals(beforeRecheck + 2, reads)
+        assertTrue(controller.state.value.billingManagementNotice.orEmpty().startsWith("Could not confirm"))
+        status = 200
+        for (bad in listOf(
+            "{}", receipt.replace("cmd_41", "cmd_42"), receipt.replace("cancel", "undo"), receipt.replace("sub-1", "sub-2"),
+            receipt.replace(":3", ":2"), receipt.replace(":4", ":3"), receipt.replace(":4", ":4.1"), receipt.replace("succeeded", "unknown"),
+        )) {
+            val before = reads
+            answer = bad
+            controller.cancelSubscription()
+            advanceUntilIdle()
+            assertEquals(before + 1, reads)
+            assertTrue(controller.state.value.statusMessage.orEmpty().startsWith("Could not confirm"))
+        }
+        answer = receipt.replace("succeeded", "rejected")
+        controller.cancelSubscription()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("declined"))
+        answer = receipt.replace("succeeded", "dispatched")
+        controller.cancelSubscription()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("pending"))
+
+        val sent = posted
+        control = validControl.replace("cancel", "undo")
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals(SubscriptionControl.KEEP, controller.state.value.availableSubscriptionControl)
+        for (invalid in listOf(
+            validQuote.replace("q1", ""), validQuote.replace("sub-1", "sub-2"), validQuote.replace(":3", ":4"),
+            validQuote.replace("plus_monthly", "pro_monthly"), validQuote.replace("1800000000000", "1800000000001"),
+            validQuote.replace("2000", "1000"),
+        )) {
+            quote = invalid
+            controller.keepSubscription()
+            advanceUntilIdle()
+            assertTrue(controller.state.value.billingManagementNotice.orEmpty().contains("Renewal details changed"))
+            assertEquals(sent, posted)
+        }
+        quote = validQuote
+        switchOnQuote = true
+        controller.keepSubscription()
+        advanceUntilIdle()
+        assertEquals(sent, posted)
+        assertEquals("replacement", controller.state.value.signIn.credentialId)
+        assertNull(controller.state.value.plan)
+        assertNull(controller.state.value.statusMessage)
+        controller.close()
+    }
+
+    // spec/app/account/billing.md, "Story: Pay in the browser"
+    @Test
+    fun portalRequiresACustomerAndOpensOnlyTheReviewedBillingDestination() = runTest {
+        val bridge = populatedAccountBridge()
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        val reviewed = controller.state.value
+        val noPlan = reviewed.copy(plan = reviewed.plan?.copy(subscriptionId = null))
+        assertTrue(reviewed.hasBillingCustomer)
+        assertTrue(noPlan.hasBillingCustomer)
+        val noCustomer = noPlan.copy(invoices = emptyList())
+        assertFalse(noCustomer.hasBillingCustomer)
+        var target = "https://billing.stripe.com/p/session/selected"
+        var calls = 0
+        var planReads = 0
+        var cancelled = false
+        val original = bridge.cloudHandler
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            when (path) {
+                AccountBillingController.PATH_SUBSCRIPTION_PORTAL -> {
+                    calls++
+                    assertEquals("{}", body)
+                    SettingsBrokerReply(status = 200, body = """{"url":"$target"}""")
+                }
+                AccountBillingController.PATH_BILLING_LIMITS -> {
+                    planReads++
+                    val reply = original(method, path, query, headers, body)
+                    reply.copy(body = reply.body.replace("\"cancelAtPeriodEnd\":false", "\"cancelAtPeriodEnd\":$cancelled"))
+                }
+                else -> original(method, path, query, headers, body)
+            }
+        }
+        controller.openBillingPortal(noCustomer)
+        advanceUntilIdle()
+        assertEquals(0, calls)
+        val valid = target
+        for (wrong in listOf("https://invoice.stripe.com/i/not-portal", "https://checkout.stripe.com/c/pay/other", "https://example.test/portal")) {
+            target = wrong
+            controller.openBillingPortal(reviewed)
+            advanceUntilIdle()
+            assertTrue(bridge.openedUrls.isEmpty())
+        }
+        assertEquals(3, planReads)
+        target = valid
+        controller.openBillingPortal(reviewed)
+        advanceUntilIdle()
+        assertTrue(controller.state.value.awaitingPortalReturn)
+        controller.openBillingPortal(reviewed)
+        controller.startPlanCheckout("pro_monthly", reviewed)
+        bridge.emitPlatformEvent("billingReturned", """{"session":"cs_previous"}""")
+        advanceUntilIdle()
+        assertEquals(4, calls)
+        assertEquals(3, planReads)
+        assertEquals(listOf(valid), bridge.openedUrls)
+        cancelled = true
+        controller.onActivityResumed()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.awaitingPortalReturn)
+        assertEquals(true, controller.state.value.plan?.cancelAtPeriodEnd)
+        controller.onActivityResumed()
+        advanceUntilIdle()
+        assertEquals(4, planReads)
+        assertTrue(bridge.recordedCloudCalls.none { it.second.startsWith(AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT) })
+        bridge.signInHandler = { _, _ -> """{"account":{"signedIn":true,"credentialId":"replacement"}}""" }
+        controller.openBillingPortal(reviewed)
+        advanceUntilIdle()
+        assertEquals(4, calls)
+        assertFalse(controller.state.value.hasBillingCustomer)
+        controller.close()
+    }
+
     // spec/app/account/billing.md, "Story: Keep billing to its sign-in"
     @Test
     fun resumeDuringAnActionRechecksTheAccountAfterTheActionSettles() = runTest {
@@ -1353,6 +1577,7 @@ class AccountBillingControllerTest {
     fun invoiceRequiresTheReviewedAccountForBothBrowserPaths() = runTest {
         val invoice = "https://invoice.stripe.com/i/acct_alpha/live_101"
         for (throughPortal in listOf(true, false)) {
+            var now = 1000L
             val bridge = populatedAccountBridge()
             val cloud = bridge.cloudHandler
             bridge.cloudHandler = { method, path, query, headers, body ->
@@ -1361,11 +1586,15 @@ class AccountBillingControllerTest {
                         status = 200,
                         body = """{"invoices":[{"id":"inv-1","hostedInvoiceUrl":"$invoice"}]}""",
                     )
+                    "/api/v1/subscriptions/checkout" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"status":"open","commandId":"cmd","sessionId":"cs_1","checkoutUrl":"https://checkout.stripe.com/c/pay/cs_1","expiresAt":2000}""",
+                    )
                     "/api/v1/subscriptions/portal" -> SettingsBrokerReply(errorCode = "not-listed")
                     else -> cloud(method, path, query, headers, body)
                 }
             }
-            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), clockMs = { now })
             controller.start()
             advanceUntilIdle()
             val reviewed = controller.state.value
@@ -1373,6 +1602,13 @@ class AccountBillingControllerTest {
             fun open() {
                 if (throughPortal) controller.openBillingPortal(reviewed) else controller.openInvoice(invoice, reviewed)
             }
+            controller.startPlanCheckout("pro_monthly", reviewed)
+            advanceUntilIdle()
+            open()
+            advanceUntilIdle()
+            assertEquals(listOf("https://checkout.stripe.com/c/pay/cs_1"), bridge.openedUrls)
+            bridge.openedUrls.clear()
+            now = 2000L
             open()
             advanceUntilIdle()
             assertEquals(listOf(invoice), bridge.openedUrls)
@@ -1397,6 +1633,7 @@ class AccountBillingControllerTest {
     @Test
     fun policyDeniedBillingPortalCancelAndKeepFallBackToVerifiedStripeInvoiceAndSupportGuidance() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
+        var portalRefusal = SettingsBrokerReply(status = 428, errorCode = "reauth-required")
         var invoicesBody =
             """{"invoices":[{"id":"inv-1","number":"INV-101","date":1700000000000,"status":"paid","amountDueCents":3000,"amountPaidCents":3000,"currency":"usd","hostedInvoiceUrl":"https://invoice.stripe.com/i/acct_alpha/live_101"}]}"""
         var cancelAtPeriodEnd = false
@@ -1425,10 +1662,10 @@ class AccountBillingControllerTest {
                     )
                     "GET" to "/api/v1/billing/limits" -> SettingsBrokerReply(
                         status = 200,
-                        body = """{"data":{"account":{"status":"active"},"balance":{"usdMicros":5000000},"plan":{"key":"plus_monthly","source":"subscription"},"subscription":{"id":"sub-9","planKey":"plus_monthly","status":"active","cancelAtPeriodEnd":$cancelAtPeriodEnd,"revision":4}}}""",
+                        body = """{"data":{"account":{"status":"active"},"balance":{"usdMicros":5000000},"plan":{"key":"plus_monthly","source":"subscription"},"subscription":{"id":"sub-9","planKey":"plus_monthly","status":"active","cancelAtPeriodEnd":$cancelAtPeriodEnd,"periodEnd":1900000000000,"revision":4,"control":{"eligible":true,"action":"${if (cancelAtPeriodEnd) "undo" else "cancel"}","expectedSubscriptionRevision":4}}}}""",
                     )
                     "GET" to "/api/v1/billing/invoices" -> SettingsBrokerReply(status = 200, body = invoicesBody)
-                    "POST" to "/api/v1/subscriptions/portal",
+                    "POST" to "/api/v1/subscriptions/portal" -> portalRefusal
                     "POST" to "/api/v1/subscriptions/cancel",
                     "POST" to "/api/v1/subscriptions/cancel/undo",
                     -> SettingsBrokerReply(status = 0, errorCode = "not-listed", errorMessage = "not-listed", body = "")
@@ -1452,6 +1689,13 @@ class AccountBillingControllerTest {
         controller.refresh()
         advanceUntilIdle()
 
+        controller.openBillingPortal()
+        advanceUntilIdle()
+        assertTrue(bridge.openedUrls.isEmpty())
+        assertTrue(controller.state.value.billingManagementNotice.orEmpty().contains("Sign in again"))
+        assertEquals(2, bridge.recordedCloudCalls.count { it.second == AccountBillingController.PATH_BILLING_LIMITS })
+
+        portalRefusal = SettingsBrokerReply(errorCode = "not-listed")
         controller.openBillingPortal()
         advanceUntilIdle()
         assertEquals(listOf("https://invoice.stripe.com/i/acct_alpha/live_101"), bridge.openedUrls)

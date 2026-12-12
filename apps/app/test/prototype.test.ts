@@ -23,6 +23,31 @@ async function preview(file: string) {
   return { action, phone, page, scenario };
 }
 
+it.each(["launcher", "native"])('Keeps the current plan on returning from the %s billing portal (spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account")', async (build) => {
+  const { phone, page, action } = await preview("account");
+  if (build === "native") await page.locator('[data-proto-id="proto-build"]').click();
+  await phone.getByRole("tab", { name: "Billing" }).click();
+  const plan = phone.locator('[data-proto-id="billing-standing-card"]');
+  const current = await plan.textContent();
+  expect(current).toContain("Alpha Pro");
+  const manage = phone.getByRole("button", { name: "Manage billing" });
+  await manage.click();
+  const code = phone.getByPlaceholder("6-digit code");
+  await code.fill("123456");
+  await phone.getByRole("tab", { name: "Overview" }).click();
+  await phone.getByRole("tab", { name: "Billing" }).click();
+  await manage.click();
+  expect(await code.inputValue()).toBe("");
+  await code.fill("123456");
+  await action("manageBilling").click();
+  expect(await manage.count()).toBe(0);
+  expect(await phone.getByRole("button", { name: "Apply", exact: true }).isDisabled()).toBe(true);
+  await action("resumed").click();
+  await manage.waitFor();
+  expect(await plan.textContent()).toBe(current);
+  expect(await action("checkPayment").count()).toBe(0);
+});
+
 it('Distinguishes limited, denied and locked Photos from an empty library (spec/app/photos/index.md, "Story: Give Photos access"; spec/app/photos/index.md, "Story: Browse the library")', async () => {
   const { action, phone, scenario, page } = await preview("index");
   await page.locator('[data-proto-id="proto-build"]').click();

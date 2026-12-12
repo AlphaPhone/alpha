@@ -12,7 +12,8 @@ account is in its children:
   the sign-in ends
 - [Plan](./plan.md): the plan, its checks, funds and the record kept
   offline
-- [Billing](./billing.md): buying a plan and adding funds in the browser
+- [Billing](./billing.md): buying a plan, managing billing and paying invoices
+  in the browser
 - [Plan changes](./change.md): changing, cancelling and keeping a plan
 - [Codes](./codes.md): redeeming a code and referrals
 - [AI provider](./provider.md): Cloud inference or the owner's own keys

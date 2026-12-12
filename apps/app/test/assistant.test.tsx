@@ -56,7 +56,7 @@ const mounts: Mount[] = [
   { at: "settings/activity", load: () => import("../src/assistant/settingsActivity.tsx") },
 ];
 
-it.each([false, true])('Manage plan takes the owner from the refused reply to offers without checkout on phone %s (spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"; spec/app/account/outside.md, "Story: Keep the agent out of my account")', async (phone) => {
+it.each([false, true])('Manage plan takes the owner from the refused reply to offers without checkout on phone %s (spec/app/account/plan.md, "Story: Manage my plan when Cloud refuses for billing"; spec/app/account/outside.md, "Story: Keep the agent out of my account")', async (phone) => {
   const world = { ...scene(), phone };
   const checkout = { starts: [], confirmations: [], opened: [], returned: null, paid: false };
   world.checkout = checkout;
