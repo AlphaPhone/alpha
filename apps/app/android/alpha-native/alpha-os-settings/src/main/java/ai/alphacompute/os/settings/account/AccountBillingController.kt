@@ -259,6 +259,7 @@ data class AccountBillingUiState(
             !signIn.signedIn || signIn.credentialId.isNullOrBlank() || plan?.accountStatus != "active" ||
             plan.lifetimePro || offers.singleOrNull { it.key == offer.key } != offer) return false
         if (plan.planSource == "free") {
+            if (plan.planKey != "free" || plan.balanceUsdMicros > 0 || plan.includedPlanUsage) return false
             return (plan.subscriptionId == null && plan.subscriptionStatus == null) ||
                 plan.subscriptionStatus in setOf("canceled", "incomplete_expired")
         }
@@ -1288,6 +1289,13 @@ class AccountBillingController(
             val available = offerStillAvailable(offer)
             if (!matchesReviewedAccount(reviewed.signIn) || billingVisit !== visit || _state.value.plan != plan) return@launchAction
             if (!available) return@launchAction finishPlanReview(REVIEW_AGAIN)
+            val limits = bridge.cloudRequest(
+                method = "GET",
+                path = PATH_BILLING_LIMITS,
+                expectedCredentialId = reviewed.signIn.credentialId,
+            )
+            if (!matchesReviewedAccount(reviewed.signIn) || billingVisit !== visit || _state.value.plan != plan) return@launchAction
+            if (!limits.isSuccess || parseBillingSnapshot(limits.body) != plan) return@launchAction finishPlanReview(REVIEW_AGAIN)
             val key = idempotencyKeyProvider()
             val body = SettingsJson.obj(
                 "planKey" to SettingsJson.quote(planKey),
@@ -2128,11 +2136,17 @@ class AccountBillingController(
             val root = SettingsJson.parseObject(raw) ?: return null
             val data = root.obj("data") ?: root
             val accountStatus = data.obj("account")?.str("status") ?: "unknown"
-            val balanceMicros = data.obj("balance")?.long("usdMicros") ?: 0L
+            val balance = data.obj("balance")?.get("usdMicros") as? SettingsJsonValue.Num
+            val balanceMicros = balance?.raw?.toLongOrNull()
             val planObj = data.obj("plan") ?: return null
             val planKey = planObj.str("key")?.takeIf { it == "free" || it == "plus_monthly" || it == "pro_monthly" } ?: return null
-            val planSource = planObj.str("source") ?: "free"
+            val planSource = planObj.str("source") ?: return null
             val subscriptionObj = data.obj("subscription")
+            if (planSource == "free") {
+                if (balanceMicros == null || planKey != "free") return null
+                if (data.get("subscription") != SettingsJsonValue.Null &&
+                    (subscriptionObj?.str("id").isNullOrBlank() || subscriptionObj?.str("status").isNullOrBlank())) return null
+            }
             val revision = subscriptionObj?.integer("revision") ?: 0L
             val includedUsage = data.bool("includedPlanUsage") == true
             val grantObj = data.obj("grant")
@@ -2149,7 +2163,7 @@ class AccountBillingController(
                 planKey == "pro_monthly" -> "Alpha Pro"
                 planKey == "plus_monthly" -> "Alpha Plus"
                 planSource == "grant" -> "Sponsored"
-                balanceMicros > 0L -> "Credits"
+                (balanceMicros ?: 0L) > 0L -> "Credits"
                 else -> "Free"
             }
 
@@ -2158,7 +2172,7 @@ class AccountBillingController(
                 planKey = planKey,
                 planSource = planSource,
                 planDisplayName = displayName,
-                balanceUsdMicros = balanceMicros,
+                balanceUsdMicros = balanceMicros ?: 0L,
                 effectiveUntilMs = effectiveUntil,
                 subscriptionId = subscriptionObj?.str("id"),
                 subscriptionPlanKey = subscriptionObj?.str("planKey"),
