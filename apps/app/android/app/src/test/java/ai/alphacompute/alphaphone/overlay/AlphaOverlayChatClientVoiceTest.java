@@ -2615,6 +2615,97 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    // spec/app/shell/index.md, "Standalone Camera keeps the resting dock off its controls"
+    @Test
+    public void signedCameraHidesOnlyTheRestingDockWithoutAccessibility() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        var controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            var registry = IAlphaContextRegistry.Stub.asInterface(registryHost.get().onBind(new Intent()));
+            var packages = Shadows.shadowOf(app.getPackageManager());
+            var signer = new Signature("01");
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
+            String camera = AlphaIpcContract.NATIVE_CAMERA_PACKAGE;
+            installOverlayFixtureCaller(camera, signer, 22_020);
+            installOverlayFixtureCaller("ai.alphacompute.camera", signer, 22_021);
+            controller.onAccessibilityDisconnected();
+            controller.attachFallbackService(app);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+
+            new OverlayFixtureBar(22_021).report(registry, true);
+            packages.setPackagesForUid(22_020, camera, "other.test");
+            new OverlayFixtureBar(22_020).report(registry, true);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            packages.setPackagesForUid(22_020, camera);
+            var visit = new OverlayFixtureBar(22_020);
+            visit.report(registry, true);
+            drainOverlayFrame();
+            assertTrue(AlphaContextRegistryService.cameraOwnsRestingDock());
+            assertEquals("", AlphaContextRegistryService.currentForegroundAppBarOwnerPackage());
+            assertFalse(AlphaContextRegistryService.hasForegroundAppBarOwner());
+            assertFalse(controller.isSensitiveHidden());
+            assertFalse(controller.isRootVisible());
+            assertTrue((controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+
+            controller.expandFromAssist("widget", "Check status", false);
+            drainOverlayFrame();
+            assertTrue(controller.isSheetExpanded() && controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+            controller.collapseToPill();
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+            controller.onVoicePlaybackState(true);
+            drainOverlayFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.VOICE_ACTIVE, controller.currentMode());
+            assertTrue(controller.isRootVisible());
+            controller.onVoicePlaybackState(false);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+            controller.onControlState(true, camera, "Camera", 1, 2);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            controller.onControlState(false, "", "", 0, 0);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+
+            var newer = new OverlayFixtureBar(22_020);
+            newer.report(registry, true);
+            visit.report(registry, false);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+            Shadows.shadowOf(newer.token()).getDeathRecipients().forEach(IBinder.DeathRecipient::binderDied);
+            visit.report(registry, true);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+
+            var returning = new OverlayFixtureBar(22_020);
+            returning.report(registry, true);
+            controller.onForegroundWindowChanged(camera, "CameraActivity", false, false);
+            drainOverlayFrame();
+            controller.onAccessibilityDisconnected();
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+            returning.report(registry, false);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        } finally {
+            ShadowBinder.reset();
+            registryHost.destroy();
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            controller.detachFallbackService(app);
+            drainOverlayFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
     private static final class BrowserSource extends IAlphaBrowserPageSource.Stub {
         IBinder.DeathRecipient death;
         int unlinks;

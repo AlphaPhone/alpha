@@ -385,7 +385,7 @@ public final class AlphaFloatingOverlayController implements
         if (act.contains("incall") || act.contains("callactivity") || "com.android.dialer".equals(pkg)) {
             return AppMode.CALL;
         }
-        if ("ai.alphacompute.native.camera".equals(pkg)
+        if (AlphaIpcContract.NATIVE_CAMERA_PACKAGE.equals(pkg)
             || "ai.alphacompute.camera".equals(pkg)
             || pkg.contains(".camera")
             || act.contains("camera")) {
@@ -1112,7 +1112,11 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private boolean canStowDock() {
-        return mode == Mode.PILL && !controlActive && !isVoiceSessionActive() && foregroundAppMode != AppMode.CAMERA;
+        return mode == Mode.PILL && !controlActive && !isVoiceSessionActive() && currentAppMode() != AppMode.CAMERA;
+    }
+
+    private boolean cameraHidesDock() {
+        return mode == Mode.PILL && !controlActive && !isVoiceSessionActive() && currentAppMode() == AppMode.CAMERA;
     }
 
     /**
@@ -1708,7 +1712,8 @@ public final class AlphaFloatingOverlayController implements
 
     /** Returns the classified presentation mode for the current foreground app window. */
     public AppMode currentAppMode() {
-        return foregroundAppMode;
+        if (AlphaContextRegistryService.cameraOwnsRestingDock()) return AppMode.CAMERA;
+        return !foregroundConfirmed && foregroundAppMode == AppMode.CAMERA ? AppMode.STANDARD : foregroundAppMode;
     }
 
     /** Returns the active overlay surface mode for diagnostics and unit tests. */
@@ -1997,8 +2002,7 @@ public final class AlphaFloatingOverlayController implements
             boolean hiddenAmbient = ALWAYS_HIDE_PACKAGES.contains(effectivePkg);
             boolean assistantHidden = isFullScreenAssistantSurface(effectivePkg);
             boolean wasAssistantHidden = assistantForegroundHidden;
-            boolean wasCameraHidden = foregroundAppMode == AppMode.CAMERA
-                && mode == Mode.PILL && !controlActive && !isVoiceSessionActive();
+            boolean wasCameraHidden = cameraHidesDock();
             AppMode nextAppMode = resolveAppMode(effectivePkg, effectiveAct);
             boolean enteringHome = AlphaDockLayoutPolicy.isHomeLauncherPackage(effectivePkg)
                 && !effectivePkg.equals(previousPkg);
@@ -2016,8 +2020,7 @@ public final class AlphaFloatingOverlayController implements
             foregroundPackage = effectivePkg;
             foregroundActivity = effectiveAct;
             foregroundAppMode = nextAppMode;
-            boolean nextCameraHidden = nextAppMode == AppMode.CAMERA
-                && mode == Mode.PILL && !controlActive && !isVoiceSessionActive();
+            boolean nextCameraHidden = cameraHidesDock();
             chatClient.setForegroundAppMode(nextAppMode.wireName());
             boolean ownerSheet = mode == Mode.SHEET && coreAssistVisit != null
                 && coreAssistVisit.currentLocalAssistant(effectivePkg);
@@ -2629,7 +2632,7 @@ public final class AlphaFloatingOverlayController implements
         if (!isDeviceLocked() && !isSensitiveHidden() && mode == Mode.SHEET) chatClient.onFilesListing();
     }
 
-    /** Reconciles the ambient window with the foreground communications app's signed lifecycle report. */
+    /** Reconciles the ambient window with the foreground app's signed lifecycle report. */
     public void onForegroundAppBarChanged() {
         if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
         mainHandler.post(() -> {
@@ -4492,7 +4495,7 @@ public final class AlphaFloatingOverlayController implements
                 && !activePlacement.wideBar()
                 && !controlActive
                 && !isVoiceSessionActive()
-                && foregroundAppMode != AppMode.CAMERA) {
+                && currentAppMode() != AppMode.CAMERA) {
                 float slopPx = dp(startedOnButton
                     ? AlphaDockLayoutPolicy.BUTTON_DRAG_SLOP_DP
                     : AlphaDockLayoutPolicy.DRAG_SLOP_DP);
@@ -8707,7 +8710,7 @@ public final class AlphaFloatingOverlayController implements
     private AlphaDockLayoutPolicy.ResolvedPlacement resolveCurrentPlacement() {
         boolean activeStrip = controlActive || isVoiceSessionActive() || mode == Mode.VOICE_ACTIVE || mode == Mode.CONTROL_ACTIVE;
         return AlphaDockLayoutPolicy.resolvePlacement(
-            foregroundAppMode,
+            currentAppMode(),
             foregroundPackage,
             activeStrip,
             customPosition,
@@ -9388,7 +9391,7 @@ public final class AlphaFloatingOverlayController implements
             || isSensitiveHidden()
             || systemOverlayHidden
             || (isAssistantSurfaceActive() && mode == Mode.PILL && !controlActive && !isVoiceSessionActive())
-            || (foregroundAppMode == AppMode.CAMERA && mode == Mode.PILL && !controlActive && !isVoiceSessionActive())
+            || cameraHidesDock()
             || (externalImeVisible && mode != Mode.SHEET)
             || dodging
             || pickerHidden || screenConsentHidden;

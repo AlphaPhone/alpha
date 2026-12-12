@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.camera
 
+import ai.alphacompute.ipc.ForegroundAppBar
 import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
@@ -104,6 +105,7 @@ internal class DocumentScanTask(application: Application) : AndroidViewModel(app
 class SecureCameraActivity : CameraActivity()
 
 open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
+    private val foregroundAppBar by lazy(LazyThreadSafetyMode.NONE) { ForegroundAppBar(this) }
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var cameraController: CameraXController
     private val scans by viewModels<DocumentScanTask>()
@@ -342,6 +344,11 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         setIntent(intent)
         handleIncomingIntent(intent)
         publishPreview()
+    }
+
+    // spec/app/shell/index.md, "Standalone Camera keeps the resting dock off its controls"
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        foregroundAppBar.setTopResumed(topResumed)
     }
 
     override fun onStart() {
