@@ -7,6 +7,8 @@ import ai.alphacompute.nativeipc.PhoneUseState
 import ai.alphacompute.nativeipc.ReversibleProfileManager
 import ai.alphacompute.nativeipc.ProfilePreviewState
 import ai.alphacompute.os.settings.AlphaThemeProvider
+import ai.alphacompute.os.settings.OverlayChatReset
+import ai.alphacompute.os.settings.rememberClearChat
 import ai.alphacompute.os.settings.SettingsProfilePreviewVisit
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
 import ai.alphacompute.nativeui.components.SettingsActionRow
@@ -30,6 +32,7 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.GppGood
 import androidx.compose.material.icons.rounded.Layers
@@ -85,6 +88,7 @@ private enum class ProfilePreview(val id: String, val title: String, val label: 
 @Composable
 internal fun PhoneUseScreen(
     state: PhoneUseState,
+    reset: OverlayChatReset,
     seeScreenEnabled: Boolean = AlphaThemeProvider.DEFAULT_SEE_SCREEN_ENABLED,
     askBeforeActingEnabled: Boolean = true,
     onBack: () -> Unit,
@@ -104,6 +108,7 @@ internal fun PhoneUseScreen(
 ) {
     val context = LocalContext.current
     val currentState by rememberUpdatedState(state)
+    val clearChat = rememberClearChat(reset) { current() && currentState.previewingProfile == null }
     val openPreview: suspend (ProfilePreview) -> Boolean? = { preset ->
         val expected = onPreviewProfile(preset.id, true)
         if (expected == null) false else {
@@ -174,6 +179,14 @@ internal fun PhoneUseScreen(
                         leadingIcon = Icons.Rounded.VerifiedUser,
                         checked = askBeforeActingEnabled,
                         onCheckedChange = onAskBeforeActingToggle,
+                    )
+                }
+                item {
+                    SettingsActionRow(
+                        title = "Clear chat",
+                        leadingIcon = Icons.Rounded.ChatBubbleOutline,
+                        enabled = !reset.active,
+                        onClick = clearChat,
                     )
                 }
                 item {

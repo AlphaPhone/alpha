@@ -48,6 +48,11 @@ public final class AlphaOverlayReviewQueueTest {
         return new AlphaOverlayChatClient.ConversationSummary(id, room, "Chat", 1);
     }
 
+    private static void startGuardedChat(AlphaFloatingOverlayController overlay) {
+        callInstanceMethod(overlay, "requestChatSwitch",
+            from(AlphaOverlayChatClient.ConversationSummary.class, null), from(List.class, List.of()));
+    }
+
     private static void chooseSavedChat(AlphaFloatingOverlayController overlay, String id, String room) {
         callInstanceMethod(overlay, "requestChatSwitch",
             from(AlphaOverlayChatClient.ConversationSummary.class, chat(id, room)), from(List.class, List.of()));
@@ -60,11 +65,10 @@ public final class AlphaOverlayReviewQueueTest {
             reopenSheetOverlay(overlay, activity.get());
             AlphaOverlayChatClient client = getField(overlay, "chatClient");
             EditText editor = getField(overlay, "inputField");
-            View start = getField(overlay, "sheetNewChatButton");
             client.activateConversation(chat("one", "room"), 5);
             editor.setText("  exact words  ");
             editor.setSelection(2, 7);
-            start.performClick();
+            startGuardedChat(overlay);
             assertEquals("", editor.getText().toString());
             assertEquals("", client.activeConversationId());
             editor.setText("new chat draft");
@@ -74,7 +78,7 @@ public final class AlphaOverlayReviewQueueTest {
             assertEquals("  exact words  ", editor.getText().toString());
             assertEquals(2, editor.getSelectionStart());
             assertEquals(7, editor.getSelectionEnd());
-            start.performClick();
+            startGuardedChat(overlay);
             assertEquals("new chat draft", editor.getText().toString());
 
             for (var other : List.of(new AlphaAgentService.Session(5, "other"), new AlphaAgentService.Session(6, "owner"))) {
@@ -97,12 +101,11 @@ public final class AlphaOverlayReviewQueueTest {
             AlphaOverlayChatClient client = getField(overlay, "chatClient");
             client.activateConversation(chat("one", "room"), 5);
             EditText editor = getField(overlay, "inputField");
-            View start = getField(overlay, "sheetNewChatButton");
             editor.setText("keep this");
             overlay.addPendingAttachmentForTest(new AlphaOverlayAttachments.AttachmentItem(
                 "id", "file.txt", "text/plain", "YQ==", false));
             for (String decision : List.of("cancel", "edit", "approve")) {
-                start.performClick();
+                startGuardedChat(overlay);
                 shadowOf(Looper.getMainLooper()).idle();
                 View card = getField(overlay, "screenReviewRow");
                 assertNotNull(card);
@@ -143,8 +146,7 @@ public final class AlphaOverlayReviewQueueTest {
             assertEquals("one", client.activeConversationId());
             assertEquals("newer words", editor.getText().toString());
             overlay.beginAssistantTurnForTest();
-            View start = getField(overlay, "sheetNewChatButton");
-            start.performClick();
+            startGuardedChat(overlay);
             assertEquals("one", client.activeConversationId());
             assertEquals("newer words", editor.getText().toString());
             assertTrue(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
@@ -613,9 +615,7 @@ public final class AlphaOverlayReviewQueueTest {
         assertEquals("rev-cal-stale", getField(overlay, "pendingReviewId"));
         assertNotNull(getField(overlay, "screenReviewRow"));
 
-        View newChatBtn = overlay.debugRootView().findViewById(R.id.alpha_overlay_new_chat);
-        assertNotNull(newChatBtn);
-        newChatBtn.performClick();
+        startGuardedChat(overlay);
         shadowOf(Looper.getMainLooper()).idle();
 
         assertNull(getField(overlay, "pendingReviewId"));

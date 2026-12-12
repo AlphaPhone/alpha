@@ -44,7 +44,7 @@ class AssistantStateTest {
             original,
         )
         assertTrue(report("cloud") === original)
-        assertEquals("Prompts and the context you share go to Alpha Cloud.", original.inferenceProvider.value?.disclosure())
+        assertEquals("Alpha Cloud", original.inferenceProvider.value?.label)
         assertTrue(ResidentSession.read("""{"state":"running","ownerScope":"${original.ownerScope}","epoch":5}""", original) === original)
         assertNull(original.inferenceProvider.value)
         assertTrue(report("openai") === original)

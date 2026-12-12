@@ -1010,7 +1010,7 @@ function promptDestination() {
           if (ticket !== revision || !config.enabled || !config.configured) return;
           const base = config.baseUrl.trim().replace(/\/+$/u, "");
           const preset = Object.values(DIRECT_LLM_PRESETS).find((entry) => entry.baseUrl !== "" && entry.baseUrl === base);
-          recipient = (preset?.label ?? "your configured provider") + " using your key";
+          recipient = preset?.label ?? "Custom provider";
           notify();
         }).catch(() => undefined);
       };
@@ -1029,7 +1029,7 @@ export function IosPromptRecipient({ describe }: { describe: (recipient: string)
   const current = useMemo(promptDestination, []);
   const recipient = useSyncExternalStore(current.subscribe, current.snapshot, current.snapshot);
   const { host } = useSyncExternalStore(iosHostStore.subscribe, iosHostStore.snapshot, iosHostStore.snapshot);
-  if (host.mode === "remote" && host.remoteUrl !== "") return describe("your paired Mac");
+  if (host.mode === "remote" && host.remoteUrl !== "") return describe("Paired Mac");
   return recipient === undefined ? null : describe(recipient);
 }
 

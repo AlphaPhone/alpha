@@ -218,7 +218,33 @@ function labDevice(adb: Adb, avd: string) {
     await focused(host);
     await waitFor(live, state => state.mode !== "SHEET" && state.sheet === "none", "Sheet remained mounted after Back");
   }
-  return { shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, tap, control, open, closeIdleSheet, dismiss };
+  async function capture(settled: Readout, clock: string) {
+    requireEvidence(settled.seeScreen === "true" && settled.captureEnabled === "true" && settled.screenCurrent === "true"
+      && settled.composerBusy === "false" && settled.attachments === "0", "Screen or draft changed before capture");
+    const window = tap(SHEET, settled.capture);
+    const next = await waitFor(live, state => state.attachments !== "0" || state.screenshotChoice?.startsWith("["),
+      "Explicit screenshot or screenshot choice missing");
+    if (next.attachments === "0") {
+      const choice = next.screenshotChoice;
+      verifyScreenshotChoice(next, settled, choice);
+      await sleepMs(650);
+      verifyDevice();
+      verifyScreenshotChoice(live(), settled, choice);
+      const top = shell("dumpsys", "activity", "activities").match(/topResumedActivity=[^\n]* u0 ([\w.]+)\//)?.[1];
+      requireEvidence(top === clock, "Clock changed before choosing screenshot");
+      tap(SHEET, choice, window, () => verifyScreenshotChoice(live(), settled, choice));
+    }
+    return window;
+  }
+  return { shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, tap, control, open, closeIdleSheet, dismiss, capture };
+}
+
+function verifyScreenshotChoice(state: Readout, original: Readout, bounds: string): void {
+  requireEvidence(state.screenshotChoice === bounds && state.mode === "SHEET" && state.seeScreen === "true"
+    && state.screenCurrent === "true" && state.screenOwned === "false" && state.captureEnabled === "true"
+    && state.composerBusy === "false" && state.attachments === "0" && state.composerRevision === original.composerRevision
+    && state.turnInFlight === "false" && state.voiceListening === "false" && state.voiceSpeaking === "false"
+    && state.controlActive === "false" && state.voicePaused === "false", "Screenshot action or screen changed");
 }
 
 export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<CommandResult> {
@@ -236,7 +262,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
   const adb = execute ?? ((...args) => execFileSync(path.join(resolveAndroidSdkRoot(), "platform-tools/adb"),
     ["-s", serial, ...args], { encoding: "utf8", timeout: 20_000, maxBuffer: 4_194_304, stdio: ["ignore", "pipe", "pipe"] }));
   const {
-    shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, tap, control, open, closeIdleSheet, dismiss,
+    shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, tap, control, open, closeIdleSheet, dismiss, capture,
   } = labDevice(adb, avd);
   let staged: { window: string; revision: string } | undefined;
   async function tapOverlay(key: "attach" | "capture" | "remove" | "stop", host = SHEET, read = live) {
@@ -258,9 +284,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
         && settled.voiceListening === "false" && settled.voiceSpeaking === "false", "Clock or the idle sheet changed");
     }
     if (key === "capture") {
-      requireEvidence(settled.seeScreen === "true" && settled.captureEnabled === "true" && settled.screenCurrent === "true"
-        && settled.composerBusy === "false" && settled.attachments === "0", "Screen or draft changed before capture");
-      const window = tap(host, settled.capture);
+      const window = await capture(settled, clock);
       staged = { window, revision: String(BigInt(settled.composerRevision) + 1n) };
     } else if (key === "remove") {
       if (!staged || settled.attachments !== "1" || settled.composerRevision !== staged.revision) {

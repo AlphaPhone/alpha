@@ -224,7 +224,7 @@ it('Names the hosted destination in an empty chat and beside the next draft only
   const world = { ...scene(), phone: true };
   const opened = await openAssistant(world);
   const { alpha } = opened;
-  const cloud = "Prompts and the context you share go to Alpha Cloud.";
+  const cloud = "Alpha Cloud";
   const label = () => {
     const id = document.querySelector("textarea[aria-label='Message Alpha']")?.getAttribute("aria-describedby");
     return id ? document.getElementById(id)?.querySelector("[data-alpha-inference]")?.textContent : undefined;

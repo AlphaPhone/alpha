@@ -18,11 +18,6 @@ public enum HostedInference {
         this.label = label;
     }
 
-    public String disclosure() {
-        String recipient = this == CUSTOM ? "your configured provider" : label;
-        return "Prompts and the context you share go to " + recipient + (this == CLOUD ? "." : " using your key.");
-    }
-
     public static HostedInference fromId(String id) {
         for (HostedInference provider : values()) {
             if (provider.id.equals(id)) return provider;

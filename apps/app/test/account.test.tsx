@@ -1653,7 +1653,7 @@ describe("Account", () => {
         expect(document.querySelector('[data-testid="ios-active-engine-banner"]')?.textContent).toContain("Cerebras · qwen-3.8-27b");
         expect(statusHost.textContent).toContain("Cerebras · qwen-3.8-27b");
         expect(directLlmCard.textContent).toContain("Saved in Keychain: csk-...9999");
-        expect(destination()).toBe("Prompts and the context you share go to Cerebras using your key.");
+        expect(destination()).toBe("Cerebras");
       });
       expect(savedLlmPayloads[0]).toMatchObject({
         enabled: true,
