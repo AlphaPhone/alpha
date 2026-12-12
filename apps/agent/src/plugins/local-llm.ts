@@ -702,7 +702,27 @@ function ownerPrefix(latest: Record<string, unknown> | undefined): string {
   return start > 0 && start === text.lastIndexOf(HOST_NOTE_SEPARATOR) ? text.slice(0, start) : "";
 }
 
-function screenCommand(request: string, { controls, truncated }: ScreenDescription): NamedScreenOperation | UnavailableControl | undefined {
+/** Resolve a natural qualifier only for one control that still requires the owner's review. */
+function reviewedScreenRequest(request: string, { controls, view, truncated }: ScreenDescription): string {
+  if (truncated) return request;
+  const press = /^(?:press|tap|click) ((.+) in ([a-z][a-z0-9-]*))$/iu.exec(request);
+  const fill = /^fill the (.+?) with (.+)$/iu.exec(request);
+  const name = press?.[2] ?? fill?.[1];
+  if (!name || (press && press[3]?.toLowerCase() !== view)) return request;
+  const lower = request.toLowerCase();
+  if (controls.some(({ label }) => press ? label.toLowerCase() === press[1]?.toLowerCase()
+    : lower.startsWith("fill " + label.toLowerCase() + " with "))) return request;
+  const [target, other] = controls.filter(({ label }) => label.toLowerCase() === name.toLowerCase());
+  if (!target || other || target.role !== (press ? "button" : "field") || screenControlRun(target, false) !== "ControlNeedsReview") return request;
+  if (press) return dedicatedPress.test(target.label) ? request : "Press " + target.label;
+  return fill?.[2] ? "Fill " + target.label + " with " + fill[2] : request;
+}
+
+const dedicatedPress = /^(?:send|resend|call|dial|place call|voice call|video call|approve|confirm|allow|authorize)$/iu;
+
+function screenCommand(original: string, screen: ScreenDescription): NamedScreenOperation | UnavailableControl | undefined {
+  const { controls, truncated } = screen;
+  const request = reviewedScreenRequest(original, screen);
   const press = /^(?:press|tap|click) (.+)$/iu.exec(request)?.[1];
   const fill = literalScreenFill(controls, request);
   const named = press && !controls.some((control) => control.label.toLowerCase() === press.toLowerCase())
@@ -727,7 +747,7 @@ function screenCommand(request: string, { controls, truncated }: ScreenDescripti
     && controls.filter((c) => c.role === "field" && /\bsearch\b/iu.test(c.label)).length === 1;
   if (target.toLowerCase() !== label.toLowerCase() && !pluralTab && !uniqueSearch) return unavailable;
   if (press !== undefined) {
-    if (choice.control.answers || /^(?:send|resend|call|dial|place call|voice call|video call|approve|confirm|allow|authorize)$/iu.test(target)) return undefined;
+    if (choice.control.answers || dedicatedPress.test(target)) return undefined;
     return { type: "screen_press", label: target };
   }
   const value = fill?.value ?? supplied;

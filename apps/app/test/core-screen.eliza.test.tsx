@@ -2,7 +2,7 @@
 import { expect, it } from "vitest";
 import { attachCoreScreen } from "../src/assistant/core-screen.vibe";
 import { fresh } from "../src/platform/preferenceDocuments.vibe";
-import { createResidentConversation, elizaOwner, onScreen } from "./eliza/conversation.ts";
+import { createResidentConversation, elizaOwner, expectCoreReview, onScreen } from "./eliza/conversation.ts";
 import { forward } from "./eliza/forward.ts";
 import { plugIn } from "./fakes/phone.ts";
 import { plugins } from "./fakes/plugins.ts";
@@ -208,7 +208,9 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     const request = "Fill the Title with Draft from Ask Alpha";
     await prompt("approve-note", request, fill);
     const exact = { lease, role: "field", label: "Title", value: title };
-    await onScreen(() => expect(card).toMatchObject({ id: "approve-note", title: "Fill “Title”", action: exact }), 60_000);
+    const reviewing = { card: () => card, replies, exchanges };
+    await expectCoreReview(reviewing, "approve-note");
+    expect(card).toMatchObject({ id: "approve-note", title: "Fill “Title”", action: exact });
     expect(noteTitle).toBe(existingTitle);
     expect(actions).toHaveLength(3);
     approve?.({ approved: true });
@@ -232,7 +234,8 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       const count = actions.length;
       await prompt(app, request, { type: "screen_fill", label, value });
       const exact = { lease, role: "field", label, value };
-      await onScreen(() => expect(card).toMatchObject({ id: app, title: `Fill “${label}”`, action: exact }), 60_000);
+      await expectCoreReview(reviewing, app);
+      expect(card).toMatchObject({ id: app, title: `Fill “${label}”`, action: exact });
       expect(draft).toBe(previous);
       expect(actions).toHaveLength(count);
       approve?.({ approved: true });

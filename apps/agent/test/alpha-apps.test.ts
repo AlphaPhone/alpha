@@ -2313,6 +2313,34 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           } } }],
         });
         expect(await ask(typeCity, { ...city, hosted: true })).toMatchObject(hostedFill("Search cities", "Tokyo"));
+        const reviewedField = { role: "field", label: "Message", consequence: "destructive" } as const;
+        const reviewedDone = { role: "button", label: "Done", consequence: "destructive" } as const;
+        const draftWords = "Bring a jacket, then meet at the station";
+        const draftRequest = "Fill the Message with " + draftWords;
+        const draftControl = { view: "messages", displayed: [reviewedField] } as const;
+        expect(await ask(draftRequest, draftControl)).toMatchObject(proposal({ type: "screen_fill", label: "Message", value: draftWords }));
+        expect(await ask(draftRequest, { ...draftControl, hosted: true })).toMatchObject(hostedFill("Message", draftWords));
+        expect(await ask("Press Done in Notes", { displayed: [reviewedDone] })).toMatchObject(proposal({ type: "screen_press", label: "Done" }));
+        expect(await ask("Press Done in Notes", { displayed: [reviewedDone, { role: "button", label: "Done in Notes" }] }))
+          .toMatchObject(proposal({ type: "screen_press", label: "Done in Notes" }));
+        expect(await ask(draftRequest, { displayed: [reviewedField, { role: "field", label: "the Message" }] }))
+          .toMatchObject(proposal({ type: "screen_fill", label: "the Message", value: draftWords }));
+        const notOffered = { toolChoice: "none", tools: [] };
+        for (const displayed of [
+          [reviewedField, { ...reviewedField, label: "MESSAGE" }],
+          [{ ...reviewedField, disabled: true }],
+          [{ role: "field", label: "Message" }],
+        ] as const) {
+          expect(await ask(draftRequest, { displayed, hosted: true })).toMatchObject(notOffered);
+        }
+        expect(await ask(draftRequest, { ...draftControl, hosted: true, reading: { layer: "messages-new", text: "", truncated: true } }))
+          .toMatchObject(notOffered);
+        expect(await ask("Press Done in Files", { displayed: [reviewedDone], hosted: true })).toMatchObject(notOffered);
+        expect(await ask("Press Done in Notes", { displayed: [{ role: "button", label: "Done" }], hosted: true })).toMatchObject(notOffered);
+        expect(await ask("Press Send in Messages", { view: "messages", displayed: [{ ...reviewedDone, label: "Send" }], hosted: true }))
+          .toMatchObject(notOffered);
+        expect(await ask(draftRequest, { ...draftControl, signed: false })).toMatchObject(inference);
+        expect(await ask(draftRequest, { ...draftControl, sensitive: true })).toMatchObject(inference);
         const keypad = { view: "phone", displayed: [{ role: "tab", label: "Keypad" }] } as const;
         expect(await ask("Tap the keypad tab", keypad)).toMatchObject(proposal({ type: "screen_press", label: "Keypad" }));
         expect(await ask("Tap the Keypad button", keypad)).toMatchObject(inference);
