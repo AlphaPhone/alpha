@@ -17,9 +17,18 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   }
   const { world, enrollment, exchanges, agent: connected, conversation } = await createResidentConversation(mine);
   let statusAvailable = true;
-  const agent = (request: Request) => !statusAvailable && new URL(request.url).pathname === "/api/status"
-    ? Promise.resolve(new Response("{}", { status: 503 }))
-    : connected(request);
+  let scriptedFrames: readonly unknown[] | undefined;
+  const scriptedPosts: string[] = [];
+  const agent = (request: Request) => {
+    const path = new URL(request.url).pathname;
+    if (!statusAvailable && path === "/api/status") return Promise.resolve(new Response("{}", { status: 503 }));
+    if (scriptedFrames !== undefined && request.method === "POST" && (path.endsWith("/messages/stream") || path.endsWith("/messages"))) {
+      scriptedPosts.push(path);
+      const body = scriptedFrames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("");
+      return Promise.resolve(new Response(body, { headers: { "content-type": "text/event-stream" } }));
+    }
+    return connected(request);
+  };
   let sendEvent: ((name: string, value: unknown) => void) | undefined;
   let approve: ((value: { approved: boolean }) => void) | undefined;
   let lease = "";
@@ -135,10 +144,42 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     lease = crypto.randomUUID();
     sendEvent?.("turn", { id: "resident-unavailable", text: "Press Grid view", conversation });
     await onScreen(() => expect(replies.find(({ id }) => id === "resident-unavailable"))
-      .toMatchObject({ kind: "failed" }), 60_000);
+      .toMatchObject({ kind: "failed", failureKind: "peer_unavailable" }), 60_000);
     expect(actions).toEqual([]);
     expect(exchanges.some(({ path }) => path.endsWith("/messages/stream"))).toBe(false);
     statusAvailable = true;
+
+    const done = { type: "done", fullText: "", messageId: "a", userMessageId: "u", agentName: "Alpha", actionResults: [] };
+    const askWithFrames = async (frames: readonly unknown[]) => {
+      scriptedFrames = frames;
+      lease = crypto.randomUUID();
+      const id = lease;
+      sendEvent?.("turn", { id, text: "Reply with the word peach only", conversation });
+      await onScreen(() => expect(replies.some((reply) => reply.id === id && reply.kind !== "preview")).toBe(true), 60_000);
+      scriptedFrames = undefined;
+      expect(scriptedPosts.splice(0)).toEqual([`/api/conversations/${conversation.id}/messages/stream`]);
+      return replies.filter((reply) => reply.id === id).map(({ id: _id, ...reply }) => reply);
+    };
+
+    // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken"
+    expect(await askWithFrames([
+      { type: "token", fullText: "apricot", provisional: true },
+      { type: "token", text: "?" },
+      { type: "token", fullText: "peach", provisional: false },
+      { ...done, fullText: "peach" },
+    ])).toEqual([{ kind: "preview", text: "peach" }, { kind: "finished", text: "peach" }]);
+
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"; spec/app/assistant/reply.md, "Story: Know what my agent changed"
+    for (const [frame, expected] of [
+      [{ ...done, failureKind: "no_provider" }, { failureKind: "no_provider" }],
+      [{ ...done, failureKind: "limit_reached", retryAfterMs: 5500 }, { failureKind: "rate_limited", retryAfterMs: 5500 }],
+      [{ ...done, failureKind: "provider_issue", cutOffEffect: "applied" }, { failureKind: "applied" }],
+      [{ type: "error", code: "private diagnostic", message: "private detail" }, { failureKind: "unknown" }],
+    ] as const) {
+      expect(await askWithFrames([frame])).toEqual([{ kind: "failed", ...expected }]);
+    }
+    expect(actions).toEqual([]);
+
     const prompt = async (id: string, text: string, operation: { type: "screen_press" | "screen_fill"; label: string; value?: string }, reply = "I can do that.") => {
       lease = crypto.randomUUID();
       await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation } }, text);
@@ -161,7 +202,9 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     await mine.script({ kind: "stall", first: "[answer] Reading the toolbar" }, interrupted);
     lease = crypto.randomUUID();
     sendEvent?.("turn", { id: "interrupted", text: interrupted, conversation });
-    await onScreen(() => expect(replies.some(({ id, kind }) => id === "interrupted" && kind === "preview")).toBe(true), 60_000);
+    await onScreen(() => expect(exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(interrupted))?.answered)
+      .toMatch(/"type"\s*:\s*"token"/u), 60_000);
+    expect(replies.filter(({ id }) => id === "interrupted")).toEqual([]);
     lease = "";
     sendEvent?.("stop", { id: "interrupted" });
     const after = "What is still on the toolbar?";
