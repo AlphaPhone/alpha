@@ -14,6 +14,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import ai.alphacompute.nativeapp.common.ui.AlphaCoreWaitingScreen
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import android.app.Application
@@ -25,10 +26,6 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -39,8 +36,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
@@ -151,9 +146,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
             val observed = agentTransport.ownerSession.collectAsState().value
             if (session == null || session !== observed) {
                 AlphaAppTheme {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        TextButton(onClick = agentTransport::connect) { Text("Waiting for Alpha. Retry") }
-                    }
+                    AlphaCoreWaitingScreen(onRetry = agentTransport::connect)
                 }
                 return@setContent
             }

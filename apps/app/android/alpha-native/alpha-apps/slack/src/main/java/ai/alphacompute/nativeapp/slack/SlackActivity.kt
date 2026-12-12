@@ -11,6 +11,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import ai.alphacompute.nativeapp.common.ui.AlphaCoreWaitingScreen
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -97,9 +98,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
             val observed = agentClient.ownerSession.collectAsState().value
             if (session == null || session !== observed) {
                 AlphaCommsTheme {
-                    androidx.compose.material3.TextButton(onClick = agentClient::connect) {
-                        androidx.compose.material3.Text("Waiting for Alpha. Retry")
-                    }
+                    AlphaCoreWaitingScreen(onRetry = agentClient::connect)
                 }
                 return@setContent
             }

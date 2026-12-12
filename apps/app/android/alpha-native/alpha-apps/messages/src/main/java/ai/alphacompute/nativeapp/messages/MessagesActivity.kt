@@ -197,7 +197,9 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                     val uiState by store.uiState.collectAsState()
                     val owner = uiState.draftOwner
                     if (owner == null) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                        Surface(modifier = Modifier.fillMaxSize()) {
+                            Box(contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                        }
                         return@CompositionLocalProvider
                     }
                     val visit = access.verified

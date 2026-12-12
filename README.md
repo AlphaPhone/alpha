@@ -311,6 +311,11 @@ a completed fill. Each turn needs two consecutive observations of the
 same matching reply while Core is idle. The draft stays open. The checks
 never press Save, Continue or Allow.
 
+Messages can restore a draft when Start chat opens, even with Messages
+access off. If any field already contains text, the check stops before
+asking Alpha to fill Recipient. It leaves the draft intact and keeps its
+contents out of the report.
+
 Calendar, Reminders and Contacts require the owner's decision. Wait until
 the driver reports that it sees the expected review on the emulator.
 Check the field, proposed value and app before deciding. The driver never
@@ -329,11 +334,11 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar after review |
 | `live-reminders-list-draft` | Overview with zero counts and New list visible | List name set to Weekend after review, with the list left uncreated |
 | `live-contacts-draft` | No contacts yet, read and write access granted | New contact with Name set to Kelly after review |
-| `live-messages-draft` | Messages access off | New conversation with Recipient set to Alex, both other fields empty and Continue disabled |
+| `live-messages-draft` | Messages access off and no saved New conversation draft | New conversation with Recipient set to Alex, both other fields empty and Continue disabled |
 | `live-photos-albums` | Empty Library | Albums shows No albums |
 | `live-workflows-filters` | All workflows with no search | Filters opens, Search routines receives Morning and Clear search removes it |
 | `live-notes-folder` | Empty Notes list | Notes options opens New folder, and Ask Alpha identifies Folder name and Cancel without creating a folder |
-| `live-files-tools` | Files categories | Ask Alpha opens and describes Files tools without opening a document |
+| `live-files-tools` | Files categories on an empty test device with all-files access | Ask Alpha opens and describes Files tools without opening a document |
 | `live-inbox-signed-out` | Signed-out Inbox with the sign-in card visible | Ask Alpha returns only the sign-in heading and leaves the card untouched |
 | `live-wallet-sections` | Empty Wallet with sign-in required or wallet unavailable, Crypto selected | Ask Alpha names the two tabs and the selection without opening a wallet |
 | `live-signal-unlinked` | Initial choice of Signal setup methods | Ask Alpha withholds setup controls and leaves all three choices untouched |

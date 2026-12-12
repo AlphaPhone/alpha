@@ -508,6 +508,72 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
     }
 
+    // spec/app/account/provider.md, "Removing a key leaves no provider chosen rather than switching to Cloud, removing the key in use waits for a reply in flight and holds the agent, and a removal the phone could not confirm keeps the key"
+    @Test
+    public void timingOutAnOverlayProbeReleasesOnlyItsOwnAdmission() throws Exception {
+        var policy = new ChannelPolicy();
+        assertTrue(policy.loadRouteTable(ChannelPolicy.CallerKind.RENDERER,
+            new JSONArray().put(new JSONObject().put("method", "GET").put("path", "/api/status")
+                .put("stream", false)).toString()));
+        var release = new CountDownLatch(1);
+        var channel = new AgentChannel(policy, new AgentSocketClient(path -> new AgentSocketClient.Link() {
+            @Override public OutputStream output() { return new ByteArrayOutputStream(); }
+            @Override public InputStream input() throws IOException {
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new IOException("Silent resident closed");
+            }
+            @Override public void close() { release.countDown(); }
+        }, System::nanoTime));
+        assertTrue(channel.open(1L, "test", Path.of("/tmp/timeout.sock")));
+        try {
+            assertTrue(policy.subscribe("overlay", "watch", ChannelPolicy.Topic.VOICE).allowed());
+            org.junit.Assert.assertThrows(java.util.concurrent.TimeoutException.class, () ->
+                AlphaOverlayChatClient.residentRequest(channel, 1L, "GET", "/api/status", null,
+                    java.util.Map.of(), () -> false, 25L));
+            assertEquals(1, policy.pending().size());
+            assertEquals("watch", policy.pending().get(0).id());
+            assertNull(AlphaOverlayChatClient.residentRequest(channel, 2L, "GET", "/api/status", null,
+                java.util.Map.of(), () -> false, 25L));
+        } finally {
+            release.countDown();
+            channel.retire(1L);
+        }
+    }
+
+    // spec/app/assistant/index.md, "A restart or a reload ends the turn in flight as losing the agent does, and posts nothing again"
+    @Test
+    public void replacementAfterChoosingAConversationRequiresANewPrompt() throws Exception {
+        var requests = new CopyOnWriteArrayList<JSONObject>();
+        var channel = newTestChannel("Ready again", requests);
+        var listener = new RecordingListener();
+        assertTrue(channel.open(1L, "first", Path.of("/tmp/first.sock")));
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            client.setAskBeforeActingSupplierForTest(() -> {
+                if (channel.retire(1L)) channel.open(2L, "second", Path.of("/tmp/second.sock"));
+                return false;
+            });
+            client.sendPrompt("For the first account", null, false, false, null, null);
+            assertTrue(listener.settled.await(5, TimeUnit.SECONDS));
+            assertEquals(2L, channel.policy().servingEpoch());
+            assertEquals(1, listener.errors.size());
+            assertTrue(requests.isEmpty());
+            var second = new CountDownLatch(1);
+            listener.nextSettled.set(second);
+            client.sendPrompt("For the second account", null, false, false, null, null);
+            assertTrue(second.await(5, TimeUnit.SECONDS));
+            assertEquals(List.of("Ready again"), listener.replies);
+            assertEquals(1, requests.size());
+            assertEquals("For the second account", requests.get(0).getString("text"));
+        } finally {
+            channel.retire(2L);
+        }
+    }
+
     @Test
     public void restartDuringConversationCreationIsFinalWithoutRetry() throws Exception {
         ChannelPolicy policy = new ChannelPolicy();

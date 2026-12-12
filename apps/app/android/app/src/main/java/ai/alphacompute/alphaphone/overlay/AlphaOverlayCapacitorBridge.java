@@ -1081,13 +1081,11 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         if (BuildConfig.ALPHA_CORE_HEADLESS && AlphaAgentService.isInferenceTurn(prepared.method(), prepared.path())
             && (checked == null || !checked.current())) return FailCode.NOT_READY;
         synchronized (origin.channel().policy()) {
-            if (!origin.current()
-                || !AlphaAgentService.admitsInference(origin.epoch(), prepared.method(), prepared.path())) {
-                return FailCode.NOT_READY;
-            }
-            return origin.channel().ask(
-                owner, id, prepared.method(), prepared.path(), streamed, prepared.body(), prepared.headers(), listener
-            );
+            if (!origin.current()) return FailCode.NOT_READY;
+            // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
+            return AlphaAgentService.dispatchChecked(origin.channel().policy(), origin.epoch(),
+                prepared.method(), prepared.path(), FailCode.NOT_READY, () -> origin.channel().ask(
+                    owner, id, prepared.method(), prepared.path(), streamed, prepared.body(), prepared.headers(), listener));
         }
     }
 

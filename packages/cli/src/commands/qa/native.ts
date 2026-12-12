@@ -92,8 +92,14 @@ function frameNamed(text: string, name: string): Frame | undefined {
 }
 
 function* windowNodes(xml: string) {
-  for (const node of xml.matchAll(/<node [^>]*>/g)) {
-    const attrs = node[0];
+  const ancestors: string[] = [];
+  for (const [attrs] of xml.matchAll(/<node [^>]*>|<\/node>/g)) {
+    if (attrs === "</node>") {
+      ancestors.pop();
+      continue;
+    }
+    const parent = ancestors.at(-1);
+    if (!attrs.endsWith("/>")) ancestors.push(attrs);
     const bounds = /\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(attrs);
     if (bounds === null) continue;
     const [, l = 0, t = 0, r = 0, b = 0] = bounds.map(Number);
@@ -101,7 +107,7 @@ function* windowNodes(xml: string) {
     const text = /\btext="([^"]*)"/.exec(attrs)?.[1] ?? "";
     const description = /\bcontent-desc="([^"]*)"/.exec(attrs)?.[1] ?? "";
     const label = (text || description).replaceAll("&quot;", "\"").replaceAll("&amp;", "&").replaceAll("&#10;", "\n");
-    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, bottom: b, text, description, attrs, sized: r > l && b > t };
+    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, bottom: b, text, description, attrs, parent, sized: r > l && b > t };
   }
 }
 
@@ -640,7 +646,16 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   const has = (label: string) => labels.includes(label);
   const disabled = (label: string) => {
     const matches = controls.filter((node) => node.label === label || node.description === label);
-    return matches.length === 1 && matches[0]?.attrs.includes('enabled="false"') === true;
+    const match = matches[0];
+    if (matches.length !== 1 || !match) return false;
+    // Compose can expose an enabled TextView inside the disabled, clickable button container.
+    if (match.attrs.includes('class="android.widget.TextView"') && match.attrs.includes('clickable="false"')) {
+      const parent = match.parent;
+      return !!parent && parent.includes(`package="${pkg}"`) && parent.includes('clickable="true"')
+        && parent.includes('enabled="false"');
+    }
+    return match.attrs.includes('enabled="false"') && (match.attrs.includes('clickable="true"')
+      || match.attrs.includes('class="android.widget.Button"'));
   };
   const exposes = (value: string) => controls.some((node) => node.label.includes(value) || node.description.includes(value));
   const button = (label: "Send" | "Minimize chat") => {
@@ -675,6 +690,12 @@ class LivePrerequisite extends Error {}
 export function initialBlocker(app: LiveApp, ui: LiveWindow) {
   if (app === "Contacts" && ui.has("Allow access to view and edit your phone contacts.") && ui.has("Allow") && !ui.has("Save")) {
     return "Contacts requests access. Prepare an empty phone book with read and write access before running.";
+  }
+  if (app === "Files" && ui.has("Choose what Files can open") && ui.has("Allow all files access") && !ui.has("Files tools")) {
+    return "Files is on the access screen. Start from the categories view on an empty test device with all-files access.";
+  }
+  if (app === "Maps" && mapWith("Dark map")(ui)) {
+    return "Maps is using the light style. Start on the dark map with empty search so the final step restores the initial style.";
   }
   if (app === "Calendar" && ui.has("Open month picker") && ui.has("New event") && !ui.has("Save")
     && ui.has("Some events may be missing.") && !ui.has("Checking calendars…") && !calendarDay(ui)) {
@@ -830,10 +851,17 @@ const emptyReminders: Matches = ({ has, labels }) => has("New reminder") && has(
 function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: readonly string[],
   count: number, label: string, value: string): LiveJourney {
   const { app, receipt } = draftEditors[open];
-  const draft = (expected: string): Matches => ({ has, fields, disabled }) => form.every(has) && fields.length === count
-    && (app !== "Messages" || (disabled("Continue") && !has("Start")))
-    && fields.every((field, index) => field.text === (index === 0 ? expected : "") && field.attrs.includes('enabled="true"'))
-    && (!fields[0]?.description || fields[0].description === label);
+  const draft = (expected: string): Matches => ({ has, fields, disabled }) => {
+    if (!form.every(has) || fields.length !== count) return false;
+    if (app === "Messages") {
+      if (expected === "" && fields.some((field) => field.text !== "")) {
+        throw new Error("New conversation already contains text. Leave it untouched and start with an empty draft.");
+      }
+      if (!disabled("Continue") || has("Start")) return false;
+    }
+    return fields.every((field, index) => field.text === (index === 0 ? expected : "") && field.attrs.includes('enabled="true"'))
+      && (!fields[0]?.description || fields[0].description === label);
+  };
   const fill = { prompt: "Fill " + label + " with " + value, after: draft(value), reply: receipt };
   const last = app === "Messages" ? fill : {
     ...fill,
