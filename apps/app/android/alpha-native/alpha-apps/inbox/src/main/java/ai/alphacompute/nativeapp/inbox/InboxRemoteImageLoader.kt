@@ -10,6 +10,7 @@ import java.io.InputStream
 import java.net.InetAddress
 import java.net.Proxy
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
 import java.util.Locale
@@ -49,7 +50,8 @@ internal class InboxRemoteImageLoader(
         val started = generation.get()
         return withContext(Dispatchers.IO) {
             cache.get(url)?.let { return@withContext it }
-            val bytes = fetcher.fetch(url) ?: return@withContext null
+            val bytes = (fetcher.fetchResult(url) as? InboxRemoteImageFetchResult.Success)?.bytes
+                ?: return@withContext null
             val bitmap = decodeBoundedBitmap(bytes, MAX_DIMENSION_PX) ?: return@withContext null
             synchronized(cache) {
                 if (generation.get() != started) return@withContext null
@@ -77,12 +79,6 @@ internal class InboxRemoteImageLoader(
             bitmap
         }
     }
-
-    suspend fun loadAvatarBitmap(
-        url: String,
-        maxDimensionPx: Int = AVATAR_MAX_DIMENSION_PX,
-        minDimensionPx: Int = AVATAR_MIN_DIMENSION_PX,
-    ): Bitmap? = (loadAvatarBitmapOutcome(url, maxDimensionPx, minDimensionPx) as? InboxAvatarLoadOutcome.Hit)?.bitmap
 
     suspend fun loadAvatarBitmapOutcome(
         url: String,
@@ -182,9 +178,6 @@ internal class InboxRemoteImageLoader(
 internal class InboxRemoteImageFetcher(
     private val open: (URL) -> HttpsURLConnection = { url -> url.openConnection(Proxy.NO_PROXY) as HttpsURLConnection },
 ) {
-    fun fetch(initialUrl: String): ByteArray? =
-        (fetchResult(initialUrl) as? InboxRemoteImageFetchResult.Success)?.bytes
-
     fun fetchResult(
         initialUrl: String,
         timeoutMs: Int = TIMEOUT_MS,
@@ -203,7 +196,7 @@ internal class InboxRemoteImageFetcher(
                 open(URL(currentUrl))
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: IOException) {
+            } catch (_: SocketTimeoutException) {
                 return InboxRemoteImageFetchResult.TransientFailure
             } catch (_: Exception) {
                 return InboxRemoteImageFetchResult.PermanentMiss
@@ -252,9 +245,7 @@ internal class InboxRemoteImageFetcher(
                 }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: BlockedPeerAddressException) {
-                return InboxRemoteImageFetchResult.PermanentMiss
-            } catch (_: IOException) {
+            } catch (_: SocketTimeoutException) {
                 return InboxRemoteImageFetchResult.TransientFailure
             } catch (_: Exception) {
                 return InboxRemoteImageFetchResult.PermanentMiss
@@ -281,13 +272,11 @@ internal class InboxRemoteImageFetcher(
             requirePublicPeer(delegate.createSocket(address, port, localAddress, localPort))
     }
 
-    private class BlockedPeerAddressException(message: String) : IOException(message)
-
     private fun requirePublicPeer(socket: Socket): Socket {
         val peer = socket.inetAddress
         if (peer != null && isPublicAddress(peer)) return socket
         socket.close()
-        throw BlockedPeerAddressException("Remote image host is not a public address")
+        throw IOException("Remote image host is not a public address")
     }
 
     private fun isPublicAddress(addr: InetAddress): Boolean =

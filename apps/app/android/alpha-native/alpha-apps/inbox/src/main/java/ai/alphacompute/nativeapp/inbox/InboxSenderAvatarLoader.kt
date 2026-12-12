@@ -35,10 +35,6 @@ fun interface ContactPhotoFetcher<T : Any> {
     suspend fun loadByEmail(normalizedEmail: String): T?
 }
 
-fun interface BrandIconFetcher<T : Any> {
-    suspend fun loadUrl(httpsUrl: String): T?
-}
-
 internal sealed interface BrandFetchOutcome<out T : Any> {
     data class Hit<T : Any>(val value: T) : BrandFetchOutcome<T>
     data object PermanentMiss : BrandFetchOutcome<Nothing>
@@ -51,12 +47,10 @@ internal fun interface BrandIconOutcomeFetcher<T : Any> {
 
 internal class InboxSenderAvatarResolver<T : Any>(
     private val contactFetcher: ContactPhotoFetcher<T>,
-    private val brandFetcher: BrandIconFetcher<T>,
+    private val brandFetcher: BrandIconOutcomeFetcher<T>,
     private val brandImageValidator: (T) -> Boolean = { true },
     private val maxContactEntries: Int = DEFAULT_CONTACT_CACHE_ENTRIES,
     private val maxBrandEntries: Int = DEFAULT_BRAND_CACHE_ENTRIES,
-    private val brandOutcomeFetcher: BrandIconOutcomeFetcher<T>? = null,
-    private val parallelCandidates: Boolean = false,
 ) {
     private sealed interface CacheEntry<out T : Any> {
         data class Hit<T : Any>(val value: T) : CacheEntry<T>
@@ -135,20 +129,6 @@ internal class InboxSenderAvatarResolver<T : Any>(
         candidates: List<String>,
         startedGeneration: Int,
     ): BrandFetchOutcome<T> {
-        if (!parallelCandidates || candidates.size <= 1) {
-            var sawTransient = false
-            for (url in candidates) {
-                if (brandGeneration.get() != startedGeneration) {
-                    return BrandFetchOutcome.TransientFailure
-                }
-                when (val outcome = fetchSingleBrandCandidate(url)) {
-                    is BrandFetchOutcome.Hit -> return outcome
-                    BrandFetchOutcome.PermanentMiss -> Unit
-                    BrandFetchOutcome.TransientFailure -> sawTransient = true
-                }
-            }
-            return if (sawTransient) BrandFetchOutcome.TransientFailure else BrandFetchOutcome.PermanentMiss
-        }
         return coroutineScope {
             val deferreds = candidates.map { url ->
                 async {
@@ -190,10 +170,7 @@ internal class InboxSenderAvatarResolver<T : Any>(
     }
 
     private suspend fun fetchSingleBrandCandidate(url: String): BrandFetchOutcome<T> = try {
-        val rawOutcome = brandOutcomeFetcher?.loadUrlOutcome(url)
-            ?: brandFetcher.loadUrl(url)?.let { BrandFetchOutcome.Hit(it) }
-            ?: BrandFetchOutcome.PermanentMiss
-        when (rawOutcome) {
+        when (val rawOutcome = brandFetcher.loadUrlOutcome(url)) {
             is BrandFetchOutcome.Hit -> {
                 if (brandImageValidator(rawOutcome.value)) {
                     rawOutcome
@@ -313,15 +290,13 @@ internal class InboxSenderAvatarLoader(
 
     private val resolver = InboxSenderAvatarResolver<Bitmap>(
         contactFetcher = ContactPhotoFetcher { email -> loadLocalContactPhoto(email) },
-        brandFetcher = BrandIconFetcher { url -> remoteImageLoader.loadAvatarBitmap(url) },
-        brandOutcomeFetcher = BrandIconOutcomeFetcher { url ->
+        brandFetcher = BrandIconOutcomeFetcher { url ->
             when (val outcome = remoteImageLoader.loadAvatarBitmapOutcome(url)) {
                 is InboxAvatarLoadOutcome.Hit -> BrandFetchOutcome.Hit(outcome.bitmap)
                 InboxAvatarLoadOutcome.PermanentMiss -> BrandFetchOutcome.PermanentMiss
                 InboxAvatarLoadOutcome.TransientFailure -> BrandFetchOutcome.TransientFailure
             }
         },
-        parallelCandidates = true,
     )
 
     fun peek(rawFrom: String, allowRemoteLogos: Boolean): LoadedSenderAvatar<Bitmap>? =

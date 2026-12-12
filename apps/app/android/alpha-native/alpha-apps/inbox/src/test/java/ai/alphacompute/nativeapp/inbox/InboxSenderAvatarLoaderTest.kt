@@ -1,7 +1,12 @@
 package ai.alphacompute.nativeapp.inbox
 
-import java.io.IOException
+import java.net.ConnectException
+import java.net.MalformedURLException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -70,7 +75,7 @@ class InboxSenderAvatarLoaderTest {
                 contactCalls += email
                 if (email == "pat@stripe.com") "contact-photo-pat" else null
             },
-            brandFetcher = { url ->
+            brandFetcher = brandHits { url ->
                 brandCalls += url
                 "remote-logo-$url"
             },
@@ -96,7 +101,7 @@ class InboxSenderAvatarLoaderTest {
             contactFetcher = { email ->
                 if (email == "alice@gmail.com") "alice-contact-photo" else null
             },
-            brandFetcher = { url ->
+            brandFetcher = brandHits { url ->
                 brandCalls += url
                 "brand-logo"
             },
@@ -113,7 +118,7 @@ class InboxSenderAvatarLoaderTest {
             resolver.resolve("Stripe <alerts@stripe.com>", allowRemoteLogos = true),
         )
         assertEquals(SenderAvatarSourceKind.BRAND_LOGO, stripeWhenEnabled.kind)
-        assertEquals(listOf("https://stripe.com/apple-touch-icon.png"), brandCalls)
+        assertEquals(InboxSenderAvatarPalette.brandIconCandidateUrls("alerts@stripe.com"), brandCalls)
 
         assertNotNull(resolver.peek("Stripe <alerts@stripe.com>", allowRemoteLogos = true))
         assertNull(resolver.peek("Stripe <alerts@stripe.com>", allowRemoteLogos = false))
@@ -128,7 +133,7 @@ class InboxSenderAvatarLoaderTest {
             contactFetcher = { email ->
                 if (email == "friend@gmail.com") "friend-photo" else null
             },
-            brandFetcher = { url ->
+            brandFetcher = brandHits { url ->
                 brandCalls += url
                 when (url) {
                     "https://linear.app/favicon.png" -> "linear-favicon"
@@ -149,18 +154,19 @@ class InboxSenderAvatarLoaderTest {
             listOf(
                 "https://linear.app/apple-touch-icon.png",
                 "https://linear.app/favicon.png",
+                "https://linear.app/favicon.ico",
             ),
             brandCalls,
         )
 
         val linearCached = requireNotNull(resolver.resolve("Linear <billing@mail.linear.app>", allowRemoteLogos = true))
         assertEquals("linear-favicon", linearCached.image)
-        assertEquals(2, brandCalls.size)
+        assertEquals(3, brandCalls.size)
 
         assertNull(resolver.resolve("NoIcon <hi@no-icon-corp.example>", allowRemoteLogos = true))
-        assertEquals(5, brandCalls.size)
+        assertEquals(6, brandCalls.size)
         assertNull(resolver.resolve("NoIcon <support@no-icon-corp.example>", allowRemoteLogos = true))
-        assertEquals(5, brandCalls.size)
+        assertEquals(6, brandCalls.size)
 
         val concurrentFirst = async { resolver.resolve("Slack <a@slack.com>", allowRemoteLogos = true) }
         val concurrentSecond = async { resolver.resolve("Slack <b@mail.slack.com>", allowRemoteLogos = true) }
@@ -208,13 +214,14 @@ class InboxSenderAvatarLoaderTest {
         val svgUrl = InboxSenderAvatarPalette.brandIconCandidateUrls("hi@svg-logo.example").first()
         val safeUrl = InboxSenderAvatarPalette.brandIconCandidateUrls("hi@stripe.com").first()
 
-        assertNull(fetcher.fetch(loopbackUrl))
-        assertNull(fetcher.fetch(redirectUrl))
-        assertNull(fetcher.fetch(svgUrl))
+        assertEquals(InboxRemoteImageFetchResult.PermanentMiss, fetcher.fetchResult(loopbackUrl))
+        assertEquals(InboxRemoteImageFetchResult.PermanentMiss, fetcher.fetchResult(redirectUrl))
+        assertEquals(InboxRemoteImageFetchResult.PermanentMiss, fetcher.fetchResult(svgUrl))
         assertFalse(opened.any { it.contains("127.0.0.1") })
 
-        val fetched = requireNotNull(fetcher.fetch(safeUrl))
-        assertTrue(fetched.contentEquals(png))
+        val fetched = fetcher.fetchResult(safeUrl)
+        assertTrue(fetched is InboxRemoteImageFetchResult.Success)
+        assertTrue((fetched as InboxRemoteImageFetchResult.Success).bytes.contentEquals(png))
     }
 
     @Test
@@ -239,7 +246,7 @@ class InboxSenderAvatarLoaderTest {
                     null
                 }
             },
-            brandFetcher = { url ->
+            brandFetcher = brandHits { url ->
                 if (url == "https://figma.com/apple-touch-icon.png") {
                     val attempt = brandAttempts.incrementAndGet()
                     if (attempt == 1) {
@@ -395,7 +402,7 @@ class InboxSenderAvatarLoaderTest {
         val requested = mutableListOf<String>()
         val resolver = InboxSenderAvatarResolver<SyntheticLogo>(
             contactFetcher = { null },
-            brandFetcher = { url ->
+            brandFetcher = brandHits { url ->
                 requested += url
                 when (url) {
                     "https://acme.example/apple-touch-icon.png" -> transparentBlank
@@ -472,7 +479,7 @@ class InboxSenderAvatarLoaderTest {
         val fetchedUrls = mutableListOf<String>()
         val resolver = InboxSenderAvatarResolver(
             contactFetcher = { null },
-            brandFetcher = { url ->
+            brandFetcher = brandHits { url ->
                 fetchedUrls += url
                 if (url == "https://slack.com/favicon.ico") "slack-logo" else null
             },
@@ -492,7 +499,12 @@ class InboxSenderAvatarLoaderTest {
         val ico = byteArrayOf(0x00, 0x00, 0x01, 0x00)
         val fetcher = InboxRemoteImageFetcher { url ->
             when (url.host) {
-                "timeout.example" -> throw IOException("simulated timeout")
+                "timeout.example" -> throw SocketTimeoutException("simulated timeout")
+                "unknown-host.example" -> throw UnknownHostException(url.host)
+                "bad-tls.example" -> throw SSLHandshakeException("simulated handshake failure")
+                "unverified-peer.example" -> throw SSLPeerUnverifiedException("simulated unverified peer")
+                "refused.example" -> throw ConnectException("simulated refusal")
+                "malformed.example" -> throw MalformedURLException("simulated malformed URL")
                 "overloaded.example" -> InboxHtmlAndAvatarTest.FakeImageConnection(url, code = 503)
                 "ratelimited.example" -> InboxHtmlAndAvatarTest.FakeImageConnection(url, code = 429)
                 "missing.example" -> InboxHtmlAndAvatarTest.FakeImageConnection(url, code = 404)
@@ -522,10 +534,20 @@ class InboxSenderAvatarLoaderTest {
             InboxRemoteImageFetchResult.TransientFailure,
             fetcher.fetchResult("https://ratelimited.example/favicon.ico"),
         )
-        assertEquals(
-            InboxRemoteImageFetchResult.PermanentMiss,
-            fetcher.fetchResult("https://missing.example/favicon.ico"),
-        )
+        for (host in listOf(
+            "missing.example",
+            "unknown-host.example",
+            "bad-tls.example",
+            "unverified-peer.example",
+            "refused.example",
+            "malformed.example",
+        )) {
+            assertEquals(
+                host,
+                InboxRemoteImageFetchResult.PermanentMiss,
+                fetcher.fetchResult("https://$host/favicon.ico"),
+            )
+        }
         assertEquals(
             InboxRemoteImageFetchResult.PermanentMiss,
             fetcher.fetchResult("https://private-peer.example/favicon.ico"),
@@ -545,8 +567,7 @@ class InboxSenderAvatarLoaderTest {
         val deadAttempts = AtomicInteger()
         val resolver = InboxSenderAvatarResolver<String>(
             contactFetcher = { null },
-            brandFetcher = { null },
-            brandOutcomeFetcher = { url ->
+            brandFetcher = { url ->
                 when (url) {
                     "https://slack.com/apple-touch-icon.png",
                     "https://slack.com/favicon.png",
@@ -595,8 +616,7 @@ class InboxSenderAvatarLoaderTest {
         val canceledLowPriority = AtomicInteger()
         val resolver = InboxSenderAvatarResolver<String>(
             contactFetcher = { null },
-            brandFetcher = { null },
-            brandOutcomeFetcher = { url ->
+            brandFetcher = { url ->
                 when (url) {
                     "https://slack.com/apple-touch-icon.png" -> BrandFetchOutcome.TransientFailure
                     "https://slack.com/favicon.png" -> BrandFetchOutcome.PermanentMiss
@@ -621,7 +641,6 @@ class InboxSenderAvatarLoaderTest {
                     else -> BrandFetchOutcome.PermanentMiss
                 }
             },
-            parallelCandidates = true,
         )
 
         val slack = requireNotNull(resolver.resolve("Slack <feedback@email.slackhq.com>", allowRemoteLogos = true))
@@ -636,5 +655,9 @@ class InboxSenderAvatarLoaderTest {
         val fast = requireNotNull(resolver.resolve("Fast <team@fast.example>", allowRemoteLogos = true))
         assertEquals("fast-apple-touch", fast.image)
         assertEquals(2, canceledLowPriority.get())
+    }
+
+    private fun <T : Any> brandHits(load: suspend (String) -> T?) = BrandIconOutcomeFetcher<T> { url ->
+        load(url)?.let { BrandFetchOutcome.Hit(it) } ?: BrandFetchOutcome.PermanentMiss
     }
 }
