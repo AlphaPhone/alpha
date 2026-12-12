@@ -1,8 +1,10 @@
-lemma CountedKeepsSuffix(xs: seq<string>, drop: int)
+lemma {:induction false} CountedKeepsSuffix(xs: seq<string>, drop: int)
   ensures Std.Collections.Seq.FoldLeft((acc: Counted, id: string) => Counted((acc.at + 1), (if (acc.at >= drop) then (acc.ids + [id]) else acc.ids)), Counted(0, []), xs)
     == Counted(|xs|, if drop <= 0 then xs else if drop >= |xs| then [] else xs[drop..])
   decreases |xs|
 {
+  hide *;
+  reveal Std.Collections.Seq.FoldLeft;
   var step := (acc: Counted, id: string) => Counted((acc.at + 1), (if (acc.at >= drop) then (acc.ids + [id]) else acc.ids));
   if |xs| > 0 {
     var prefix := xs[..|xs| - 1];

@@ -316,7 +316,7 @@ lemma lawTheAppInFrontIsOnTop_ensures(s: Shell, view: View)
   KeptToFacts(s.trail, view);
 }
 
-lemma WalkKeepsAPrefixEndingAtTheView(w0: TrailWalk, xs: seq<View>, view: View)
+lemma {:induction false} WalkKeepsAPrefixEndingAtTheView(w0: TrailWalk, xs: seq<View>, view: View)
   requires |w0.kept| <= |w0.seen| && w0.kept == w0.seen[..|w0.kept|]
   requires |w0.kept| == 0 || w0.kept[|w0.kept| - 1] == view
   ensures Std.Collections.Seq.FoldLeft((walk: TrailWalk, at: View) => walkTo(walk, at, view), w0, xs).seen == w0.seen + xs
@@ -325,6 +325,8 @@ lemma WalkKeepsAPrefixEndingAtTheView(w0: TrailWalk, xs: seq<View>, view: View)
   ensures |Std.Collections.Seq.FoldLeft((walk: TrailWalk, at: View) => walkTo(walk, at, view), w0, xs).kept| == 0 || Std.Collections.Seq.FoldLeft((walk: TrailWalk, at: View) => walkTo(walk, at, view), w0, xs).kept[|Std.Collections.Seq.FoldLeft((walk: TrailWalk, at: View) => walkTo(walk, at, view), w0, xs).kept| - 1] == view
   decreases |xs|
 {
+  hide *;
+  reveal Std.Collections.Seq.FoldLeft, walkTo;
   if |xs| > 0 {
     var w1 := walkTo(w0, xs[0], view);
     assert w1.seen == w0.seen + [xs[0]];
