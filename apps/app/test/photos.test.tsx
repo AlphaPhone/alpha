@@ -45,14 +45,18 @@ const photoAction = async (label: string, menuLabel = "Photo actions") => {
 
 type Phone = ReturnType<typeof scene>;
 
+async function mountPhotos(world: Phone) {
+  const { alpha } = await open(world, only("home", "view:Photos", "notice"));
+  await press("Photos");
+  return { alpha, runtime: photosArea.runtime(alpha) };
+}
+
 /** Alpha on a phone that allows Photos every image, with `ready` done to its world first, and Photos open on the library: all three of its items listed when `whole`. */
 async function photosOpen(ready: (world: Phone) => void, whole = false) {
   const world = { ...scene(), phone: true };
   world.photos.access = { scope: "full", images: "full", videos: "denied" };
   ready(world);
-  const { alpha } = await open(world, only("home", "view:Photos", "notice"));
-  await press("Photos");
-  const runtime = photosArea.runtime(alpha);
+  const { alpha, runtime } = await mountPhotos(world);
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded");
   if (whole) {
     await press("Show more");
@@ -81,9 +85,7 @@ it.each(["denied", "full"] as const)('Reject duplicate media identities with %s 
   if (!camera) throw new Error("The Camera album has no capture");
   const conflict = { ...camera, name: "Conflicting row.jpg", revision: "different-revision" };
   world.photos.rows.splice(0, world.photos.rows.length, camera, conflict);
-  const { alpha } = await open(world, only("home", "view:Photos", "notice"));
-  await press("Photos");
-  const runtime = photosArea.runtime(alpha);
+  const { alpha, runtime } = await mountPhotos(world);
   await until(alpha, runtime, Library, (state) => state.library.status === "Failed");
   const catalog = await runtime.runPromise(Effect.flatMap(Catalog, (cache) => cache.displayed()));
   expect(catalog.rows.size).toBe(0);
@@ -118,9 +120,7 @@ it('Reject duplicate trashed identities before offering recovery (spec/app/photo
 
 it("Allow Photos and browse the library (spec/app/photos/index.md, \"Story: Give Photos access\"; spec/app/photos/index.md, \"Story: Browse the library\"; spec/app/photos/index.md, \"Story: Select photos\"; spec/app/photos/viewer.md, \"Story: Look at a photo or video\"; spec/app/photos/viewer.md, \"Story: Edit a photo or trim a video\")", async () => {
   const world = { ...scene(), phone: true, now: 1795400000000 + 86_400_000 + 240_000 };
-  const { alpha } = await open(world, only("home", "view:Photos", "notice"));
-  await press("Photos");
-  const runtime = photosArea.runtime(alpha);
+  const { alpha, runtime } = await mountPhotos(world);
   // spec/app/photos/index.md, "Story: See what Alpha took without library access"
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.rows.length === 1);
   expect([Boolean(button("Camera.jpg")), Boolean(button("Park.jpg"))]).toEqual([true, false]);
@@ -412,9 +412,7 @@ it.each(["legacy", "CameraCapture"] as const)('Resume an already-sent photo edit
 
 it('Keep Viewer open on Limited-to-Limited library updates and offer both Limited permission actions (spec/app/photos/index.md, "Story: Give Photos access"; spec/app/photos/viewer.md, "Story: Look at a photo or video")', async () => {
   const world = { ...scene(), phone: true };
-  const { alpha } = await open(world, only("home", "view:Photos", "notice"));
-  await press("Photos");
-  const runtime = photosArea.runtime(alpha);
+  const { alpha, runtime } = await mountPhotos(world);
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.access.grant === "Denied");
   await press("Allow access");
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.access.asked);
@@ -454,9 +452,7 @@ it('Stops playing when a video ends even if currentTime rounds slightly short of
     image: "", width: 1280, height: 720, size: 10_000,
     date: 1795400500000, revision: "rev-video-9", duration: 5, path: "https://localhost/_alpha_video_/clip.mp4",
   });
-  const { alpha } = await open(world, only("home", "view:Photos", "notice"));
-  await press("Photos");
-  const runtime = photosArea.runtime(alpha);
+  const { alpha, runtime } = await mountPhotos(world);
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded");
   await press("Clip.mp4");
   await until(alpha, runtime, Viewer, (state) => state.read.status === "Loaded" && state.kind === "Clip" && state.duration === 50);

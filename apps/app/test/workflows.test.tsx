@@ -96,6 +96,21 @@ async function launchWorkflows(setup?: (world: Scene) => void, requireComplete =
   return { world, alpha, area };
 }
 
+async function openDeskCheck(world: Scene) {
+  const { alpha, area } = await onList(world, { complete: true });
+  await choose("Desk check");
+  await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
+  return { alpha, area };
+}
+
+async function runningStatement() {
+  const world = scene();
+  world.workflows.stage = "Running";
+  const { alpha, area } = await runStatement(world);
+  await until(alpha, area, Runs, (state) => state.latest.status === "Running");
+  return { world, alpha, area };
+}
+
 /** Run the Monthly statement now from its page, and wait for the run in its history. */
 async function runStatement(world: Scene) {
   const { alpha, area } = await onList(world, { assistant: true });
@@ -225,9 +240,7 @@ describe("Workflows", () => {
 
   it('Reviews the exact prompt before changing whether its schedule runs (spec/app/workflows/automations.md, "Turning a prompt on or off, removing an automation, and running it now require confirmation of the row and action shown")', async () => {
     const world = scene();
-    const { alpha, area } = await onList(world, { complete: true });
-    await choose("Desk check");
-    await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
+    const { alpha, area } = await openDeskCheck(world);
     // spec/app/workflows/automations.md, "Story: See my automations"
     const toggle = "Turn Desk check on or off";
 
@@ -263,10 +276,7 @@ describe("Workflows", () => {
     });
     world.phone = true;
     world.platform.messagesReview.answer = "authorized";
-    const { alpha, area } = await onList(world, { complete: true });
-
-    await choose("Desk check");
-    await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
+    const { alpha, area } = await openDeskCheck(world);
     expect(document.querySelector('[aria-label="Phone Messages"]')).toBeNull();
     await drawn(() => alpha.back());
     await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
@@ -362,10 +372,7 @@ describe("Workflows", () => {
 
   // spec/app/workflows/runs.md, "Story: Stop a run"
   it("offers Stop again after a refused cancellation, then retires it for the confirmed run", async () => {
-    const world = scene();
-    world.workflows.stage = "Running";
-    const { alpha, area } = await runStatement(world);
-    await until(alpha, area, Runs, (state) => state.latest.status === "Running");
+    const { world, alpha, area } = await runningStatement();
     world.workflows.stopReply = Promise.resolve(Response.json({}, { status: 409 }));
     await press("Stop run", "stopRun");
     await until(alpha, area, Runs, (state) => state.stop.outcome === "Refused");
@@ -547,10 +554,7 @@ describe("Workflows", () => {
   });
 
   it('Shows normal completion if a run ends just before Stop (spec/app/workflows/runs.md, "Story: Stop a run")', async () => {
-    const world = scene();
-    world.workflows.stage = "Running";
-    const { alpha, area } = await runStatement(world);
-    await until(alpha, area, Runs, (state) => state.latest.status === "Running");
+    const { world, alpha, area } = await runningStatement();
     world.workflows.stage = "Done";
     await press("Stop run");
     await until(alpha, area, Runs, (state) => state.stop.outcome === "Refused" && state.latest.status === "Done");
@@ -777,10 +781,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
   });
 
   it('Recovers from unanswered automation changes via checkChange and letGo (spec/app/workflows/automations.md, "Story: Act on an automation")', async () => {
-    const { alpha, area } = await launchWorkflows(undefined, true);
-
-    await choose("Desk check");
-    await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
+    const { alpha, area } = await openDeskCheck(scene());
     await press("Turn Desk check on or off");
     await press("Confirm Pause");
     await until(alpha, area, Automations, (state) => state.change.attempt.outcome !== "Planned" || state.change.live);
