@@ -681,6 +681,15 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(liveStep("contacts-types", 2).after(contact(true, false))).toBe(true);
   expect(liveStep("contacts-types", 2).after(contact(false, true))).toBe(false);
   expect(liveStep("contacts-types").after(contact(true, true))).toBe(true);
+  const clip = (time: string, playing = false) => liveUi("ai.alphacompute.native.photos",
+    ["AlphaSeekLab5594.mp4", "Close photo", "Video position", playing ? "Pause" : "Play", time, "0:12"]
+      .map((name) => liveNode(name)).join(""));
+  const position = liveStep("photos-seek", 1);
+  expect(position.after(clip("0:08"))).toBe(true);
+  expect(position.after(clip("0:08", true))).toBe(false);
+  expect(position.after(clip("0:01"))).toBe(false);
+  expect(liveStep("photos-seek", 2).after(clip("0:01"))).toBe(true);
+  expect(liveStep("photos-seek", 0).reply.test("Photo viewer\nVisible controls include Play, Video position, AlphaSeekLab5594.mp4.")).toBe(false);
   const current = (nodes: string) => liveUi("ai.alphacompute.native.clock", liveNode("Add city") + liveNode("London") + nodes);
   const picker = current(liveField("Search cities", "London") + liveNode("Close add city") + liveNode("Clear search"));
   expect(result.after(picker)).toBe(true);

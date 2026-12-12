@@ -806,6 +806,9 @@ const alarms = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No a
 const repeatMonday = (on: boolean): Matches => ({ has, selected }) => has("New alarm") && has("Cancel")
   && has("Weekdays") && has("Every day") && selected("Repeat on Monday") === on
   && ["Sunday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].every((day) => selected("Repeat on " + day) === false);
+const pausedTestClip = (elapsed?: string): Matches => ({ has, labels }) => has("AlphaSeekLab5594.mp4")
+  && has("Play") && !has("Pause") && has("Close photo") && has("Video position") && has("0:12")
+  && labels.filter((label) => /^0:\d\d$/u.test(label)).length === 2 && (elapsed === undefined || has(elapsed));
 const contactKinds = (workPhone: boolean, workEmail: boolean): Matches => ({ has, fields, selected }) =>
   has("New contact") && has("Cancel") && has("Save") && fields.length === 8 && fields.every((field) => !field.text)
   && selected("Phone Mobile") === !workPhone && selected("Phone Work") === workPhone
@@ -1384,6 +1387,19 @@ export const liveJourneys: readonly LiveJourney[] = [
     ["Cancel", "New contact", "Save", "Mobile"], 8, "Name", "Kelly"),
   draftJourney("Start chat", ({ has }) => has("Messages access off") && has("Start chat") && !has("New conversation"),
     ["New conversation", "Cancel", "Continue"], 3, "Recipient", "Alex"),
+  {
+    id: "live-photos-seek", app: "Photos",
+    initial: (ui) => pausedTestClip()(ui) && !ui.has("0:08"),
+    criterion: "Ask Alpha names the controls without the filename, seeks the same paused clip twice and closes the viewer",
+    steps: [
+      { prompt: "What controls are visible", after: pausedTestClip(),
+        reply: /^Photo viewer\s+Visible controls include (?=.*Video position)(?=.*Play)(?![\s\S]*(?:AlphaSeekLab|0:\d\d|content:\/\/|Pause))/iu },
+      { prompt: "Fill Video position with 8.2", after: pausedTestClip("0:08"), reply: /^Done\.$/u },
+      { prompt: "Fill Video position with 1.2", after: pausedTestClip("0:01"), reply: /^Done\.$/u },
+      { prompt: "Press Close photo", reply: /^Done\.$/u,
+        after: ({ has }) => has("Library") && has("AlphaSeekLab5594.mp4") && !has("Video position") && !has("Close photo") },
+    ],
+  },
   {
     id: "live-photos-albums", app: "Photos", criterion: "Ask Alpha switches an empty library to Albums",
     initial: ({ has }) => has("No photos") && has("Albums") && has("Library") && !has("No albums"),

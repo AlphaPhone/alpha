@@ -10,6 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -25,8 +26,13 @@ class PhotosLogicTest {
         store.openViewer(original.uriString)
         store.setInfoSheetOpen(true)
         val request = store.uiState.value.infoRequest
+        store.setLoadingLibrary(true)
         store.replaceItems(listOf(original.copy()))
         assertEquals(original, store.uiState.value.activeViewerItem)
+        assertSame(original, store.uiState.value.items.single())
+        store.setLoadingLibrary(true)
+        store.replaceItems(listOf(original.copy(), sampleItems.last()))
+        assertSame(original, store.uiState.value.activeViewerItem)
         store.replaceItems(listOf(changed))
         store.setLoadedExif(request, original.uriString, PhotoExifMetadata(cameraMake = "old"))
         assertNull(store.uiState.value.activeViewerItem)
