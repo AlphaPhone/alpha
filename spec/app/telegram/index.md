@@ -31,7 +31,10 @@ The signed native Telegram activity offers its mounted search, ordinary
 chat filters and **New chat**. The native dialog offers **Username
 (e.g. @alex)** and **Cancel**, and the owner uses **Open** to resolve the
 username. In an ordinary loaded conversation **Search in chat** opens
-or closes **Search messages in chat**. On the native chat list and in
+or closes **Search messages in chat**. Opening is confirmed once the
+field appears. A search or clear can be confirmed only on the same field
+while it stays in front, even if a menu is opened and closed before
+the results arrive. On the native chat list and in
 that conversation, **Clear search** belongs to the visible search field
 and appears only when the field has text and the button is fully visible.
 It leaves the list filter or the open chat in place. Clearing in a chat

@@ -72,7 +72,7 @@ internal fun TelegramStore.telegramScreenSurface(
         ))
     }
     val active = state.activeChat
-    suspend fun search(value: String): Boolean? {
+    suspend fun search(pill: DrawnSearchPill<TelegramUiState>, value: String): Boolean? {
         if (state !== uiState.value) return false
         val visit = chatVisit
         if (active == null) {
@@ -87,12 +87,14 @@ internal fun TelegramStore.telegramScreenSurface(
         if (active == null) {
             if (expected.filter != state.filter || expected.searchQuery != value || expected.loadingChats) return null
         } else if (!expected.inChatSearchOpen || expected.inChatSearchQuery != value) return null
-        return confirmFrame { it.state === expected && it.search != null && (value.isNotEmpty() || !it.search.clearVisible) }
+        return confirmFrame {
+            it.state === expected && it.search != null && pill.sameFieldAs(it.search) && (value.isNotEmpty() || !it.search.clearVisible)
+        }?.takeIf { it }
     }
     fun MutableList<ScreenControl>.searchControls(label: String) {
         val pill = frame.search ?: return
-        add(ScreenControl.Field(label) { search(it) })
-        if (pill.clearVisible) add(ScreenControl.Button(CLEAR_SEARCH_LABEL) { search("") })
+        add(ScreenControl.Field(label) { search(pill, it) })
+        if (pill.clearVisible) add(ScreenControl.Button(CLEAR_SEARCH_LABEL) { search(pill, "") })
     }
     if (active != null) {
         return ScreenSurface(
@@ -107,7 +109,10 @@ internal fun TelegramStore.telegramScreenSurface(
                 )
                 add(ScreenControl.Button(TELEGRAM_CHAT_SEARCH_LABEL) {
                     setInChatSearchOpen(!state.inChatSearchOpen)
-                    confirm { it.activeChatId == active.chat && it.inChatSearchOpen != state.inChatSearchOpen }
+                    confirmFrame {
+                        it.state.activeChatId == active.chat && it.state.inChatSearchOpen != state.inChatSearchOpen &&
+                            (!it.state.inChatSearchOpen || it.search != null)
+                    }?.takeIf { it }
                 })
                 if (state.inChatSearchOpen) searchControls(TELEGRAM_CHAT_QUERY_LABEL)
                 if (active.canPost && !state.sendingMessage && !state.draftingReply) {
