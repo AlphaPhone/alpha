@@ -128,7 +128,7 @@ class SignalLinkErrorRecoveryTest {
         var stage = "LinkSecondaryQr"
         var qrUri: String? = "sgnl://linkdevice?uuid=u-old&pub_key=k-old"
 
-        val probe = object : BinderBrokerProbe {
+        val probe = object : SignalAppTest.VerifiedProbe {
             override val isConnected: Boolean = true
             override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
                 onConnected("""{"model":"Gemma 4 E2B"}""")
