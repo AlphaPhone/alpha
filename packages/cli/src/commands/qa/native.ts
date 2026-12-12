@@ -1172,13 +1172,19 @@ export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }
       const ownerText = shownPrompt ?? (privateDraft || review ? undefined : prompt);
       const text = ui.labels[end - 1];
       const minimize = ui.button("Minimize chat");
-      if (!text || !reply.test(text) || !minimize) return undefined;
+      if (!text || !minimize) return undefined;
+      const expired = ownerText !== undefined && text === "I couldn’t start that action because the screen changed or expired.";
+      if (!expired && !reply.test(text)) return undefined;
       if (ownerText && (ui.labels[end - 2] !== ownerText || ui.labels.indexOf(ownerText) !== end - 2)) {
         clipped = !privateDraft && !review && status.sheetDetent === "HALF" && start === end - 2 && !ui.has(ownerText);
         return undefined;
       }
-      if (phase === "required") throw new Error("Core reported completion without the required owner review.");
       previous = text;
+      if (expired) {
+        if (last === text) throw new Error("Core refused the action because the screen changed or expired. No retry was submitted.");
+        return undefined;
+      }
+      if (phase === "required") throw new Error("Core reported completion without the required owner review.");
       return last === text ? minimize : undefined;
     },
   };
