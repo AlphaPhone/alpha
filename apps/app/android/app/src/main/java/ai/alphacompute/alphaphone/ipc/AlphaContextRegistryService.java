@@ -179,8 +179,7 @@ public final class AlphaContextRegistryService extends Service {
             synchronized (STATE_LOCK) {
                 if (!ownsRegistrationLocked(callingPkg, token)) return false;
                 ActiveContext previous = currentContext;
-                boolean wasAssistant = previous != null
-                    && AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(previous.packageName());
+                boolean wasAssistant = assistantInFront();
                 stateChanged = previous == null || previous.expired(now)
                     || !previous.packageName().equals(next.packageName())
                     || !previous.view().equals(next.view())
@@ -387,7 +386,6 @@ public final class AlphaContextRegistryService extends Service {
 
     private boolean clearOwnedContext(String callingPkg, String view, IBinder token, boolean release) {
         boolean changed = false;
-        boolean notifyOverlay = false;
         ClientRegistration retired = null;
         synchronized (STATE_LOCK) {
             if (!ownsRegistrationLocked(callingPkg, token)) return false;
@@ -399,24 +397,18 @@ public final class AlphaContextRegistryService extends Service {
             if (existing != null
                 && existing.packageName().equals(callingPkg)
                 && (view == null || view.isEmpty() || existing.view().equals(view))) {
-                notifyOverlay = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(existing.packageName());
                 currentContext = null;
                 changed = true;
             }
             if (callingPkg.equals(foregroundRegisteredPackage)
                 && (view == null || view.isEmpty() || view.equals(foregroundRegisteredView))) {
-                foregroundRegisteredPackage = "";
-                foregroundRegisteredView = "";
-                foregroundRegisteredUpdatedAt = 0L;
+                clearForegroundRegistered();
             }
         }
         if (retired != null) retired.unlink();
         if (changed) {
             notifyContextChangeWaiters();
             broadcastContext();
-            if (notifyOverlay) {
-                notifyForegroundAppBarChanged();
-            }
         }
         return true;
     }
@@ -472,9 +464,7 @@ public final class AlphaContextRegistryService extends Service {
         synchronized (STATE_LOCK) {
             if (foregroundRegisteredView == null || foregroundRegisteredView.isEmpty()) return "";
             if (!isPackageRegisteredOrUnbound(foregroundRegisteredPackage)) {
-                foregroundRegisteredPackage = "";
-                foregroundRegisteredView = "";
-                foregroundRegisteredUpdatedAt = 0L;
+                clearForegroundRegistered();
                 return "";
             }
             return foregroundRegisteredView;
@@ -486,21 +476,25 @@ public final class AlphaContextRegistryService extends Service {
         synchronized (STATE_LOCK) {
             if (foregroundRegisteredPackage == null || foregroundRegisteredPackage.isEmpty()) return "";
             if (!isPackageRegisteredOrUnbound(foregroundRegisteredPackage)) {
-                foregroundRegisteredPackage = "";
-                foregroundRegisteredView = "";
-                foregroundRegisteredUpdatedAt = 0L;
+                clearForegroundRegistered();
                 return "";
             }
             return foregroundRegisteredPackage;
         }
     }
 
-    /** Clears the remembered foreground native view/package when Home or another app takes focus. */
+    private static boolean assistantInFront() {
+        return AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(foregroundRegisteredPackage);
+    }
+
+    /** Clears the foreground visit even when its readable context has already expired. */
     public static void clearForegroundRegistered() {
         synchronized (STATE_LOCK) {
+            AlphaContextRegistryService service = assistantInFront() ? liveInstance : null;
             foregroundRegisteredPackage = "";
             foregroundRegisteredView = "";
             foregroundRegisteredUpdatedAt = 0L;
+            if (service != null) service.notifyForegroundAppBarChanged();
         }
     }
 
@@ -610,29 +604,20 @@ public final class AlphaContextRegistryService extends Service {
 
     private static void clearMatching(String packageName) {
         boolean changed = false;
-        boolean notifyOverlay = false;
         synchronized (STATE_LOCK) {
             ActiveContext existing = currentContext;
             if (existing != null && (packageName == null || packageName.equals(existing.packageName()))) {
-                notifyOverlay = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(existing.packageName());
                 currentContext = null;
                 changed = true;
             }
             if (packageName == null || packageName.equals(foregroundRegisteredPackage)) {
-                foregroundRegisteredPackage = "";
-                foregroundRegisteredView = "";
-                foregroundRegisteredUpdatedAt = 0L;
+                clearForegroundRegistered();
             }
         }
         if (changed) {
             notifyContextChangeWaiters();
             AlphaContextRegistryService instance = liveInstance;
-            if (instance != null) {
-                instance.broadcastContext();
-                if (notifyOverlay) {
-                    instance.notifyForegroundAppBarChanged();
-                }
-            }
+            if (instance != null) instance.broadcastContext();
         }
     }
 
@@ -649,7 +634,10 @@ public final class AlphaContextRegistryService extends Service {
     @Override public void onDestroy() {
         ClientRegistration visit;
         synchronized (STATE_LOCK) {
-            if (liveInstance == this) liveInstance = null;
+            if (liveInstance == this) {
+                if (assistantInFront()) clearForegroundRegistered();
+                liveInstance = null;
+            }
             visit = browserVisit;
             browserVisit = null;
             if (visit != null) {

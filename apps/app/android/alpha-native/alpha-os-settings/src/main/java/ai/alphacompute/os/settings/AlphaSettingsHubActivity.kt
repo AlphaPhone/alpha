@@ -4,6 +4,7 @@ import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
+import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeui.theme.AlphaNativeTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.resolveIsDarkTheme
@@ -421,7 +422,13 @@ private fun AlphaSettingsNavApp(
                     confirmation = confirmation,
                     onBack = back,
                     onRefresh = { viewModel.refreshLocalAiStatus() },
-                    onSelectMode = { mode -> viewModel.setLocalAiMode(mode) },
+                    onSelectMode = { mode ->
+                        if (mode == LocalAiMode.OWN_KEY) {
+                            navController.navigate(AlphaSettingsRoute.PROVIDER_KEYS) { launchSingleTop = true }
+                        } else {
+                            viewModel.setLocalAiMode(mode)
+                        }
+                    },
                     onDownloadModel = viewModel::downloadLocalAiModel,
                     onCancelDownload = viewModel::cancelLocalAiDownload,
                     onActivateModel = viewModel::activateLocalAiModel,

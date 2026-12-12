@@ -619,7 +619,7 @@ const world = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No ci
 const cityPicker = ({ has, field }: LiveWindow) => has("Add city") && has("Close add city") && field?.text === "" && !has("Clear search");
 const london = ({ has, field }: LiveWindow) => has("Close add city") && field?.text === "London" && has("Clear search") && has("London");
 type Matches = (ui: LiveWindow) => boolean;
-type LiveStep = { readonly prompt: string; readonly after: Matches; readonly reply: RegExp };
+type LiveStep = { readonly prompt: string; readonly after: Matches; readonly reply: RegExp; readonly privateDraft?: string };
 type LiveJourney = { readonly id: string; readonly app: LiveApp; readonly criterion: string; readonly initial: Matches; readonly steps: readonly LiveStep[] };
 
 const clockSteps = [
@@ -655,7 +655,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
   let before = initial;
   let screenshot: string | undefined;
   for (const step of steps) {
-    const { prompt } = step;
+    const { prompt, privateDraft } = step;
     const navigation = await adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode");
     if (navigation.trim() !== "2") return fail("Select gesture navigation on the disposable emulator before recording the live journey.");
     if (!await inFront(adb, app) || (await adb.shell("cmd role get-role-holders --user 0 android.app.role.ASSISTANT")).trim() !== ALPHA_PACKAGE) {
@@ -698,11 +698,20 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     const send = draft?.button("Send");
     const keyboard = await keyboardFrame();
     if ((recordTyping && !screenshot) || !send || !draft?.field || !await inFront(adb, app)) return fail("No exact Core draft for " + prompt);
+    if (privateDraft && [open, draft].some((ui) => ui?.labels.some((text) => step.reply.test(text)))) {
+      return fail("The previous chat already shows a draft receipt.");
+    }
     if (!keyboard || Math.max(draft.field.bottom, send.bottom) > keyboard[1]) return fail("The draft and Send must be above a visible keyboard.");
     await tap(adb, send);
     const answer = await waitFor(async () => {
       const ui = await readCore();
       if (!ui || !ui.has("Talk") || ui.has("Stop") || ui.has("Thinking")) return undefined;
+      if (privateDraft) {
+        if (ui.labels.some((text) => text.includes(privateDraft))) throw new Error("Core echoed the private draft.");
+        const messages = ui.labels.slice(ui.labels.lastIndexOf("Ask Alpha messages") + 1, ui.labels.lastIndexOf("Add attachment"));
+        if (!empty(ui) || !ui.has("Ask Alpha messages") || !ui.has("Add attachment") || !step.reply.test(messages.at(-1) ?? "")) return undefined;
+        return { matches: true, minimize: ui.button("Minimize chat") };
+      }
       const index = ui.labels.lastIndexOf(prompt);
       const reply = index < 0 ? undefined : ui.labels[index + 1];
       if (!reply || reply === "Add attachment" || reply === "Talk") return undefined;
@@ -711,6 +720,12 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     if (!answer?.matches || !answer.minimize) return fail("No new matching Core response for " + prompt);
     await tap(adb, answer.minimize);
     await confirmWindow(phone, app, step.after, "after " + prompt);
+    if (app === "Assistant") {
+      const dump = await windows(phone);
+      if (!dump.includes(nativePackage(app)) || windowFrame(dump, DOCK_WINDOW) || windowFrame(dump, SHEET_WINDOW)) {
+        return fail("Could not verify the standalone Assistant is clear of the floating bar and sheet.");
+      }
+    }
     before = step.after;
   }
   return pass(criterion + ". Every turn showed the draft and Send above the keyboard with gesture navigation enabled.", screenshot);
@@ -852,7 +867,7 @@ const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Runtime status", reply: /^Done\.$/, after: runtimeStatus },
       { prompt: "Which panel is open", reply: /^The Assistant app is showing Runtime status\. Visible controls include Close runtime status\.$/u, after: runtimeStatus },
       { prompt: "Press Close runtime status", reply: /^Done\.$/, after: assistantChat },
-      { prompt: "Fill Message Alpha in the Assistant app with Morning", reply: /^Filled Message Alpha in the Assistant app\.$/u,
+      { prompt: "Fill Message Alpha in the Assistant app with Morning", privateDraft: "Morning", reply: /^Filled Message Alpha in the Assistant app\.$/u,
         after: ({ has, field }) => has("Threads") && has("Runtime status") && has("Send") && !has("Talk") && field?.text === "Morning" },
     ],
   },
