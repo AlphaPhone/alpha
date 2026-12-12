@@ -536,6 +536,21 @@ object WorkflowsJsonCodec {
         if (obj == null) return null
         val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return null
         if (obj.str("workflowId") != fallbackWorkflowId) return null
+        val status = obj.str("status") ?: return null
+        val finished = when (status) {
+            "queued", "running", "waiting-approval", "waiting-event", "waiting-timer" -> false
+            "finished", "failed", "cancelled" -> true
+            else -> return null
+        }
+        if (obj.bool("finished") != finished) return null
+        val startedAt = obj.str("startedAt") ?: return null
+        val start = runCatching { Instant.parse(startedAt) }.getOrNull() ?: return null
+        val cancellationRequested = "cancellationRequestedAt" in obj.entries
+        if (cancellationRequested) {
+            val stamp = obj.str("cancellationRequestedAt") ?: return null
+            val at = runCatching { Instant.parse(stamp) }.getOrNull() ?: return null
+            if (at.isBefore(start)) return null
+        }
         val events = obj.arr("events").mapNotNull { elem ->
             val ev = elem as? WJson.Obj ?: return@mapNotNull null
             WorkflowRunEvent(
@@ -551,10 +566,11 @@ object WorkflowsJsonCodec {
             automationName = fallbackName,
             automationKind = AutomationKind.WORKFLOW,
             workflowVersionId = obj.str("workflowVersionId")?.takeIf { it.isNotBlank() } ?: return null,
-            status = obj.str("status") ?: "finished",
-            startedAt = obj.str("startedAt") ?: "",
+            status = status,
+            startedAt = startedAt,
             stoppedAt = obj.str("stoppedAt"),
-            finished = obj.bool("finished") ?: return null,
+            finished = finished,
+            cancellationRequested = cancellationRequested,
             output = obj.str("output").orEmpty(),
             error = obj.str("error"),
             events = events,

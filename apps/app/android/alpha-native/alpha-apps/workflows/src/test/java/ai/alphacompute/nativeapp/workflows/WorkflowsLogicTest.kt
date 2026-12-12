@@ -63,6 +63,11 @@ class WorkflowsLogicTest {
     private val runDetails = """{"execution":{"id":"run-1","workflowId":"monthly-statement",
         "workflowVersionId":"monthly-statement-v3","status":"running","startedAt":"2026-12-08T07:00:00Z","finished":false}}"""
 
+    private val stopPending = runDetails.replace(
+        """"finished":false""", """"finished":false,"cancellationRequestedAt":"2026-12-08T07:00:03Z"""",
+    )
+    private val stopped = runDetails.replace("running", "cancelled").replace("false", "true")
+
     private class FakeWorkflowsProbe(
         override val isConnected: Boolean = true,
         private val responder: suspend (BrokerRequestFrame) -> BrokerResponseFrame?,
@@ -223,7 +228,7 @@ class WorkflowsLogicTest {
                     frame.callId, 200, """{"requestId":"prop-101","decision":"reject","kind":"rejected","text":"Declined."}""",
                 )
                 frame.method == "POST" && frame.path == "/api/workflow/executions/run-1/cancel" ->
-                    BrokerResponseFrame(frame.callId, 200, runDetails)
+                    BrokerResponseFrame(frame.callId, 202, stopped)
                 else -> BrokerResponseFrame(frame.callId, 200, "{}")
             }
         }
@@ -259,8 +264,14 @@ class WorkflowsLogicTest {
         assertEquals("reject", (actual.entries.getValue("decision") as WJson.Str).value)
         assertEquals(proposal.revision, (actual.entries.getValue("revision") as WJson.Str).value)
 
-        assertTrue(store.stopExecution("run-1", "monthly-statement"))
-        assertTrue(probe.requests.any { it.path == "/api/workflow/executions/run-1/cancel" })
+        val shown = store.uiState.value
+        assertTrue(store.stopExecution(shown, "run-1", "monthly-statement"))
+        assertEquals("Run stopped", store.uiState.value.statusNotice)
+        assertFalse(store.uiState.value.runLogs.single { it.id == "run-1" }.canStop)
+        assertTrue(store.uiState.value.approvals.none { it.runId == "run-1" })
+        assertFalse(store.stopExecution(shown, "run-1", "monthly-statement"))
+        assertFalse(store.stopExecution(store.uiState.value, "run-1", "monthly-statement"))
+        assertEquals(1, probe.requests.count { it.path == "/api/workflow/executions/run-1/cancel" })
     }
 
     @Test
@@ -558,17 +569,91 @@ class WorkflowsLogicTest {
         assertFalse(WorkflowsAgentOpenHandler.apply(store, VerifiedAgentOpen("alpha://other/x", null, 0, null, null)) {})
     }
 
+    // spec/app/workflows/runs.md, "Story: Stop a run"
     @Test
     fun cancelExecutionOnlyPostsAnEmptyBodyAfterVerifyingRunAndWorkflow() = runTest {
-        val probe = FakeWorkflowsProbe { frame -> BrokerResponseFrame(frame.callId, 200, runDetails) }
+        var receipt = stopPending
+        var detail = runDetails
+        val probe = FakeWorkflowsProbe { frame ->
+            if (frame.method == "POST") BrokerResponseFrame(frame.callId, 202, receipt)
+            else BrokerResponseFrame(frame.callId, 200, detail)
+        }
         val client = WorkflowsAgentClient(probe)
-        assertFalse(client.cancelExecution("run-1", "wf\"evil\\id\nnext"))
-        assertFalse(client.cancelExecution("run-9", "monthly-statement"))
+        val row = requireNotNull(WorkflowsJsonCodec.parseSingleExecution(runDetails, "monthly-statement", "Statement"))
+        assertNull(client.cancelExecution(row.copy(automationId = "wf\"evil\\id\nnext")) { true })
+        assertNull(client.cancelExecution(row.copy(id = "run-9")) { true })
+        assertNull(client.cancelExecution(row.copy(workflowVersionId = "changed")) { true })
+        assertNull(client.cancelExecution(row.copy(startedAt = "2026-12-08T07:01:00Z")) { true })
         assertTrue(probe.requests.none { it.method == "POST" })
-        assertTrue(client.cancelExecution("run-1", "monthly-statement"))
+        val pending = requireNotNull(client.cancelExecution(row) { true })
+        assertTrue(pending.stopConfirmed)
+        assertFalse(pending.finished)
+        assertFalse(pending.canStop)
+        detail = stopPending
+        assertTrue(requireNotNull(client.cancelExecution(row) { true }).stopConfirmed)
         val sent = probe.requests.single { it.method == "POST" }
         assertEquals(WorkflowsApiRoutes.executionCancel("run-1"), sent.path)
         assertEquals("{}", sent.bodyJson)
+
+        detail = runDetails
+        for (wrong in listOf(
+            runDetails, stopped.replace("true", "false"), stopped.replace("run-1", "other"),
+            stopped.replace("v3", "v4"), stopped.replace("07:00:00", "07:00:01"),
+            stopPending.replace("07:00:03", "06:59:59"), stopPending.replace("07:00:03", "bad"),
+        )) {
+            receipt = wrong
+            assertNull(client.cancelExecution(row) { true })
+        }
+        receipt = stopped.replace("cancelled", "finished")
+        assertFalse(requireNotNull(client.cancelExecution(row) { true }).stopConfirmed)
+    }
+
+    // spec/app/workflows/runs.md, "Story: Stop a run"
+    @Test
+    fun changingTheVisitDuringStopPreflightBlocksTheWriteAndARefusalAllowsRetry() = runTest {
+        val ready = CompletableDeferred<Unit>()
+        var deny = true
+        val probe = FakeWorkflowsProbe { frame ->
+            when (frame.path) {
+                WorkflowsApiRoutes.WORKFLOWS -> BrokerResponseFrame(frame.callId, 200,
+                    """{"workflows":[{"id":"monthly-statement","name":"Statement","active":true,"versionId":"monthly-statement-v3"}]}""")
+                WorkflowsApiRoutes.workflowExecutions("monthly-statement") -> BrokerResponseFrame(frame.callId, 200,
+                    """{"executions":[${runDetails.substringAfter(":").dropLast(1)}]}""")
+                WorkflowsApiRoutes.executionApprovals("run-1") ->
+                    BrokerResponseFrame(frame.callId, 200, executionApprovals())
+                WorkflowsApiRoutes.executionDetail("run-1") -> {
+                    ready.await()
+                    BrokerResponseFrame(frame.callId, 200, runDetails)
+                }
+                WorkflowsApiRoutes.executionCancel("run-1") ->
+                    if (deny) BrokerResponseFrame(frame.callId, 409, "{}") else BrokerResponseFrame(frame.callId, 202, stopPending)
+                else -> null
+            }
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        assertTrue(store.refreshAll())
+        val shown = store.uiState.value
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            store.stopExecution(shown, "run-1", "monthly-statement")
+        }
+        assertFalse(pending.isCompleted)
+        assertFalse(store.openReview(shown.approvals.single()))
+        assertFalse(store.stopExecution(store.uiState.value, "run-1", "monthly-statement"))
+        store.updateSearch("Other routine")
+        ready.complete(Unit)
+        assertFalse(pending.await())
+        assertFalse(store.stopExecution(shown, "run-1", "monthly-statement"))
+        assertTrue(probe.requests.none { it.method == "POST" })
+        assertFalse(store.stopExecution(store.uiState.value, "run-1", "monthly-statement"))
+        assertTrue(store.uiState.value.runLogs.single().canStop)
+        assertTrue(store.openReview(shown.approvals.single()))
+        store.dismissReview()
+        deny = false
+        assertTrue(store.stopExecution(store.uiState.value, "run-1", "monthly-statement"))
+        assertFalse(store.uiState.value.runLogs.single().canStop)
+        assertTrue(store.uiState.value.approvals.isEmpty())
+        assertEquals("Cancellation requested", store.uiState.value.statusNotice)
+        assertEquals(2, probe.requests.count { it.method == "POST" })
     }
 
     @Test
@@ -865,7 +950,7 @@ class WorkflowsLogicTest {
         assertFalse(store.reviewAndConfirm(RoutineAction.RUN, "wf-1"))
         assertTrue(store.uiState.value.busyItemIds.isEmpty())
 
-        assertFalse(store.stopExecution("run-1", "wf-1"))
+        assertFalse(store.stopExecution(store.uiState.value, "run-1", "wf-1"))
         assertTrue(store.uiState.value.busyItemIds.isEmpty())
     }
 }

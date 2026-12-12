@@ -186,7 +186,7 @@ class WorkflowsStore(
             }
             val loadedApprovals = if (routine.kind == AutomationKind.WORKFLOW) {
                 loadedLogs
-                    .filterNot { it.finished }
+                    .filter { it.canStop }
                     .flatMap {
                         if (request != detailRequest) return false
                         agentClient.fetchExecutionApprovals(it) ?: run {
@@ -361,15 +361,48 @@ class WorkflowsStore(
         return false
     }
 
-    suspend fun stopExecution(runId: String, workflowId: String): Boolean {
-        val ok = runWhileBusy(runId) { agentClient.cancelExecution(runId, workflowId) }
-        if (ok) {
-            _uiState.update { it.copy(statusNotice = "Cancellation requested") }
-            refreshAll()
-            return true
+    // spec/app/workflows/runs.md, "Story: Stop a run"
+    suspend fun stopExecution(
+        shown: WorkflowsUiState,
+        runId: String,
+        workflowId: String,
+        current: () -> Boolean = { true },
+    ): Boolean {
+        if (shown !== uiState.value || !current() || !agentClient.isLive || shown.isLoadingDetail ||
+            shown.review != null || shown.routineReview != null || shown.editorDraft != null ||
+            shown.busyItemIds.isNotEmpty() || routine(workflowId)?.kind != AutomationKind.WORKFLOW
+        ) return false
+        val logs = if (shown.selectedRoutineId == null) shown.runLogs else shown.selectedRoutineLogs
+        val row = logs.singleOrNull { it.id == runId && it.automationId == workflowId && it.canStop } ?: return false
+        var receipt: WorkflowExecutionLog? = null
+        runWhileBusy(runId) {
+            val pending = uiState.value
+            receipt = agentClient.cancelExecution(row) { current() && uiState.value === pending }
+            receipt != null
         }
-        _uiState.update { it.copy(statusNotice = "Could not cancel run") }
-        return false
+        val reply = receipt
+        if (reply == null) {
+            if (current() && uiState.value == shown) _uiState.update { it.copy(statusNotice = "Stop unconfirmed. Try again.") }
+            return false
+        }
+        fun updated(log: WorkflowExecutionLog) = if (log.sameExecution(reply) && log.canStop) reply else log
+        fun related(item: PendingApprovalItem) = item.runId == runId && item.workflowId == workflowId &&
+            item.workflowVersionId == reply.workflowVersionId
+        _uiState.update { state ->
+            state.copy(
+                runLogs = state.runLogs.map(::updated),
+                selectedRoutineLogs = state.selectedRoutineLogs.map(::updated),
+                approvals = state.approvals.filterNot(::related),
+                review = state.review?.takeUnless { related(it.item) },
+                statusNotice = when {
+                    !current() || state != shown -> state.statusNotice
+                    !reply.stopConfirmed -> "Run already ended"
+                    reply.finished -> "Run stopped"
+                    else -> "Cancellation requested"
+                },
+            )
+        }
+        return reply.stopConfirmed
     }
 
     fun openReview(item: PendingApprovalItem): Boolean {
@@ -377,7 +410,7 @@ class WorkflowsStore(
         val now = nowProvider()
         if (state.isLoading || state.isLoadingDetail || state.review != null ||
             state.routineReview != null || state.editorDraft != null ||
-            state.approvals.none { it === item } || item.id in state.busyItemIds || !item.waiting(now)
+            state.approvals.none { it === item } || item.busy(state.busyItemIds) || !item.waiting(now)
         ) return false
         return _uiState.compareAndSet(state, state.copy(review = ApprovalReview(item, now)))
     }
@@ -390,7 +423,7 @@ class WorkflowsStore(
             return state.review === review && state.approvals.any { it === item } && now >= review.openedAt &&
                 item.waiting(now) && (!approve || item.supported) && agentClient.isLive
         }
-        if (!current() || item.id in uiState.value.busyItemIds) return false
+        if (!current() || item.busy(uiState.value.busyItemIds)) return false
         val ok = runWhileBusy(item.id) { agentClient.decideApproval(item, approve, ::current) }
         if (uiState.value.review !== review) return false
         _uiState.update { state ->

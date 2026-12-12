@@ -816,6 +816,9 @@ function bootPrototype(config = {}) {
     if (seen.native && S.view === "Browser" && fill && !P.acceptBrowserFill?.(target.label, value)) {
       return "That value isn’t available for this Browser field.";
     }
+    if (seen.native && S.view === "Workflows" && fill && !P.acceptWorkflowFill?.(target.label, value)) {
+      return "That value isn’t available for this workflow field.";
+    }
     const apply = ({ el, label, field }) => {
       S.assistantDetent = "Bar";
       if (!field) {
@@ -854,7 +857,7 @@ function bootPrototype(config = {}) {
       ["Phone", "Messages", "Telegram", "Slack"].includes(S.view);
     const review = seen.native ? el.dataset.nativeReview === "true" || (fill && !unreviewedField && !/^(search|filter)\b/i.test(label))
       : fill ? el.value !== "" && !/search|filter/i.test(label) :
-      /\b(?:delete|remove|save|send|share|post|publish|call|pay|buy|transfer|schedule|sign out|discard|record|capture|start recording|take photo|run now|unsubscribe|block|archive)\b/i.test(label + " " + el.dataset.act);
+      /\b(?:delete|remove|save|send|share|post|publish|call|pay|buy|transfer|schedule|sign out|discard|record|capture|start recording|take photo|run now|stop run|unsubscribe|block|archive)\b/i.test(label + " " + el.dataset.act);
     if (!review) return apply(target);
     const identity = (view, control) => JSON.stringify([S.view, S.scenario, view.page.dataset.protoId,
       S.account?.signedIn, S.account?.email,

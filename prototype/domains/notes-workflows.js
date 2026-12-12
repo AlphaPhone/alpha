@@ -260,8 +260,8 @@ function initialWorkflowsState() {
       selectedResultId: null,
       loadState: "Loaded", // "Loaded" | "Unavailable" | "Failed" | "Partial"
       schedules: [
-        { id: "dig-1", template: "Morning", localTime: "7:00 AM", timeZone: "PST", sourceLabel: "Calendar + Mail + Reminders", status: "Active", missed: false },
-        { id: "dig-2", template: "Evening", localTime: "6:30 PM", timeZone: "PST", sourceLabel: "Slack + Inbox", status: "Paused", missed: true },
+        { id: "dig-1", template: "Morning", localTime: "7:00 AM", timeZone: "PST", sourceLabel: "Calendar + Mail + Reminders", sourceId: "src-1", status: "Active" },
+        { id: "dig-2", template: "Evening", localTime: "6:30 PM", timeZone: "PST", sourceLabel: "Slack + Inbox", sourceId: "src-2", status: "Paused" },
       ],
       sources: [
         { id: "src-1", label: "Calendar + Mail + Reminders", kind: "Phone & Agent", expiry: "Expires Jan 8, 2027", revoked: false },
@@ -270,16 +270,22 @@ function initialWorkflowsState() {
       ],
       results: [
         {
-          id: "dres-1",
+          id: "dres-3", scheduleId: "dig-1", template: "Morning", outcome: "Missed",
+          at: "Missed today at 7:00 AM", shortAt: "7:00 AM",
+          summary: "This morning’s digest did not run.",
+          fullText: "You can review this morning’s digest and run it once while the schedule and source are current.",
+        },
+        {
+          id: "dres-1", scheduleId: "dig-1",
           template: "Morning",
           outcome: "Finished",
-          at: "Ran Today 7:02 AM",
-          shortAt: "7:02 AM",
+          at: "Ran yesterday at 7:02 AM",
+          shortAt: "Yesterday 7:02 AM",
           summary: "Four events today including Hardware Standup (10:00 AM) and Q1 Firmware Demo invitation (2:00 PM). One overdue reminder: Send EVT2 battery report.",
           fullText: "Good morning.\n\nSchedule: 4 meetings today. Design Review (10:15 AM) overlaps Hardware Standup (10:00 AM) — a reschedule proposal is waiting in Ask Alpha.\n\nReminders: 'Send EVT2 battery report' was due at 9:00 AM.\n\nInbox: 3 unread messages from Maya Lin and Release Bot.",
         },
         {
-          id: "dres-2",
+          id: "dres-2", scheduleId: "dig-2",
           template: "Evening",
           outcome: "Finished",
           at: "Ran Yesterday 6:31 PM",
@@ -814,6 +820,15 @@ function statusDotKind(status) {
   return "idle";
 }
 
+function missedDigest(dg, schedule) {
+  if (dg.loadState !== "Loaded" || dg.editor || dg.saveState !== "Idle" || dg.missedRunState !== "Idle" ||
+      schedule.template !== "Morning" || schedule.status !== "Active" || !dg.schedules.includes(schedule)) return null;
+  const source = dg.sources.find((row) => row.id === schedule.sourceId);
+  if (!source || source.revoked || source.expired) return null;
+  const latest = dg.results.find((row) => row.scheduleId === schedule.id);
+  return latest?.outcome === "Missed" ? latest : null;
+}
+
 function renderDigestsScreen(wf) {
   const dg = wf.digests;
   const selSched = dg.schedules.find((s) => s.id === dg.selectedScheduleId) || dg.schedules[0];
@@ -926,7 +941,7 @@ function renderDigestsScreen(wf) {
           ${selSched.status === "Active"
             ? ui.button({ label: "Pause", size: "sm", variant: "secondary", act: "wf-dig-sched-op", attrs: { "data-id": selSched.id, "data-op": "Pause" }, id: "wf-dig-pause-btn" })
             : ui.button({ label: "Resume", size: "sm", act: "wf-dig-sched-op", attrs: { "data-id": selSched.id, "data-op": "Resume" }, id: "wf-dig-resume-btn" })}
-          ${selSched.missed ? ui.button({ label: "Run missed digest", size: "sm", variant: "secondary", act: "wf-dig-sched-op", attrs: { "data-id": selSched.id, "data-op": "Run missed" }, id: "wf-dig-missed-btn" }) : ""}
+          ${missedDigest(dg, selSched) ? ui.button({ label: "Run missed digest", size: "sm", variant: "secondary", act: "wf-dig-sched-op", attrs: { "data-id": selSched.id, "data-op": "Run missed" }, id: "wf-dig-missed-btn" }) : ""}
           ${ui.button({ label: "Remove", size: "sm", variant: "destructive", act: "wf-dig-sched-op", attrs: { "data-id": selSched.id, "data-op": "Remove" }, id: "wf-dig-remove-btn" })}
         </div>` : ""}
 
@@ -1113,7 +1128,12 @@ ${esc(run.approval.meta)}</div>
   </div>`;
 }
 
+function activeWorkflowRun(item) {
+  return item?.runs?.find((run) => run.status === "Running" || run.status === "Waiting for approval");
+}
+
 function renderWorkflowDetail(wf, item) {
+  const running = activeWorkflowRun(item);
   const isRoutine = item.kind === "Workflow";
   const detail = P.nativeSuite && !wf.renaming && !wf.actionMenuOpen && !wf.confirmRunId && !wf.editingAutomation;
   return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-wf-detail"${detail ? ' data-native-title="Workflow details"' : ""}>
@@ -1155,7 +1175,9 @@ function renderWorkflowDetail(wf, item) {
         <p class="prod-muted" style="margin:0;color:var(--foreground)">${esc(item.description)}</p>
 
         ${item.status !== "Removed" ? `<div class="prod-row" data-proto-id="wf-run-controls">
-          ${wf.confirmRunId === item.id
+          ${running
+            ? ui.button({ label: "Stop run", size: "sm", variant: "secondary", act: "wf-stop-run", attrs: { "data-id": item.id, "data-run": running.id }, id: "wf-stop-run-btn", full: true })
+            : wf.confirmRunId === item.id
             ? [
               ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "wf-run-cancel", id: "wf-run-cancel-btn", full: true }),
               ui.button({ label: "Confirm run", size: "sm", icon: "play", act: "wf-run-confirm", attrs: { "data-id": item.id }, id: "wf-run-confirm-btn", full: true }),
@@ -1256,10 +1278,53 @@ function startNativeWorkflow(S, digest) {
   S.wf.nativeEditor = {
     name: digest ? "Daily digest" : "",
     instructions: digest ? "Summarize my schedule and important messages." : "",
-    time: "09:00",
+    time: "09:00", date: "", preset: "Daily",
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     revision: ++workflowRevision,
   };
   S.wf.screen = "NativeEditor";
+}
+
+const schedulePresets = ["Daily", "Weekdays", "Weekends", "Mondays", "One-time"];
+const workflowDateLabel = "Date (YYYY-MM-DD)";
+const workflowTimeLabel = "Time (e.g. 09:00 or 8:30 AM)";
+
+function workflowTime(value) {
+  const parts = /^(\d{1,2})(?::([0-5]\d))? *(am|pm)?$/i.exec(value);
+  if (!parts) return null;
+  const hour = Number(parts[1]);
+  if (parts[3] ? hour < 1 || hour > 12 : hour > 23) return null;
+  const local = parts[3] ? hour % 12 + (parts[3].toLowerCase() === "pm" ? 12 : 0) : hour;
+  return String(local).padStart(2, "0") + ":" + (parts[2] || "00");
+}
+
+P.acceptWorkflowFill = (label, value) => {
+  if (label === workflowTimeLabel) return value.trim() === value && workflowTime(value) !== null;
+  if (label !== workflowDateLabel) return true;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return false;
+  const date = new Date(value + "T00:00:00Z");
+  return Number.isFinite(date.getTime()) && date.toISOString().startsWith(value);
+};
+
+function workflowTimingError(draft) {
+  const time = workflowTime(draft.time.trim());
+  if (!time) return "Enter a valid time, such as 09:00 or 8:30 PM";
+  if (draft.preset !== "One-time") return "";
+  if (!P.acceptWorkflowFill(workflowDateLabel, draft.date)) return "Enter a valid date";
+  const local = new Date(draft.date + "T" + time);
+  const clock = (instant) => [instant.getFullYear(), instant.getMonth(), instant.getDate(), instant.getHours(), instant.getMinutes()].join("/");
+  const expected = new Date(draft.date + "T" + time + "Z").getTime();
+  const offsets = [-1, 0, 1].map((day) => new Date(expected + day * 86400000).getTimezoneOffset());
+  const matches = [...new Set(offsets)].filter((offset) => {
+    const instant = new Date(expected + offset * 60000);
+    return instant.getTimezoneOffset() === offset && clock(instant) === clock(local);
+  });
+  if (matches.length !== 1) return "Choose a time that occurs exactly once in this zone";
+  return local.getTime() > Date.now() ? "" : "Choose a future date and time";
+}
+
+function workflowSchedule(draft) {
+  return (draft.preset === "One-time" ? draft.date : draft.preset) + " at " + workflowTime(draft.time.trim()) + " (" + draft.timezone + ")";
 }
 
 function canReviewWorkflow(S) {
@@ -1268,7 +1333,7 @@ function canReviewWorkflow(S) {
   return P.nativeSuite && S.view === "Workflows" && wf.screen === "NativeEditor" &&
     !["signed-out", "offline", "loading"].includes(S.scenario) && wf.freshness === "UpToDate" && !wf.loadError &&
     draft && !!draft.name.trim() && !!draft.instructions.trim() && draft.instructions.length <= 2000 &&
-    /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(draft.time);
+    !workflowTimingError(draft);
 }
 
 function renderNativeWorkflowEditor(S) {
@@ -1289,10 +1354,21 @@ function renderNativeWorkflowEditor(S) {
           <textarea class="field" rows="4" maxlength="2000" data-input="wf-editor" data-field="instructions" data-proto-id="wf-editor-instructions"
             data-native-visit="${d.revision}" data-native-control="Instructions" data-native-review="true">${esc(d.instructions)}</textarea>
         </label>
-        <label class="prod-field-group"><span class="prod-field-label">Daily at</span>
-          <input type="time" class="field" value="${esc(d.time)}" data-input="wf-editor" data-field="time" data-proto-id="wf-editor-time" />
+        <div class="prod-field-label">Schedule</div>
+        <div class="prod-wrap">${schedulePresets.map((preset) => ui.chip({
+          label: preset, active: d.preset === preset, act: "wf-editor-preset", attrs: { "data-preset": preset },
+          id: "wf-editor-preset-" + preset.toLowerCase(),
+        })).join("")}</div>
+        ${d.preset === "One-time" ? `<label class="prod-field-group"><span class="prod-field-label">${workflowDateLabel}</span>
+          <input class="field" value="${esc(d.date)}" data-input="wf-editor" data-field="date" data-proto-id="wf-editor-date"
+            data-native-visit="${d.revision}" data-native-control="${workflowDateLabel}" data-native-review="true" />
+        </label>` : ""}
+        <label class="prod-field-group"><span class="prod-field-label">${workflowTimeLabel}</span>
+          <input class="field" value="${esc(d.time)}" data-input="wf-editor" data-field="time" data-proto-id="wf-editor-time"
+            data-native-visit="${d.revision}" data-native-control="${workflowTimeLabel}" data-native-review="true" />
         </label>
-        <div class="prod-meta">Starts turned off.</div>
+        <div class="prod-meta">Time zone ${esc(d.timezone)}. New schedules start paused.</div>
+        ${workflowTimingError(d) ? ui.alert({ variant: "warn", text: workflowTimingError(d), id: "wf-editor-error" }) : ""}
         ${ui.button({ label: "Review workflow", act: "wf-review", disabled: !ready, attrs: ui.native(ready && "Review workflow"), id: "wf-review" })}
       </div>
     </div>
@@ -1534,7 +1610,7 @@ P.registerDomain("notes-workflows", {
     },
     "home/card:BriefOfToday": (S) => {
       if (S.scenario === "empty") return "";
-      const latest = S.wf.digests.results[0];
+      const latest = S.wf.digests.results.find((row) => row.outcome !== "Missed");
       if (!latest) return "";
       const failed = latest.outcome === "RunFailed";
       const status = failed ? `Failed ${latest.shortAt}` : `Ran ${latest.shortAt}`;
@@ -1839,13 +1915,19 @@ P.registerDomain("notes-workflows", {
     "wf-add-auto": (S) => startNativeWorkflow(S, false),
     "wf-add-digest": (S) => startNativeWorkflow(S, true),
     "wf-close-editor": (S) => { S.wf.nativeEditor = null; S.wf.screen = "List"; },
+    "wf-editor-preset": (S, el) => {
+      const draft = S.wf.nativeEditor;
+      const preset = el.dataset.preset;
+      if (S.wf.screen !== "NativeEditor" || !draft || !schedulePresets.includes(preset)) return;
+      S.wf.nativeEditor = { ...draft, preset, revision: ++workflowRevision };
+    },
     "wf-review": (S, _el, ctx) => {
       if (!canReviewWorkflow(S) || S.confirmDialog) return;
       const draft = S.wf.nativeEditor;
       ctx.openConfirm({
         id: "wf-editor-review",
         title: "Save this workflow?",
-        description: `${draft.name.trim()} · Daily at ${draft.time} · Starts turned off. ${draft.instructions}`,
+        description: `${draft.name.trim()} · ${workflowSchedule(draft)} · Starts turned off. ${draft.instructions}`,
         confirmLabel: "Save",
         onConfirm: () => {
           if (S.wf.nativeEditor !== draft || !canReviewWorkflow(S)) {
@@ -1854,7 +1936,7 @@ P.registerDomain("notes-workflows", {
           }
           S.wf.items.unshift({
             id: `wf-native-${draft.revision}`, kind: "Prompt", name: draft.name.trim(),
-            description: draft.instructions, instructions: draft.instructions, schedule: `Daily · ${draft.time}`,
+            description: draft.instructions, instructions: draft.instructions, schedule: workflowSchedule(draft),
             status: "Paused", enabled: false, steps: [], runs: [],
           });
           S.wf.nativeEditor = null;
@@ -1928,12 +2010,28 @@ P.registerDomain("notes-workflows", {
       S.wf.actionMenuOpen = false;
       if (item) { item.status = "Paused"; item.enabled = false; ctx.showToast("Workflow restored (turned off)"); }
     },
+    "wf-stop-run": (S, el, ctx) => {
+      const item = S.wf.items.find((row) => row.id === S.wf.selectedId);
+      const run = activeWorkflowRun(item);
+      if (!run || S.wf.screen !== "Detail" || item.id !== el.dataset.id || run.id !== el.dataset.run) return;
+      if (S.scenario === "signed-out" || S.wf.freshness !== "UpToDate" || S.wf.loadError) {
+        ctx.showToast("Stop unconfirmed. You can try again.");
+        return;
+      }
+      run.status = "Stopped";
+      for (const approval of [run.approval, run.deviceApproval]) {
+        if (approval?.status === "Pending") approval.status = "Cancelled";
+      }
+      run.logs.push({ at: "Just now", text: "Run cancelled" });
+      item.lastDispatch = "Run stopped";
+      S.wf.confirmRunId = null;
+    },
     "wf-run-ask-confirm": (S, el) => { S.wf.confirmRunId = el.dataset.id; },
     "wf-run-cancel": (S) => { S.wf.confirmRunId = null; },
     "wf-run-confirm": (S, el, ctx) => {
       const item = S.wf.items.find((i) => i.id === el.dataset.id);
+      if (!item || S.wf.confirmRunId !== item.id || activeWorkflowRun(item)) return;
       S.wf.confirmRunId = null;
-      if (!item) return;
       const runId = `run-${Date.now()}`;
       item.runs = [{
         id: runId, title: item.name, status: "Finished", at: "Just now", version: "v5",
@@ -1963,7 +2061,8 @@ P.registerDomain("notes-workflows", {
       const run = item && item.runs.find((r) => r.id === el.dataset.run);
       if (!run) return;
       const target = run[el.dataset.which];
-      if (target) target.status = el.dataset.val;
+      if (target?.status !== "Pending" || run.status === "Stopped") return;
+      target.status = el.dataset.val;
       const stillPending = (run.approval && run.approval.status === "Pending") || (run.deviceApproval && run.deviceApproval.status === "Pending");
       if (!stillPending) run.status = el.dataset.val === "Approved" ? "Finished" : "Stopped";
       ctx.showToast(el.dataset.val === "Approved" ? "Approved workflow step" : "Denied workflow step");
@@ -2031,7 +2130,7 @@ P.registerDomain("notes-workflows", {
     /* Scheduled Digests */
     "wf-open-digests": (S) => { S.wf.screen = "Digests"; S.wf.digests.selectedResultId = null; },
     "wf-open-latest-brief": (S, _el, ctx) => {
-      const latest = S.wf.digests.results[0];
+      const latest = S.wf.digests.results.find((row) => row.outcome !== "Missed");
       S.wf.screen = latest ? "DigestResult" : "Digests";
       S.wf.digests.selectedResultId = latest ? latest.id : null;
       ctx.navTo("Workflows");
@@ -2055,7 +2154,7 @@ P.registerDomain("notes-workflows", {
         onConfirm: () => {
           S.wf.digests.schedules = [...S.wf.digests.schedules, {
             id: `dig-${Date.now()}`, template: ed.template, localTime: ed.time, timeZone: "PST",
-            sourceLabel: src.label, status: "Active", missed: false,
+            sourceLabel: src.label, sourceId: src.id, status: "Active",
           }];
           S.wf.digests.editor = null;
           ctx.showToast("Scheduled digest");
@@ -2067,20 +2166,23 @@ P.registerDomain("notes-workflows", {
       const s = S.wf.digests.schedules.find((x) => x.id === el.dataset.id);
       const op = el.dataset.op;
       if (!s) return;
+      const missed = op === "Run missed" && missedDigest(S.wf.digests, s);
+      if (op === "Run missed" && !missed) return;
       ctx.openConfirm({
         id: "wf-dig-op-confirm",
-        title: `${op} "${s.template} digest"?`,
+        title: missed ? `Run missed “${s.template} digest” now?` : `${op} "${s.template} digest"?`,
         description: `${s.localTime} · ${s.timeZone} · ${s.sourceLabel}`,
-        confirmLabel: op,
+        confirmLabel: missed ? "Run now" : op,
         danger: op === "Remove",
         onConfirm: () => {
           if (op === "Pause") s.status = "Paused";
           else if (op === "Resume") s.status = "Active";
           else if (op === "Remove") S.wf.digests.schedules = S.wf.digests.schedules.filter((x) => x.id !== s.id);
           else if (op === "Run missed") {
-            s.missed = false;
+            if (S.wf.screen !== "Digests" || S.wf.digests.selectedScheduleId !== s.id ||
+                missedDigest(S.wf.digests, s) !== missed) return;
             S.wf.digests.results = [{
-              id: `dres-${Date.now()}`, template: s.template, outcome: "Finished",
+              id: `dres-${Date.now()}`, scheduleId: s.id, template: s.template, outcome: "Finished",
               at: "Ran just now", shortAt: "Just now",
               summary: `Caught up missed ${s.template.toLowerCase()} digest from ${s.sourceLabel}.`,
               fullText: `Missed ${s.template} digest caught up cleanly from ${s.sourceLabel}. No urgent items missed.`,
@@ -2127,7 +2229,7 @@ P.registerDomain("notes-workflows", {
     "wf-editor": (S, el) => {
       const draft = S.wf.nativeEditor;
       const field = el.dataset.field;
-      if (S.wf.screen !== "NativeEditor" || !draft || !["name", "instructions", "time"].includes(field)) return;
+      if (S.wf.screen !== "NativeEditor" || !draft || !["name", "instructions", "time", "date"].includes(field) || (field === "date" && draft.preset !== "One-time")) return;
       if (el.dataset.nativeVisit && el.dataset.nativeVisit !== String(draft.revision)) return;
       S.wf.nativeEditor = { ...draft, [field]: el.value, revision: ++workflowRevision };
     },

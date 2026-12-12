@@ -86,7 +86,7 @@ class WorkflowsAgentClient(
                 async {
                     val logs = if (item.kind == AutomationKind.WORKFLOW) fetchWorkflowExecutions(item.id, item.name)
                         else fetchTriggerRuns(item.id, item.name)
-                    val approvals = logs.orEmpty().filter { it.automationKind == AutomationKind.WORKFLOW && !it.finished }
+                    val approvals = logs.orEmpty().filter { it.canStop }
                         .map { fetchExecutionApprovals(it) }
                     Triple(item.id, logs, approvals)
                 }
@@ -136,17 +136,22 @@ class WorkflowsAgentClient(
             ?.takeIf { it.workflowVersionId == workflow.versionId }
     }
 
-    suspend fun cancelExecution(runId: String, workflowId: String): Boolean {
-        val run = WorkflowsJsonCodec.parseSingleExecution(
-            read(WorkflowsApiRoutes.executionDetail(runId)), workflowId, "",
-        ) ?: return false
-        if (run.id != runId || run.finished) return false
+    // spec/app/workflows/runs.md, "Story: Stop a run"
+    suspend fun cancelExecution(
+        shown: WorkflowExecutionLog,
+        current: () -> Boolean,
+    ): WorkflowExecutionLog? {
+        if (!shown.canStop || !current()) return null
+        fun parse(json: String?) = WorkflowsJsonCodec.parseSingleExecution(json, shown.automationId, shown.automationName)
+            ?.takeIf { it.sameExecution(shown) }
+        val run = parse(read(WorkflowsApiRoutes.executionDetail(shown.id))) ?: return null
+        if (!current() || !isLive) return null
+        if (!run.canStop) return run
         val resp = probe.request(
-            BrokerRequestFrame(nextId("wf-stop"), "POST", WorkflowsApiRoutes.executionCancel(runId), bodyJson = "{}"),
-        ) ?: return false
-        if (!resp.isSuccess) return false
-        val receipt = WorkflowsJsonCodec.parseSingleExecution(resp.bodyJson, workflowId, "") ?: return false
-        return receipt.id == runId && receipt.workflowVersionId == run.workflowVersionId
+            BrokerRequestFrame(nextId("wf-stop"), "POST", WorkflowsApiRoutes.executionCancel(run.id), bodyJson = "{}"),
+        ) ?: return null
+        if (!resp.isSuccess) return null
+        return parse(resp.bodyJson)?.takeIf { it.finished || it.cancellationRequested }
     }
 
     suspend fun fetchWorkflowExecutions(workflowId: String, workflowName: String): List<WorkflowExecutionLog>? =

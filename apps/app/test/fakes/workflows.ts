@@ -163,6 +163,18 @@ export const workflowNoticesHost = (scene: NativeApprovalNotices | undefined, sc
   };
 };
 
+const revision = "d".repeat(64);
+const hour = 3_600_000;
+
+/** A schedule the agent keeps for the morning digest, reading the reviewed phone source. */
+export const morningLoop = { id: "monthly-statement", versionId: "monthly-statement-v3", name: "Morning digest", active: true, removed: false,
+  spec: { version: 1, template: "morning", sourceId: "phone-day", sourceRevision: revision, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, localTime: "07:30", enabled: true } };
+
+/** The phone source the owner reviewed for the agent: Calendar and Reminders, current for five more days. */
+export const phoneSource = () => ({ id: "phone-day", revision, kind: "calendar", label: "Calendar and Reminders on this phone",
+  observedAt: new Date(Date.now() - hour).toISOString(), expiresAt: new Date(Date.now() + 120 * hour).toISOString(), revoked: false,
+  live: { provider: "native", ownerId: "owner-1", agentId: "agent-1", installationId: "install-1", enrollmentId: "enrol-1", sourceId: "phone-day", revision } });
+
 export interface NativeDigestScene {
   snapshot: NativeDigestSnapshot;
   incoming: readonly DigestResult[] | undefined;
@@ -234,7 +246,10 @@ export interface WorkflowsScene {
   readonly saves: Map<string, Record<string, unknown>>;
   readonly decisions: Array<{ version: string; digest: string; approved: boolean }>;
   run: boolean;
-  stage: "Running" | "Waiting" | "Device" | "Done";
+  stage: "Running" | "Waiting" | "Device" | "Done" | "Stopped";
+  readonly stops: string[];
+  refuseStop?: boolean;
+  refuseRun?: boolean;
   olderExecutions?: number;
   executionListReads: number;
   phoneReview?: WorkflowPhoneReview;
@@ -266,14 +281,14 @@ export const workflowsScene = (): WorkflowsScene => ({
   }],
   taskActions: [],
   promptEdits: [],
-  admissions: [], changes: [], statement: { ...record }, created: [], saves: new Map(), decisions: [], run: false, stage: "Done", executionListReads: 0, receiptReads: 0, approvalTitle: "Review the statement preview", failingPrompts: false,
+  admissions: [], changes: [], stops: [], statement: { ...record }, created: [], saves: new Map(), decisions: [], run: false, stage: "Done", executionListReads: 0, receiptReads: 0, approvalTitle: "Review the statement preview", failingPrompts: false,
 });
 
 function execution(world: WorkflowsScene) {
   return {
     ...receipt,
-    finished: world.stage === "Done",
-    status: world.stage === "Done" ? "finished" : world.stage === "Waiting" ? "waiting-approval" : "running",
+    finished: world.stage === "Done" || world.stage === "Stopped",
+    status: world.stage === "Stopped" ? "cancelled" : world.stage === "Done" ? "finished" : world.stage === "Waiting" ? "waiting-approval" : "running",
     output: world.stage === "Done" ? receipt.output : "",
     ...(world.stage === "Done" ? {
       stoppedAt: "2026-11-24T07:02:00.000Z",
@@ -486,6 +501,12 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
           return Response.json({ receipt });
         });
       }
+      if (url.pathname === `${executionPath}/cancel`) {
+        world.stops.push(receipt.id);
+        if (world.refuseStop || !world.run) return Response.json({}, { status: 409 });
+        if (world.stage !== "Done") world.stage = "Stopped";
+        return Response.json({ execution: execution(world) }, { status: 202 });
+      }
       if (url.pathname === `${executionPath}/approvals/${approvalNode}/0`) {
         return readJsonBody(request).then(async (body) => {
           if (world.stage !== "Waiting" || body.expectedVersionId !== record.versionId || body.requestDigest !== approvalDigest || typeof body.approved !== "boolean") {
@@ -506,7 +527,7 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
       }
       if (url.pathname !== `/api/workflow/workflows/${record.id}/run`) return;
       return readJsonBody(request).then((body) => {
-        if (typeof body.submissionId !== "string" || body.expectedVersionId !== world.statement.versionId || world.statement.removed) return Response.json({}, { status: 409 });
+        if (world.refuseRun || typeof body.submissionId !== "string" || body.expectedVersionId !== world.statement.versionId || world.statement.removed) return Response.json({}, { status: 409 });
         world.admissions.push({ submission: body.submissionId, version: body.expectedVersionId });
         world.run = true;
         return Response.json({ submissionId: body.submissionId, execution: execution(world) });

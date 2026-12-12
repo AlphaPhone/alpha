@@ -184,7 +184,11 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
                     onChangeTask = {
                         if (isActivityResumed && account?.store === store) sessionScope.launch { store.changeTask(uiState) }
                     },
-                    onStopExecution = { runId, wfId -> sessionScope.launch { store.stopExecution(runId, wfId) } },
+                    onStopExecution = { runId, wfId ->
+                        sessionScope.launch {
+                            store.stopExecution(uiState, runId, wfId) { isActivityResumed && account?.store === store }
+                        }
+                    },
                     onReview = { if (isActivityResumed && account?.store === store) store.openReview(it) },
                     onDismissReview = store::dismissReview,
                     onDecideApproval = { review, approve ->

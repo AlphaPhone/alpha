@@ -34,7 +34,7 @@ import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { button, choose as chooseMenu, closeAll, drawn, fill, hardware, later, only, open, press, pressOnTop, seen, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
-import { nativeApprovalNotices, workflowNoteOffer, workflowPhoneOffer } from "./fakes/workflows.ts";
+import { morningLoop, nativeApprovalNotices, phoneSource, workflowNoteOffer, workflowPhoneOffer } from "./fakes/workflows.ts";
 
 underAct();
 afterEach(closeAll);
@@ -499,6 +499,39 @@ describe("Workflows", () => {
     }
   });
 
+  it('Offers Stop again after refusal and tracks the accepted retry on this run (spec/app/workflows/runs.md, "Story: Stop a run")', async () => {
+    const world = scene();
+    world.workflows.stage = "Running";
+    world.workflows.refuseStop = true;
+    const { alpha, area } = await runStatement(world);
+    await until(alpha, area, Runs, (state) => state.latest.status === "Running");
+    await press("Stop run");
+    await until(alpha, area, Runs, (state) => state.stop.outcome === "Refused");
+    expect(world.workflows.stops).toEqual(["monthly-statement-r1"]);
+    expect(document.body.textContent).toContain("Stop unconfirmed");
+    world.workflows.refuseStop = false;
+    await press("Stop run");
+    await until(alpha, area, Runs, (state) => state.stop.outcome === "Confirmed" && state.latest.status === "Stopped");
+    expect(document.body.textContent).toContain("Run stopped");
+    expect(button("Stop run")).toBeUndefined();
+    expect(world.workflows.stops).toEqual(["monthly-statement-r1", "monthly-statement-r1"]);
+    expect(world.workflows.admissions).toHaveLength(1);
+  });
+
+  it('Shows normal completion if a run ends just before Stop (spec/app/workflows/runs.md, "Story: Stop a run")', async () => {
+    const world = scene();
+    world.workflows.stage = "Running";
+    const { alpha, area } = await runStatement(world);
+    await until(alpha, area, Runs, (state) => state.latest.status === "Running");
+    world.workflows.stage = "Done";
+    await press("Stop run");
+    await until(alpha, area, Runs, (state) => state.stop.outcome === "Refused" && state.latest.status === "Done");
+    expect(world.workflows.stops).toEqual([]);
+    expect(button("Stop run")).toBeUndefined();
+    expect(document.body.textContent).not.toContain("Run stopped");
+    expect(button("Run now")).toBeDefined();
+  });
+
   it.each(["post_notification", "speak_text", "speak_text_stopped"] as const)('Presents a reviewed workflow step on Android (%s) (spec/app/workflows/approvals.md, "Story: Confirm exactly what this workflow does on my phone")', async (scenario) => {
     const kind = scenario === "speak_text_stopped" ? "speak_text" : scenario;
     const world = scene();
@@ -837,6 +870,41 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     expect(button("Allow a different save")).toBeDefined();
     await press("Allow a different save");
     await until(alpha, area, Builder, (state) => state.save.attempt.outcome === "Unknown");
+  });
+
+  it('Reviews the newest missed morning, offers it after refusal and runs only once (spec/app/digests/schedules.md, "Story: Run a missed digest")', async () => {
+    const world = scene();
+    world.now = Date.now();
+    const entries = [1, 2].map((cursor) => {
+      const at = new Date(world.now - (cursor === 1 ? 26 : 2) * 3_600_000).toISOString();
+      return { cursor, runId: `missed-${cursor}`, workflowId: morningLoop.id, workflowVersionId: morningLoop.versionId,
+        templateVersion: "template", scheduledAt: at, startedAt: at, completedAt: at, source: {}, status: "missed", output: "", error: null };
+    });
+    world.workflows.hosted = { entries, reads: 0, acknowledgements: [], loops: [structuredClone(morningLoop)], sources: [phoneSource()] };
+    const { alpha, area } = await onList(world);
+    await press("Add to Workflows");
+    await press("Scheduled digest");
+    await until(alpha, area, DigestSchedules, (s) => s.open && s.schedules.status === "Loaded");
+    await drawn(() => {
+      const row = document.querySelector<HTMLButtonElement>('ul[aria-label="Digest schedules"] li button');
+      if (!row) throw new Error("The digest schedule is missing");
+      row.click();
+    });
+    await until(alpha, area, DigestSchedules, (s) => s.standing === "Active" && s.missed === 2);
+    await press("Run missed digest");
+    await until(alpha, area, DigestSchedules, (s) => s.runReview.showing && s.occurrence === 2);
+    expect(world.workflows.admissions).toEqual([]);
+    world.workflows.refuseRun = true;
+    await press("Run now");
+    await until(alpha, area, DigestSchedules, (s) => s.runNow.attempt.outcome === "Refused");
+    expect(world.workflows.admissions).toEqual([]);
+    expect(document.body.textContent).toContain("The missed digest could not run");
+    world.workflows.refuseRun = false;
+    await press("Run missed digest");
+    await press("Run now");
+    await until(alpha, area, DigestSchedules, (s) => s.runNow.attempt.outcome === "Confirmed" && s.done === 2);
+    expect(button("Run missed digest")).toBeUndefined();
+    expect(world.workflows.admissions.map((run) => run.version)).toEqual([morningLoop.versionId]);
   });
 
   // spec/app/workflows/automations.md, "A change with no answer stays kept, locks the panel's changes, and is settled by the agent's record or let go by the owner once it was checked"; spec/app/digests/schedules.md, "Discard drops only a change never sent; one that may have reached the agent is let go only once its record was read"

@@ -599,7 +599,7 @@ private fun OgWorkflowsHomeView(
                             items(uiState.approvals, key = { it.id }) { approval ->
                                 OgApprovalPanel(
                                     item = approval,
-                                    isBusy = approval.id in uiState.busyItemIds,
+                                    isBusy = approval.busy(uiState.busyItemIds),
                                     palette = palette,
                                     onReview = { onReview(approval) },
                                 )
@@ -633,7 +633,7 @@ private fun OgWorkflowsHomeView(
                                     log = log,
                                     isBusy = log.id in uiState.busyItemIds,
                                     palette = palette,
-                                    onStop = if (!log.finished && log.automationKind == AutomationKind.WORKFLOW) {
+                                    onStop = if (log.canStop) {
                                         { onStopExecution(log.id, log.automationId) }
                                     } else {
                                         null
@@ -1032,7 +1032,7 @@ private fun OgRoutineDetailView(
                     items(approvals, key = { it.id }) { apr ->
                         OgApprovalPanel(
                             item = apr,
-                            isBusy = apr.id in busyIds,
+                            isBusy = apr.busy(busyIds),
                             palette = palette,
                             onReview = { onReview(apr) },
                         )
@@ -1052,7 +1052,7 @@ private fun OgRoutineDetailView(
                             log = log,
                             isBusy = log.id in busyIds,
                             palette = palette,
-                            onStop = if (!log.finished && log.automationKind == AutomationKind.WORKFLOW) {
+                            onStop = if (log.canStop) {
                                 { onStopExecution(log.id) }
                             } else {
                                 null
@@ -1294,7 +1294,7 @@ private fun OgExecutionLogRow(
     } else {
         log.automationName
     }
-    val detailText = log.error?.takeIf { it.isNotBlank() }
+    val detailText = if (log.cancellationRequested && !log.finished) "Cancellation requested" else log.error?.takeIf { it.isNotBlank() }
         ?: log.output.takeIf { it.isNotBlank() }
         ?: log.status.replaceFirstChar { it.uppercase() }
 

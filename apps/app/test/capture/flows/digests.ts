@@ -1,6 +1,6 @@
 import type { Page } from "playwright";
 import type { Scene } from "../../fakes/scene.ts";
-import type { WorkflowsScene } from "../../fakes/workflows.ts";
+import { morningLoop, phoneSource, type WorkflowsScene } from "../../fakes/workflows.ts";
 import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
 import { DIGEST_MISSED_TEXT } from "@elizaos/plugin-workflow-client";
 import { away, control, draftHeld, draftLetGo, fourWaiting, gate, openChat, pictured, pictures, send, shows, write } from "./assistant.ts";
@@ -36,17 +36,7 @@ async function briefInSight(capture: Capture) {
   }
 }
 
-const revision = "d".repeat(64);
 const hour = 3_600_000;
-
-/** A schedule the agent keeps for the morning digest, reading the reviewed phone source. */
-const morningLoop = { id: "monthly-statement", versionId: "monthly-statement-v3", name: "Morning digest", active: true, removed: false,
-  spec: { version: 1, template: "morning", sourceId: "phone-day", sourceRevision: revision, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, localTime: "07:30", enabled: true } };
-
-/** The phone source the owner reviewed for the agent: Calendar and Reminders, current for five more days. */
-const phoneSource = () => ({ id: "phone-day", revision, kind: "calendar", label: "Calendar and Reminders on this phone",
-  observedAt: new Date(Date.now() - hour).toISOString(), expiresAt: new Date(Date.now() + 120 * hour).toISOString(), revoked: false,
-  live: { provider: "native", ownerId: "owner-1", agentId: "agent-1", installationId: "install-1", enrollmentId: "enrol-1", sourceId: "phone-day", revision } });
 
 /** The agent keeping the morning schedule, its source and `entries`, the newest a morning it missed two hours ago. */
 const scheduled = (world: Scene) => {
@@ -59,7 +49,7 @@ const scheduled = (world: Scene) => {
 async function focused(capture: Capture) {
   const { page } = capture;
   await digestsPanel(capture);
-  await control(page, "Check for digests while Alpha is visible", "switch").click();
+  await control(page, "Live checks", "switch").click();
   await page.waitForTimeout(2500);
   await page.getByRole("list", { name: "Digest schedules" }).getByRole("button").first().click();
   await page.waitForTimeout(1500);
@@ -180,7 +170,7 @@ export const digests: AreaFlows = {
         const { page, world } = capture;
         await digestsPanel(capture);
         await capture.shot("the digests panel before checks are on");
-        await control(page, "Check for digests while Alpha is visible", "switch").click();
+        await control(page, "Live checks", "switch").click();
         await page.waitForTimeout(3000);
         await capture.shot("checks on: the results the agent sent");
         await page.locator("ul[aria-label='Digest results'] li > button").first().click();
@@ -543,7 +533,7 @@ export const digests: AreaFlows = {
       async run(capture) {
         const { page, world } = capture;
         await digestsPanel(capture);
-        await control(page, "Check for digests while Alpha is visible", "switch").click();
+        await control(page, "Live checks", "switch").click();
         await page.waitForTimeout(2500);
         await capture.shot("my digests, checks on");
         const mine = world.workflows.hosted;
@@ -574,7 +564,7 @@ export const digests: AreaFlows = {
           reads += 1;
           if (reads === 1) await route.continue();
         });
-        await control(page, "Check for digests while Alpha is visible", "switch").click();
+        await control(page, "Live checks", "switch").click();
         await page.waitForTimeout(2000);
         await capture.shot("the switch's answer awaited");
         await page.unroute("**/api/client-devices/capabilities");
@@ -692,7 +682,7 @@ export const digests: AreaFlows = {
       async run(capture) {
         const { page } = capture;
         await digestsPanel(capture);
-        await control(page, "Check for digests while Alpha is visible", "switch").click();
+        await control(page, "Live checks", "switch").click();
         await page.waitForTimeout(3000);
         await openResult(capture, /missed/i);
         await capture.shot("a missed result open in a browser: Missed, its words, no Ask Alpha");

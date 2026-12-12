@@ -120,7 +120,8 @@ export function Digests({ runtime, owner, result, panelRef, thin, notice, onResu
   const selectedSource = selection === undefined ? undefined : home.sources.find((item) => item.record.id === selection.spec.sourceId)?.record;
   const selectedSourceFresh = selectedSource !== undefined && digestSourceState(selectedSource, now) === "current";
   const missedOffers = missedRunNowOffers(results, home.loops.map((item) => item.record), home.sources.map((item) => item.record), now);
-  const hasMissedOffer = selection !== undefined && results.some((entry) => entry.workflowId === selection.id && missedOffers.has(entry.runId));
+  const hasMissedOffer = selection !== undefined && !home.partial && results.some((entry) =>
+    entry.workflowId === selection.id && entry.cursor === state.missed && missedOffers.has(entry.runId));
   const newerThanMissed = !hasMissedOffer;
   const time = `${String(state.draft.when.hour).padStart(2, "0")}:${String(state.draft.when.minute).padStart(2, "0")}`;
   const tell = (event: Event) => { if (model.can(event)) void model.send(event); };
@@ -230,7 +231,8 @@ export function Digests({ runtime, owner, result, panelRef, thin, notice, onResu
         ? <Button key={action} variant="secondary" onClick={() => tell(review(action))}>{titles[action]}</Button>
         : null)}
       {model.can({ type: "reviewRunNow", fresh: selectedSourceFresh, newer: newerThanMissed }) && (
-        <Button onClick={() => tell({ type: "reviewRunNow", fresh: selectedSourceFresh, newer: newerThanMissed })}>Run missed digest</Button>
+        <Button data-story='spec/app/digests/schedules.md, "Story: Run a missed digest"' data-quint="reviewRunNow"
+          onClick={() => tell({ type: "reviewRunNow", fresh: selectedSourceFresh, newer: newerThanMissed })}>Run missed digest</Button>
       )}
     </div>}
     {!home.partial && sources.length > 0 && model.can({ type: "openEditor", zone: 0 }) && (
@@ -286,6 +288,9 @@ export function Digests({ runtime, owner, result, panelRef, thin, notice, onResu
         {model.can({ type: "discard" }) && <Button variant="ghost" onClick={() => tell({ type: "discard" })}>Discard</Button>}
         {model.can({ type: "letGo" }) && <Button variant="secondary" onClick={() => tell({ type: "letGo" })}>Allow a different change</Button>}
       </div>
+    )}
+    {state.runNow.attempt.outcome === "Refused" && selection && state.missed === state.occurrence && (
+      <Alert role="status" variant="warn">The missed digest could not run. Check the schedule and source.</Alert>
     )}
     {state.runNow.live && <Spinner aria-label="Running missed digest" />}
     {model.can({ type: "checkRunNow" }) && <Alert role="status" variant="warn">

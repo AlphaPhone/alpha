@@ -1,6 +1,6 @@
 // spec/app/digests/index.md, "Story: See my digests"; spec/app/digests/index.md, "Story: Receive results without losing or repeating one"; spec/app/digests/schedules.md, "Story: Keep my digest schedules"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
-import { type WorkflowRequest, WorkflowAdmissionRejected, WorkflowHttpError, WorkflowLifecycleRejected, WorkflowResponseInvalid, type DigestLoop, type DigestResult, type DigestSource, type DigestSpec, digestSourceState, hostedDigestProtocol, missedRunNowOffers } from "@elizaos/plugin-workflow-client"
+import { type WorkflowRequest, workflowClient, WorkflowAdmissionRejected, WorkflowHttpError, WorkflowLifecycleRejected, WorkflowResponseInvalid, type DigestLoop, type DigestResult, type DigestSource, type DigestSpec, digestSourceState, hostedDigestProtocol, missedRunNowOffers } from "@elizaos/plugin-workflow-client"
 import * as List from "../../gen/app__workflows__list.effect.vibe"
 import * as Plan from "../../gen/app__digests__schedules.effect.vibe"
 import type { Change, Effect as Out, Event, Template } from "../../gen/app__digests__schedules.effect.vibe"
@@ -304,11 +304,26 @@ effect function runDigest(id: number, occurrence: number): Event!!Needs {
   const current = try machine.get()
   const identity = launchOwnerAt() catch () => undefined
   if (identity === undefined || !(try (try Rows).sameDigestOwner(identity, current.owner))) return refused
-  const view = try (try DigestWords).view(current.owner)
+  const words = try DigestWords
+  const view = try words.view(current.owner)
   const selected = view.loops.find((item) => item.number === current.row)?.record
   if (selected === undefined || selected.removed || !selected.active) return refused
   const store = try KeyValueStore.KeyValueStore
-  const { workflow } = try WorkflowsApi
+  const agent = try Agent
+  const rows = try Rows
+  const clock = try Time
+  const { request } = try WorkflowsApi
+  const workflow = workflowClient(checkedWorkflowRequest(request, effect {
+    const owner = Effect.provideService(launchOwnerAt(), Agent, agent) catch () => undefined
+    if (!sameResidentOwner(identity, owner) || !(try rows.sameDigestOwner(identity, current.owner))) return false
+    const live = try machine.get()
+    const latest = try words.view(current.owner)
+    const loop = latest.loops.find((item) => item.number === current.row)?.record
+    if (latest.partial || loop?.id !== selected.id || loop.versionId !== selected.versionId ||
+      live.row !== current.row || live.occurrence !== occurrence || !Plan.canRunNowAnswered(live, id)) return false
+    const offers = missedRunNowOffers(latest.results, latest.loops.map((item) => item.record), latest.sources.map((item) => item.record), try clock.now())
+    return latest.results.some((entry) => entry.workflowId === loop.id && entry.cursor === occurrence && offers.has(entry.runId))
+  }))
   const key = digestRunKey(digestScope(identity))
   const rawPrior = (store.get(key) catch () => "unreachable")
   const prior = rawPrior === undefined || rawPrior === "unreachable"

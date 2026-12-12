@@ -64,7 +64,15 @@ data class WorkflowExecutionLog(
     val output: String = "",
     val error: String? = null,
     val events: List<WorkflowRunEvent> = emptyList(),
-)
+    val cancellationRequested: Boolean = false,
+) {
+    val canStop: Boolean get() = automationKind == AutomationKind.WORKFLOW && !finished && !cancellationRequested
+    val stopConfirmed: Boolean get() = if (finished) status == "cancelled" else cancellationRequested
+
+    fun sameExecution(other: WorkflowExecutionLog): Boolean =
+        id == other.id && automationKind == other.automationKind && automationId == other.automationId &&
+            workflowVersionId == other.workflowVersionId && startedAt == other.startedAt
+}
 
 enum class ApprovalSource {
     AGENT_PROPOSAL,
@@ -91,6 +99,7 @@ data class PendingApprovalItem(
     val ownerEntityId: String? = null,
 ) {
     fun waiting(now: Long): Boolean = expiresAtMs != null && now < expiresAtMs
+    fun busy(ids: Set<String>): Boolean = id in ids || runId != null && runId in ids
 }
 
 class ApprovalReview internal constructor(val item: PendingApprovalItem, val openedAt: Long)
