@@ -242,6 +242,35 @@ function OffersAndInvoices({
   );
 }
 
+function CheckoutStatus({ billing }: { readonly billing: ReturnType<typeof useBilling> }) {
+  const state = billing.state;
+  if (!state) return null;
+  // spec/app/account/billing.md, "Coming back to Alpha with a visit open confirms and checks once for that visit"
+  const stopWaiting = { type: "stopWaiting", now: untimed } as const;
+  const checkPayment = { type: "checkPayment", now: untimed } as const;
+  if (state.visit.open) {
+    if (!billing.can(stopWaiting)) return <p role="status" className="text-sm">Opening Stripe…</p>;
+    return (
+      <Banner
+        variant="info"
+        action={<Button size="sm" variant="secondary" onClick={() => { void billing.send(stopWaiting); }}>Check status</Button>}
+      >
+        Waiting for Stripe…
+      </Banner>
+    );
+  }
+  if (state.confirm.outcome === "Sent") return <p role="status" className="text-sm">Checking payment status…</p>;
+  if (!billing.can(checkPayment)) return null;
+  return (
+    <Banner
+      variant="info"
+      action={<Button size="sm" variant="secondary" onClick={() => { void billing.send(checkPayment); }}>Check payment status</Button>}
+    >
+      Check the existing checkout without opening Stripe again.
+    </Banner>
+  );
+}
+
 /** Plan standing, checkout, invoices, plan changes, gift/promo code redemption, and referrals view. */
 export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const session = useTimed(runtime, useSession);
@@ -276,9 +305,6 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const otherTier = billingTier === "Pro" ? "Plus" : "Pro";
   const offersCurrent = ownerCurrent && billState.offers.status === "Loaded";
   const billingBusy = !billingQuiet(billState);
-  // spec/app/account/billing.md, "Coming back to Alpha with a visit open confirms and checks once for that visit"
-  const stopWaiting = { type: "stopWaiting", now: untimed } as const;
-  const checkPayment = { type: "checkPayment", now: untimed } as const;
   const changeBusy = chgState.step !== "Idle" || chgState.unsettled || chgState.leave.showing;
   const codesBusy = codeState.redeem.outcome === "Sent" || codeState.apply.outcome === "Sent" || codeState.unsettled;
   const eligible = ownerCurrent && shelf.snapshot?.account.status === "active" &&
@@ -426,25 +452,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         </Banner>
       ) : null}
 
-      {billState.visit.open && !billing.can(stopWaiting) ? (
-        <p role="status" className="text-sm">Opening Stripe…</p>
-      ) : billState.visit.open ? (
-        <Banner
-          variant="info"
-          action={<Button size="sm" variant="secondary" onClick={() => { void billing.send(stopWaiting); }}>Check status</Button>}
-        >
-          Waiting for Stripe…
-        </Banner>
-      ) : billState.confirm.outcome === "Sent" ? (
-        <p role="status" className="text-sm">Checking payment status…</p>
-      ) : billing.can(checkPayment) ? (
-        <Banner
-          variant="info"
-          action={<Button size="sm" variant="secondary" onClick={() => { void billing.send(checkPayment); }}>Check payment status</Button>}
-        >
-          Check the existing checkout without opening Stripe again.
-        </Banner>
-      ) : null}
+      <CheckoutStatus billing={billing} />
 
       {billState.review.tag === "PurchaseReview" && chooseReviewedEvent ? (
         <Card className="space-y-3 p-4">

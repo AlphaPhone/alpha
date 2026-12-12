@@ -3,11 +3,11 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { hostedCiWorkspace, hostedVerify } from "../../chromium.ts";
 import { assignProofShard, syncSpecCacheRemote } from "../../commands.ts";
 import { isFreshDist, pageInputs, resolveViteServeCommand } from "../../explore.ts";
-import { stampsMatchRestored } from "../../installed.ts";
+import { pinnedEvaluators, stampsMatchRestored } from "../../installed.ts";
 import type { Spec } from "../../parse.ts";
 import { resolvePrefix } from "../../remote-cache.ts";
 import { parseStamps, runtimeToolchainFrom, sameParsed } from "../../toolchain.ts";
@@ -31,6 +31,7 @@ function makeTempDir(prefix = "vibestack-ci-perf-"): string {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   while (tempDirs.length > 0) {
     fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -43,12 +44,57 @@ describe("U1: sharded test receipts, typecheck receipts, and remote spec-cache s
       fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
       fs.writeFileSync(path.join(root, file), data);
     };
-    write("pnpm-workspace.yaml", "packages:\n  - apps/*\n");
+    write("pnpm-workspace.yaml", "packages:\n  - apps/*\n  - modules/*\n");
     write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
     write("package.json", JSON.stringify({ scripts: { test: "pnpm --filter @demo/web test" } }));
     write("apps/web/package.json", JSON.stringify({ name: "@demo/web", scripts: { test: "vitest run" } }));
     write("apps/web/test/demo.test.ts", 'import { step } from "../../api/gen/counter.ts";\n');
     const fingerprint = () => testInputs(path.join(root, "apps/web"));
+    // The forwarding script fingerprints Quint. Exercise both cases without relying on a user's installation.
+    vi.stubEnv("QUINT_HOME", makeTempDir());
+    expect(fingerprint()).toBeUndefined();
+    for (const { file } of pinnedEvaluators(root)!.pinned) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "fixture evaluator identity", { mode: 0o755 });
+    }
+    const saved = { NODE_PATH: process.env.NODE_PATH, CI: process.env.CI };
+    try {
+      const modules = path.join(root, "node_modules");
+      const prefix = [path.join(modules, "vitest/node_modules"), modules, path.resolve(root, "../node_modules")].join(path.delimiter);
+      const win = process.platform === "win32";
+      const shim = "node_modules/.bin/" + (win ? "vitest.cmd" : "vitest");
+      const launch = win ? `@SET "NODE_PATH=${prefix};%NODE_PATH%"` : `export NODE_PATH="${prefix}:$NODE_PATH"`;
+      write("node_modules/vitest/package.json", JSON.stringify({ name: "vitest" }));
+      write(shim, launch);
+      const key = (...entries: string[]) => {
+        process.env.NODE_PATH = entries.join(path.delimiter);
+        return fingerprint();
+      };
+      delete process.env.CI;
+      const clean = key();
+      expect(clean).toBeTruthy();
+      expect(key(prefix)).toBe(clean);
+      const custom = key("first", "second");
+      expect(custom).not.toBe(clean);
+      expect(key(prefix, prefix, "first", "second")).toBe(custom);
+      expect(key(prefix, "second", "first")).not.toBe(custom);
+      expect(key("first", prefix, "second")).not.toBe(custom);
+      expect(key(modules)).not.toBe(clean);
+      process.env.CI = "true";
+      expect(key(prefix)).not.toBe(clean);
+      delete process.env.CI;
+      write(shim, "echo " + launch);
+      expect(key(prefix)).not.toBe(key());
+      write(shim, launch);
+      write("apps/web/package.json", JSON.stringify({ name: "@demo/web", scripts: { test: "vitest run && node report.js" } }));
+      expect(key(prefix)).not.toBe(key());
+      write("apps/web/package.json", JSON.stringify({ name: "@demo/web", scripts: { test: "vitest run" } }));
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
     const first = fingerprint();
     expect(first).toBeTruthy();
     write("test/fixtures/input.json", "123");
@@ -115,6 +161,49 @@ describe("U1: sharded test receipts, typecheck receipts, and remote spec-cache s
     }
     inputs.push("$TURBO_ROOT$/../escape");
     configure();
+    expect(fingerprint()).toBeUndefined();
+    fs.unlinkSync(path.join(root, "turbo.json"));
+
+    const owner = path.join(root, "apps/web");
+    const declare = (input: string) => write("apps/web/turbo.json", JSON.stringify({
+      extends: ["//"], tasks: { test: { inputs: ["$TURBO_DEFAULT$", input] } },
+    }));
+    const peerManifest = "modules/peer/package.json";
+    write(peerManifest, JSON.stringify({ name: "@demo/peer" }));
+    declare("$TURBO_ROOT$/modules/*/data/**/*.json");
+    const other = () => (["types", "driver"] as const).map((kind) => testInputs(owner, "normal", kind));
+    const otherBefore = other();
+    const empty = fingerprint();
+    const beforePeerData = [empty, ...otherBefore];
+    expect(beforePeerData.every(Boolean)).toBe(true);
+    const peer = "modules/peer/data/products/price.json";
+    write(peer, JSON.stringify({ price: 1 }));
+    const included = fingerprint();
+    expect(included).toBeTruthy();
+    expect(included).not.toBe(empty);
+    write("modules/peer/test/check.json", "{}");
+    write("modules/peer/data/notes.txt", "unrelated");
+    expect(fingerprint()).toBe(included);
+    write(peer, JSON.stringify({ price: 2 }));
+    const changed = testInputs(owner, "normal", "tests", { fresh: true });
+    expect(changed).toBeTruthy();
+    expect(changed).not.toBe(included);
+    expect(other()).toEqual(otherBefore);
+    fs.unlinkSync(path.join(root, peer));
+    expect(fingerprint()).toBe(empty);
+    fs.symlinkSync(path.join(root, "apps/api/gen"), path.join(root, "modules/peer/data/linked"), "junction");
+    expect(fingerprint()).toBeUndefined();
+    fs.unlinkSync(path.join(root, "modules/peer/data/linked"));
+    expect(fingerprint()).toBe(empty);
+    fs.unlinkSync(path.join(root, peerManifest));
+    const rootDependency = [fingerprint(), ...other()];
+    expect(rootDependency.every(Boolean)).toBe(true);
+    rootDependency.forEach((key, index) => expect(key).not.toBe(beforePeerData[index]));
+    declare("$TURBO_ROOT$/../outside.vibe");
+    expect(fingerprint()).toBeUndefined();
+    declare("!$TURBO_ROOT$/modules/*/data/**/*.json");
+    expect(fingerprint()).toBeUndefined();
+    write("apps/web/turbo.json", '{"tasks":{"test":{"inputs":[');
     expect(fingerprint()).toBeUndefined();
   });
 
@@ -401,7 +490,7 @@ describe("U7: configurable remote-cache prefix and vite preview explore command"
   it("resolves CACHE_PREFIX with default fallback and slash normalization", () => {
     expect(resolvePrefix(undefined)).toBe("lalalune/vibestack/");
     expect(resolvePrefix("   ")).toBe("lalalune/vibestack/");
-    expect(resolvePrefix("elizaOS/eliza")).toBe("elizaOS/eliza/");
+    expect(resolvePrefix("ExampleOrg/sample-app")).toBe("ExampleOrg/sample-app/");
     expect(resolvePrefix("/org/repo/")).toBe("org/repo/");
   });
 

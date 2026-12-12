@@ -518,8 +518,32 @@ class ContactsLogicTest {
         val ctx = ContactsContextBuilder.fromState(store.uiState.value)
         assertEquals("contacts", ctx.view)
         assertEquals("contact_detail", ctx.screen)
-        assertEquals("Sam Patel", ctx.summary)
-        assertFalse(ctx.toBoundedSnapshotJson().contains("555-0188"))
+        assertEquals("Sam Patel", store.uiState.value.selectedContact?.displayName)
+        assertEquals("Contact details", ctx.summary)
+        assertEquals("alpha://contacts/view", ctx.route)
+        assertNull(ctx.focusedEntityId)
+        assertTrue(ctx.metadata.isEmpty())
+        val wire = ctx.toBoundedSnapshotJson()
+        assertFalse(wire.contains("Sam Patel"))
+        assertFalse(wire.contains("555-0188"))
+        assertFalse(wire.contains("sys-7"))
+    }
+
+    // spec/app/contacts/index.md, "Story: Look at one contact"
+    @Test
+    fun contactContextWithholdsNumberAndAddressUsedAsDisplayName() {
+        for (value in listOf("(415) 555-0192", "elena@alpha.example")) {
+            val contact = ContactRecord(id = "sys-12", displayName = value)
+            val selected = ContactsUiState(contacts = listOf(contact), selectedContactId = contact.id)
+            val editing = selected.copy(draft = ContactDraft(1L, editingContactId = contact.id, displayName = value))
+            for (state in listOf(selected, editing)) {
+                val context = ContactsContextBuilder.fromState(state)
+                assertNull(context.focusedEntityId)
+                assertFalse(context.toBoundedSnapshotJson().contains(value))
+                assertFalse(context.route.contains(contact.id))
+            }
+            assertTrue(ContactsContextBuilder.fromState(selected.copy(isPickerMode = true)).sensitive)
+        }
     }
 
     @Test
@@ -552,7 +576,12 @@ class ContactsLogicTest {
         assertNotNull(actions.offer(caller, detailFrame()))
         assertTrue(store.requestDeleteContact("sys-12"))
         assertNull(actions.offer(caller, detailFrame()))
+        val review = ContactsContextBuilder.fromState(store.uiState.value)
+        assertTrue(review.sensitive)
+        assertNull(review.focusedEntityId)
+        assertFalse(review.toBoundedSnapshotJson().contains("Elena Vance"))
         store.cancelDeleteContact()
+        assertFalse(ContactsContextBuilder.fromState(store.uiState.value).sensitive)
         assertNotNull(actions.offer(caller, detailFrame()))
 
         val formatted = ContactsOrganizer.formatShareText(store.uiState.value.selectedContact!!)
@@ -642,6 +671,7 @@ class ContactsLogicTest {
 
         val disambigCtx = ContactsContextBuilder.fromState(multiStore.uiState.value)
         assertEquals("contact_disambiguation", disambigCtx.screen)
+        assertTrue(disambigCtx.sensitive)
         assertFalse(disambigCtx.toBoundedSnapshotJson().contains("555-0199"))
 
         val caller = Any()

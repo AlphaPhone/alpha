@@ -244,8 +244,12 @@ class SlackDmNameResolutionTest {
         assertEquals(3, lookupsAfterSecondRefresh)
 
         store.openConversation("D_USLACK")
-        val ctx = SlackContextBuilder.fromState(store.uiState.value)
-        assertEquals("Nubs Slack", ctx.summary)
+        val state = store.uiState.value
+        assertEquals("Nubs", state.activeAccount?.teamName)
+        assertEquals("Slack", SlackTextFormatter.formatTitle(requireNotNull(state.activeConversation), state.directory, state.activeAccount))
+        val ctx = SlackContextBuilder.fromState(state)
+        assertEquals("Slack conversation", ctx.summary)
+        assertFalse(ctx.toBoundedSnapshotJson().contains("Nubs"))
     }
 
     @Test

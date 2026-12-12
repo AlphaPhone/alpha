@@ -1470,6 +1470,18 @@ class SignalAppTest {
         store.openChat("aci:maya")
         val state = store.uiState.value
         val chat = requireNotNull(state.activeChat)
+        val visible = SignalContextBuilder.fromState(state)
+        assertFalse(visible.sensitive)
+        assertEquals("Signal conversation", visible.summary)
+        assertEquals("/signal/chat", visible.route)
+        assertNull(visible.focusedEntityId)
+        assertTrue(visible.metadata.isEmpty())
+        val wire = visible.toBoundedSnapshotJson()
+        assertFalse(wire.contains(chat.title))
+        assertFalse(wire.contains(chat.id))
+        val listContext = SignalContextBuilder.fromState(state.copy(activeChatId = null))
+        assertEquals("Signal chats", listContext.summary)
+        assertTrue(listContext.metadata.isEmpty())
         val outbound = state.messages.first { it.isOutbound }
         val secret = "Your verification code is 482-910"
         val unrelated = List(4) { SignalAttachment("sample$it", "image/png", fileName = "sample$it.png") }

@@ -601,27 +601,17 @@ object WorkflowsContextBuilder {
         if (draft != null) {
             return ForegroundContextSnapshot(
                 view = "workflows",
-                route = if (draft.editingTriggerId == null) "/workflows/new" else "/workflows/edit/${draft.editingTriggerId}",
+                route = if (draft.editingTriggerId == null) "/workflows/new" else "/workflows/edit",
                 screen = "workflows-editor",
-                focusedEntityId = draft.editingTriggerId,
                 summary = "Editing scheduled workflow",
             )
         }
-        val selected = state.selectedRoutine
-        if (selected != null) {
+        if (state.selectedRoutine != null) {
             return ForegroundContextSnapshot(
                 view = "workflows",
-                route = "/workflows/routine/${selected.id}",
+                route = "/workflows/routine",
                 screen = "workflows-detail",
-                focusedEntityId = selected.id,
-                summary = AlphaContextContract.sanitizeSummary(
-                    "${selected.name} (${if (selected.enabled) "active" else "paused"})",
-                ),
-                metadata = mapOf(
-                    "kind" to selected.kind.name.lowercase(),
-                    "enabled" to selected.enabled.toString(),
-                    "logsCount" to state.selectedRoutineLogs.size.toString(),
-                ),
+                summary = "Workflow details",
             )
         }
         if (state.showsFilters) {

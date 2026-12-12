@@ -812,6 +812,9 @@ class TelegramAppTest {
         assertTrue(probe.proposalApproved)
         assertNull(store.uiState.value.pendingProposal)
 
+        val listContext = TelegramContextBuilder.fromState(store.uiState.value)
+        assertEquals("Telegram chats", listContext.summary)
+        assertTrue(listContext.metadata.isEmpty())
         val frameCache = TelegramScreenFrameCache()
         var clearVisible = true
         fun drawing(text: String) = SearchPillDrawing(text, clearVisible && text.isNotEmpty(), text.isEmpty())
@@ -935,7 +938,15 @@ class TelegramAppTest {
         }
         assertTrue(TelegramAgentOpenHandler.apply(store, verified))
         assertTrue(withheldDuringLoad)
-        assertFalse(TelegramContextBuilder.fromState(store.uiState.value).sensitive)
+        val visible = TelegramContextBuilder.fromState(store.uiState.value)
+        assertFalse(visible.sensitive)
+        assertEquals("Telegram conversation", visible.summary)
+        assertEquals("/telegram/chat", visible.route)
+        assertNull(visible.focusedEntityId)
+        assertTrue(visible.metadata.isEmpty())
+        val wire = visible.toBoundedSnapshotJson()
+        assertFalse(wire.contains("Alex Rivera"))
+        assertFalse(wire.contains("user:2"))
         assertEquals("user:2", store.uiState.value.activeChatId)
         assertEquals("On my way", store.uiState.value.composerText)
         val composer = offered().single { it.label == TELEGRAM_MESSAGE_FIELD_LABEL }
