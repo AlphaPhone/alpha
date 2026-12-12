@@ -890,8 +890,8 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                         if (preparedView != null) {
                             AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, origin, preparedView);
                         }
-                        AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = scanner.latestBrowserOpen();
-                        if (browserOpen != null && browserOpen.atOnce()) {
+                        AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = scanner.takeBrowserOpen(false);
+                        if (browserOpen != null) {
                             AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(appContext, origin, browserOpen, null);
                         }
                     }
@@ -908,12 +908,11 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                 @Override public void settled(String streamId, Outcome outcome, byte[] body) {
                     mapsRelay.close();
                     if (scanner != null && origin.current() && outcome.kind() == ai.eliza.os.agent.ChannelPolicy.OutcomeKind.END) {
-                        scanner.finish();
-                        AlphaHeadlessViewOpenHandler.PreparedView preparedView = scanner.latest();
+                        AlphaHeadlessViewOpenHandler.PreparedView preparedView = scanner.finish();
                         if (preparedView != null) {
                             AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, origin, preparedView);
                         }
-                        AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = scanner.latestBrowserOpen();
+                        AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = scanner.takeBrowserOpen(true);
                         if (browserOpen != null) {
                             AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(
                                 appContext,
@@ -922,7 +921,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                                 browserReviewer()
                             );
                         }
-                        if (preparedView == null && browserOpen == null && body != null && body.length > 0) {
+                        if (!scanner.hasHandoff() && body != null && body.length > 0) {
                             AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
                                 appContext,
                                 origin,

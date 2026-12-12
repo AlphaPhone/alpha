@@ -39,12 +39,15 @@ The owner reviews **Cancel** before Ask Alpha discards an alarm draft.
 
 Ask Alpha can open and search the native World Clock city picker and
 press **Clear search** when drawn. Searching needs no draft review.
+It can add a city by the position of its fully visible, enabled result.
+Changing the query, picker, visible row or pinned order retires that offer,
+as described in [World Clock](./world.md).
 On Stopwatch it can start, pause, resume and record a lap. It confirms
 the change on the mounted view, including the new lap row. Elapsed time
 alone does not end the visit. Changing the stopwatch session, replacing
 the saved alarm being edited or opening another layer ends the offer.
-Starting a timer, saving an alarm, resetting the stopwatch and choosing
-a city stay with the owner's Clock controls. A ringing alert withdraws
+Starting a timer, saving an alarm and resetting the stopwatch stay with
+the owner's Clock controls. A ringing alert withdraws
 the offer.
 
 ### Clock holds its active tab, starting on World, the sheet showing over it, any ringing alarm or timer, and whether alert audio is active

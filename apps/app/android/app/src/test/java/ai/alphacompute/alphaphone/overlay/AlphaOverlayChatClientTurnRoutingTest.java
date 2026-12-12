@@ -1160,6 +1160,40 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         }
     }
 
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    @Test
+    public void historyUsesOnlyRecordedFailureFieldsAndNeverRevivesAnUnconfirmedDraft() throws Exception {
+        var rows = new JSONArray()
+            .put(new JSONObject().put("role", "user").put("text", "My request").put("failureKind", "timeout").put("timestamp", 77L))
+            .put(new JSONObject().put("role", "assistant").put("failureKind", "insufficient_credits")
+                .put("cloudCode", "allowance_exhausted").put("text", "").put("timestamp", 88L))
+            .put(new JSONObject().put("role", "assistant").put("failureKind", "aborted")
+                .put("abortCause", "client_left").put("text", "Private draft"))
+            .put(new JSONObject().put("role", "assistant").put("failureKind", "aborted")
+                .put("abortCause", "restart").put("text", "Settled."))
+            .put(new JSONObject().put("role", "assistant").put("failureKind", "timeout")
+                .put("text", "Private draft").put("cutOffEffect", "applied"))
+            .put(new JSONObject().put("role", "assistant").put("failureKind", "limit_reached")
+                .put("message", "Private diagnostic").put("retryAfterMs", 75_000L))
+            .put(new JSONObject().put("role", "assistant").put("text", "Confirmed.").put("createdAt", 99L));
+        var messages = AlphaOverlayChatClient.parseConversationMessages(new JSONObject().put("messages", rows));
+        assertEquals(7, messages.size());
+        assertEquals("My request", messages.get(0).text());
+        assertEquals(77L, messages.get(0).createdAtMs());
+        assertTrue(messages.get(0).failure() == null);
+        assertEquals("Alpha Cloud couldn’t authorize this reply.", messages.get(1).text());
+        assertEquals(88L, messages.get(1).createdAtMs());
+        assertEquals(AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_ACCOUNT, messages.get(1).failure().action());
+        assertEquals(AlphaOverlayChatClient.TURN_ABORTED_ERROR, messages.get(2).text());
+        assertEquals("Settled.\n\n" + AlphaOverlayChatClient.TURN_ABORTED_ERROR, messages.get(3).text());
+        assertEquals("Alpha couldn’t confirm the result. Check the conversation before sending again.", messages.get(4).text());
+        assertEquals(AlphaOverlayChatClient.RATE_LIMIT_ERROR, messages.get(5).text());
+        for (var message : messages.subList(1, 6)) assertFalse(message.failure().retryable());
+        assertEquals("Confirmed.", messages.get(6).text());
+        assertEquals(99L, messages.get(6).createdAtMs());
+        assertTrue(messages.get(6).failure() == null);
+    }
+
     @Test
     public void agentStartingUpCopyUsesCleanAsciiWithoutDoubleHyphen() {
         assertFalse(AlphaOverlayChatClient.AGENT_STARTING_UP.contains("--"));

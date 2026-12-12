@@ -414,7 +414,7 @@ it('Offer the original photo for Inbox to review (spec/app/photos/viewer.md, "St
   expect([world.inbox.changes, world.inbox.attached, world.inbox.drafts.size]).toEqual([[], [], 0]);
 });
 
-it.each(["legacy", "CameraCapture"] as const)('Resume an already-sent photo edit from the %s viewer record (spec/app/photos/viewer.md, "A restart forgets the viewer but keeps the save; a save still on its way is no longer trusted, and is looked up")', async (prior) => {
+it.each(["legacy", "CameraCapture", "clip end", "trim end"] as const)('Resume an already-sent photo edit from the %s viewer record (spec/app/photos/viewer.md, "A restart forgets the viewer but keeps the save; a save still on its way is no longer trusted, and is looked up")', async (prior) => {
   const kept = "alpha/app/photos/viewer@1";
   const operationId = "alpha-test-photo-edit";
   const earlier = {
@@ -425,8 +425,10 @@ it.each(["legacy", "CameraCapture"] as const)('Resume an already-sent photo edit
     preview: { showing: false, revision: 2, shown: 2 }, unavailable: false, refusal: "NoRefusal", replace: false,
     save: { id: 4, outcome: "Sent" }, attempts: 4, lookup: { status: "Idle", ticket: 0 }, found: false, restored: false,
   };
-  const state = prior === "legacy" ? earlier : {
-    ...initialViewer, ...earlier, origin: prior, edit: { ...initialViewer.edit, ...earlier.edit },
+  const current = { ...initialViewer, ...earlier, origin: "CameraCapture", edit: { ...initialViewer.edit, ...earlier.edit } };
+  const state = prior === "legacy" ? earlier : prior === "CameraCapture" ? current : {
+    ...current, kind: "Clip", playing: true, duration: 12000, position: prior === "trim end" ? 9000 : 12000,
+    edit: { ...current.edit, turns: 0, start: 1000, end: prior === "trim end" ? 9000 : 12000 },
   };
   localStorage.setItem(kept, JSON.stringify(state));
   localStorage.setItem(kept + ".epoch", "earlier-viewer");

@@ -5988,7 +5988,14 @@ public final class AlphaFloatingOverlayController implements
             clearSheetMessagesForSwitch();
             if (!origin.equals(currentDraftBinding())) return;
             chatClient.activateConversation(target, origin.owner().epoch());
-            for (var message : messages) appendMessageEntry(message.user(), message.text(), false, "", List.of());
+            for (var message : messages) {
+                if (message.failure() == null) {
+                    appendMessageEntry(message.user(), message.text(), false, "", List.of());
+                } else {
+                    var entry = appendMessageEntry(false, "", false, "", List.of());
+                    if (entry != null) styleAssistantErrorNotice(entry, message.text(), message.failure(), null);
+                }
+            }
         }
         updateComposerActionButton();
         updateSheetComposerMode();
