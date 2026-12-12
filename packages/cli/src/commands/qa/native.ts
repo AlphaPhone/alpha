@@ -663,12 +663,11 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     await adb.shell("input keyevent KEYCODE_ASSIST");
     const open = await waitFor(async () => {
       const ui = await readCore();
-      return ui?.field && ui.has("Ask Alpha sheet") && ui.has("Talk") ? ui : undefined;
+      return ui?.field?.attrs.includes('focused="true"') && ui.has("Ask Alpha sheet") && ui.has("Talk") ? ui : undefined;
     }, phone.replyMs);
-    if (!open?.field || !empty(open) || open.has(prompt)) {
-      return fail("Need a ready Core composer and a fresh chat before " + prompt);
+    if (!empty(open) || open?.has(prompt)) {
+      return fail("Need a focused, empty Core composer and a fresh chat before " + prompt);
     }
-    await tap(adb, open.field);
     if (!await waitFor(keyboardFrame, phone.replyMs)) {
       return fail("No on-screen keyboard. Enable the software keyboard with hardware input on the disposable emulator.");
     }
