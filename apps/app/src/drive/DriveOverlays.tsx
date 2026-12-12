@@ -18,26 +18,22 @@ import {
   DriveSortSheet,
   DriveTextPromptDialog,
 } from "@repo/ui";
-import { Effect, Stream } from "effect";
+import { Effect } from "effect";
 import { useCallback, useRef, useState } from "react";
 import { Machine as DriveMachine } from "../../gen/app__drive.effect.vibe";
 import { useMachine as useDrive } from "../../gen/app__drive.react.ts";
-import { canBatchMutation, canBeginMutation, canUpdateSearch } from "../../gen/app__drive.ts";
+import { canBatchMutation, canBeginMutation } from "../../gen/app__drive.ts";
 import { useMachine as useAgentDrive } from "../../gen/app__drive__agent.react.ts";
 import { Machine as SharingMachine } from "../../gen/app__drive__sharing.effect.vibe";
 import { useMachine as useSharing } from "../../gen/app__drive__sharing.react.ts";
 import {
   canAddInternalCollaborator,
-  canDenyAccessProposal,
   canDismissPending,
   canRevokeCollaborator,
-  canStageAcceptProposal,
-  canStageDeleteForever,
   canStageExternalRoleUpgrade,
   canStageExternalShare,
   canUpdateInternalCollaboratorRole,
 } from "../../gen/app__drive__sharing.ts";
-import { Cloud, cloudDriveClient } from "../platform/index.vibe";
 import { From, untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import {
@@ -58,7 +54,7 @@ import {
   uiSortKeyOf,
   uiTypeFilterOf,
 } from "./mapping.ts";
-import { type DriveLocalOverlay, type DriveRuntime, driveStoreOf, driveUiAccounts, openSettingsView, updateDriveStore, useDriveStore } from "./runtime.ts";
+import { type DriveLocalOverlay, type DriveRuntime, buildSharePanelEvent, dispatchProposalDecision, driveStoreOf, driveUiAccounts, openSettingsView, runWithDriveClient, stageDeleteForeverForFile, updateDriveStore, useDriveStore } from "./runtime.ts";
 import { syncDriveAccounts } from "./shell.vibe";
 import { DriveStore } from "./store.vibe";
 
@@ -216,14 +212,7 @@ function DriveShareOverlay({ runtime, file, focusAccess, onClose }: {
             const st = yield* DriveStore;
             const sm = yield* SharingMachine;
             yield* st.setStagedShare({ proposalId });
-            const cur = yield* sm.get();
-            if (decision === "deny") {
-              if (canDenyAccessProposal(cur, propNum, "Owner")) {
-                yield* sm.send({ type: "denyAccessProposal", proposalId: propNum }, From.owner);
-              }
-            } else if (canStageAcceptProposal(cur, propNum, role, "Owner")) {
-              yield* sm.send({ type: "stageAcceptProposal", proposalId: propNum, role }, From.owner);
-            }
+            yield* dispatchProposalDecision(sm, yield* sm.get(), propNum, role, decision);
           }).pipe(Effect.ignore));
         }}
       />
@@ -303,29 +292,15 @@ function DriveSearchOverlay({ runtime, onOpenFile, onOpenOverlay }: {
       }}
       onSelectPerson={(email) => {
         const nextFilters = { ...d.filters, person: email ? store.personNumber(email) : 0 };
-        void runtime.runPromise(Effect.gen(function* () {
-          const st = yield* DriveStore;
-          const dm = yield* DriveMachine;
-          yield* st.update((now) => ({ ...now, personFilterEmail: email }));
-          const cur = yield* dm.get();
-          if (canUpdateSearch(cur, cur.query, nextFilters, untimed, "Owner")) {
-            yield* dm.send({ type: "updateSearch", query: cur.query, filters: nextFilters, now: untimed }, From.owner);
-          }
-        }).pipe(Effect.ignore));
+        updateDriveStore(runtime, (now) => ({ ...now, personFilterEmail: email }));
+        sendSearch(d.query, nextFilters);
         setFilterSheet(null);
       }}
       onSelectModified={(preset) => {
         const nextFilters = { ...d.filters, modified: specModifiedFilterOf(preset) };
         if (preset !== "custom") {
-          void runtime.runPromise(Effect.gen(function* () {
-            const st = yield* DriveStore;
-            const dm = yield* DriveMachine;
-            yield* st.update((now) => ({ ...now, customStart: "", customEnd: "" }));
-            const cur = yield* dm.get();
-            if (canUpdateSearch(cur, cur.query, nextFilters, untimed, "Owner")) {
-              yield* dm.send({ type: "updateSearch", query: cur.query, filters: nextFilters, now: untimed }, From.owner);
-            }
-          }).pipe(Effect.ignore));
+          updateDriveStore(runtime, (now) => ({ ...now, customStart: "", customEnd: "" }));
+          sendSearch(d.query, nextFilters);
           setFilterSheet(null);
           return;
         }
@@ -593,18 +568,13 @@ function DriveDetailsOverlay({ runtime, file, onClose, onManageAccess, onUpdateF
     if (!node || !d || !d.online || !d.grant.read) return;
     if (fetchedForRef.current === file.id) return;
     fetchedForRef.current = file.id;
-    const accountNum = d.account;
     const targetId = file.id;
-    void runtime.runPromise(Effect.gen(function* () {
-      const cloud = yield* Cloud;
-      const st = yield* DriveStore;
-      const acc = st.accountByNumber(accountNum);
-      const scope = acc?.connectionId ? { grantId: acc.connectionId, side: "owner" as const } : { side: "owner" as const };
-      const res = yield* Effect.result(cloudDriveClient(cloud).listPermissions(targetId, { pageSize: 50 }, scope));
+    runWithDriveClient(runtime, d.account, ({ client, scope, store: st }) => Effect.gen(function* () {
+      const res = yield* Effect.result(client.listPermissions(targetId, { pageSize: 50 }, scope));
       if (res._tag === "Success" && fetchedForRef.current === targetId) {
         yield* st.update((now) => ({ ...now, permissionsFileId: targetId, permissions: res.success.permissions }));
       }
-    }).pipe(Effect.ignore));
+    }));
   }, [d, file.id, runtime]);
 
   const commitDescription = useCallback(() => {
@@ -614,14 +584,9 @@ function DriveDetailsOverlay({ runtime, file, onClose, onManageAccess, onUpdateF
       return;
     }
     const nextDesc = descDraft;
-    const accountNum = d.account;
     setCommittedDesc(nextDesc);
-    void runtime.runPromise(Effect.gen(function* () {
-      const cloud = yield* Cloud;
-      const st = yield* DriveStore;
-      const acc = st.accountByNumber(accountNum);
-      const scope = acc?.connectionId ? { grantId: acc.connectionId, side: "owner" as const } : { side: "owner" as const };
-      const res = yield* Effect.result(cloudDriveClient(cloud).updateFile(file.id, { description: nextDesc }, scope));
+    runWithDriveClient(runtime, d.account, ({ client, scope, store: st }) => Effect.gen(function* () {
+      const res = yield* Effect.result(client.updateFile(file.id, { description: nextDesc }, scope));
       if (res._tag === "Success") {
         yield* st.rememberFiles([res.success]);
         yield* st.update((now) => ({
@@ -633,7 +598,7 @@ function DriveDetailsOverlay({ runtime, file, onClose, onManageAccess, onUpdateF
       } else {
         yield* st.update((now) => ({ ...now, lastNotice: "Could not save description" }));
       }
-    }).pipe(Effect.ignore));
+    }));
   }, [committedDesc, d, descDraft, file.id, onUpdateFile, runtime]);
 
   const latestFile = store.fileById(file.id) ?? file;
@@ -701,15 +666,9 @@ function DriveMoveAndPromptOverlays({ runtime, overlay, onOverlayChange }: {
   const fetchMoveFolders = useCallback((root: DriveFilesSubTab, stack: readonly MoveCrumb[]) => {
     if (!d) return;
     const seq = ++moveLoadSeqRef.current;
-    const accountNum = d.account;
     const online = d.online;
     const offlineSet = new Set(store.snapshot().offlineFileIds);
-    void runtime.runPromise(Effect.gen(function* () {
-      const cloud = yield* Cloud;
-      const st = yield* DriveStore;
-      const acc = st.accountByNumber(accountNum);
-      const scope = acc?.connectionId ? { grantId: acc.connectionId, side: "owner" as const } : { side: "owner" as const };
-      const client = cloudDriveClient(cloud);
+    runWithDriveClient(runtime, d.account, ({ client, scope, store: st }) => Effect.gen(function* () {
       if (root === "sharedDrives" && stack.length === 0) {
         const res = yield* Effect.result(client.listDrives({ pageSize: 50 }, scope));
         if (res._tag === "Success" && moveLoadSeqRef.current === seq) {
@@ -733,7 +692,7 @@ function DriveMoveAndPromptOverlays({ runtime, overlay, onOverlayChange }: {
         yield* st.rememberFiles(res.success.files);
         setMoveFolders(res.success.files.map((f) => toItemSummary(f, offlineSet, online)));
       }
-    }).pipe(Effect.ignore));
+    }));
   }, [d, runtime, store]);
 
   const onMoveMount = useCallback((node: HTMLDivElement | null) => {
@@ -838,16 +797,11 @@ function DriveMoveAndPromptOverlays({ runtime, overlay, onOverlayChange }: {
               const name = newMoveFolderDraft.trim();
               if (!name) return;
               const parentId = moveStack.at(-1)?.id ?? "root";
-              const accountNum = d.account;
               const curRoot = moveRoot;
               const curStack = moveStack;
               setNewMoveFolderOpen(false);
-              void runtime.runPromise(Effect.gen(function* () {
-                const cloud = yield* Cloud;
-                const st = yield* DriveStore;
-                const acc = st.accountByNumber(accountNum);
-                const scope = acc?.connectionId ? { grantId: acc.connectionId, side: "owner" as const } : { side: "owner" as const };
-                const res = yield* Effect.result(cloudDriveClient(cloud).createFile({
+              runWithDriveClient(runtime, d.account, ({ client, scope, store: st }) => Effect.gen(function* () {
+                const res = yield* Effect.result(client.createFile({
                   name,
                   mimeType: DRIVE_MIME_TYPES.folder,
                   parents: [parentId],
@@ -859,7 +813,7 @@ function DriveMoveAndPromptOverlays({ runtime, overlay, onOverlayChange }: {
                 } else {
                   yield* st.update((now) => ({ ...now, lastNotice: "Could not create folder" }));
                 }
-              }).pipe(Effect.ignore));
+              }));
             }}
           />
         </div>
@@ -929,50 +883,15 @@ export function DriveOverlays({ runtime, overlay, onOverlayChange, onOpenFile, o
   const totalGb = Math.round(((snap.about?.storageQuota.limit ?? 15 * 1024 ** 3) / (1024 ** 3)) * 10) / 10;
 
   const openSharePanel = (file: DriveFile, focusAccess: boolean) => {
-    const itemNum = store.fileNumber(file.id);
-    const openEvt = {
-      type: "openPanel" as const,
-      account: d.account,
-      grant: d.grant,
-      online: d.online,
-      itemId: itemNum,
-      inTrash: file.trashed,
-      isSharedDrive: file.driveId !== null,
-      canShareCap: file.capabilities?.canShare ?? true,
-      canDeleteCap: file.capabilities?.canDelete ?? true,
-      canDeleteChildrenCap: file.capabilities?.canDeleteChildren ?? false,
+    const openEvt = buildSharePanelEvent(d, file, store.fileNumber(file.id), {
       trashCount: snap.files.filter((f) => f.trashed).length,
-    };
+    });
     if (sharing.can(openEvt, "Owner")) void sharing.send(openEvt, From.owner);
     onOverlayChange({ kind: "share", file, focusAccess });
   };
 
   const triggerDeleteForever = (file: DriveFile) => {
-    const itemNum = store.fileNumber(file.id);
-    const openEvt = {
-      type: "openPanel" as const,
-      account: d.account,
-      grant: d.grant,
-      online: d.online,
-      itemId: itemNum,
-      inTrash: true,
-      isSharedDrive: file.driveId !== null,
-      canShareCap: false,
-      canDeleteCap: file.capabilities?.canDelete ?? true,
-      canDeleteChildrenCap: false,
-      trashCount: Math.max(1, snap.files.length),
-    };
-    if (sharing.can(openEvt, "Owner")) {
-      void runtime.runPromise(Effect.gen(function* () {
-        const sm = yield* SharingMachine;
-        yield* sm.send(openEvt, From.owner);
-        yield* Stream.runHead(Stream.filter(sm.changes, (st) => st.permissionsRead.status !== "Loading"));
-        const fresh = yield* sm.get();
-        if (canStageDeleteForever(fresh, itemNum, "Owner")) {
-          yield* sm.send({ type: "stageDeleteForever", itemId: itemNum }, From.owner);
-        }
-      }).pipe(Effect.ignore));
-    }
+    stageDeleteForeverForFile(runtime, d, file, store.fileNumber(file.id), snap.files.length, (evt) => sharing.can(evt, "Owner"));
     onOverlayChange({ kind: "none" });
   };
 

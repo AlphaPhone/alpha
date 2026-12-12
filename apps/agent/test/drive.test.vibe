@@ -270,15 +270,19 @@ describe("Alpha Drive plugin registration, consent policy, and app guide", () =>
   })
 })
 
+effect function acquireDriveCloud() {
+  return try acquireRelease(
+    startDriveCloud(),
+    (started) => promise(async () => {
+      await started.cloud.stop()
+      removeTree(started.state)
+    }),
+  )
+}
+
 describe("Google Drive agent providers, consent gating, and emulator execution", () => {
   it.live("executes DRIVE_ACCESS, DRIVE_RECENT_CONTEXT, reads, consent gating, and approved writes against the Google Drive emulator", () => scoped(effect {
-    const env = try acquireRelease(
-      startDriveCloud(),
-      (started) => promise(async () => {
-        await started.cloud.stop()
-        removeTree(started.state)
-      }),
-    )
+    const env = try acquireDriveCloud()
     const link = new LiveCloudLinkService(env.cloud.local, env.sessionToken, false)
     const runtime = try buildDriveRuntime("alpha-drive-emulator", link)
     const ownerMsg = makeMessage("alpha-drive-emulator")
@@ -348,41 +352,37 @@ describe("Google Drive agent providers, consent gating, and emulator execution",
   }), 300_000)
 
   it.live("runs built Alpha phone agent pack end-to-end against local Eliza Cloud and Google Drive emulator with driveChanges gating", () => scoped(effect {
-    const env = try acquireRelease(
-      startDriveCloud(),
-      (started) => promise(async () => {
-        await started.cloud.stop()
-        removeTree(started.state)
-      }),
-    )
+    const env = try acquireDriveCloud()
     const ownerKey = env.cloud.owners.get(ownerEmail)!
     const sessionKey = { ...ownerKey, token: env.sessionToken }
     const system = "Alpha resident Drive end-to-end journey."
 
     const runWithConsent = effect (dirName: string, driveConsent: boolean) => {
       const place = makePlace(env.state, dirName)
+      const launchOptions = {
+        workflowWorker: try promise(() => pinnedWorker()),
+        character: { name: "Alpha", system, bio: [] },
+        google: { gmailChanges: false, calendarEdits: false, driveChanges: driveConsent },
+      }
       const agent = try acquireRelease(
         promise(async () => {
-          const launch = await launchFor(env.cloud, sessionKey, place, {
-            workflowWorker: await pinnedWorker(),
-            character: { name: "Alpha", system, bio: [] },
-            google: { gmailChanges: false, calendarEdits: false, driveChanges: driveConsent },
-          })
-          const running = startPhoneAgent(launch, place, env.cloud, sessionKey, taskStorageKey())
-          await ready(running)
-          return running
+          const launch = await launchFor(env.cloud, sessionKey, place, launchOptions)
+          const started = startPhoneAgent(launch, place, env.cloud, sessionKey, taskStorageKey())
+          await ready(started)
+          return started
         }),
-        (running) => promise(() => running.stop()),
+        (started) => promise(() => started.stop()),
       )
-      const runtime = client(agent)
-      const controller = new TurnController(runtime)
-      const { conversation } = try Schema.decodeUnknownEffect(Created)(try promise(() => runtime.request("/api/conversations", { title: `Drive ${dirName}` })))
-      try promise(() => controller.bind(conversation))
+      const api = client(agent)
+      const turns = new TurnController(api)
+      const created = try promise(() => api.request("/api/conversations", { title: `Drive ${dirName}` }))
+      const { conversation } = try Schema.decodeUnknownEffect(Created)(created)
+      try promise(() => turns.bind(conversation))
       const ask = effect (prompt: string, tools: readonly Reply[], answer: string) => {
         for (const reply of [...tools, { kind: "text" as const, parts: [`[answer] ${answer}`] }]) {
           try tryPromise(() => said<unknown>(`${env.cloud.provider}/operator/model`, { body: { prompt, system, reply } }))
         }
-        return try promise(() => controller.send({ text: prompt }, { stream: { onPreview: () => {} } }))
+        return try promise(() => turns.send({ text: prompt }, { stream: { onPreview: () => {} } }))
       }
       if (!driveConsent) {
         const listed = try ask("List my Google Drive files", deferredDriveTool("DRIVE_LIST_FILES", { limit: 20 }), "Here are your Drive files.")

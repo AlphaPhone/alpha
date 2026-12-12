@@ -44,7 +44,7 @@ import {
   toUiSlides,
 } from "./mapping.ts"
 import type { DriveComment as ClientComment, DriveFile } from "@elizaos/plugin-drive-client"
-import { DriveStore, type DriveStoreSnapshot } from "./store.vibe"
+import { DriveStore, type DriveStoreSnapshot, type ViewerContent } from "./store.vibe"
 
 type ViewerPayload = NonNullable<DriveStoreSnapshot["viewer"]>
 
@@ -379,6 +379,15 @@ effect function saveContentEffect(
   const scope: DriveScopeContext = account?.connectionId ? { grantId: account.connectionId, side: "owner" } : { side: "owner" }
   const client = cloudDriveClient(cloud)
 
+  const commitViewerSave = (savedRev: string | null | undefined, patch: Partial<ViewerContent>, lastNotice: string) => {
+    const nextRev = savedRev ?? `${viewer.revisionId || "rev"}-${attemptId}`
+    return store.update((now) => now.viewer?.viewerId === viewerId ? ({
+      ...now,
+      viewer: { ...now.viewer, revisionId: nextRev, ...patch },
+      lastNotice,
+    }) : now)
+  }
+
   const res = try Effect.result(effect {
     if (kind === "GoogleDoc") {
       const vState = try (try Viewer.Machine).get()
@@ -394,17 +403,7 @@ effect function saveContentEffect(
       for (const req of viewer.docPendingRequests) requests.push(req)
       if (requests.length === 0) requests.push(buildDocInsertText(1, "", tabArg))
       const saved = try client.batchUpdateDoc(file.id, viewer.revisionId || "rev-1", requests, scope)
-      const nextRev = saved.revisionId ?? `${viewer.revisionId || "rev"}-${attemptId}`
-      try store.update((now) => now.viewer?.viewerId === viewerId ? ({
-        ...now,
-        viewer: {
-          ...now.viewer,
-          revisionId: nextRev,
-          docSavedBodies: { ...now.viewer.docSavedBodies, [activeTab]: bodyText },
-          docPendingRequests: [],
-        },
-        lastNotice: "Document saved",
-      }) : now)
+      try commitViewerSave(saved.revisionId, { docSavedBodies: { ...viewer.docSavedBodies, [activeTab]: bodyText }, docPendingRequests: [] }, "Document saved")
       return
     }
     if (kind === "GoogleSheet") {
@@ -427,12 +426,7 @@ effect function saveContentEffect(
         ? viewer.slidePendingRequests
         : [{ replaceAllText: { containsText: { text: "", matchCase: false }, replaceText: "" } }]
       const saved = try client.batchUpdateSlide(file.id, viewer.revisionId || "rev-1", requests, scope)
-      const nextRev = saved.revisionId ?? `${viewer.revisionId || "rev"}-${attemptId}`
-      try store.update((now) => now.viewer?.viewerId === viewerId ? ({
-        ...now,
-        viewer: { ...now.viewer, revisionId: nextRev, slidePendingRequests: [] },
-        lastNotice: "Presentation saved",
-      }) : now)
+      try commitViewerSave(saved.revisionId, { slidePendingRequests: [] }, "Presentation saved")
       return
     }
     if (kind === "PlainTextFile") {

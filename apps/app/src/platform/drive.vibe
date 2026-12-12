@@ -367,30 +367,22 @@ export effect function uploadDriveBytes(
       reason: "exceeds_512_mib",
     })
   }
+  const commonMeta = {
+    name: input.name,
+    mimeType: input.mimeType,
+    ...(input.parents === undefined ? {} : { parents: input.parents }),
+    ...(input.description === undefined ? {} : { description: input.description }),
+    ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
+  }
   if (totalBytes <= multipartMaxBytes) {
-    const file = try client.uploadMultipart({
-      name: input.name,
-      mimeType: input.mimeType,
-      dataBase64: bytesToBase64(input.bytes),
-      byteLength: totalBytes,
-      ...(input.parents === undefined ? {} : { parents: input.parents }),
-      ...(input.description === undefined ? {} : { description: input.description }),
-      ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
-    }, scope)
+    const file = try client.uploadMultipart({ ...commonMeta, dataBase64: bytesToBase64(input.bytes), byteLength: totalBytes }, scope)
     input.onProgress?.(100, totalBytes)
     return file
   }
   let sessionToken = input.existingSessionToken
   let chunkSize = defaultResumableChunkBytes
   if (sessionToken === undefined) {
-    const session = try client.beginResumableUpload({
-      name: input.name,
-      mimeType: input.mimeType,
-      totalBytes,
-      ...(input.parents === undefined ? {} : { parents: input.parents }),
-      ...(input.description === undefined ? {} : { description: input.description }),
-      ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
-    }, scope)
+    const session = try client.beginResumableUpload({ ...commonMeta, totalBytes }, scope)
     sessionToken = session.sessionToken
     chunkSize = Math.max(defaultResumableChunkBytes, Math.min(session.maxChunkBytes, session.chunkQuantum * 4))
     input.onSession?.(sessionToken)

@@ -6,7 +6,7 @@ import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import { afterMailSignIn, leaseRefusalReason } from "../../gen/app__platform.effect.vibe"
 import { Cloud, Device, Refused, ask, choicesDocument, googleConnectReturn, mailSignIn, native, parseGoogleAuthUrl, preferenceKeys } from "../platform/index.vibe"
-import { From, type Job, type SentBy, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { From, type Job, type SentBy, answer, contained, due, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { AccountShelf, type ConnectedGoogleAccount } from "./bridge.vibe"
 import { accountIdNumber } from "./clock.vibe"
 
@@ -234,11 +234,22 @@ const watchGoogleTabClosed = started(effect {
   })
 }, "google consent tab watcher")
 
+function storedGoogle(key: string, start = Google.initial) {
+  return Layer.provide(Google.stored(key, start), filledStore(key, (kept) => ({
+    ...kept,
+    links: Array.isArray(kept.links)
+      ? kept.links.map((item) => (typeof item === "object" && item !== null && !Array.isArray(item)
+        ? { driveRead: false, driveWrite: false, ...item }
+        : item))
+      : kept.links,
+  }), Google.parseState))
+}
+
 // spec/app/account/google.md, "A restart keeps the accounts last read back for the sign-in still saved, orphans an open visit, leaves a disconnect in flight unconfirmed, and reads the accounts again; with no sign-in it keeps nothing"
 /** Connected Google accounts, OAuth consent browser visit, and disconnect readback machine. */
 export const googleMachine = together(
   googleConsentLive,
-  reacting(Google, { keep: 1, open: effect {
+  reacting({ ...Google, stored: storedGoogle }, { keep: 1, open: effect {
     return [{ type: "restart", signIn: Session.currentSignIn(try (try Session.Machine).get()) }] as const
   }, carry: carryGoogle, timers: googleTimers }),
   resumeGoogleConsent,
@@ -397,8 +408,20 @@ const syncAccessFromPrefs = started(effect {
   })
 }, "syncing Google access with privacy preferences")
 
-/** Per-sign-in agent Google write toggles (mail changes and calendar edits), unified with Settings Privacy and enforced via Device.agentConsent. */
+function storedAccess(key: string, start = Access.initial) {
+  return Layer.provide(Access.stored(key, start), filledStore(key, (kept) => ({
+    ...kept,
+    known: typeof kept.known === "object" && kept.known !== null && !Array.isArray(kept.known)
+      ? { drive: false, ...kept.known }
+      : kept.known,
+    unsure: typeof kept.unsure === "object" && kept.unsure !== null && !Array.isArray(kept.unsure)
+      ? { drive: false, ...kept.unsure }
+      : kept.unsure,
+  }), Access.parseState))
+}
+
+/** Per-sign-in agent Google write toggles (mail changes, calendar edits, and Drive changes), unified with Settings Privacy and enforced via Device.agentConsent. */
 export const accessMachine = together(
-  reacting(Access, { keep: 1, open: [{ type: "restart" }, From.phone], carry: carryAccess }),
+  reacting({ ...Access, stored: storedAccess }, { keep: 1, open: [{ type: "restart" }, From.phone], carry: carryAccess }),
   syncAccessFromPrefs,
 )

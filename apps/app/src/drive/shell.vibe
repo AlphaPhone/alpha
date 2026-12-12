@@ -2,6 +2,7 @@
 import {
   DRIVE_MIME_TYPES,
   type DriveAccount as ClientDriveAccount,
+  type DriveFile,
   type DriveListFilter,
   type DriveScopeContext,
   classifyDriveError,
@@ -48,7 +49,7 @@ import {
   mimeForTypeFilter,
   modifiedBoundsOf,
 } from "./mapping.ts"
-import { DriveStore } from "./store.vibe"
+import { DriveStore, type DriveStoreSnapshot } from "./store.vibe"
 
 module web {
   /** Whether the browser reports network connectivity when WiFi bridge is unavailable. @throws {never} */
@@ -196,6 +197,55 @@ effect function listingStillCurrent(accountNum: number, ticket: number): boolean
   return cur.account === accountNum && cur.listing.ticket === ticket
 }
 
+effect function commitListingFiles(
+  fx: Extract<Out, { tag: "FetchListing" }>,
+  store: DriveStore.Shape,
+  files: readonly DriveFile[],
+  nextPageToken: string | null,
+  patch: Partial<DriveStoreSnapshot>,
+): Event!!DrivePorts {
+  if (!(try listingStillCurrent(fx.account, fx.ticket))) {
+    return { type: "listingAnswered", ticket: fx.ticket, ok: false, hasMore: false, failure: "NoFailure" }
+  }
+  const nextFiles = fx.cursor > 0 ? [...store.snapshot().files, ...files] : [...files]
+  try store.rememberFiles(nextFiles)
+  try store.update((now) => ({ ...now, ...patch, files: nextFiles, nextPageToken }))
+  return { type: "listingAnswered", ticket: fx.ticket, ok: true, hasMore: nextPageToken !== null, failure: "NoFailure" }
+}
+
+effect function resolveOfflineTarget(accountNum: number, itemNum: number) {
+  const store = try DriveStore
+  const session = try Session.Machine
+  const ses = try session.get()
+  const account = store.accountByNumber(accountNum)
+  const file = store.fileByNumber(itemNum)
+  const cacheKey = cacheKeyFor(ses.account, account)
+  return { store, account, file, cacheKey }
+}
+
+effect function refreshOfflinePinsState(store: DriveStore.Shape, cacheKey: string, lastNotice: string): void!!(KeyValueStore.KeyValueStore) {
+  const pins = try listOfflinePins(cacheKey)
+  try store.update((now) => ({
+    ...now,
+    offlineFileIds: pins.map((p) => p.file.id),
+    offlineCacheBytes: pins.reduce((sum, p) => sum + Math.round((p.contentBase64.length * 3) / 4), 0),
+    lastNotice,
+  }))
+}
+
+effect function createDriveFileAndRemember(
+  client: ReturnType<typeof cloudDriveClient>,
+  store: DriveStore.Shape,
+  scope: DriveScopeContext,
+  name: string,
+  mimeType: string,
+  parents: readonly string[] | undefined,
+): void!unknown! {
+  const created = try client.createFile({ name, mimeType, ...(parents ? { parents } : {}) }, scope)
+  try store.rememberFiles([created])
+  try store.update((now) => ({ ...now, files: [created, ...now.files], lastNotice: `Created "${created.name}"` }))
+}
+
 effect function fetchListingEffect(fx: Extract<Out, { tag: "FetchListing" }>): Event!!DrivePorts {
   const cloud = try Cloud
   const store = try DriveStore
@@ -239,13 +289,7 @@ effect function fetchListingEffect(fx: Extract<Out, { tag: "FetchListing" }>): E
     if ("error" in page) {
       return { type: "listingAnswered", ticket: fx.ticket, ok: false, hasMore: false, failure: failureOfError(page.error) }
     }
-    if (!(try listingStillCurrent(fx.account, fx.ticket))) {
-      return { type: "listingAnswered", ticket: fx.ticket, ok: false, hasMore: false, failure: "NoFailure" }
-    }
-    const nextFiles = fx.cursor > 0 ? [...store.snapshot().files, ...page.files] : [...page.files]
-    try store.rememberFiles(nextFiles)
-    try store.update((now) => ({ ...now, about: about ?? now.about, files: nextFiles, nextPageToken: page.nextPageToken }))
-    return { type: "listingAnswered", ticket: fx.ticket, ok: true, hasMore: page.nextPageToken !== null, failure: "NoFailure" }
+    return try commitListingFiles(fx, store, page.files, page.nextPageToken, { about: about ?? store.snapshot().about })
   }
 
   if (fx.drawerView === "NoDrawerView" && fx.tab === "FilesTab" && fx.filesRoot === "SharedDrivesRoot" && fx.folder === 0 && fx.query === "") {
@@ -253,13 +297,9 @@ effect function fetchListingEffect(fx: Extract<Out, { tag: "FetchListing" }>): E
     if ("error" in drivesPage) {
       return { type: "listingAnswered", ticket: fx.ticket, ok: false, hasMore: false, failure: failureOfError(drivesPage.error) }
     }
-    if (!(try listingStillCurrent(fx.account, fx.ticket))) {
-      return { type: "listingAnswered", ticket: fx.ticket, ok: false, hasMore: false, failure: "NoFailure" }
-    }
     const nextDrives = fx.cursor > 0 ? [...store.snapshot().sharedDrives, ...drivesPage.drives] : [...drivesPage.drives]
     for (const d of nextDrives) store.fileNumber(d.id)
-    try store.update((now) => ({ ...now, sharedDrives: nextDrives, files: [], nextPageToken: drivesPage.nextPageToken }))
-    return { type: "listingAnswered", ticket: fx.ticket, ok: true, hasMore: drivesPage.nextPageToken !== null, failure: "NoFailure" }
+    return try commitListingFiles(fx, store, [], drivesPage.nextPageToken, { sharedDrives: nextDrives })
   }
 
   const nowMs = try (try Time).now()
@@ -285,20 +325,7 @@ effect function fetchListingEffect(fx: Extract<Out, { tag: "FetchListing" }>): E
     }
   }
 
-  if (!(try listingStillCurrent(fx.account, fx.ticket))) {
-    return { type: "listingAnswered", ticket: fx.ticket, ok: false, hasMore: false, failure: "NoFailure" }
-  }
-  const nextFiles = fx.cursor > 0 ? [...store.snapshot().files, ...page.files] : [...page.files]
-  try store.rememberFiles(nextFiles)
-  try store.update((now) => ({
-    ...now,
-    about,
-    files: nextFiles,
-    nextPageToken: page.nextPageToken,
-    proposalsByFile,
-    commentsByFile,
-  }))
-  return { type: "listingAnswered", ticket: fx.ticket, ok: true, hasMore: page.nextPageToken !== null, failure: "NoFailure" }
+  return try commitListingFiles(fx, store, page.files, page.nextPageToken, { about, proposalsByFile, commentsByFile })
 }
 
 function buildFilterFor(fx: Extract<Out, { tag: "FetchListing" }>, store: DriveStore.Shape, nowMs: number): DriveListFilter {
@@ -381,12 +408,7 @@ effect function requestWriteConsentEffect(accountNum: number): void!!DrivePorts 
 
 effect function cacheOfflineEffect(accountNum: number, itemNum: number): void!!DrivePorts {
   const cloud = try Cloud
-  const store = try DriveStore
-  const session = try Session.Machine
-  const ses = try session.get()
-  const account = store.accountByNumber(accountNum)
-  const file = store.fileByNumber(itemNum)
-  const cacheKey = cacheKeyFor(ses.account, account)
+  const { store, account, file, cacheKey } = try resolveOfflineTarget(accountNum, itemNum)
   if (file === undefined || cacheKey === null) return
   const client = cloudDriveClient(cloud)
   const scope = scopeOf(account)
@@ -408,33 +430,14 @@ effect function cacheOfflineEffect(accountNum: number, itemNum: number): void!!D
   }
   const cachedAt = try (try Time).now()
   const saved = try saveOfflinePin(cacheKey, { file, contentBase64, mimeType, cachedAt })
-  if (saved) {
-    const pins = try listOfflinePins(cacheKey)
-    try store.update((now) => ({
-      ...now,
-      offlineFileIds: pins.map((p) => p.file.id),
-      offlineCacheBytes: pins.reduce((sum, p) => sum + Math.round((p.contentBase64.length * 3) / 4), 0),
-      lastNotice: `"${file.name}" available offline`,
-    }))
-  }
+  if (saved) try refreshOfflinePinsState(store, cacheKey, `"${file.name}" available offline`)
 }
 
 effect function removeOfflineEffect(accountNum: number, itemNum: number): void!!DrivePorts {
-  const store = try DriveStore
-  const session = try Session.Machine
-  const ses = try session.get()
-  const account = store.accountByNumber(accountNum)
-  const file = store.fileByNumber(itemNum)
-  const cacheKey = cacheKeyFor(ses.account, account)
+  const { store, file, cacheKey } = try resolveOfflineTarget(accountNum, itemNum)
   if (file === undefined || cacheKey === null) return
   try removeOfflinePin(cacheKey, file.id)
-  const pins = try listOfflinePins(cacheKey)
-  try store.update((now) => ({
-    ...now,
-    offlineFileIds: pins.map((p) => p.file.id),
-    offlineCacheBytes: pins.reduce((sum, p) => sum + Math.round((p.contentBase64.length * 3) / 4), 0),
-    lastNotice: `Removed offline copy of "${file.name}"`,
-  }))
+  try refreshOfflinePinsState(store, cacheKey, `Removed offline copy of "${file.name}"`)
 }
 
 effect function copyLinkEffect(itemNum: number): void!!DrivePorts {
@@ -477,17 +480,13 @@ effect function runMutationEffect(
   const parents = destFileId ? [destFileId] : undefined
   const runOp = effect {
     if (kind === "CreateFolder") {
-      const created = try client.createFile({ name: staged?.name || "Untitled folder", mimeType: DRIVE_MIME_TYPES.folder, ...(parents ? { parents } : {}) }, scope)
-      try store.rememberFiles([created])
-      try store.update((now) => ({ ...now, files: [created, ...now.files], lastNotice: `Created "${created.name}"` }))
+      try createDriveFileAndRemember(client, store, scope, staged?.name || "Untitled folder", DRIVE_MIME_TYPES.folder, parents)
       return
     }
     if (kind === "CreateDoc" || kind === "CreateSheet" || kind === "CreateSlide") {
       const mime = kind === "CreateDoc" ? DRIVE_MIME_TYPES.doc : kind === "CreateSheet" ? DRIVE_MIME_TYPES.sheet : DRIVE_MIME_TYPES.slide
       const fallback = kind === "CreateDoc" ? "Untitled document" : kind === "CreateSheet" ? "Untitled spreadsheet" : "Untitled presentation"
-      const created = try client.createFile({ name: staged?.name || fallback, mimeType: mime, ...(parents ? { parents } : {}) }, scope)
-      try store.rememberFiles([created])
-      try store.update((now) => ({ ...now, files: [created, ...now.files], lastNotice: `Created "${created.name}"` }))
+      try createDriveFileAndRemember(client, store, scope, staged?.name || fallback, mime, parents)
       return
     }
     if (kind === "AddShortcut") {

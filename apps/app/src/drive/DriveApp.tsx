@@ -45,17 +45,14 @@ import { maxUploadBytes } from "../../gen/app__drive__access.ts";
 import { Machine as SharingMachine } from "../../gen/app__drive__sharing.effect.vibe";
 import { useMachine as useSharing } from "../../gen/app__drive__sharing.react.ts";
 import {
-  canDenyAccessProposal,
   canDismissPending,
   canOpenPanel,
-  canStageAcceptProposal,
-  canStageDeleteForever,
   canStageEmptyTrash,
 } from "../../gen/app__drive__sharing.ts";
 import { useMachine as useViewer } from "../../gen/app__drive__viewer.react.ts";
 import { useMachineSelector as useShell } from "../../gen/app__shell.react.ts";
 import type { Shell as ShellState } from "../../gen/app__shell.ts";
-import { Cloud, clearOfflinePins, cloudDriveClient, pickLocalFiles } from "../platform/index.vibe";
+import { clearOfflinePins, pickLocalFiles } from "../platform/index.vibe";
 import { From, untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { StandaloneView } from "../surface.ts";
@@ -72,7 +69,7 @@ import {
   uiSortKeyOf,
   uiTabOf,
 } from "./mapping.ts";
-import { type DriveLocalOverlay, type DriveRuntime, driveStoreOf, driveUiAccounts, openSettingsView, updateDriveStore, useDriveStore } from "./runtime.ts";
+import { type DriveLocalOverlay, type DriveRuntime, buildSharePanelEvent, dispatchProposalDecision, driveStoreOf, driveUiAccounts, openSettingsView, runWithDriveClient, stageDeleteForeverForFile, updateDriveStore, useDriveStore } from "./runtime.ts";
 import { DriveStore } from "./store.vibe";
 
 const assistantAtBar = (shell: ShellState | undefined) => shell?.assistant === "Bar";
@@ -307,19 +304,7 @@ function DriveBodyContent({ runtime, d, listSummaries, selectedFileIds, onOpenFi
           const matchingProposal = (snap.proposalsByFile.get(file.id) ?? []).find((p) => p.proposalId === proposalId);
           const rawRole = matchingProposal?.rolesAndViews[0]?.role ?? "reader";
           const requestedRole = specRoleOf(rawRole === "writer" ? "editor" : rawRole === "commenter" ? "commenter" : "viewer");
-          const openEvt = {
-            type: "openPanel" as const,
-            account: d.account,
-            grant: d.grant,
-            online: d.online,
-            itemId: itemNum,
-            inTrash: false,
-            isSharedDrive: file.driveId !== null,
-            canShareCap: file.capabilities?.canShare ?? true,
-            canDeleteCap: file.capabilities?.canDelete ?? true,
-            canDeleteChildrenCap: false,
-            trashCount: 0,
-          };
+          const openEvt = buildSharePanelEvent(d, file, itemNum, { inTrash: false, canDeleteChildrenCap: false, trashCount: 0 });
           void runtime.runPromise(Effect.gen(function* () {
             const st = yield* DriveStore;
             const sm = yield* SharingMachine;
@@ -329,11 +314,7 @@ function DriveBodyContent({ runtime, d, listSummaries, selectedFileIds, onOpenFi
             yield* sm.send(openEvt, From.owner);
             yield* Stream.runHead(Stream.filter(sm.changes, (s) => s.permissionsRead.status !== "Loading"));
             const fresh = yield* sm.get();
-            if (decision === "deny" && canDenyAccessProposal(fresh, propNum, "Owner")) {
-              yield* sm.send({ type: "denyAccessProposal", proposalId: propNum }, From.owner);
-            } else if (decision === "approve" && canStageAcceptProposal(fresh, propNum, requestedRole, "Owner")) {
-              yield* sm.send({ type: "stageAcceptProposal", proposalId: propNum, role: requestedRole }, From.owner);
-            }
+            yield* dispatchProposalDecision(sm, fresh, propNum, requestedRole, decision);
           }).pipe(Effect.ignore));
         }}
         onStartReply={(activityId) => setReplyingId(activityId)}
@@ -343,12 +324,7 @@ function DriveBodyContent({ runtime, d, listSummaries, selectedFileIds, onOpenFi
           const parts = activityId.split(":");
           if (!draft || parts.length < 3) return;
           const [, fileId, commentId] = parts;
-          void runtime.runPromise(Effect.gen(function* () {
-            const cloud = yield* Cloud;
-            const st = yield* DriveStore;
-            const acc = st.accountByNumber(d.account);
-            const client = cloudDriveClient(cloud);
-            const scope = acc?.connectionId ? { grantId: acc.connectionId, side: "owner" as const } : { side: "owner" as const };
+          runWithDriveClient(runtime, d.account, ({ client, scope, store: st }) => Effect.gen(function* () {
             const res = yield* Effect.result(client.createReply(fileId, commentId, { content: draft }, scope));
             if (res._tag === "Success") {
               setReplyingId(null);
@@ -358,7 +334,7 @@ function DriveBodyContent({ runtime, d, listSummaries, selectedFileIds, onOpenFi
             } else {
               yield* st.update((now) => ({ ...now, lastNotice: "Could not send reply" }));
             }
-          }).pipe(Effect.ignore));
+          }));
         }}
       />
     );
@@ -383,6 +359,20 @@ function DriveBodyContent({ runtime, d, listSummaries, selectedFileIds, onOpenFi
     .slice(0, 8)
     .map((f) => toItemSummary(f, offlineSet, d.online));
 
+  const openItemActions = (item: DriveItemSummary, isSug: boolean) => {
+    const found = store.fileById(item.id);
+    if (found) onOverlayChange({ kind: "overflow", file: found, fromSuggested: isSug });
+  };
+  const sharedCollectionProps = {
+    items: listSummaries,
+    selecting,
+    selectedIds: selectedFileIds,
+    fromSuggested,
+    onItemPress,
+    onItemLongPress,
+    onOpenActions: openItemActions,
+  };
+
   return (
     <div className="flex flex-col pb-24">
       {fromSuggested && suggestedFolders.length > 0 ? (
@@ -395,32 +385,9 @@ function DriveBodyContent({ runtime, d, listSummaries, selectedFileIds, onOpenFi
         />
       ) : null}
       {d.viewMode === "GridView" ? (
-        <DriveFileGrid
-          items={listSummaries}
-          selecting={selecting}
-          selectedIds={selectedFileIds}
-          fromSuggested={fromSuggested}
-          onItemPress={onItemPress}
-          onItemLongPress={onItemLongPress}
-          onOpenActions={(item, isSug) => {
-            const found = store.fileById(item.id);
-            if (found) onOverlayChange({ kind: "overflow", file: found, fromSuggested: isSug });
-          }}
-        />
+        <DriveFileGrid {...sharedCollectionProps} />
       ) : (
-        <DriveFileList
-          items={listSummaries}
-          selecting={selecting}
-          selectedIds={selectedFileIds}
-          showReasonLine={fromSuggested || d.tab === "SharedTab" || d.drawerView === "RecentView"}
-          fromSuggested={fromSuggested}
-          onItemPress={onItemPress}
-          onItemLongPress={onItemLongPress}
-          onOpenActions={(item, isSug) => {
-            const found = store.fileById(item.id);
-            if (found) onOverlayChange({ kind: "overflow", file: found, fromSuggested: isSug });
-          }}
-        />
+        <DriveFileList {...sharedCollectionProps} showReasonLine={fromSuggested || d.tab === "SharedTab" || d.drawerView === "RecentView"} />
       )}
       {d.hasMore && drive.can({ type: "loadMore" }, "Owner") ? (
         <div className="flex justify-center py-3">
@@ -588,49 +555,16 @@ function useDriveAppActions(
 
   const openShareFromSelection = (file: DriveFile) => {
     if (!d) return;
-    const itemNum = store.fileNumber(file.id);
-    const openEvt = {
-      type: "openPanel" as const,
-      account: d.account,
-      grant: d.grant,
-      online: d.online,
-      itemId: itemNum,
-      inTrash: file.trashed,
-      isSharedDrive: file.driveId !== null,
-      canShareCap: file.capabilities?.canShare ?? true,
-      canDeleteCap: file.capabilities?.canDelete ?? true,
-      canDeleteChildrenCap: file.capabilities?.canDeleteChildren ?? false,
+    const openEvt = buildSharePanelEvent(d, file, store.fileNumber(file.id), {
       trashCount: snap.files.filter((f) => f.trashed).length,
-    };
+    });
     if (sharing.can(openEvt, "Owner")) void sharing.send(openEvt, From.owner);
     setOverlay({ kind: "share", file, focusAccess: false });
   };
 
   const triggerDeleteForever = (file: DriveFile) => {
     if (!d) return;
-    const itemNum = store.fileNumber(file.id);
-    const openEvt = {
-      type: "openPanel" as const,
-      account: d.account,
-      grant: d.grant,
-      online: d.online,
-      itemId: itemNum,
-      inTrash: true,
-      isSharedDrive: file.driveId !== null,
-      canShareCap: false,
-      canDeleteCap: file.capabilities?.canDelete ?? true,
-      canDeleteChildrenCap: false,
-      trashCount: Math.max(1, snap.files.length),
-    };
-    if (sharing.can(openEvt, "Owner")) {
-      void runtime.runPromise(Effect.gen(function* () {
-        const sm = yield* SharingMachine;
-        yield* sm.send(openEvt, From.owner);
-        yield* Stream.runHead(Stream.filter(sm.changes, (st) => st.permissionsRead.status !== "Loading"));
-        const fresh = yield* sm.get();
-        if (canStageDeleteForever(fresh, itemNum, "Owner")) yield* sm.send({ type: "stageDeleteForever", itemId: itemNum }, From.owner);
-      }).pipe(Effect.ignore));
-    }
+    stageDeleteForeverForFile(runtime, d, file, store.fileNumber(file.id), snap.files.length, (evt) => sharing.can(evt, "Owner"));
   };
 
   const handleCreateSelect = (kind: DriveCreateKind) => {

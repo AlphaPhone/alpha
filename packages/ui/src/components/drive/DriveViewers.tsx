@@ -1,22 +1,15 @@
 import { type ReactNode, type Ref, useCallback } from "react";
-import { ArrowLeft, Captions, ChevronDown, ChevronUp, Download, ExternalLink, Gauge, Info, Maximize2, Minimize2, MoreVertical, Pause, Play, RotateCcw, RotateCw, Search, UserPlus, X } from "lucide-react";
+import { ArrowLeft, Captions, Download, ExternalLink, Gauge, Info, Maximize2, Minimize2, MoreVertical, Pause, Play, RotateCcw, RotateCw, Search, UserPlus } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { DriveFilePreviewThumb, DriveFileTypeIcon } from "./DriveIcons.tsx";
-import type { DriveFileKind, DrivePdfPage, DriveVideoCaption } from "./driveTypes.ts";
+import { type DriveMediaTransportProps, driveBarBtn as barBtn, driveMediaEventHandlers, driveParts, driveSheetRow as sheetRow, renderHighlightedText as highlightQuery } from "./driveShared.tsx";
 
-const barBtn = cn(
-  focusRing,
-  "inline-flex size-9.5 min-w-9.5 shrink-0 items-center justify-center rounded-full text-drive-fg hover:bg-drive-fg/8 disabled:pointer-events-none disabled:opacity-40",
-);
+const { LightViewerShell: DriveLightViewerShell, ViewerSearchBar: DriveViewerSearchBar } = driveParts;
+import type { DriveFileKind, DrivePdfPage, DriveVideoCaption } from "./driveTypes.ts";
 
 const darkBarBtn = cn(
   focusRing,
   "inline-flex size-11 min-w-11 shrink-0 items-center justify-center rounded-full text-drive-theater-fg hover:bg-drive-theater-fg/12 disabled:pointer-events-none disabled:opacity-40",
-);
-
-const sheetRow = cn(
-  focusRing,
-  "flex min-h-12 w-full items-center gap-4 px-5 text-left text-base text-drive-fg hover:bg-drive-surface",
 );
 
 function formatClock(seconds: number): string {
@@ -24,27 +17,6 @@ function formatClock(seconds: number): string {
   const mins = Math.floor(safe / 60);
   const secs = safe % 60;
   return `${mins}:${secs < 10 ? "0" : ""}${secs}`;
-}
-
-function highlightQuery(text: string, query: string): ReactNode {
-  const trimmed = query.trim();
-  if (!trimmed) return text;
-  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const segments: { key: string; part: string; hit: boolean }[] = [];
-  let cursor = 0;
-  for (const part of text.split(new RegExp(`(${escaped})`, "gi"))) {
-    segments.push({ key: `${cursor}:${part.length}`, part, hit: part.toLowerCase() === trimmed.toLowerCase() });
-    cursor += part.length;
-  }
-  return segments.map((segment) =>
-    segment.hit ? (
-      <mark key={segment.key} className="rounded-clip bg-drive-mark-bg px-0.5 text-drive-mark-fg">
-        {segment.part}
-      </mark>
-    ) : (
-      segment.part
-    ),
-  );
 }
 
 export type DrivePdfViewerProps = {
@@ -101,45 +73,26 @@ export function DrivePdfViewer({
   const query = searchOpen ? searchQuery.trim() : "";
 
   return (
-    <div data-alpha-covers-assistant="" className="absolute inset-0 z-sheet flex flex-col overflow-hidden bg-drive-bg text-drive-fg">
-      <header className="flex min-h-13.5 shrink-0 items-center gap-0.5 border-b border-drive-border bg-drive-bg px-1 pt-[max(--spacing(2.5),var(--alpha-safe-top))] pb-1">
-        <button type="button" onClick={onClose} aria-label="Back" className={barBtn}>
-          <ArrowLeft aria-hidden className="size-5.5" />
-        </button>
-        <span className="min-w-0 flex-1 truncate px-1.5 text-md font-medium">{fileName}</span>
+    <DriveLightViewerShell
+      fileName={fileName}
+      onClose={onClose}
+      onOpenMore={onOpenMore}
+      extraActions={(
         <button type="button" onClick={onToggleSearch} aria-label="Search in PDF" className={cn(barBtn, searchOpen && "bg-drive-active-pill text-drive-on-active-pill")}>
           <Search aria-hidden className="size-4.5" />
         </button>
-        <button type="button" onClick={onOpenMore} aria-label="More options" className={barBtn}>
-          <MoreVertical aria-hidden className="size-4.5" />
-        </button>
-      </header>
-
+      )}
+    >
       {searchOpen ? (
-        <div className="flex shrink-0 items-center gap-1.5 border-b border-drive-border bg-drive-surface px-2.5 py-2">
-          <input
-            type="search"
-            aria-label="Search in PDF"
-            placeholder="Search in PDF"
-            value={searchQuery}
-            onChange={(event) => onSearchQueryChange(event.target.value)}
-            className="h-8.5 min-w-0 flex-1 rounded-md border border-drive-border bg-drive-bg px-2.5 text-snippet text-drive-fg outline-none focus:border-drive-accent"
-          />
-          {query ? <span className="text-xs whitespace-nowrap text-drive-muted tabular-nums">{matchCount > 0 ? `${matchIndex + 1}/${matchCount}` : "0"}</span> : null}
-          {matchCount > 0 && onStepMatch ? (
-            <>
-              <button type="button" onClick={() => onStepMatch(-1)} aria-label="Previous match" className={cn(focusRing, "inline-flex size-7.5 items-center justify-center rounded-full hover:bg-drive-fg/8")}>
-                <ChevronUp aria-hidden className="size-4" />
-              </button>
-              <button type="button" onClick={() => onStepMatch(1)} aria-label="Next match" className={cn(focusRing, "inline-flex size-7.5 items-center justify-center rounded-full hover:bg-drive-fg/8")}>
-                <ChevronDown aria-hidden className="size-4" />
-              </button>
-            </>
-          ) : null}
-          <button type="button" onClick={onToggleSearch} aria-label="Close search" className={cn(focusRing, "inline-flex size-8 items-center justify-center rounded-full hover:bg-drive-fg/8")}>
-            <X aria-hidden className="size-4" />
-          </button>
-        </div>
+        <DriveViewerSearchBar
+          label="Search in PDF"
+          query={searchQuery}
+          matchIndex={matchIndex}
+          matchCount={matchCount}
+          onQueryChange={onSearchQueryChange}
+          onStepMatch={onStepMatch}
+          onClose={onToggleSearch}
+        />
       ) : null}
 
       <div className="relative flex min-h-0 flex-1 flex-col items-center gap-3.5 overflow-y-auto bg-drive-surface-high px-3.5 pt-3.5 pb-19">
@@ -184,11 +137,11 @@ export function DrivePdfViewer({
           {currentPage} / {pages.length}
         </div>
       ) : null}
-    </div>
+    </DriveLightViewerShell>
   );
 }
 
-export type DriveVideoViewerProps = {
+export type DriveVideoViewerProps = DriveMediaTransportProps & {
   /** Video file display name. */
   fileName: string;
   /** Optional playable media stream/blob URL. */
@@ -215,20 +168,6 @@ export type DriveVideoViewerProps = {
   fullscreen: boolean;
   /** Whether the `⋮` playback options sheet is open. */
   moreOpen: boolean;
-  /** Closes the video viewer. */
-  onClose: () => void;
-  /** Toggles play or pause. */
-  onTogglePlay: () => void;
-  /** Seeks to a specific position in seconds. */
-  onSeek: (seconds: number) => void;
-  /** Skips backward (-10) or forward (+10) seconds. */
-  onSkip: (deltaSeconds: number) => void;
-  /** Called by the `<video>` element as playback progresses. */
-  onTimeUpdate?: (seconds: number) => void;
-  /** Called by the `<video>` element once media duration metadata is loaded. */
-  onLoadedMetadata?: (durationSeconds: number) => void;
-  /** Called by the `<video>` element when playback reaches the end. */
-  onEnded?: () => void;
   /** Toggles sidecar closed captions. */
   onToggleCaptions: () => void;
   /** Toggles fullscreen mode. */
@@ -306,11 +245,7 @@ export function DriveVideoViewer({
               ref={videoRef}
               src={mediaUrl}
               playsInline
-              onTimeUpdate={onTimeUpdate ? (event) => onTimeUpdate(event.currentTarget.currentTime) : undefined}
-              onLoadedMetadata={onLoadedMetadata ? (event) => {
-                if (Number.isFinite(event.currentTarget.duration)) onLoadedMetadata(event.currentTarget.duration);
-              } : undefined}
-              onEnded={onEnded}
+              {...driveMediaEventHandlers(onTimeUpdate, onLoadedMetadata, onEnded)}
               className="size-full object-contain"
             />
           ) : (
@@ -361,7 +296,7 @@ export function DriveVideoViewer({
             <button
               type="button"
               onClick={onToggleCaptions}
-              aria-label="Toggle captions"
+              aria-label="CC — Toggle captions"
               aria-pressed={captionsEnabled}
               className={cn(
                 focusRing,
@@ -423,7 +358,7 @@ export function DriveVideoViewer({
   );
 }
 
-export type DriveAudioViewerProps = {
+export type DriveAudioViewerProps = DriveMediaTransportProps & {
   /** Audio file display name. */
   fileName: string;
   /** Optional playable audio stream/blob URL. */
@@ -440,22 +375,8 @@ export type DriveAudioViewerProps = {
   durationSeconds: number;
   /** Whether playback is active. */
   playing: boolean;
-  /** Closes the audio viewer. */
-  onClose: () => void;
   /** Opens overflow actions for the audio file. */
   onOpenMore: () => void;
-  /** Toggles play or pause. */
-  onTogglePlay: () => void;
-  /** Seeks to a specific position in seconds. */
-  onSeek: (seconds: number) => void;
-  /** Skips backward (-10) or forward (+10) seconds. */
-  onSkip: (deltaSeconds: number) => void;
-  /** Called by the `<audio>` element as playback progresses. */
-  onTimeUpdate?: (seconds: number) => void;
-  /** Called by the `<audio>` element once media duration metadata is loaded. */
-  onLoadedMetadata?: (durationSeconds: number) => void;
-  /** Called by the `<audio>` element when playback reaches the end. */
-  onEnded?: () => void;
 };
 
 /** Clean minimal Audio viewer: icon/art, filename, scrubber, and play/pause transport (no fake waveform or bitrate). */
@@ -478,17 +399,7 @@ export function DriveAudioViewer({
   onEnded,
 }: DriveAudioViewerProps) {
   return (
-    <div data-alpha-covers-assistant="" className="absolute inset-0 z-sheet flex flex-col overflow-hidden bg-drive-bg text-drive-fg">
-      <header className="flex min-h-13.5 shrink-0 items-center gap-0.5 border-b border-drive-border bg-drive-bg px-1 pt-[max(--spacing(2.5),var(--alpha-safe-top))] pb-1">
-        <button type="button" onClick={onClose} aria-label="Back" className={barBtn}>
-          <ArrowLeft aria-hidden className="size-5.5" />
-        </button>
-        <span className="min-w-0 flex-1 truncate px-1.5 text-md font-medium">{fileName}</span>
-        <button type="button" onClick={onOpenMore} aria-label="More options" className={barBtn}>
-          <MoreVertical aria-hidden className="size-4.5" />
-        </button>
-      </header>
-
+    <DriveLightViewerShell fileName={fileName} onClose={onClose} onOpenMore={onOpenMore}>
       {mediaSlot ? (
         mediaSlot
       ) : mediaUrl ? (
@@ -496,11 +407,7 @@ export function DriveAudioViewer({
           ref={audioRef}
           src={mediaUrl}
           preload="metadata"
-          onTimeUpdate={onTimeUpdate ? (event) => onTimeUpdate(event.currentTarget.currentTime) : undefined}
-          onLoadedMetadata={onLoadedMetadata ? (event) => {
-            if (Number.isFinite(event.currentTarget.duration)) onLoadedMetadata(event.currentTarget.duration);
-          } : undefined}
-          onEnded={onEnded}
+          {...driveMediaEventHandlers(onTimeUpdate, onLoadedMetadata, onEnded)}
           className="hidden"
         />
       ) : null}
@@ -546,7 +453,7 @@ export function DriveAudioViewer({
           </div>
         </div>
       </div>
-    </div>
+    </DriveLightViewerShell>
   );
 }
 
@@ -675,52 +582,33 @@ export function DriveTextViewer({
   }
 
   return (
-    <div data-alpha-covers-assistant="" className="absolute inset-0 z-sheet flex flex-col overflow-hidden bg-drive-bg text-drive-fg">
-      <header className="flex min-h-13.5 shrink-0 items-center gap-0.5 border-b border-drive-border bg-drive-bg px-1 pt-[max(--spacing(2.5),var(--alpha-safe-top))] pb-1">
-        <button type="button" onClick={onClose} aria-label="Back" className={barBtn}>
-          <ArrowLeft aria-hidden className="size-5.5" />
-        </button>
-        <span className="min-w-0 flex-1 truncate px-1.5 text-md font-medium">{fileName}</span>
-        <button type="button" onClick={onToggleFind} aria-label="Find" className={cn(barBtn, findOpen && "bg-drive-active-pill text-drive-on-active-pill")}>
-          <Search aria-hidden className="size-4.5" />
-        </button>
-        <button type="button" onClick={onOpenWith} aria-label="Open with" className={barBtn}>
-          <ExternalLink aria-hidden className="size-4.5" />
-        </button>
-        <button type="button" onClick={onOpenMore} aria-label="More options" className={barBtn}>
-          <MoreVertical aria-hidden className="size-4.5" />
-        </button>
-      </header>
-
-      {findOpen ? (
-        <div className="flex shrink-0 items-center gap-1.5 border-b border-drive-border bg-drive-surface px-2.5 py-2">
-          <input
-            type="search"
-            aria-label="Find in file"
-            placeholder="Find in file"
-            value={findQuery}
-            onChange={(event) => onFindQueryChange(event.target.value)}
-            className="h-8.5 min-w-0 flex-1 rounded-md border border-drive-border bg-drive-bg px-2.5 text-snippet text-drive-fg outline-none focus:border-drive-accent"
-          />
-          {query && onStepMatch ? (
-            <span className="text-xs whitespace-nowrap text-drive-muted tabular-nums">
-              {matchCount > 0 ? `${matchIndex + 1}/${matchCount}` : "0"}
-            </span>
-          ) : null}
-          {matchCount > 0 && onStepMatch ? (
-            <>
-              <button type="button" onClick={() => onStepMatch(-1)} aria-label="Previous match" className={cn(focusRing, "inline-flex size-7.5 items-center justify-center rounded-full hover:bg-drive-fg/8")}>
-                <ChevronUp aria-hidden className="size-4" />
-              </button>
-              <button type="button" onClick={() => onStepMatch(1)} aria-label="Next match" className={cn(focusRing, "inline-flex size-7.5 items-center justify-center rounded-full hover:bg-drive-fg/8")}>
-                <ChevronDown aria-hidden className="size-4" />
-              </button>
-            </>
-          ) : null}
-          <button type="button" onClick={onToggleFind} aria-label="Close find" className={cn(focusRing, "inline-flex size-8 items-center justify-center rounded-full hover:bg-drive-fg/8")}>
-            <X aria-hidden className="size-4" />
+    <DriveLightViewerShell
+      fileName={fileName}
+      onClose={onClose}
+      onOpenMore={onOpenMore}
+      extraActions={(
+        <>
+          <button type="button" onClick={onToggleFind} aria-label="Find" className={cn(barBtn, findOpen && "bg-drive-active-pill text-drive-on-active-pill")}>
+            <Search aria-hidden className="size-4.5" />
           </button>
-        </div>
+          <button type="button" onClick={onOpenWith} aria-label="Open with" className={barBtn}>
+            <ExternalLink aria-hidden className="size-4.5" />
+          </button>
+        </>
+      )}
+    >
+      {findOpen ? (
+        <DriveViewerSearchBar
+          label="Find in file"
+          closeLabel="Close find"
+          query={findQuery}
+          matchIndex={matchIndex}
+          matchCount={matchCount}
+          showCount={Boolean(onStepMatch)}
+          onQueryChange={onFindQueryChange}
+          onStepMatch={onStepMatch}
+          onClose={onToggleFind}
+        />
       ) : null}
 
       <div className="min-h-0 flex-1 overflow-auto bg-drive-bg py-3 font-mono text-meta leading-relaxed">
@@ -730,7 +618,7 @@ export function DriveTextViewer({
           </div>
         ))}
       </div>
-    </div>
+    </DriveLightViewerShell>
   );
 }
 
@@ -750,28 +638,23 @@ export type DriveHtmlViewerProps = {
 /** Sandboxed HTML preview container (`sandbox=""`) preventing script execution and origin access. */
 export function DriveHtmlViewer({ fileName, htmlContent, onClose, onOpenWith, onOpenMore }: DriveHtmlViewerProps) {
   return (
-    <div data-alpha-covers-assistant="" className="absolute inset-0 z-sheet flex flex-col overflow-hidden bg-drive-bg text-drive-fg">
-      <header className="flex min-h-13.5 shrink-0 items-center gap-0.5 border-b border-drive-border bg-drive-bg px-1 pt-[max(--spacing(2.5),var(--alpha-safe-top))] pb-1">
-        <button type="button" onClick={onClose} aria-label="Back" className={barBtn}>
-          <ArrowLeft aria-hidden className="size-5.5" />
+    <DriveLightViewerShell
+      fileName={fileName}
+      onClose={onClose}
+      onOpenMore={onOpenMore}
+      extraActions={onOpenWith ? (
+        <button type="button" onClick={onOpenWith} aria-label="Open with" className={barBtn}>
+          <ExternalLink aria-hidden className="size-4.5" />
         </button>
-        <span className="min-w-0 flex-1 truncate px-1.5 text-md font-medium">{fileName}</span>
-        {onOpenWith ? (
-          <button type="button" onClick={onOpenWith} aria-label="Open with" className={barBtn}>
-            <ExternalLink aria-hidden className="size-4.5" />
-          </button>
-        ) : null}
-        <button type="button" onClick={onOpenMore} aria-label="More options" className={barBtn}>
-          <MoreVertical aria-hidden className="size-4.5" />
-        </button>
-      </header>
+      ) : undefined}
+    >
       <iframe
         title={fileName}
         sandbox=""
         srcDoc={htmlContent}
         className="min-h-0 w-full flex-1 border-0 bg-drive-icon-fg"
       />
-    </div>
+    </DriveLightViewerShell>
   );
 }
 
@@ -795,17 +678,7 @@ export type DriveFallbackViewerProps = {
 /** Clean fallback viewer for unplayable or oversized Drive files with a prominent Download CTA. */
 export function DriveFallbackViewer({ fileName, kind, reason, sizeLabel, onClose, onOpenMore, onDownload }: DriveFallbackViewerProps) {
   return (
-    <div data-alpha-covers-assistant="" className="absolute inset-0 z-sheet flex flex-col overflow-hidden bg-drive-bg text-drive-fg">
-      <header className="flex min-h-13.5 shrink-0 items-center gap-0.5 border-b border-drive-border bg-drive-bg px-1 pt-[max(--spacing(2.5),var(--alpha-safe-top))] pb-1">
-        <button type="button" onClick={onClose} aria-label="Back" className={barBtn}>
-          <ArrowLeft aria-hidden className="size-5.5" />
-        </button>
-        <span className="min-w-0 flex-1 truncate px-1.5 text-md font-medium">{fileName}</span>
-        <button type="button" onClick={onOpenMore} aria-label="More options" className={barBtn}>
-          <MoreVertical aria-hidden className="size-4.5" />
-        </button>
-      </header>
-
+    <DriveLightViewerShell fileName={fileName} onClose={onClose} onOpenMore={onOpenMore}>
       <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 py-12 text-center">
         <div className="flex size-18 items-center justify-center rounded-tile bg-drive-surface">
           <DriveFileTypeIcon kind={kind} className="size-10" />
@@ -822,6 +695,6 @@ export function DriveFallbackViewer({ fileName, kind, reason, sizeLabel, onClose
           <span>Download</span>
         </button>
       </div>
-    </div>
+    </DriveLightViewerShell>
   );
 }

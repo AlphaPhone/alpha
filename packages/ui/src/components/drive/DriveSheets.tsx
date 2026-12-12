@@ -1,9 +1,12 @@
-import { type ReactNode, useCallback } from "react";
+import { type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Copy, Download, EyeOff, FolderInput, FolderSymlink, Info, Link2, Pencil, Pin, Printer, RotateCcw, Share2, Star, Trash2, UserPlus, Users, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Avatar } from "../Avatar.tsx";
 import { Switch } from "../Switch.tsx";
 import { DriveFileTypeIcon } from "./DriveIcons.tsx";
+import { driveParts } from "./driveShared.tsx";
+
+const DriveBottomSheet = driveParts.BottomSheet;
 import type { DriveAccount, DriveExportOption, DriveItemSummary, DriveSortKey } from "./driveTypes.ts";
 
 const sheetRow = cn(
@@ -19,37 +22,11 @@ type SheetShellProps = {
 };
 
 function DriveBottomSheetFrame({ open, ariaLabel, onClose, children }: SheetShellProps) {
-  const focusDialog = useCallback((node: HTMLDivElement | null) => {
-    node?.focus();
-  }, []);
-
   if (!open) return null;
   return (
-    <div
-      role="presentation"
-      data-alpha-covers-assistant=""
-      onClick={onClose}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          onClose();
-        }
-      }}
-      className="absolute inset-0 z-dialog flex flex-col justify-end bg-foreground/35 dark:bg-background/60"
-    >
-      <div
-        ref={focusDialog}
-        tabIndex={-1}
-        role="dialog"
-        aria-modal="true"
-        aria-label={ariaLabel}
-        onClick={(event) => event.stopPropagation()}
-        className="flex max-h-5/6 flex-col overflow-y-auto rounded-t-panel bg-drive-bg pt-2.5 pb-[max(--spacing(4.5),var(--alpha-safe-bottom))] text-drive-fg shadow-lift outline-none dark:shadow-lift-dark"
-      >
-        <div aria-hidden className="mx-auto mb-2.5 h-1 w-9 shrink-0 rounded-full bg-drive-border" />
-        {children}
-      </div>
-    </div>
+    <DriveBottomSheet label={ariaLabel} scrollable coversAssistant onClose={onClose}>
+      {children}
+    </DriveBottomSheet>
   );
 }
 

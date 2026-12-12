@@ -1,7 +1,17 @@
-import { type CSSProperties, type ReactNode, useCallback } from "react";
-import { AlignCenter, AlignLeft, AlignRight, ArrowLeft, Bold, Check, Download, FileText, Highlighter, Image as ImageIcon, IndentIncrease, Info, Italic, Layout, Link2, List, ListOrdered, MessageSquareText, Minus, MoreVertical, Pencil, Plus, Redo2, RefreshCw, Search, Strikethrough, Table, Type, Underline, Undo2, UserPlus, X } from "lucide-react";
+import { type CSSProperties, useCallback } from "react";
+import { AlignCenter, AlignLeft, AlignRight, ArrowLeft, Bold, Check, FileText, Highlighter, Image as ImageIcon, IndentIncrease, Italic, Layout, Link2, List, ListOrdered, MessageSquareText, Minus, MoreVertical, Pencil, Plus, Redo2, Search, Strikethrough, Table, Type, Underline, Undo2, UserPlus, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
-import { DriveBanner, DriveSubTabs } from "./DriveCollection.tsx";
+import { DriveSubTabs } from "./DriveCollection.tsx";
+import { type DriveEditorCommentHandlers, type DriveEditorFooterHandlers, driveBarBtn as barBtn, driveFmtBtn as fmtBtn, driveParts, driveSheetRow as sheetRow, renderHighlightedText } from "./driveShared.tsx";
+
+const {
+  BottomSheet: DriveBottomSheet,
+  CommentCard: DriveCommentCard,
+  CommentsSheet: DriveCommentsSheet,
+  ConflictNotice: DriveConflictNotice,
+  EditorMoreFooter: DriveEditorMoreFooter,
+  EditorTrailingButtons: DriveEditorTrailingButtons,
+} = driveParts;
 import type { DriveDocComment, DriveDocFormat, DriveDocTab } from "./driveTypes.ts";
 
 const DOC_STYLE_SIZES: Record<DriveDocFormat["style"], { size: number; weight: number }> = {
@@ -46,49 +56,20 @@ const HIGHLIGHT_SWATCHES: readonly { key: DriveDocFormat["highlight"]; label: st
   { key: "red", label: "Red", bgClass: "bg-drive-swatch-red" },
 ];
 
-const barBtn = cn(
-  focusRing,
-  "inline-flex size-9.5 min-w-9.5 shrink-0 items-center justify-center rounded-full text-drive-fg hover:bg-drive-fg/8 disabled:pointer-events-none disabled:opacity-40",
-);
-
-const fmtBtn = cn(
-  focusRing,
-  "inline-flex size-9.5 min-w-9.5 shrink-0 items-center justify-center rounded-md text-drive-fg hover:bg-drive-fg/8",
-);
-
-const sheetRow = cn(
-  focusRing,
-  "flex min-h-12 w-full items-center gap-4 px-5 text-left text-base text-drive-fg hover:bg-drive-surface",
-);
-
-function renderHighlightedText(text: string, query: string): ReactNode {
-  const trimmed = query.trim();
-  if (!trimmed) return text;
-  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const segments: { key: string; part: string; hit: boolean }[] = [];
-  let cursor = 0;
-  for (const part of text.split(new RegExp(`(${escaped})`, "gi"))) {
-    segments.push({ key: `${cursor}:${part.length}`, part, hit: part.toLowerCase() === trimmed.toLowerCase() });
-    cursor += part.length;
-  }
-  return segments.map((segment) =>
-    segment.hit ? (
-      <mark key={segment.key} className="rounded-clip bg-drive-mark-bg px-0.5 text-drive-mark-fg">
-        {segment.part}
-      </mark>
-    ) : (
-      segment.part
-    ),
-  );
-}
-
 /** Supported Docs insert options (Horizontal line intentionally omitted per official mobile API parity). */
 export type DriveDocInsertKind = "link" | "comment" | "image" | "table" | "pagebreak" | "bullet" | "number" | "indent";
 
 /** Active sheet or dialog inside the Docs editor. */
 export type DriveDocOverlay = "format" | "insert" | "comments" | "outline" | "wordCount" | "more" | null;
 
-export type DriveDocsEditorProps = {
+type DriveDocReplyHandlers = {
+  /** Updates a reply draft for a specific comment thread. */
+  onReplyDraftChange?: (commentId: string, text: string) => void;
+  /** Posts a reply to an existing comment thread. */
+  onReplyComment?: (commentId: string) => void;
+};
+
+export type DriveDocsEditorProps = DriveEditorCommentHandlers & DriveEditorFooterHandlers & DriveDocReplyHandlers & {
   /** Document display title. */
   title: string;
   /** Document body text. */
@@ -159,28 +140,10 @@ export type DriveDocsEditorProps = {
   onReplaceOne: () => void;
   /** Replaces all occurrences. */
   onReplaceAll: () => void;
-  /** Updates the comment draft text. */
-  onCommentDraftChange: (text: string) => void;
-  /** Posts a new comment. */
-  onAddComment: () => void;
-  /** Toggles resolved state on a comment. */
-  onToggleResolveComment: (commentId: string) => void;
-  /** Updates a reply draft for a specific comment thread. */
-  onReplyDraftChange?: (commentId: string, text: string) => void;
-  /** Posts a reply to an existing comment thread. */
-  onReplyComment?: (commentId: string) => void;
   /** Switches the active tab in a multi-tab Google Doc. */
   onSelectTab?: (tabId: string) => void;
   /** Jumps to a heading from the Document outline sheet. */
   onJumpHeading?: (heading: string) => void;
-  /** Opens Share screen. */
-  onShare: () => void;
-  /** Opens Save as / Export sheet. */
-  onExport: () => void;
-  /** Opens Details & activity screen. */
-  onOpenDetails: () => void;
-  /** Refreshes the document after a remote edit conflict. */
-  onRefreshConflict?: () => void;
 };
 
 function DriveDocFormatSheet({
@@ -196,32 +159,8 @@ function DriveDocFormatSheet({
   onFormatChange: (patch: Partial<DriveDocFormat>) => void;
   onClose: () => void;
 }) {
-  const focusDialog = useCallback((node: HTMLDivElement | null) => {
-    node?.focus();
-  }, []);
-
   return (
-    <div
-      role="presentation"
-      onClick={onClose}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          onClose();
-        }
-      }}
-      className="absolute inset-0 z-dialog flex flex-col justify-end bg-foreground/35 dark:bg-background/60"
-    >
-      <div
-        ref={focusDialog}
-        tabIndex={-1}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Format"
-        onClick={(event) => event.stopPropagation()}
-        className="flex max-h-5/6 flex-col overflow-y-auto rounded-t-panel bg-drive-bg pt-2.5 pb-[max(--spacing(4.5),var(--alpha-safe-bottom))] text-drive-fg shadow-lift outline-none dark:shadow-lift-dark"
-      >
-        <div aria-hidden className="mx-auto mb-2.5 h-1 w-9 shrink-0 rounded-full bg-drive-border" />
+    <DriveBottomSheet label="Format" scrollable onClose={onClose}>
         <DriveSubTabs
           tabs={[
             { id: "text", label: "Text" },
@@ -345,8 +284,7 @@ function DriveDocFormatSheet({
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </DriveBottomSheet>
   );
 }
 
@@ -376,7 +314,7 @@ function DriveDocOverlays({
   onOpenFind,
   onExport,
   onOpenDetails,
-}: {
+}: DriveEditorCommentHandlers & DriveDocReplyHandlers & {
   activeOverlay: DriveDocOverlay;
   format: DriveDocFormat;
   formatTab: "text" | "para";
@@ -392,11 +330,6 @@ function DriveDocOverlays({
   onFormatTabChange: (tab: "text" | "para") => void;
   onFormatChange: (patch: Partial<DriveDocFormat>) => void;
   onInsert: (kind: DriveDocInsertKind) => void;
-  onCommentDraftChange: (text: string) => void;
-  onAddComment: () => void;
-  onToggleResolveComment: (commentId: string) => void;
-  onReplyDraftChange?: (commentId: string, text: string) => void;
-  onReplyComment?: (commentId: string) => void;
   onJumpHeading?: (heading: string) => void;
   onTogglePrintLayout: () => void;
   onOpenFind: () => void;
@@ -406,12 +339,7 @@ function DriveDocOverlays({
   const focusDialog = useCallback((node: HTMLDivElement | null) => {
     node?.focus();
   }, []);
-  const handleEscape = (event: { key: string; stopPropagation: () => void }) => {
-    if (event.key === "Escape") {
-      event.stopPropagation();
-      onOverlayChange(null);
-    }
-  };
+  const closeOverlay = () => onOverlayChange(null);
 
   if (activeOverlay === "format") {
     return (
@@ -420,111 +348,86 @@ function DriveDocOverlays({
         formatTab={formatTab}
         onFormatTabChange={onFormatTabChange}
         onFormatChange={onFormatChange}
-        onClose={() => onOverlayChange(null)}
+        onClose={closeOverlay}
       />
     );
   }
   if (activeOverlay === "insert") {
     return (
-      <div role="presentation" onClick={() => onOverlayChange(null)} onKeyDown={handleEscape} className="absolute inset-0 z-dialog flex flex-col justify-end bg-foreground/35 dark:bg-background/60">
-        <div ref={focusDialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Insert" onClick={(event) => event.stopPropagation()} className="flex flex-col rounded-t-panel bg-drive-bg pt-2.5 pb-[max(--spacing(4.5),var(--alpha-safe-bottom))] shadow-lift outline-none dark:shadow-lift-dark">
-          <div aria-hidden className="mx-auto mb-2.5 h-1 w-9 rounded-full bg-drive-border" />
-          <h2 className="px-5 pt-1 pb-3 text-center text-md font-semibold">Insert</h2>
-          <button type="button" onClick={() => onInsert("link")} className={sheetRow}><Link2 aria-hidden className="size-5 text-drive-muted" /><span>Link</span></button>
-          <button type="button" onClick={() => onInsert("comment")} className={sheetRow}><MessageSquareText aria-hidden className="size-5 text-drive-muted" /><span>Comment</span></button>
-          <button type="button" onClick={() => onInsert("image")} className={sheetRow}><ImageIcon aria-hidden className="size-5 text-drive-muted" /><span>Image</span></button>
-          <button type="button" onClick={() => onInsert("table")} className={sheetRow}><Table aria-hidden className="size-5 text-drive-muted" /><span>Table (3×3)</span></button>
-          <button type="button" onClick={() => onInsert("pagebreak")} className={sheetRow}><Layout aria-hidden className="size-5 text-drive-muted" /><span>Page break</span></button>
-        </div>
-      </div>
+      <DriveBottomSheet label="Insert" title="Insert" onClose={closeOverlay}>
+        <button type="button" onClick={() => onInsert("link")} className={sheetRow}><Link2 aria-hidden className="size-5 text-drive-muted" /><span>Link</span></button>
+        <button type="button" onClick={() => onInsert("comment")} className={sheetRow}><MessageSquareText aria-hidden className="size-5 text-drive-muted" /><span>Comment</span></button>
+        <button type="button" onClick={() => onInsert("image")} className={sheetRow}><ImageIcon aria-hidden className="size-5 text-drive-muted" /><span>Image</span></button>
+        <button type="button" onClick={() => onInsert("table")} className={sheetRow}><Table aria-hidden className="size-5 text-drive-muted" /><span>Table (3×3)</span></button>
+        <button type="button" onClick={() => onInsert("pagebreak")} className={sheetRow}><Layout aria-hidden className="size-5 text-drive-muted" /><span>Page break</span></button>
+      </DriveBottomSheet>
     );
   }
   if (activeOverlay === "comments") {
     return (
-      <div role="presentation" onClick={() => onOverlayChange(null)} onKeyDown={handleEscape} className="absolute inset-0 z-dialog flex flex-col justify-end bg-foreground/35 dark:bg-background/60">
-        <div ref={focusDialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Comments" onClick={(event) => event.stopPropagation()} className="flex max-h-5/6 flex-col overflow-y-auto rounded-t-panel bg-drive-bg pt-2.5 pb-[max(--spacing(4.5),var(--alpha-safe-bottom))] shadow-lift outline-none dark:shadow-lift-dark">
-          <div aria-hidden className="mx-auto mb-2.5 h-1 w-9 shrink-0 rounded-full bg-drive-border" />
-          <h2 className="px-5 pt-1 pb-3 text-center text-md font-semibold">Comments</h2>
-          <div className="flex flex-col gap-3 px-4 py-2">
-            {comments.length === 0 ? (
-              <div className="py-4 text-center text-sm text-drive-muted">No comments yet</div>
-            ) : (
-              comments.map((comment) => (
-                <div key={comment.id} className="flex flex-col gap-2 rounded-list-icon border border-drive-border bg-drive-surface-low p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-snippet font-semibold">
-                      {comment.author} · <span className="font-normal text-drive-muted">{comment.time}</span>
-                    </span>
-                    <button type="button" onClick={() => onToggleResolveComment(comment.id)} className={cn(focusRing, "min-h-8 rounded-full px-2.5 text-meta font-semibold text-drive-accent")}>
-                      {comment.resolved ? "Reopen" : "Resolve"}
-                    </button>
-                  </div>
-                  {comment.quote ? <div className="border-l-2 border-drive-doc pl-2 text-xs text-drive-muted">{comment.quote}</div> : null}
-                  <div className="text-sm">{comment.text}</div>
-                  {comment.replies.map((reply) => (
-                    <div key={`${comment.id}-${reply.author}-${reply.time}-${reply.text}`} className="pl-2.5 text-meta text-drive-muted">
-                      <strong className="font-semibold text-drive-fg">{reply.author}:</strong> {reply.text}
-                    </div>
-                  ))}
-                  {onReplyComment && onReplyDraftChange ? (
-                    <form onSubmit={(event) => { event.preventDefault(); onReplyComment(comment.id); }} className="flex gap-1.5 pt-1">
-                      <input
-                        type="text"
-                        aria-label={`Reply to ${comment.author}`}
-                        placeholder="Reply"
-                        value={replyDrafts?.[comment.id] ?? ""}
-                        onChange={(event) => onReplyDraftChange(comment.id, event.target.value)}
-                        className="min-h-8.5 min-w-0 flex-1 rounded-md border border-drive-border bg-drive-bg px-2.5 text-meta outline-none focus:border-drive-accent"
-                      />
-                      <button type="submit" className={cn(focusRing, "inline-flex min-h-8.5 items-center justify-center rounded-full bg-drive-active-pill px-3 text-meta font-semibold text-drive-on-active-pill")}>
-                        Reply
-                      </button>
-                    </form>
-                  ) : null}
-                </div>
-              ))
-            )}
-            <form onSubmit={(event) => { event.preventDefault(); onAddComment(); }} className="flex gap-2">
-              <input
-                type="text"
-                aria-label="Add a comment"
-                placeholder="Add a comment"
-                value={commentDraft}
-                onChange={(event) => onCommentDraftChange(event.target.value)}
-                className="min-h-10 min-w-0 flex-1 rounded-md border border-drive-border bg-transparent px-3 text-sm outline-none focus:border-drive-accent"
-              />
-              <button type="submit" className={cn(focusRing, "inline-flex min-h-10 items-center justify-center rounded-full bg-drive-accent px-4 text-sm font-semibold text-drive-on-accent")}>
-                Post
-              </button>
-            </form>
-          </div>
-        </div>
-      </div>
+      <DriveCommentsSheet
+        label="Comments"
+        empty={comments.length === 0}
+        ariaLabel="Add a comment"
+        placeholder="Add a comment"
+        commentDraft={commentDraft}
+        onCommentDraftChange={onCommentDraftChange}
+        onAddComment={onAddComment}
+        onClose={closeOverlay}
+      >
+        {comments.map((comment) => (
+          <DriveCommentCard
+            key={comment.id}
+            header={<>{comment.author} · <span className="font-normal text-drive-muted">{comment.time}</span></>}
+            quote={comment.quote}
+            text={comment.text}
+            resolved={comment.resolved}
+            onToggleResolve={() => onToggleResolveComment(comment.id)}
+          >
+            {comment.replies.map((reply) => (
+              <div key={`${comment.id}-${reply.author}-${reply.time}-${reply.text}`} className="pl-2.5 text-meta text-drive-muted">
+                <strong className="font-semibold text-drive-fg">{reply.author}:</strong> {reply.text}
+              </div>
+            ))}
+            {onReplyComment && onReplyDraftChange ? (
+              <form onSubmit={(event) => { event.preventDefault(); onReplyComment(comment.id); }} className="flex gap-1.5 pt-1">
+                <input
+                  type="text"
+                  aria-label={`Reply to ${comment.author}`}
+                  placeholder="Reply"
+                  value={replyDrafts?.[comment.id] ?? ""}
+                  onChange={(event) => onReplyDraftChange(comment.id, event.target.value)}
+                  className="min-h-8.5 min-w-0 flex-1 rounded-md border border-drive-border bg-drive-bg px-2.5 text-meta outline-none focus:border-drive-accent"
+                />
+                <button type="submit" className={cn(focusRing, "inline-flex min-h-8.5 items-center justify-center rounded-full bg-drive-active-pill px-3 text-meta font-semibold text-drive-on-active-pill")}>
+                  Reply
+                </button>
+              </form>
+            ) : null}
+          </DriveCommentCard>
+        ))}
+      </DriveCommentsSheet>
     );
   }
   if (activeOverlay === "outline") {
     return (
-      <div role="presentation" onClick={() => onOverlayChange(null)} onKeyDown={handleEscape} className="absolute inset-0 z-dialog flex flex-col justify-end bg-foreground/35 dark:bg-background/60">
-        <div ref={focusDialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Document outline" onClick={(event) => event.stopPropagation()} className="flex max-h-5/6 flex-col overflow-y-auto rounded-t-panel bg-drive-bg pt-2.5 pb-[max(--spacing(4.5),var(--alpha-safe-bottom))] shadow-lift outline-none dark:shadow-lift-dark">
-          <div aria-hidden className="mx-auto mb-2.5 h-1 w-9 shrink-0 rounded-full bg-drive-border" />
-          <h2 className="px-5 pt-1 pb-3 text-center text-md font-semibold">Document outline</h2>
-          {headings.length === 0 ? (
-            <div className="p-5 text-center text-sm text-drive-muted">No headings found</div>
-          ) : (
-            headings.map((heading) => (
-              <button key={heading.id} type="button" onClick={() => onJumpHeading?.(heading.text)} className={sheetRow}>
-                <List aria-hidden className="size-4.5 shrink-0 text-drive-muted" />
-                <span className="truncate">{heading.text}</span>
-              </button>
-            ))
-          )}
-        </div>
-      </div>
+      <DriveBottomSheet label="Document outline" title="Document outline" scrollable onClose={closeOverlay}>
+        {headings.length === 0 ? (
+          <div className="p-5 text-center text-sm text-drive-muted">No headings found</div>
+        ) : (
+          headings.map((heading) => (
+            <button key={heading.id} type="button" onClick={() => onJumpHeading?.(heading.text)} className={sheetRow}>
+              <List aria-hidden className="size-4.5 shrink-0 text-drive-muted" />
+              <span className="truncate">{heading.text}</span>
+            </button>
+          ))
+        )}
+      </DriveBottomSheet>
     );
   }
   if (activeOverlay === "wordCount") {
     return (
-      <div role="presentation" onClick={() => onOverlayChange(null)} onKeyDown={handleEscape} className="absolute inset-0 z-alert flex items-center justify-center bg-foreground/35 p-5 dark:bg-background/60">
+      <div role="presentation" onClick={closeOverlay} onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); closeOverlay(); } }} className="absolute inset-0 z-alert flex items-center justify-center bg-foreground/35 p-5 dark:bg-background/60">
         <div ref={focusDialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Word count" onClick={(event) => event.stopPropagation()} className="flex w-full max-w-84 flex-col gap-3 rounded-panel bg-drive-bg p-5.5 shadow-lg outline-none dark:shadow-md-dark">
           <h2 className="text-xl font-medium">Word count</h2>
           <div className="flex flex-col gap-2">
@@ -533,7 +436,7 @@ function DriveDocOverlays({
             <div className="flex flex-col"><span className="text-xs text-drive-muted">Characters excluding spaces</span><span className="text-subject tabular-nums">{charNoSpace}</span></div>
           </div>
           <div className="flex justify-end">
-            <button type="button" onClick={() => onOverlayChange(null)} className={cn(focusRing, "min-h-9 rounded-full px-3 text-meta font-semibold text-drive-accent")}>
+            <button type="button" onClick={closeOverlay} className={cn(focusRing, "min-h-9 rounded-full px-3 text-meta font-semibold text-drive-accent")}>
               Close
             </button>
           </div>
@@ -543,17 +446,13 @@ function DriveDocOverlays({
   }
   if (activeOverlay === "more") {
     return (
-      <div role="presentation" onClick={() => onOverlayChange(null)} onKeyDown={handleEscape} className="absolute inset-0 z-dialog flex flex-col justify-end bg-foreground/35 dark:bg-background/60">
-        <div ref={focusDialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Document options" onClick={(event) => event.stopPropagation()} className="flex flex-col rounded-t-panel bg-drive-bg pt-2.5 pb-[max(--spacing(4.5),var(--alpha-safe-bottom))] shadow-lift outline-none dark:shadow-lift-dark">
-          <div aria-hidden className="mx-auto mb-2.5 h-1 w-9 rounded-full bg-drive-border" />
-          <button type="button" onClick={onTogglePrintLayout} className={sheetRow}><Layout aria-hidden className="size-5 text-drive-muted" /><span className="flex-1">Print layout</span><span className="text-drive-muted">{printLayout ? "On" : "Off"}</span></button>
-          <button type="button" onClick={() => onOverlayChange("outline")} className={sheetRow}><List aria-hidden className="size-5 text-drive-muted" /><span>Document outline</span></button>
-          <button type="button" onClick={onOpenFind} className={sheetRow}><Search aria-hidden className="size-5 text-drive-muted" /><span>Find and replace</span></button>
-          <button type="button" onClick={() => onOverlayChange("wordCount")} className={sheetRow}><FileText aria-hidden className="size-5 text-drive-muted" /><span className="flex-1">Word count</span><span className="text-drive-muted tabular-nums">{wordCount}</span></button>
-          <button type="button" onClick={onExport} className={sheetRow}><Download aria-hidden className="size-5 text-drive-muted" /><span>Share &amp; export</span></button>
-          <button type="button" onClick={onOpenDetails} className={sheetRow}><Info aria-hidden className="size-5 text-drive-muted" /><span>Details</span></button>
-        </div>
-      </div>
+      <DriveBottomSheet label="Document options" onClose={closeOverlay}>
+        <button type="button" onClick={onTogglePrintLayout} className={sheetRow}><Layout aria-hidden className="size-5 text-drive-muted" /><span className="flex-1">Print layout</span><span className="text-drive-muted">{printLayout ? "On" : "Off"}</span></button>
+        <button type="button" onClick={() => onOverlayChange("outline")} className={sheetRow}><List aria-hidden className="size-5 text-drive-muted" /><span>Document outline</span></button>
+        <button type="button" onClick={onOpenFind} className={sheetRow}><Search aria-hidden className="size-5 text-drive-muted" /><span>Find and replace</span></button>
+        <button type="button" onClick={() => onOverlayChange("wordCount")} className={sheetRow}><FileText aria-hidden className="size-5 text-drive-muted" /><span className="flex-1">Word count</span><span className="text-drive-muted tabular-nums">{wordCount}</span></button>
+        <DriveEditorMoreFooter onExport={onExport} onOpenDetails={onOpenDetails} />
+      </DriveBottomSheet>
     );
   }
   return null;
@@ -760,15 +659,11 @@ export function DriveDocsEditor({
             <button type="button" onClick={() => onOverlayChange(activeOverlay === "format" ? null : "format")} aria-label="Format" className={cn(barBtn, activeOverlay === "format" && "bg-drive-active-pill text-drive-on-active-pill")}>
               <Type aria-hidden className="size-4.5" />
             </button>
-            <button type="button" onClick={() => onOverlayChange(activeOverlay === "insert" ? null : "insert")} aria-label="Insert" className={cn(barBtn, activeOverlay === "insert" && "bg-drive-active-pill text-drive-on-active-pill")}>
-              <Plus aria-hidden className="size-4.5" />
-            </button>
-            <button type="button" onClick={() => onOverlayChange("comments")} aria-label={`Comments (${openCommentsCount})`} className={barBtn}>
-              <MessageSquareText aria-hidden className="size-4.5" />
-            </button>
-            <button type="button" onClick={() => onOverlayChange("more")} aria-label="More options" className={barBtn}>
-              <MoreVertical aria-hidden className="size-4.5" />
-            </button>
+            <DriveEditorTrailingButtons
+              activeOverlay={activeOverlay}
+              commentsLabel={`Comments (${openCommentsCount})`}
+              onOverlayChange={onOverlayChange}
+            />
           </>
         ) : (
           <>
@@ -815,14 +710,7 @@ export function DriveDocsEditor({
         </div>
       ) : null}
 
-      {conflictMessage ? (
-        <DriveBanner
-          message={conflictMessage}
-          icon={<RefreshCw className="size-4" />}
-          actionLabel={onRefreshConflict ? "Refresh" : undefined}
-          onAction={onRefreshConflict}
-        />
-      ) : null}
+      <DriveConflictNotice message={conflictMessage} onRefresh={onRefreshConflict} />
 
       {findOpen ? (
         <DriveDocFindBar

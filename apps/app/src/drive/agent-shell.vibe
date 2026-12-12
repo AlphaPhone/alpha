@@ -1,7 +1,6 @@
 // spec/app/drive/agent.md, "Story: Classify every Drive agent action and enforce owner approval"; spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds"
 import {
   DRIVE_MIME_TYPES,
-  type DriveScopeContext,
   buildDocInsertText,
   classifyDriveError,
   extractDocPlainText,
@@ -17,15 +16,21 @@ import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import { Cloud, cloudDriveClient, decodeUtf8Base64 } from "../platform/index.vibe"
 import { From, type Job, type SentBy, answer, contained, reacting, run, started, together } from "../runtime/index.vibe"
 import { canonicalDriveApprovalDigest, fileKindOfMime, frameUntrustedDriveData, isExternalEmailForAccount } from "./mapping.ts"
+import { ownerDriveScope as scopeOf } from "./sharing-shell.vibe"
 import { DriveStore, type StagedAgentAction } from "./store.vibe"
 
 error MissingAgentTarget { readonly detail: string }
 type AgentActor = "Owner" | "Agent"
 type AgentPorts = Cloud | DriveStore | Drive.Machine | Viewer.Machine | AgentDrive.Machine | Prefs.Machine
 
-function scopeOf(store: DriveStore.Shape, accountNum: number): DriveScopeContext {
-  const account = store.accountByNumber(accountNum)
-  return account?.connectionId ? { grantId: account.connectionId, side: "owner" } : { side: "owner" }
+effect function resolveAgentCtx(accountNum: number, targetItem: number) {
+  const cloud = try Cloud
+  const store = try DriveStore
+  const client = cloudDriveClient(cloud)
+  const scope = scopeOf(store, accountNum)
+  const staged = store.snapshot().agentPending
+  const file = (staged?.fileId ? store.fileById(staged.fileId) : undefined) ?? (targetItem > 0 ? store.fileByNumber(targetItem) : undefined)
+  return { client, scope, store, staged, file }
 }
 
 /** Deep-link helper for Ask Alpha / `DRIVE_SHOW` intents: opens a Drive folder or file viewer safely. */
@@ -189,12 +194,7 @@ effect function runAgentReadEffect(
   itemLimit: number,
   extractLimit: number,
 ): Event!!AgentPorts {
-  const cloud = try Cloud
-  const store = try DriveStore
-  const client = cloudDriveClient(cloud)
-  const scope = scopeOf(store, accountNum)
-  const staged = store.snapshot().agentPending
-  const file = (staged?.fileId ? store.fileById(staged.fileId) : undefined) ?? (targetItem > 0 ? store.fileByNumber(targetItem) : undefined)
+  const { client, scope, store, staged, file } = try resolveAgentCtx(accountNum, targetItem)
 
   const res = try Effect.result(effect {
     if (act === "ActListFiles" || act === "ActSearchFiles") {
@@ -269,12 +269,7 @@ effect function runAgentWriteEffect(
   publicLink: boolean,
   externalRecipient: boolean,
 ): Event!!AgentPorts {
-  const cloud = try Cloud
-  const store = try DriveStore
-  const client = cloudDriveClient(cloud)
-  const scope = scopeOf(store, accountNum)
-  const staged = store.snapshot().agentPending
-  const file = (staged?.fileId ? store.fileById(staged.fileId) : undefined) ?? (targetItem > 0 ? store.fileByNumber(targetItem) : undefined)
+  const { client, scope, store, staged, file } = try resolveAgentCtx(accountNum, targetItem)
 
   const res = try Effect.result(effect {
     if (act === "ActCreateFolder" || act === "ActCreateDoc" || act === "ActCreateSheet" || act === "ActCreateSlide") {
@@ -349,12 +344,7 @@ effect function runAgentWriteEffect(
 }
 
 effect function runAgentReadBackEffect(ticket: number, accountNum: number, act: DriveAction, targetItem: number): Event!!AgentPorts {
-  const cloud = try Cloud
-  const store = try DriveStore
-  const client = cloudDriveClient(cloud)
-  const scope = scopeOf(store, accountNum)
-  const staged = store.snapshot().agentPending
-  const file = (staged?.fileId ? store.fileById(staged.fileId) : undefined) ?? (targetItem > 0 ? store.fileByNumber(targetItem) : undefined)
+  const { client, scope, file } = try resolveAgentCtx(accountNum, targetItem)
   if (act === "ActEmptyTrash" || act === "ActDeletePermanently") {
     const check = client.listFiles({ trashed: true, pageSize: 5 }, scope) catch () => null
     return { type: "readBackAnswered", ticket, verified: check !== null }

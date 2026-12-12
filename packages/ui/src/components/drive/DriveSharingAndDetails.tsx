@@ -1,10 +1,12 @@
-import { useCallback } from "react";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, FolderPlus, Globe, Link2, Lock, Send, Trash2 } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Avatar } from "../Avatar.tsx";
 import { Switch } from "../Switch.tsx";
 import { DriveEmptyView, DriveSubTabs } from "./DriveCollection.tsx";
 import { DriveFilePreviewThumb, DriveFileTypeIcon } from "./DriveIcons.tsx";
+import { driveParts } from "./driveShared.tsx";
+
+const { BottomSheet: DriveBottomSheet, SubScreenShell: DriveSubScreenShell } = driveParts;
 import type { DriveAccessProposal, DriveCollaborator, DriveFileDetails, DriveFilesSubTab, DriveGeneralAccess, DriveItemSummary, DriveRole } from "./driveTypes.ts";
 
 const ROLE_OPTIONS: readonly { role: Exclude<DriveRole, "owner">; label: string }[] = [
@@ -38,7 +40,18 @@ export type DriveShareMenuState =
   | { kind: "linkRole" }
   | null;
 
-export type DriveShareScreenProps = {
+type DriveShareRoleHandlers = {
+  /** Selects the role for new invites. */
+  onSelectInviteRole: (role: Exclude<DriveRole, "owner">) => void;
+  /** Updates or removes an existing collaborator's role. */
+  onChangeCollaboratorRole: (collaboratorId: string, role: Exclude<DriveRole, "owner"> | "remove") => void;
+  /** Changes general access between Restricted and Anyone with the link. */
+  onChangeGeneralAccess: (access: DriveGeneralAccess) => void;
+  /** Changes the role for Anyone with the link. */
+  onChangeLinkRole: (role: Exclude<DriveRole, "owner">) => void;
+};
+
+export type DriveShareScreenProps = DriveShareRoleHandlers & {
   /** File or folder display name. */
   fileName: string;
   /** True when opened via Manage access rather than Share. */
@@ -75,29 +88,17 @@ export type DriveShareScreenProps = {
   onMessageDraftChange: (value: string) => void;
   /** Opens or closes an M3 role or general access menu sheet. */
   onMenuChange: (menu: DriveShareMenuState) => void;
-  /** Selects the role for new invites. */
-  onSelectInviteRole: (role: Exclude<DriveRole, "owner">) => void;
-  /** Updates or removes an existing collaborator's role. */
-  onChangeCollaboratorRole: (collaboratorId: string, role: Exclude<DriveRole, "owner"> | "remove") => void;
-  /** Changes general access between Restricted and Anyone with the link. */
-  onChangeGeneralAccess: (access: DriveGeneralAccess) => void;
-  /** Changes the role for Anyone with the link. */
-  onChangeLinkRole: (role: Exclude<DriveRole, "owner">) => void;
   /** Approves or denies a pending access proposal. */
   onResolveProposal: (proposalId: string, decision: "approve" | "deny") => void;
 };
 
-type ShareMenuSheetProps = {
+type ShareMenuSheetProps = DriveShareRoleHandlers & {
   activeMenu: DriveShareMenuState;
   inviteRole: Exclude<DriveRole, "owner">;
   collaborators: readonly DriveCollaborator[];
   generalAccess: DriveGeneralAccess;
   linkRole: Exclude<DriveRole, "owner">;
   onClose: () => void;
-  onSelectInviteRole: (role: Exclude<DriveRole, "owner">) => void;
-  onChangeCollaboratorRole: (collaboratorId: string, role: Exclude<DriveRole, "owner"> | "remove") => void;
-  onChangeGeneralAccess: (access: DriveGeneralAccess) => void;
-  onChangeLinkRole: (role: Exclude<DriveRole, "owner">) => void;
 };
 
 function DriveShareMenuSheet({
@@ -112,10 +113,6 @@ function DriveShareMenuSheet({
   onChangeGeneralAccess,
   onChangeLinkRole,
 }: ShareMenuSheetProps) {
-  const focusDialog = useCallback((node: HTMLDivElement | null) => {
-    node?.focus();
-  }, []);
-
   if (!activeMenu) return null;
   const collaborator = activeMenu.kind === "collabRole"
     ? collaborators.find((entry) => entry.id === activeMenu.collaboratorId)
@@ -131,28 +128,7 @@ function DriveShareMenuSheet({
         : "Anyone with the link";
 
   return (
-    <div
-      role="presentation"
-      onClick={onClose}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          onClose();
-        }
-      }}
-      className="absolute inset-0 z-dialog flex flex-col justify-end bg-foreground/35 dark:bg-background/60"
-    >
-      <div
-        ref={focusDialog}
-        tabIndex={-1}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        onClick={(event) => event.stopPropagation()}
-        className="flex max-h-5/6 flex-col overflow-y-auto rounded-t-panel bg-drive-bg pt-2.5 pb-[max(--spacing(4.5),var(--alpha-safe-bottom))] text-drive-fg shadow-lift outline-none dark:shadow-lift-dark"
-      >
-        <div aria-hidden className="mx-auto mb-2.5 h-1 w-9 shrink-0 rounded-full bg-drive-border" />
-        <h2 className="px-5 pt-1 pb-3 text-center text-md font-semibold">{title}</h2>
+    <DriveBottomSheet label={title} title={title} scrollable onClose={onClose}>
         {activeMenu.kind === "newRole" ? ROLE_OPTIONS.map((option) => (
           <button
             key={option.role}
@@ -218,8 +194,7 @@ function DriveShareMenuSheet({
             {linkRole === option.role ? <Check aria-hidden className="size-4.5" /> : null}
           </button>
         )) : null}
-      </div>
-    </div>
+    </DriveBottomSheet>
   );
 }
 
@@ -253,21 +228,20 @@ export function DriveShareScreen({
   onResolveProposal,
 }: DriveShareScreenProps) {
   return (
-    <div data-alpha-covers-assistant="" className="absolute inset-0 z-sheet flex flex-col overflow-hidden bg-drive-bg text-drive-fg">
-      <header className="flex min-h-14 shrink-0 items-center gap-1 px-1.5 pt-[max(--spacing(3),var(--alpha-safe-top))] pb-1">
-        <button type="button" onClick={onClose} aria-label="Back" className={cn(focusRing, "inline-flex size-11 items-center justify-center rounded-full hover:bg-drive-fg/8")}>
-          <ArrowLeft aria-hidden className="size-5.5" />
-        </button>
-        <h2 className="min-w-0 flex-1 truncate pl-1 font-sans text-date font-medium">
-          {focusAccess ? "Manage access" : `Share "${fileName}"`}
-        </h2>
-        <button type="button" onClick={onCopyLink} aria-label="Copy link" className={cn(focusRing, "inline-flex size-11 items-center justify-center rounded-full hover:bg-drive-fg/8")}>
-          <Link2 aria-hidden className="size-5" />
-        </button>
-        <button type="button" onClick={onSubmitInvite} aria-label="Send" className={cn(focusRing, "inline-flex size-11 items-center justify-center rounded-full text-drive-accent hover:bg-drive-accent/10")}>
-          <Send aria-hidden className="size-5" />
-        </button>
-      </header>
+    <DriveSubScreenShell
+      title={focusAccess ? "Manage access" : `Share "${fileName}"`}
+      onClose={onClose}
+      trailing={(
+        <>
+          <button type="button" onClick={onCopyLink} aria-label="Copy link" className={cn(focusRing, "inline-flex size-11 items-center justify-center rounded-full hover:bg-drive-fg/8")}>
+            <Link2 aria-hidden className="size-5" />
+          </button>
+          <button type="button" onClick={onSubmitInvite} aria-label="Send" className={cn(focusRing, "inline-flex size-11 items-center justify-center rounded-full text-drive-accent hover:bg-drive-accent/10")}>
+            <Send aria-hidden className="size-5" />
+          </button>
+        </>
+      )}
+    >
 
       <div className="min-h-0 flex-1 overflow-y-auto pb-8">
         <div className="flex flex-col gap-3.5 px-4 py-3.5">
@@ -414,7 +388,7 @@ export function DriveShareScreen({
         onChangeGeneralAccess={onChangeGeneralAccess}
         onChangeLinkRole={onChangeLinkRole}
       />
-    </div>
+    </DriveSubScreenShell>
   );
 }
 
@@ -443,13 +417,7 @@ export function DriveDetailsScreen({ details, onClose, onManageAccess, onDescrip
   ];
 
   return (
-    <div data-alpha-covers-assistant="" className="absolute inset-0 z-sheet flex flex-col overflow-hidden bg-drive-bg text-drive-fg">
-      <header className="flex min-h-14 shrink-0 items-center gap-1 px-1.5 pt-[max(--spacing(3),var(--alpha-safe-top))] pb-1">
-        <button type="button" onClick={onClose} aria-label="Back" className={cn(focusRing, "inline-flex size-11 items-center justify-center rounded-full hover:bg-drive-fg/8")}>
-          <ArrowLeft aria-hidden className="size-5.5" />
-        </button>
-        <h2 className="min-w-0 flex-1 truncate pl-1 font-sans text-date font-medium">{details.name}</h2>
-      </header>
+    <DriveSubScreenShell title={details.name} onClose={onClose}>
 
       <div className="min-h-0 flex-1 overflow-y-auto pb-8">
         <div className="flex flex-col gap-3.5 px-4 py-3.5">
@@ -514,7 +482,7 @@ export function DriveDetailsScreen({ details, onClose, onManageAccess, onDescrip
           )}
         </div>
       </div>
-    </div>
+    </DriveSubScreenShell>
   );
 }
 

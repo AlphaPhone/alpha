@@ -646,15 +646,21 @@ export function extractDocTabs(doc: DriveDocDocument): { readonly tabs: DriveDoc
   return { tabs, bodies };
 }
 
-/** Convert Drive API comments to Docs editor comments. */
-export function toDocComments(comments: readonly ClientComment[]): DriveDocComment[] {
-  return comments.filter((c) => !c.deleted).map((c) => ({
+function baseCommentFields(c: ClientComment) {
+  return {
     id: c.id,
     author: c.author?.displayName || "Collaborator",
     time: formatDriveTime(c.modifiedTime ?? c.createdTime) || "Now",
-    ...(c.quotedFileContent?.value ? { quote: c.quotedFileContent.value } : {}),
     text: c.content,
     resolved: c.resolved,
+  };
+}
+
+/** Convert Drive API comments to Docs editor comments. */
+export function toDocComments(comments: readonly ClientComment[]): DriveDocComment[] {
+  return comments.filter((c) => !c.deleted).map((c) => ({
+    ...baseCommentFields(c),
+    ...(c.quotedFileContent?.value ? { quote: c.quotedFileContent.value } : {}),
     replies: c.replies.filter((r) => !r.deleted).map((r) => ({
       author: r.author?.displayName || "Collaborator",
       time: formatDriveTime(r.createdTime) || "Now",
@@ -666,12 +672,8 @@ export function toDocComments(comments: readonly ClientComment[]): DriveDocComme
 /** Convert Drive API comments to Sheets editor comments. */
 export function toSheetComments(comments: readonly ClientComment[]): DriveSheetComment[] {
   return comments.filter((c) => !c.deleted).map((c) => ({
-    id: c.id,
-    author: c.author?.displayName || "Collaborator",
-    time: formatDriveTime(c.modifiedTime ?? c.createdTime) || "Now",
+    ...baseCommentFields(c),
     cell: c.anchor || "A1",
-    text: c.content,
-    resolved: c.resolved,
   }));
 }
 
@@ -858,14 +860,11 @@ export function buildSheetRepeatCellFormat(
 
 /** Convert 0-based column index to A1 column letters (`A..Z, AA..`). @throws {never} */
 export function a1Column(index: number): string {
-  let n = index + 1;
-  let out = "";
-  while (n > 0) {
-    const rem = (n - 1) % 26;
-    out = String.fromCharCode(65 + rem) + out;
-    n = Math.floor((n - 1) / 26);
+  const letters: string[] = [];
+  for (let current = index + 1; current > 0; current = Math.floor((current - 1) / 26)) {
+    letters.push(String.fromCharCode(65 + ((current - 1) % 26)));
   }
-  return out;
+  return letters.reverse().join("");
 }
 
 /** Approval payload fields bound into `@elizaos/plugin-drive`'s canonical SHA-256 approval digest. */

@@ -65,7 +65,6 @@ import {
   isOpen,
 } from "../../gen/app__drive__viewer.ts";
 import { inFlight } from "../../gen/kit__attempt.ts";
-import { Cloud, cloudDriveClient } from "../platform/index.vibe";
 import { From } from "../runtime/index.vibe";
 import {
   a1Column,
@@ -80,7 +79,7 @@ import {
   toSlideComments,
   uiKindOf,
 } from "./mapping.ts";
-import { type DriveLocalOverlay, type DriveRuntime, driveStoreOf, updateDriveStore, useDriveStore } from "./runtime.ts";
+import { type DriveLocalOverlay, type DriveRuntime, driveStoreOf, runWithDriveClient, updateDriveStore, useDriveStore } from "./runtime.ts";
 import { DriveStore, type DriveStoreSnapshot } from "./store.vibe";
 
 type ViewerPayload = NonNullable<DriveStoreSnapshot["viewer"]>;
@@ -123,42 +122,27 @@ function useViewerComments(runtime: DriveRuntime, activeAccountNum: number, file
     const text = commentDraft.trim();
     if (!text) return;
     setCommentDraft("");
-    void runtime.runPromise(Effect.gen(function* () {
-      const cloud = yield* Cloud;
-      const store = yield* DriveStore;
-      const acc = store.accountByNumber(activeAccountNum);
-      const client = cloudDriveClient(cloud);
-      const scope = acc?.connectionId ? { grantId: acc.connectionId, side: "owner" as const } : { side: "owner" as const };
+    runWithDriveClient(runtime, activeAccountNum, ({ client, scope, store }) => Effect.gen(function* () {
       const created = yield* client.createComment(file.id, { content: text, ...(anchor ? { anchor } : {}) }, scope);
       yield* store.update((now) => now.viewer ? ({ ...now, viewer: { ...now.viewer, comments: [created, ...now.viewer.comments] } }) : now);
-    }).pipe(Effect.ignore));
+    }));
   }, [activeAccountNum, commentDraft, file.id, runtime]);
 
   const toggleResolveComment = useCallback((commentId: string, currentlyResolved: boolean) => {
-    void runtime.runPromise(Effect.gen(function* () {
-      const cloud = yield* Cloud;
-      const store = yield* DriveStore;
-      const acc = store.accountByNumber(activeAccountNum);
-      const client = cloudDriveClient(cloud);
-      const scope = acc?.connectionId ? { grantId: acc.connectionId, side: "owner" as const } : { side: "owner" as const };
+    runWithDriveClient(runtime, activeAccountNum, ({ client, scope, store }) => Effect.gen(function* () {
       const updated = yield* client.updateComment(file.id, commentId, { resolved: !currentlyResolved }, scope);
       yield* store.update((now) => now.viewer ? ({
         ...now,
         viewer: { ...now.viewer, comments: now.viewer.comments.map((c) => c.id === updated.id ? updated : c) },
       }) : now);
-    }).pipe(Effect.ignore));
+    }));
   }, [activeAccountNum, file.id, runtime]);
 
   const replyComment = useCallback((commentId: string) => {
     const text = (replyDrafts[commentId] ?? "").trim();
     if (!text) return;
     setReplyDrafts((prev) => ({ ...prev, [commentId]: "" }));
-    void runtime.runPromise(Effect.gen(function* () {
-      const cloud = yield* Cloud;
-      const store = yield* DriveStore;
-      const acc = store.accountByNumber(activeAccountNum);
-      const client = cloudDriveClient(cloud);
-      const scope = acc?.connectionId ? { grantId: acc.connectionId, side: "owner" as const } : { side: "owner" as const };
+    runWithDriveClient(runtime, activeAccountNum, ({ client, scope, store }) => Effect.gen(function* () {
       const reply = yield* client.createReply(file.id, commentId, { content: text }, scope);
       yield* store.update((now) => now.viewer ? ({
         ...now,
@@ -167,7 +151,7 @@ function useViewerComments(runtime: DriveRuntime, activeAccountNum: number, file
           comments: now.viewer.comments.map((c) => c.id === commentId ? { ...c, replies: [...c.replies, reply] } : c),
         },
       }) : now);
-    }).pipe(Effect.ignore));
+    }));
   }, [activeAccountNum, file.id, replyDrafts, runtime]);
 
   return { commentDraft, setCommentDraft, replyDrafts, setReplyDrafts, postComment, toggleResolveComment, replyComment };
@@ -188,14 +172,58 @@ function runUndoOrRedo(runtime: DriveRuntime, direction: "undo" | "redo"): void 
   }).pipe(Effect.ignore));
 }
 
-function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, actions }: {
+interface WorkspaceSurfaceProps {
   readonly runtime: DriveRuntime;
   readonly v: ViewerState;
   readonly content: ViewerPayload;
   readonly file: DriveFile;
   readonly activeAccountNum: number;
   readonly actions: ViewerActions;
-}) {
+}
+
+function runWorkspaceEdit(
+  runtime: DriveRuntime,
+  applyStore: (store: DriveStore.Shape) => Effect.Effect<void>,
+  dispatchMutation: (vm: ViewerMachine.Shape, state: ViewerState) => Effect.Effect<unknown, unknown, never>,
+): void {
+  void runtime.runPromise(Effect.gen(function* () {
+    const vm = yield* ViewerMachine;
+    const store = yield* DriveStore;
+    const s0 = yield* vm.get();
+    if (s0.mode === "Viewing" && canEnterEdit(s0, "Owner")) {
+      yield* vm.send({ type: "enterEdit" }, From.owner);
+    }
+    yield* applyStore(store);
+    yield* dispatchMutation(vm, yield* vm.get());
+    const s2 = yield* vm.get();
+    if (canSaveDraft(s2, "Owner")) yield* vm.send({ type: "saveDraft" }, From.owner);
+  }).pipe(Effect.ignore));
+}
+
+function sharedEditorFooterProps(
+  viewer: ReturnType<typeof useViewer>,
+  content: ViewerPayload,
+  comments: ReturnType<typeof useViewerComments>,
+  actions: ViewerActions,
+  anchor?: string,
+) {
+  return {
+    onCommentDraftChange: comments.setCommentDraft,
+    onAddComment: () => comments.postComment(anchor),
+    onToggleResolveComment: (cid: string) => {
+      const existing = content.comments.find((c) => c.id === cid);
+      comments.toggleResolveComment(cid, existing?.resolved ?? false);
+    },
+    onShare: actions.openShare,
+    onExport: actions.openExport,
+    onOpenDetails: actions.openDetails,
+    onRefreshConflict: viewer.can({ type: "resolveConflict", keepMine: false }, "Owner")
+      ? () => void viewer.send({ type: "resolveConflict", keepMine: false }, From.owner)
+      : undefined,
+  };
+}
+
+function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, actions }: WorkspaceSurfaceProps) {
   const viewer = useViewer(runtime);
   const [docFormat, setDocFormat] = useState<DriveDocFormat>(defaultDocFormat);
   const [docFormatTab, setDocFormatTab] = useState<"text" | "para">("text");
@@ -324,12 +352,6 @@ function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, action
         const next = body.split(docFindQuery).join(docReplaceQuery);
         applyDocMutation("DocEditText", next, buildDocReplaceAllText(docFindQuery, docReplaceQuery));
       }}
-      onCommentDraftChange={comments.setCommentDraft}
-      onAddComment={() => comments.postComment()}
-      onToggleResolveComment={(cid) => {
-        const existing = content.comments.find((c) => c.id === cid);
-        comments.toggleResolveComment(cid, existing?.resolved ?? false);
-      }}
       onReplyDraftChange={(cid, text) => comments.setReplyDrafts((prev) => ({ ...prev, [cid]: text }))}
       onReplyComment={(cid) => comments.replyComment(cid)}
       onSelectTab={(tabId) => {
@@ -343,24 +365,12 @@ function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, action
         setDocFindOpen(true);
         setDocFindQuery(heading);
       }}
-      onShare={actions.openShare}
-      onExport={actions.openExport}
-      onOpenDetails={actions.openDetails}
-      onRefreshConflict={viewer.can({ type: "resolveConflict", keepMine: false }, "Owner")
-        ? () => void viewer.send({ type: "resolveConflict", keepMine: false }, From.owner)
-        : undefined}
+      {...sharedEditorFooterProps(viewer, content, comments, actions)}
     />
   );
 }
 
-function SheetsViewerSurface({ runtime, v, content, file, activeAccountNum, actions }: {
-  readonly runtime: DriveRuntime;
-  readonly v: ViewerState;
-  readonly content: ViewerPayload;
-  readonly file: DriveFile;
-  readonly activeAccountNum: number;
-  readonly actions: ViewerActions;
-}) {
+function SheetsViewerSurface({ runtime, v, content, file, activeAccountNum, actions }: WorkspaceSurfaceProps) {
   const viewer = useViewer(runtime);
   const [sheetOverlay, setSheetOverlay] = useState<DriveSheetOverlay>(null);
   const [sheetFormatTab, setSheetFormatTab] = useState<"text" | "cell">("text");
@@ -375,25 +385,11 @@ function SheetsViewerSurface({ runtime, v, content, file, activeAccountNum, acti
   const runSheetEdit = (
     kind: { readonly type: "cell" } | { readonly type: "mut"; readonly mut: SheetMutation },
     applyStore: (store: DriveStore.Shape) => Effect.Effect<void>,
-  ) => {
-    void runtime.runPromise(Effect.gen(function* () {
-      const vm = yield* ViewerMachine;
-      const store = yield* DriveStore;
-      const s0 = yield* vm.get();
-      if (s0.mode === "Viewing" && canEnterEdit(s0, "Owner")) {
-        yield* vm.send({ type: "enterEdit" }, From.owner);
-      }
-      yield* applyStore(store);
-      const s1 = yield* vm.get();
-      if (kind.type === "cell") {
-        if (canApplyGridOrTextEdit(s1, "Owner")) yield* vm.send({ type: "applyGridOrTextEdit" }, From.owner);
-      } else if (canMutateSheetTabs(s1, kind.mut, "Owner")) {
-        yield* vm.send({ type: "mutateSheetTabs", mut: kind.mut }, From.owner);
-      }
-      const s2 = yield* vm.get();
-      if (canSaveDraft(s2, "Owner")) yield* vm.send({ type: "saveDraft" }, From.owner);
-    }).pipe(Effect.ignore));
-  };
+  ) => runWorkspaceEdit(runtime, applyStore, (vm, s1) => (
+    kind.type === "cell"
+      ? (canApplyGridOrTextEdit(s1, "Owner") ? vm.send({ type: "applyGridOrTextEdit" }, From.owner) : Effect.void)
+      : (canMutateSheetTabs(s1, kind.mut, "Owner") ? vm.send({ type: "mutateSheetTabs", mut: kind.mut }, From.owner) : Effect.void)
+  ));
 
   const commitCell = () => {
     const row = v.activeRow - 1;
@@ -519,27 +515,12 @@ function SheetsViewerSurface({ runtime, v, content, file, activeAccountNum, acti
         const next = !content.freezeHeader;
         pushSheetBatch("SheetFreezeToggle", buildSheetFreezeRows(sheetIdNum, next ? 1 : 0), (now) => now.viewer ? ({ ...now, viewer: { ...now.viewer, freezeHeader: next } }) : now);
       }}
-      onCommentDraftChange={comments.setCommentDraft}
-      onAddComment={() => comments.postComment(`${a1Column(v.activeCol - 1)}${v.activeRow}`)}
-      onToggleResolveComment={(cid) => {
-        const existing = content.comments.find((c) => c.id === cid);
-        comments.toggleResolveComment(cid, existing?.resolved ?? false);
-      }}
-      onShare={actions.openShare}
-      onExport={actions.openExport}
-      onOpenDetails={actions.openDetails}
+      {...sharedEditorFooterProps(viewer, content, comments, actions, `${a1Column(v.activeCol - 1)}${v.activeRow}`)}
     />
   );
 }
 
-function SlidesViewerSurface({ runtime, v, content, file, activeAccountNum, actions }: {
-  readonly runtime: DriveRuntime;
-  readonly v: ViewerState;
-  readonly content: ViewerPayload;
-  readonly file: DriveFile;
-  readonly activeAccountNum: number;
-  readonly actions: ViewerActions;
-}) {
+function SlidesViewerSurface({ runtime, v, content, file, activeAccountNum, actions }: WorkspaceSurfaceProps) {
   const viewer = useViewer(runtime);
   const [slideOverlay, setSlideOverlay] = useState<DriveSlideOverlay>(null);
   const [presentHud, setPresentHud] = useState(true);
@@ -551,25 +532,27 @@ function SlidesViewerSurface({ runtime, v, content, file, activeAccountNum, acti
   const runSlideEdit = (
     kind: { readonly type: "text" } | { readonly type: "mut"; readonly mut: SlideMutation },
     applyStore: (store: DriveStore.Shape) => Effect.Effect<void>,
-  ) => {
-    void runtime.runPromise(Effect.gen(function* () {
-      const vm = yield* ViewerMachine;
-      const store = yield* DriveStore;
-      const s0 = yield* vm.get();
-      if (s0.mode === "Viewing" && canEnterEdit(s0, "Owner")) {
-        yield* vm.send({ type: "enterEdit" }, From.owner);
-      }
-      yield* applyStore(store);
-      const s1 = yield* vm.get();
-      if (kind.type === "text") {
-        if (canApplyGridOrTextEdit(s1, "Owner")) yield* vm.send({ type: "applyGridOrTextEdit" }, From.owner);
-      } else if (canMutateSlideFilmstrip(s1, kind.mut, "Owner")) {
-        yield* vm.send({ type: "mutateSlideFilmstrip", mut: kind.mut }, From.owner);
-      }
-      const s2 = yield* vm.get();
-      if (canSaveDraft(s2, "Owner")) yield* vm.send({ type: "saveDraft" }, From.owner);
-    }).pipe(Effect.ignore));
-  };
+  ) => runWorkspaceEdit(runtime, applyStore, (vm, s1) => (
+    kind.type === "text"
+      ? (canApplyGridOrTextEdit(s1, "Owner") ? vm.send({ type: "applyGridOrTextEdit" }, From.owner) : Effect.void)
+      : (canMutateSlideFilmstrip(s1, kind.mut, "Owner") ? vm.send({ type: "mutateSlideFilmstrip", mut: kind.mut }, From.owner) : Effect.void)
+  ));
+
+  const updateSlideList = (
+    mut: SlideMutation,
+    nextSlides: (prev: ViewerPayload["slides"]) => ViewerPayload["slides"],
+    request: (prev: ViewerPayload["slides"]) => Readonly<Record<string, unknown>>,
+  ) => runSlideEdit({ type: "mut", mut }, (store) => Effect.gen(function* () {
+    yield* store.pushViewerUndo();
+    yield* store.update((now) => now.viewer ? ({
+      ...now,
+      viewer: {
+        ...now.viewer,
+        slides: nextSlides(now.viewer.slides),
+        slidePendingRequests: [...now.viewer.slidePendingRequests, request(now.viewer.slides)],
+      },
+    }) : now);
+  }));
 
   const commitSlideText = (patch: { readonly title?: string; readonly body?: string; readonly notes?: string }) => {
     const textVal = patch.title ?? patch.body ?? patch.notes ?? "";
@@ -620,17 +603,11 @@ function SlidesViewerSurface({ runtime, v, content, file, activeAccountNum, acti
       }}
       onAddSlideWithLayout={(layoutId) => {
         const newId = `slide-${content.slides.length + 1}`;
-        runSlideEdit({ type: "mut", mut: "SlideAdd" }, (store) => Effect.gen(function* () {
-          yield* store.pushViewerUndo();
-          yield* store.update((now) => now.viewer ? ({
-            ...now,
-            viewer: {
-              ...now.viewer,
-              slides: [...now.viewer.slides, { id: newId, theme: "paper", title: "New slide", body: "", notes: "" }],
-              slidePendingRequests: [...now.viewer.slidePendingRequests, buildSlideCreate(now.viewer.slides.length, layoutId, newId)],
-            },
-          }) : now);
-        }));
+        updateSlideList(
+          "SlideAdd",
+          (prev) => [...prev, { id: newId, theme: "paper", title: "New slide", body: "", notes: "" }],
+          (prev) => buildSlideCreate(prev.length, layoutId, newId),
+        );
       }}
       onMoveSlide={(delta) => {
         const targetIdx = activeIdx + delta;
@@ -638,59 +615,30 @@ function SlidesViewerSurface({ runtime, v, content, file, activeAccountNum, acti
         const copy = [...content.slides];
         const [moved] = copy.splice(activeIdx, 1);
         copy.splice(targetIdx, 0, moved);
-        runSlideEdit({ type: "mut", mut: "SlideReorder" }, (store) => Effect.gen(function* () {
-          yield* store.pushViewerUndo();
-          yield* store.update((now) => now.viewer ? ({
-            ...now,
-            viewer: { ...now.viewer, slides: copy, slidePendingRequests: [...now.viewer.slidePendingRequests, buildSlideReorder([moved.id], targetIdx)] },
-          }) : now);
-        }));
+        updateSlideList("SlideReorder", () => copy, () => buildSlideReorder([moved.id], targetIdx));
       }}
       onDuplicateSlide={() => {
         if (!activeSlide) return;
-        runSlideEdit({ type: "mut", mut: "SlideDuplicate" }, (store) => Effect.gen(function* () {
-          yield* store.pushViewerUndo();
-          yield* store.update((now) => now.viewer ? ({
-            ...now,
-            viewer: {
-              ...now.viewer,
-              slides: [...now.viewer.slides, { ...activeSlide, id: `${activeSlide.id}-copy` }],
-              slidePendingRequests: [...now.viewer.slidePendingRequests, buildSlideDuplicate(activeSlide.id)],
-            },
-          }) : now);
-        }));
+        updateSlideList(
+          "SlideDuplicate",
+          (prev) => [...prev, { ...activeSlide, id: `${activeSlide.id}-copy` }],
+          () => buildSlideDuplicate(activeSlide.id),
+        );
       }}
       onDeleteSlide={() => {
         if (!activeSlide || content.slides.length <= 1) return;
-        runSlideEdit({ type: "mut", mut: "SlideDelete" }, (store) => Effect.gen(function* () {
-          yield* store.pushViewerUndo();
-          yield* store.update((now) => now.viewer ? ({
-            ...now,
-            viewer: {
-              ...now.viewer,
-              slides: now.viewer.slides.filter((_, idx) => idx !== activeIdx),
-              slidePendingRequests: [...now.viewer.slidePendingRequests, buildSlideDelete(activeSlide.id)],
-            },
-          }) : now);
-        }));
+        updateSlideList(
+          "SlideDelete",
+          (prev) => prev.filter((_, idx) => idx !== activeIdx),
+          () => buildSlideDelete(activeSlide.id),
+        );
       }}
       onInsert={handleSlideInsert}
       onToggleNotes={() => { if (viewer.can({ type: "toggleSpeakerNotes" }, "Owner")) void viewer.send({ type: "toggleSpeakerNotes" }, From.owner); }}
       onPresentModeChange={(next) => { if (next !== v.presenting && viewer.can({ type: "togglePresent" }, "Owner")) void viewer.send({ type: "togglePresent" }, From.owner); }}
       onTogglePresentHud={() => setPresentHud((p) => !p)}
       onOverlayChange={setSlideOverlay}
-      onCommentDraftChange={comments.setCommentDraft}
-      onAddComment={() => comments.postComment(String(v.activeSlide))}
-      onToggleResolveComment={(cid) => {
-        const existing = content.comments.find((c) => c.id === cid);
-        comments.toggleResolveComment(cid, existing?.resolved ?? false);
-      }}
-      onShare={actions.openShare}
-      onExport={actions.openExport}
-      onOpenDetails={actions.openDetails}
-      onRefreshConflict={viewer.can({ type: "resolveConflict", keepMine: false }, "Owner")
-        ? () => void viewer.send({ type: "resolveConflict", keepMine: false }, From.owner)
-        : undefined}
+      {...sharedEditorFooterProps(viewer, content, comments, actions, String(v.activeSlide))}
     />
   );
 }

@@ -1,8 +1,10 @@
-import { useCallback } from "react";
 import { ArrowLeft, Check, ChevronDown, History, Search, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { DriveEmptyView, DriveFileList } from "./DriveCollection.tsx";
 import { DriveFileTypeIcon } from "./DriveIcons.tsx";
+import { driveParts } from "./driveShared.tsx";
+
+const DriveBottomSheet = driveParts.BottomSheet;
 import type { DriveFileKind, DriveItemSummary, DrivePersonOption, DriveSearchFilters } from "./driveTypes.ts";
 
 const TYPE_OPTIONS: readonly { kind: DriveFileKind; label: string }[] = [
@@ -18,7 +20,20 @@ const TYPE_OPTIONS: readonly { kind: DriveFileKind; label: string }[] = [
 
 export type DriveSearchFilterSheetKind = "type" | "people" | "modified" | null;
 
-export type DriveSearchScreenProps = {
+type DriveSearchFilterActions = {
+  /** Updates the Type filter. */
+  onSelectType: (kind: DriveFileKind | null) => void;
+  /** Updates the People filter. */
+  onSelectPerson: (personId: string | null) => void;
+  /** Updates the Modified preset filter. */
+  onSelectModified: (preset: DriveSearchFilters["modified"]) => void;
+  /** Updates custom modified range start/end ISO date strings. */
+  onChangeCustomRange: (start: string, end: string) => void;
+  /** Applies the custom modified date range filter. */
+  onApplyCustomRange: () => void;
+};
+
+export type DriveSearchScreenProps = DriveSearchFilterActions & {
   /** Current search query text. */
   query: string;
   /** Active Type, People, and Modified search filters. */
@@ -45,16 +60,6 @@ export type DriveSearchScreenProps = {
   onPickRecentSearch: (query: string) => void;
   /** Opens or closes a filter sheet. */
   onOpenFilterSheet: (sheet: DriveSearchFilterSheetKind) => void;
-  /** Updates the Type filter. */
-  onSelectType: (kind: DriveFileKind | null) => void;
-  /** Updates the People filter. */
-  onSelectPerson: (personId: string | null) => void;
-  /** Updates the Modified preset filter. */
-  onSelectModified: (preset: DriveSearchFilters["modified"]) => void;
-  /** Updates custom modified range start/end ISO date strings. */
-  onChangeCustomRange: (start: string, end: string) => void;
-  /** Applies the custom modified date range filter. */
-  onApplyCustomRange: () => void;
   /** Opens a file or folder from recent files or results. */
   onOpenItem: (item: DriveItemSummary) => void;
   /** Opens the overflow action sheet for a listed item. */
@@ -72,48 +77,17 @@ function DriveSearchFilterSheet({
   onSelectModified,
   onChangeCustomRange,
   onApplyCustomRange,
-}: {
+}: DriveSearchFilterActions & {
   openFilterSheet: DriveSearchFilterSheetKind;
   filters: DriveSearchFilters;
   peopleOptions: readonly DrivePersonOption[];
   modifiedOptions: readonly { value: Exclude<DriveSearchFilters["modified"], null | "custom">; label: string }[];
   onClose: () => void;
-  onSelectType: (kind: DriveFileKind | null) => void;
-  onSelectPerson: (personId: string | null) => void;
-  onSelectModified: (preset: DriveSearchFilters["modified"]) => void;
-  onChangeCustomRange: (start: string, end: string) => void;
-  onApplyCustomRange: () => void;
 }) {
-  const focusDialog = useCallback((node: HTMLDivElement | null) => {
-    node?.focus();
-  }, []);
-
   if (!openFilterSheet) return null;
+  const heading = openFilterSheet === "type" ? "Type" : openFilterSheet === "people" ? "People" : "Modified";
   return (
-    <div
-      role="presentation"
-      onClick={onClose}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          onClose();
-        }
-      }}
-      className="absolute inset-0 z-dialog flex flex-col justify-end bg-foreground/35 dark:bg-background/60"
-    >
-      <div
-        ref={focusDialog}
-        tabIndex={-1}
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Filter by ${openFilterSheet}`}
-        onClick={(event) => event.stopPropagation()}
-        className="flex max-h-5/6 flex-col overflow-y-auto rounded-t-panel bg-drive-bg pt-2.5 pb-[max(--spacing(4.5),var(--alpha-safe-bottom))] text-drive-fg shadow-lift outline-none dark:shadow-lift-dark"
-      >
-        <div aria-hidden className="mx-auto mb-2.5 h-1 w-9 shrink-0 rounded-full bg-drive-border" />
-        <h2 className="px-5 pt-1 pb-3 text-center text-md font-semibold">
-          {openFilterSheet === "type" ? "Type" : openFilterSheet === "people" ? "People" : "Modified"}
-        </h2>
+    <DriveBottomSheet label={`Filter by ${openFilterSheet}`} title={heading} scrollable onClose={onClose}>
         {openFilterSheet === "type"
           ? TYPE_OPTIONS.map((option) => {
               const active = filters.type === option.kind;
@@ -205,8 +179,7 @@ function DriveSearchFilterSheet({
                 </div>
               </>
             )}
-      </div>
-    </div>
+    </DriveBottomSheet>
   );
 }
 

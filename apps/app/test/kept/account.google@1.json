@@ -1,10 +1,10 @@
 {
   "key": "alpha/app/account/google@1",
   "spec": "spec/app/account/google.md",
-  "shape": "077e4b5563cf43a0",
+  "shape": "f72d43145be1685f",
   "sealed": {
-    "shape": "077e4b5563cf43a0",
-    "state": "9dd79f3a4cbfed7a"
+    "shape": "f72d43145be1685f",
+    "state": "562ab5745aed353e"
   },
   "state": {
     "links": [
@@ -12,7 +12,9 @@
         "id": 2,
         "read": true,
         "modify": true,
-        "send": false
+        "send": false,
+        "driveRead": false,
+        "driveWrite": false
       }
     ],
     "list": {
@@ -41,5 +43,77 @@
   "kept": [
     "tab.number",
     "ticket"
+  ],
+  "earlier": [
+    {
+      "from": "initial",
+      "until": "6cb26008e (#2894)",
+      "state": {
+        "links": [
+          {
+            "id": 2,
+            "read": true,
+            "modify": true,
+            "send": false
+          }
+        ],
+        "list": {
+          "status": "Loaded",
+          "ticket": 2
+        },
+        "tab": {
+          "open": true,
+          "number": 4,
+          "orphan": false,
+          "at": 80000
+        },
+        "resumedFor": 0,
+        "work": "Resting",
+        "ticket": 3,
+        "leaving": 0,
+        "review": {
+          "showing": false,
+          "revision": 0,
+          "shown": 0
+        },
+        "gone": 0,
+        "paused": 0,
+        "note": "Quiet"
+      },
+      "reads": {
+        "links": [
+          {
+            "id": 2654002,
+            "read": true,
+            "modify": true,
+            "send": true,
+            "driveRead": false,
+            "driveWrite": false
+          }
+        ],
+        "list": {
+          "status": "Loaded",
+          "ticket": 4
+        },
+        "tab": {
+          "open": false,
+          "number": 4,
+          "orphan": false,
+          "at": 80000
+        },
+        "resumedFor": 0,
+        "work": "Resting",
+        "ticket": 3,
+        "leaving": 0,
+        "review": {
+          "showing": false,
+          "revision": 3,
+          "shown": 0
+        },
+        "gone": 0,
+        "paused": 0,
+        "note": "Quiet"
+      }
+    }
   ]
 }

@@ -340,11 +340,26 @@ export const driveStoreLive = Layer.sync(DriveStore, () => {
     return assigned
   }
 
+  const pushUndo = (patch?: Partial<ViewerContent>) => sync(() => {
+    if (state.viewer === null) return
+    const prevSnap = snapshotOfViewer(state.viewer)
+    mutate((now) => now.viewer === null ? now : ({
+      ...now,
+      viewer: {
+        ...now.viewer,
+        ...patch,
+        undoStack: [...now.viewer.undoStack.slice(-49), prevSnap],
+        redoStack: [],
+      },
+    }))
+  })
+
   return {
     snapshot: () => state,
     subscribe: (listener: () => void) => {
-      listeners.add(listener)
-      return () => { listeners.delete(listener) }
+      const active = listeners
+      active.add(listener)
+      return () => { active.delete(listener) }
     },
     update: (fn) => sync(() => mutate(fn)),
     accountNumber,
@@ -439,31 +454,8 @@ export const driveStoreLive = Layer.sync(DriveStore, () => {
         },
       }))
     }),
-    setViewerText: (text) => sync(() => {
-      if (state.viewer === null) return
-      const prevSnap = snapshotOfViewer(state.viewer)
-      mutate((now) => now.viewer === null ? now : ({
-        ...now,
-        viewer: {
-          ...now.viewer,
-          textContent: text,
-          undoStack: [...now.viewer.undoStack.slice(-49), prevSnap],
-          redoStack: [],
-        },
-      }))
-    }),
-    pushViewerUndo: () => sync(() => {
-      if (state.viewer === null) return
-      const prevSnap = snapshotOfViewer(state.viewer)
-      mutate((now) => now.viewer === null ? now : ({
-        ...now,
-        viewer: {
-          ...now.viewer,
-          undoStack: [...now.viewer.undoStack.slice(-49), prevSnap],
-          redoStack: [],
-        },
-      }))
-    }),
+    setViewerText: (text) => pushUndo({ textContent: text }),
+    pushViewerUndo: () => pushUndo(),
     undoViewerContent: () => sync(() => {
       const v = state.viewer
       if (v === null || v.undoStack.length === 0) return

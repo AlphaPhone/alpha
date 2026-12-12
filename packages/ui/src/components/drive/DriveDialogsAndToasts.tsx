@@ -1,6 +1,9 @@
 import { type ReactNode, useCallback } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Toast } from "../Toast.tsx";
+import { driveParts } from "./driveShared.tsx";
+
+const DriveModalBackdrop = driveParts.ModalBackdrop;
 import type { DriveUploadProgress } from "./driveTypes.ts";
 
 export type DriveUploadToastProps = {
@@ -109,56 +112,49 @@ export function DriveTextPromptDialog({ open, title, inputLabel, value, confirmL
 
   if (!open) return null;
   return (
-    <div
-      role="presentation"
-      data-alpha-covers-assistant=""
-      onClick={onCancel}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          onCancel();
-        }
-      }}
-      className="absolute inset-0 z-alert flex items-center justify-center bg-foreground/35 p-5 dark:bg-background/60"
-    >
-      <form
+    <DriveModalBackdrop onCancel={onCancel}>
+      <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
         onClick={(event) => event.stopPropagation()}
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (value.trim()) onConfirm();
-        }}
-        className="flex w-full max-w-84 flex-col gap-3.5 rounded-panel bg-drive-bg p-5.5 text-drive-fg shadow-lg dark:shadow-md-dark"
+        className="w-full max-w-84"
       >
-        <h2 className="text-xl font-medium">{title}</h2>
-        <input
-          ref={focusInput}
-          type="text"
-          aria-label={inputLabel}
-          value={value}
-          onChange={(event) => onValueChange(event.target.value)}
-          className="min-h-11.5 w-full rounded-md border border-drive-border bg-transparent px-3.5 text-base text-drive-fg outline-none focus:border-drive-accent"
-        />
-        <div className="flex justify-end gap-1.5 pt-1">
-          <button
-            type="button"
-            onClick={onCancel}
-            className={cn(focusRing, "min-h-9 rounded-full px-3 text-meta font-semibold text-drive-accent hover:bg-drive-accent/10")}
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={!value.trim()}
-            className={cn(focusRing, "min-h-9 rounded-full px-3 text-meta font-semibold text-drive-accent hover:bg-drive-accent/10 disabled:opacity-45")}
-          >
-            {confirmLabel}
-          </button>
-        </div>
-      </form>
-    </div>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (value.trim()) onConfirm();
+          }}
+          className="flex w-full flex-col gap-3.5 rounded-panel bg-drive-bg p-5.5 text-drive-fg shadow-lg dark:shadow-md-dark"
+        >
+          <h2 className="text-xl font-medium">{title}</h2>
+          <input
+            ref={focusInput}
+            type="text"
+            aria-label={inputLabel}
+            value={value}
+            onChange={(event) => onValueChange(event.target.value)}
+            className="min-h-11.5 w-full rounded-md border border-drive-border bg-transparent px-3.5 text-base text-drive-fg outline-none focus:border-drive-accent"
+          />
+          <div className="flex justify-end gap-1.5 pt-1">
+            <button
+              type="button"
+              onClick={onCancel}
+              className={cn(focusRing, "min-h-9 rounded-full px-3 text-meta font-semibold text-drive-accent hover:bg-drive-accent/10")}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={!value.trim()}
+              className={cn(focusRing, "min-h-9 rounded-full px-3 text-meta font-semibold text-drive-accent hover:bg-drive-accent/10 disabled:opacity-45")}
+            >
+              {confirmLabel}
+            </button>
+          </div>
+        </form>
+      </div>
+    </DriveModalBackdrop>
   );
 }
 
@@ -212,18 +208,7 @@ export function DriveConfirmDialog({
   const filledConfirm = variant === "publicShare" || variant === "exportSizeFallback";
 
   return (
-    <div
-      role="presentation"
-      data-alpha-covers-assistant=""
-      onClick={onCancel}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          onCancel();
-        }
-      }}
-      className="absolute inset-0 z-alert flex items-center justify-center bg-foreground/35 p-5 dark:bg-background/60"
-    >
+    <DriveModalBackdrop onCancel={onCancel}>
       <div
         ref={focusDialog}
         tabIndex={-1}
@@ -257,6 +242,6 @@ export function DriveConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </DriveModalBackdrop>
   );
 }

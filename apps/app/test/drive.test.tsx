@@ -21,6 +21,7 @@ import { openDriveTarget, proposeDriveAgentAction } from "../src/drive/agent-she
 import driveArea from "../src/drive/index.tsx";
 import { canonicalDriveApprovalDigest, frameUntrustedDriveData } from "../src/drive/mapping.ts";
 import { syncDriveAccounts } from "../src/drive/shell.vibe";
+import { type DriveRuntime } from "../src/drive/runtime.ts";
 import { DriveStore } from "../src/drive/store.vibe";
 import home from "../src/home/index.tsx";
 import { From, untimed } from "../src/runtime/index.vibe";
@@ -337,23 +338,31 @@ describe("Alpha Phone Google Drive app", () => {
     expect(world.drive.recordedRequests.some((r) => r.method === "GET" && r.path.includes("/files/bin-flagged/content") && r.path.includes("acknowledgeAbuse=true"))).toBe(true);
   });
 
+  const openTestViewer = async (
+    rt: DriveRuntime,
+    itemId: number,
+    kind: "GoogleDoc" | "GoogleSheet" | "GoogleSlide" | "PdfFile" | "VideoFile" | "AudioFile" | "ImageFile" | "PlainTextFile" | "HtmlFile",
+    sizeBytes: number,
+  ) => {
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
+      type: "openViewer",
+      account: 1,
+      itemId,
+      kind,
+      writable: true,
+      offlineAvailable: false,
+      sizeBytes,
+      revision: 1,
+    }, From.owner)));
+  };
+
   it(`Edits Docs (with revision conflict refresh), Sheets (with 429 backoff), and Slides (notes & Present mode) (spec/app/drive/viewer.md, "Story: Edit Docs, Sheets, Slides and Plain Text with conflict safety")`, async () => {
     const { world, alpha, rt } = await openDriveWorld((w) => {
       w.drive.rateLimitOnceIds.add("sheet-budget");
     });
     const store = rt.runSync(DriveStore);
 
-    const docNum = store.fileNumber("doc-q4");
-    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
-      type: "openViewer",
-      account: 1,
-      itemId: docNum,
-      kind: "GoogleDoc",
-      writable: true,
-      offlineAvailable: false,
-      sizeBytes: 12_000,
-      revision: 1,
-    }, From.owner)));
+    await openTestViewer(rt, store.fileNumber("doc-q4"), "GoogleDoc", 12_000);
     await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleDoc");
     await afterDraw(() => expect(document.body.textContent).toContain("Executive summary for Q4 goals."));
 
@@ -377,17 +386,7 @@ describe("Alpha Phone Google Drive app", () => {
     await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "closeViewer" }, From.owner)));
     await until(alpha, rt, Viewer, (v) => !isOpen(v));
 
-    const sheetNum = store.fileNumber("sheet-budget");
-    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
-      type: "openViewer",
-      account: 1,
-      itemId: sheetNum,
-      kind: "GoogleSheet",
-      writable: true,
-      offlineAvailable: false,
-      sizeBytes: 8_400,
-      revision: 1,
-    }, From.owner)));
+    await openTestViewer(rt, store.fileNumber("sheet-budget"), "GoogleSheet", 8_400);
     await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleSheet");
     await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "enterEdit" }, From.owner)));
     await rt.runPromise(store.setViewerSheetCell(0, 1, 1, "125000"));
@@ -426,17 +425,7 @@ describe("Alpha Phone Google Drive app", () => {
       const store = rt.runSync(DriveStore);
 
       const openAndClose = async (fileId: string, kind: "PdfFile" | "VideoFile" | "AudioFile" | "ImageFile" | "PlainTextFile" | "HtmlFile", sizeBytes: number, assertDom: () => void) => {
-        const itemId = store.fileNumber(fileId);
-        await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
-          type: "openViewer",
-          account: 1,
-          itemId,
-          kind,
-          writable: true,
-          offlineAvailable: false,
-          sizeBytes,
-          revision: 1,
-        }, From.owner)));
+        await openTestViewer(rt, store.fileNumber(fileId), kind, sizeBytes);
         await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === kind);
         await afterDraw(assertDom);
         await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "closeViewer" }, From.owner)));
@@ -668,17 +657,7 @@ describe("Alpha Phone Google Drive app", () => {
     expect(driveRoot()?.getAttribute("data-alpha-sensitive")).toBeNull();
     expect(driveRoot()?.hasAttribute("data-screen-withheld-view")).toBe(false);
 
-    const docNum = store.fileNumber("doc-q4");
-    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
-      type: "openViewer",
-      account: 1,
-      itemId: docNum,
-      kind: "GoogleDoc",
-      writable: true,
-      offlineAvailable: false,
-      sizeBytes: 12_000,
-      revision: 1,
-    }, From.owner)));
+    await openTestViewer(rt, store.fileNumber("doc-q4"), "GoogleDoc", 12_000);
     await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.secret);
     await afterDraw(() => {
       expect(driveRoot()?.getAttribute("data-alpha-sensitive")).toBe("true");
@@ -717,17 +696,7 @@ describe("Alpha Phone Google Drive app", () => {
       expect(driveRoot()?.hasAttribute("data-screen-withheld-view")).toBe(false);
     });
 
-    const sheetNum = store.fileNumber("sheet-budget");
-    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
-      type: "openViewer",
-      account: 1,
-      itemId: sheetNum,
-      kind: "GoogleSheet",
-      writable: true,
-      offlineAvailable: false,
-      sizeBytes: 8_400,
-      revision: 1,
-    }, From.owner)));
+    await openTestViewer(rt, store.fileNumber("sheet-budget"), "GoogleSheet", 8_400);
     await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleSheet" && v.mode === "Viewing");
     const beforeSheetSave = world.drive.recordedRequests.length;
     await drawn(() => {

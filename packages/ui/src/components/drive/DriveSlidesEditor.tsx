@@ -1,7 +1,15 @@
 import { useCallback } from "react";
-import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, Copy, Download, Image as ImageIcon, Info, Layout, MessageSquareText, MoreVertical, Palette, Plus, Presentation, RefreshCw, Shapes, StickyNote, Trash2, Type, UserPlus, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, Copy, Image as ImageIcon, Layout, MessageSquareText, Palette, Plus, Presentation, Shapes, StickyNote, Trash2, Type, UserPlus, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
-import { DriveBanner } from "./DriveCollection.tsx";
+import { type DriveEditorCommentHandlers, type DriveEditorFooterHandlers, driveBarBtn as barBtn, driveParts, driveSheetRow as sheetRow } from "./driveShared.tsx";
+
+const {
+  BottomSheet: DriveBottomSheet,
+  EditorFrame: DriveEditorFrame,
+  EditorMoreFooter: DriveEditorMoreFooter,
+  EditorTrailingButtons: DriveEditorTrailingButtons,
+  SimpleCommentsSheet: DriveSimpleCommentsSheet,
+} = driveParts;
 import type { DriveSlideComment, DriveSlideData, DriveSlideLayoutOption, DriveSlideTheme } from "./driveTypes.ts";
 
 const SLIDE_THEME_SURFACE: Record<DriveSlideTheme, string> = {
@@ -18,23 +26,13 @@ const SLIDE_THEMES: readonly { id: DriveSlideTheme; label: string; swatchClass: 
   { id: "forest", label: "Forest", swatchClass: "bg-drive-slide-forest" },
 ];
 
-const barBtn = cn(
-  focusRing,
-  "inline-flex size-9.5 min-w-9.5 shrink-0 items-center justify-center rounded-full text-drive-fg hover:bg-drive-fg/8 disabled:pointer-events-none disabled:opacity-40",
-);
-
-const sheetRow = cn(
-  focusRing,
-  "flex min-h-12 w-full items-center gap-4 px-5 text-left text-base text-drive-fg hover:bg-drive-surface",
-);
-
 /** Supported Slides insertion actions. */
 export type DriveSlideInsertKind = "text" | "image" | "shape" | "comment";
 
 /** Active sheet inside the Google Slides editor. */
 export type DriveSlideOverlay = "insert" | "comments" | "slideActions" | "newSlideLayout" | "background" | "more" | null;
 
-export type DriveSlidesEditorProps = {
+export type DriveSlidesEditorProps = DriveEditorCommentHandlers & DriveEditorFooterHandlers & {
   /** Presentation title. */
   title: string;
   /** Slides in the deck. */
@@ -89,20 +87,6 @@ export type DriveSlidesEditorProps = {
   onTogglePresentHud: () => void;
   /** Opens or closes an editor sheet. */
   onOverlayChange: (overlay: DriveSlideOverlay) => void;
-  /** Updates the comment draft text. */
-  onCommentDraftChange: (text: string) => void;
-  /** Posts a new slide comment. */
-  onAddComment: () => void;
-  /** Toggles resolved state on a comment. */
-  onToggleResolveComment: (commentId: string) => void;
-  /** Opens Share screen. */
-  onShare: () => void;
-  /** Opens Save as / Export sheet. */
-  onExport: () => void;
-  /** Opens Details & activity screen. */
-  onOpenDetails: () => void;
-  /** Refreshes the presentation on conflict. */
-  onRefreshConflict?: () => void;
 };
 
 function DriveSlideOverlays({
@@ -152,140 +136,88 @@ function DriveSlideOverlays({
   onExport: () => void;
   onOpenDetails: () => void;
 }) {
-  const focusDialog = useCallback((node: HTMLDivElement | null) => {
-    node?.focus();
-  }, []);
-  const handleEscape = (event: { key: string; stopPropagation: () => void }) => {
-    if (event.key === "Escape") {
-      event.stopPropagation();
-      onOverlayChange(null);
-    }
-  };
+  const closeOverlay = () => onOverlayChange(null);
 
   if (activeOverlay === "insert") {
     return (
-      <div role="presentation" onClick={() => onOverlayChange(null)} onKeyDown={handleEscape} className="absolute inset-0 z-dialog flex flex-col justify-end bg-foreground/35 dark:bg-background/60">
-        <div ref={focusDialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Insert into slide" onClick={(event) => event.stopPropagation()} className="flex flex-col rounded-t-panel bg-drive-bg pt-2.5 pb-[max(--spacing(4.5),var(--alpha-safe-bottom))] shadow-lift outline-none dark:shadow-lift-dark">
-          <div aria-hidden className="mx-auto mb-2.5 h-1 w-9 rounded-full bg-drive-border" />
-          <h2 className="px-5 pt-1 pb-3 text-center text-md font-semibold">Insert</h2>
-          <button type="button" onClick={() => onInsert("text")} className={sheetRow}><Type aria-hidden className="size-5 text-drive-muted" /><span>Text box</span></button>
-          <button type="button" onClick={() => onInsert("image")} className={sheetRow}><ImageIcon aria-hidden className="size-5 text-drive-muted" /><span>Image</span></button>
-          <button type="button" onClick={() => onInsert("shape")} className={sheetRow}><Shapes aria-hidden className="size-5 text-drive-muted" /><span>Shape</span></button>
-          <button type="button" onClick={() => onInsert("comment")} className={sheetRow}><MessageSquareText aria-hidden className="size-5 text-drive-muted" /><span>Comment</span></button>
-        </div>
-      </div>
+      <DriveBottomSheet label="Insert into slide" title="Insert" onClose={closeOverlay}>
+        <button type="button" onClick={() => onInsert("text")} className={sheetRow}><Type aria-hidden className="size-5 text-drive-muted" /><span>Text box</span></button>
+        <button type="button" onClick={() => onInsert("image")} className={sheetRow}><ImageIcon aria-hidden className="size-5 text-drive-muted" /><span>Image</span></button>
+        <button type="button" onClick={() => onInsert("shape")} className={sheetRow}><Shapes aria-hidden className="size-5 text-drive-muted" /><span>Shape</span></button>
+        <button type="button" onClick={() => onInsert("comment")} className={sheetRow}><MessageSquareText aria-hidden className="size-5 text-drive-muted" /><span>Comment</span></button>
+      </DriveBottomSheet>
     );
   }
   if (activeOverlay === "comments") {
     return (
-      <div role="presentation" onClick={() => onOverlayChange(null)} onKeyDown={handleEscape} className="absolute inset-0 z-dialog flex flex-col justify-end bg-foreground/35 dark:bg-background/60">
-        <div ref={focusDialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Slide comments" onClick={(event) => event.stopPropagation()} className="flex max-h-5/6 flex-col overflow-y-auto rounded-t-panel bg-drive-bg pt-2.5 pb-[max(--spacing(4.5),var(--alpha-safe-bottom))] shadow-lift outline-none dark:shadow-lift-dark">
-          <div aria-hidden className="mx-auto mb-2.5 h-1 w-9 shrink-0 rounded-full bg-drive-border" />
-          <h2 className="px-5 pt-1 pb-3 text-center text-md font-semibold">Comments</h2>
-          <div className="flex flex-col gap-3 px-4 py-2">
-            {comments.length === 0 ? (
-              <div className="py-4 text-center text-sm text-drive-muted">No comments yet</div>
-            ) : (
-              comments.map((comment) => (
-                <div key={comment.id} className="flex flex-col gap-1.5 rounded-list-icon border border-drive-border bg-drive-surface-low p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-snippet font-semibold">{comment.author} · Slide {comment.slideNumber}</span>
-                    <button type="button" onClick={() => onToggleResolveComment(comment.id)} className={cn(focusRing, "min-h-8 rounded-full px-2.5 text-meta font-semibold text-drive-accent")}>
-                      {comment.resolved ? "Reopen" : "Resolve"}
-                    </button>
-                  </div>
-                  <div className="text-sm">{comment.text}</div>
-                </div>
-              ))
-            )}
-            <form onSubmit={(event) => { event.preventDefault(); onAddComment(); }} className="flex gap-2">
-              <input
-                type="text"
-                aria-label="Add slide comment"
-                placeholder={`Comment on slide ${safeIdx + 1}`}
-                value={commentDraft}
-                onChange={(event) => onCommentDraftChange(event.target.value)}
-                className="min-h-10 min-w-0 flex-1 rounded-md border border-drive-border bg-transparent px-3 text-sm outline-none focus:border-drive-accent"
-              />
-              <button type="submit" className={cn(focusRing, "inline-flex min-h-10 items-center justify-center rounded-full bg-drive-accent px-4 text-sm font-semibold text-drive-on-accent")}>
-                Post
-              </button>
-            </form>
-          </div>
-        </div>
-      </div>
+      <DriveSimpleCommentsSheet
+        label="Slide comments"
+        comments={comments}
+        headerOf={(comment) => `${comment.author} · Slide ${comment.slideNumber}`}
+        ariaLabel="Add slide comment"
+        placeholder={`Comment on slide ${safeIdx + 1}`}
+        commentDraft={commentDraft}
+        onCommentDraftChange={onCommentDraftChange}
+        onAddComment={onAddComment}
+        onToggleResolveComment={onToggleResolveComment}
+        onClose={closeOverlay}
+      />
     );
   }
   if (activeOverlay === "slideActions") {
     return (
-      <div role="presentation" onClick={() => onOverlayChange(null)} onKeyDown={handleEscape} className="absolute inset-0 z-dialog flex flex-col justify-end bg-foreground/35 dark:bg-background/60">
-        <div ref={focusDialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={`Slide ${safeIdx + 1} options`} onClick={(event) => event.stopPropagation()} className="flex flex-col rounded-t-panel bg-drive-bg pt-2.5 pb-[max(--spacing(4.5),var(--alpha-safe-bottom))] shadow-lift outline-none dark:shadow-lift-dark">
-          <div aria-hidden className="mx-auto mb-2.5 h-1 w-9 rounded-full bg-drive-border" />
-          <h2 className="px-5 pt-1 pb-3 text-center text-md font-semibold">Slide {safeIdx + 1}</h2>
-          {safeIdx > 0 ? <button type="button" onClick={() => onMoveSlide(-1)} className={sheetRow}><ArrowLeft aria-hidden className="size-5 text-drive-muted" /><span>Move left</span></button> : null}
-          {safeIdx < slideCount - 1 ? <button type="button" onClick={() => onMoveSlide(1)} className={sheetRow}><ArrowRight aria-hidden className="size-5 text-drive-muted" /><span>Move right</span></button> : null}
-          <button type="button" onClick={() => onOverlayChange("background")} className={sheetRow}><Palette aria-hidden className="size-5 text-drive-muted" /><span>Background color</span></button>
-          <button type="button" onClick={onDuplicateSlide} className={sheetRow}><Copy aria-hidden className="size-5 text-drive-muted" /><span>Duplicate slide</span></button>
-          {slideCount > 1 ? <button type="button" onClick={onDeleteSlide} className={cn(sheetRow, "text-drive-danger")}><Trash2 aria-hidden className="size-5" /><span>Delete slide</span></button> : null}
-        </div>
-      </div>
+      <DriveBottomSheet label={`Slide ${safeIdx + 1} options`} title={`Slide ${safeIdx + 1}`} onClose={closeOverlay}>
+        {safeIdx > 0 ? <button type="button" onClick={() => onMoveSlide(-1)} className={sheetRow}><ArrowLeft aria-hidden className="size-5 text-drive-muted" /><span>Move left</span></button> : null}
+        {safeIdx < slideCount - 1 ? <button type="button" onClick={() => onMoveSlide(1)} className={sheetRow}><ArrowRight aria-hidden className="size-5 text-drive-muted" /><span>Move right</span></button> : null}
+        <button type="button" onClick={() => onOverlayChange("background")} className={sheetRow}><Palette aria-hidden className="size-5 text-drive-muted" /><span>Background color</span></button>
+        <button type="button" onClick={onDuplicateSlide} className={sheetRow}><Copy aria-hidden className="size-5 text-drive-muted" /><span>Duplicate slide</span></button>
+        {slideCount > 1 ? <button type="button" onClick={onDeleteSlide} className={cn(sheetRow, "text-drive-danger")}><Trash2 aria-hidden className="size-5" /><span>Delete slide</span></button> : null}
+      </DriveBottomSheet>
     );
   }
   if (activeOverlay === "background") {
     return (
-      <div role="presentation" onClick={() => onOverlayChange(null)} onKeyDown={handleEscape} className="absolute inset-0 z-dialog flex flex-col justify-end bg-foreground/35 dark:bg-background/60">
-        <div ref={focusDialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Slide background color" onClick={(event) => event.stopPropagation()} className="flex flex-col gap-3 rounded-t-panel bg-drive-bg px-5 pt-2.5 pb-[max(--spacing(5),var(--alpha-safe-bottom))] shadow-lift outline-none dark:shadow-lift-dark">
-          <div aria-hidden className="mx-auto h-1 w-9 rounded-full bg-drive-border" />
-          <h2 className="text-center text-md font-semibold">Background color</h2>
-          <div className="flex items-center justify-center gap-4 py-2">
-            {SLIDE_THEMES.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                aria-label={`Background ${option.label}`}
-                aria-pressed={slide.theme === option.id}
-                onClick={() => onChangeSlideBackground(option.id)}
-                className={cn(
-                  focusRing,
-                  "size-10 rounded-full border-2",
-                  option.swatchClass,
-                  slide.theme === option.id ? "border-drive-accent ring-2 ring-drive-bg ring-inset" : "border-drive-border",
-                )}
-              />
-            ))}
-          </div>
+      <DriveBottomSheet label="Slide background color" title="Background color" sheetClassName="gap-3 px-5 pb-[max(--spacing(5),var(--alpha-safe-bottom))]" onClose={closeOverlay}>
+        <div className="flex items-center justify-center gap-4 py-2">
+          {SLIDE_THEMES.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              aria-label={`Background ${option.label}`}
+              aria-pressed={slide.theme === option.id}
+              onClick={() => onChangeSlideBackground(option.id)}
+              className={cn(
+                focusRing,
+                "size-10 rounded-full border-2",
+                option.swatchClass,
+                slide.theme === option.id ? "border-drive-accent ring-2 ring-drive-bg ring-inset" : "border-drive-border",
+              )}
+            />
+          ))}
         </div>
-      </div>
+      </DriveBottomSheet>
     );
   }
   if (activeOverlay === "newSlideLayout") {
     return (
-      <div role="presentation" onClick={() => onOverlayChange(null)} onKeyDown={handleEscape} className="absolute inset-0 z-dialog flex flex-col justify-end bg-foreground/35 dark:bg-background/60">
-        <div ref={focusDialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label="New slide layout" onClick={(event) => event.stopPropagation()} className="flex max-h-5/6 flex-col overflow-y-auto rounded-t-panel bg-drive-bg pt-2.5 pb-[max(--spacing(4.5),var(--alpha-safe-bottom))] shadow-lift outline-none dark:shadow-lift-dark">
-          <div aria-hidden className="mx-auto mb-2.5 h-1 w-9 shrink-0 rounded-full bg-drive-border" />
-          <h2 className="px-5 pt-1 pb-3 text-center text-md font-semibold">Add slide</h2>
-          {layouts.map((layout) => (
-            <button key={layout.id} type="button" onClick={() => onAddSlideWithLayout(layout.id)} className={sheetRow}>
-              <Layout aria-hidden className="size-5 text-drive-muted" />
-              <span>{layout.displayName}</span>
-            </button>
-          ))}
-        </div>
-      </div>
+      <DriveBottomSheet label="New slide layout" title="Add slide" scrollable onClose={closeOverlay}>
+        {layouts.map((layout) => (
+          <button key={layout.id} type="button" onClick={() => onAddSlideWithLayout(layout.id)} className={sheetRow}>
+            <Layout aria-hidden className="size-5 text-drive-muted" />
+            <span>{layout.displayName}</span>
+          </button>
+        ))}
+      </DriveBottomSheet>
     );
   }
   if (activeOverlay === "more") {
     return (
-      <div role="presentation" onClick={() => onOverlayChange(null)} onKeyDown={handleEscape} className="absolute inset-0 z-dialog flex flex-col justify-end bg-foreground/35 dark:bg-background/60">
-        <div ref={focusDialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Presentation options" onClick={(event) => event.stopPropagation()} className="flex flex-col rounded-t-panel bg-drive-bg pt-2.5 pb-[max(--spacing(4.5),var(--alpha-safe-bottom))] shadow-lift outline-none dark:shadow-lift-dark">
-          <div aria-hidden className="mx-auto mb-2.5 h-1 w-9 rounded-full bg-drive-border" />
-          <button type="button" onClick={onShare} className={sheetRow}><UserPlus aria-hidden className="size-5 text-drive-muted" /><span>Share</span></button>
-          <button type="button" onClick={onToggleNotes} className={sheetRow}><StickyNote aria-hidden className="size-5 text-drive-muted" /><span>{notesOpen ? "Hide speaker notes" : "Show speaker notes"}</span></button>
-          <button type="button" onClick={() => onOverlayChange("background")} className={sheetRow}><Palette aria-hidden className="size-5 text-drive-muted" /><span>Background color</span></button>
-          <button type="button" onClick={onExport} className={sheetRow}><Download aria-hidden className="size-5 text-drive-muted" /><span>Share &amp; export</span></button>
-          <button type="button" onClick={onOpenDetails} className={sheetRow}><Info aria-hidden className="size-5 text-drive-muted" /><span>Details</span></button>
-        </div>
-      </div>
+      <DriveBottomSheet label="Presentation options" onClose={closeOverlay}>
+        <button type="button" onClick={onShare} className={sheetRow}><UserPlus aria-hidden className="size-5 text-drive-muted" /><span>Share</span></button>
+        <button type="button" onClick={onToggleNotes} className={sheetRow}><StickyNote aria-hidden className="size-5 text-drive-muted" /><span>{notesOpen ? "Hide speaker notes" : "Show speaker notes"}</span></button>
+        <button type="button" onClick={() => onOverlayChange("background")} className={sheetRow}><Palette aria-hidden className="size-5 text-drive-muted" /><span>Background color</span></button>
+        <DriveEditorMoreFooter onExport={onExport} onOpenDetails={onOpenDetails} />
+      </DriveBottomSheet>
     );
   }
   return null;
@@ -409,21 +341,20 @@ export function DriveSlidesEditor({
   }
 
   return (
-    <div data-alpha-covers-assistant="" className="absolute inset-0 z-sheet flex flex-col overflow-hidden bg-drive-bg text-drive-fg">
-      <header className="flex min-h-13.5 shrink-0 items-center gap-0.5 border-b border-drive-border bg-drive-bg px-1 pt-[max(--spacing(2.5),var(--alpha-safe-top))] pb-1">
-        <button type="button" onClick={onClose} aria-label="Back" className={barBtn}><ArrowLeft aria-hidden className="size-5.5" /></button>
-        <button type="button" onClick={onRenameTitle} className={cn(focusRing, "min-w-0 flex-1 truncate rounded-md px-1.5 py-1 text-left text-md font-medium hover:bg-drive-fg/6")}>
-          {title}
-        </button>
-        <button type="button" onClick={() => onPresentModeChange(true)} aria-label="Present" className={barBtn}><Presentation aria-hidden className="size-4.5" /></button>
-        <button type="button" onClick={() => onOverlayChange(activeOverlay === "insert" ? null : "insert")} aria-label="Insert" className={cn(barBtn, activeOverlay === "insert" && "bg-drive-active-pill text-drive-on-active-pill")}><Plus aria-hidden className="size-4.5" /></button>
-        <button type="button" onClick={() => onOverlayChange("comments")} aria-label="Comments" className={barBtn}><MessageSquareText aria-hidden className="size-4.5" /></button>
-        <button type="button" onClick={() => onOverlayChange("more")} aria-label="More options" className={barBtn}><MoreVertical aria-hidden className="size-4.5" /></button>
-      </header>
-
-      {conflictMessage ? (
-        <DriveBanner message={conflictMessage} icon={<RefreshCw className="size-4" />} actionLabel={onRefreshConflict ? "Refresh" : undefined} onAction={onRefreshConflict} />
-      ) : null}
+    <DriveEditorFrame
+      conflictMessage={conflictMessage}
+      onRefreshConflict={onRefreshConflict}
+      header={(
+        <>
+          <button type="button" onClick={onClose} aria-label="Back" className={barBtn}><ArrowLeft aria-hidden className="size-5.5" /></button>
+          <button type="button" onClick={onRenameTitle} className={cn(focusRing, "min-w-0 flex-1 truncate rounded-md px-1.5 py-1 text-left text-md font-medium hover:bg-drive-fg/6")}>
+            {title}
+          </button>
+          <button type="button" onClick={() => onPresentModeChange(true)} aria-label="Present" className={barBtn}><Presentation aria-hidden className="size-4.5" /></button>
+          <DriveEditorTrailingButtons activeOverlay={activeOverlay} onOverlayChange={onOverlayChange} />
+        </>
+      )}
+    >
 
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center bg-drive-surface-low p-4">
         <div className={cn("relative flex aspect-16/9 w-full flex-col justify-center gap-2 overflow-hidden rounded-md px-5.5 py-5 shadow-md dark:shadow-md-dark", surfaceClass)}>
@@ -465,7 +396,6 @@ export function DriveSlidesEditor({
             <button
               key={entry.id}
               type="button"
-              aria-label={`Slide ${index + 1}${active ? " (tap for slide options)" : ""}`}
               onClick={() => (active ? onOverlayChange("slideActions") : onSelectSlide(index))}
               className={cn(
                 focusRing,
@@ -474,8 +404,11 @@ export function DriveSlidesEditor({
                 active ? "border-drive-slide ring-1 ring-drive-slide" : "border-drive-border",
               )}
             >
+              <span className="sr-only">Slide </span>
               <span className="absolute top-0.5 left-1 text-camera-badge font-bold opacity-75 tabular-nums">{index + 1}</span>
+              <span className="sr-only"> </span>
               <span className="truncate text-2xs font-bold">{entry.title || "Untitled"}</span>
+              {active ? <span className="sr-only"> (tap for slide options)</span> : null}
             </button>
           );
         })}
@@ -513,6 +446,6 @@ export function DriveSlidesEditor({
         onExport={onExport}
         onOpenDetails={onOpenDetails}
       />
-    </div>
+    </DriveEditorFrame>
   );
 }

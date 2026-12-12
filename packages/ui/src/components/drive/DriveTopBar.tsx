@@ -44,10 +44,10 @@ export function DriveTopBar({ account, onOpenDrawer, onOpenSearch, onOpenAccount
       <button
         type="button"
         onClick={onOpenAccountSwitcher}
-        aria-label={`Switch Google account (${account.name})`}
         className={cn(focusRing, "inline-flex size-10 shrink-0 items-center justify-center rounded-full")}
       >
-        <Avatar name={account.name} src={account.avatarUrl} size="sm" className="bg-drive-accent text-drive-on-accent" />
+        <span className="sr-only">Switch Google account ({account.name})</span>
+        <Avatar aria-hidden name={account.name} src={account.avatarUrl} size="sm" className="bg-drive-accent text-drive-on-accent" />
       </button>
     </header>
   );

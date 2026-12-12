@@ -885,23 +885,11 @@ type FormulaToken =
 
 function tokenizeFormula(expr: string): FormulaToken[] {
   const tokens: FormulaToken[] = [];
-  let i = 0;
-  while (i < expr.length) {
+  for (let i = 0; i < expr.length;) {
     const ch = expr[i] ?? "";
-    if (/\s/.test(ch)) {
-      i += 1;
-      continue;
-    }
-    if (ch === "(" || ch === ")") {
-      tokens.push({ kind: "paren", value: ch });
-      i += 1;
-      continue;
-    }
-    if (ch === ",") {
-      tokens.push({ kind: "comma" });
-      i += 1;
-      continue;
-    }
+    if (/\s/.test(ch)) { i += 1; continue; }
+    if (ch === "(" || ch === ")") { tokens.push({ kind: "paren", value: ch }); i += 1; continue; }
+    if (ch === ",") { tokens.push({ kind: "comma" }); i += 1; continue; }
     if (ch === '"') {
       let s = "";
       i += 1;
@@ -2245,18 +2233,29 @@ function extractSpreadsheetPlainText(workbook: StoredSpreadsheet): string {
   return lines.join("\n");
 }
 
-function extractSpreadsheetCsv(workbook: StoredSpreadsheet, separator: "," | "\t"): string {
-  const sheet = workbook.sheets[0];
-  if (sheet === undefined) return "";
-  let maxRow = -1;
-  let maxCol = -1;
-  for (const key of sheet.cells.keys()) {
+function sheetCellBounds(
+  sheet: StoredSheet,
+  filter?: (r: number, c: number, cell: StoredCell | undefined) => boolean,
+  initialRow = -1,
+  initialCol = -1,
+): { readonly maxRow: number; readonly maxCol: number } {
+  let maxRow = initialRow;
+  let maxCol = initialCol;
+  for (const [key, cell] of sheet.cells.entries()) {
     const [rStr, cStr] = key.split(":");
     const r = Number(rStr);
     const c = Number(cStr);
+    if (filter !== undefined && !filter(r, c, cell)) continue;
     if (r > maxRow) maxRow = r;
     if (c > maxCol) maxCol = c;
   }
+  return { maxRow, maxCol };
+}
+
+function extractSpreadsheetCsv(workbook: StoredSpreadsheet, separator: "," | "\t"): string {
+  const sheet = workbook.sheets[0];
+  if (sheet === undefined) return "";
+  const { maxRow, maxCol } = sheetCellBounds(sheet);
   if (maxRow < 0 || maxCol < 0) return "";
   const rows: string[] = [];
   for (let r = 0; r <= maxRow; r += 1) {
@@ -2475,8 +2474,7 @@ function handleUploadRoutes(
       return { status: 200, type: "application/json", body: Buffer.alloc(0), headers: { location: sessionUri } };
     }
     if (uploadType === "multipart") {
-      const ct = typeof headers["content-type"] === "string" ? headers["content-type"] : "";
-      const parsed = parseMultipartUpload(ct, rawBytes);
+      const parsed = parseMultipartUpload(typeof headers["content-type"] === "string" ? headers["content-type"] : "", rawBytes);
       if (parsed === undefined) return driveError(400, "INVALID_ARGUMENT", "Malformed multipart upload body");
       const created = createDriveFileRecord(state, parsed.metadata, parsed.mediaBytes, parsed.mediaType);
       if ("status" in created) return created;
@@ -2506,13 +2504,17 @@ function handleUploadRoutes(
         chunks: [],
         receivedBytes: 0,
       });
-      const sessionUri = `${origin}/upload/drive/v3/files/${encodeURIComponent(existing.id)}?uploadType=resumable&upload_id=${encodeURIComponent(newUploadId)}`;
-      return { status: 200, type: "application/json", body: Buffer.alloc(0), headers: { location: sessionUri } };
+      return {
+        status: 200,
+        type: "application/json",
+        body: Buffer.alloc(0),
+        headers: { location: `${origin}/upload/drive/v3/files/${encodeURIComponent(existing.id)}?uploadType=resumable&upload_id=${encodeURIComponent(newUploadId)}` },
+      };
     }
     if (uploadType === "multipart") {
-      const ct = typeof headers["content-type"] === "string" ? headers["content-type"] : "";
-      const parsed = parseMultipartUpload(ct, rawBytes);
-      if (parsed === undefined) return driveError(400, "INVALID_ARGUMENT", "Malformed multipart upload body");
+      const contentType = headers["content-type"];
+      const parsed = parseMultipartUpload(typeof contentType === "string" ? contentType : "", rawBytes);
+      if (!parsed) return driveError(400, "INVALID_ARGUMENT", "Malformed multipart upload body");
       const nextName = asString(parsed.metadata.name);
       if (nextName !== undefined) existing.name = nextName;
       if (asString(parsed.metadata.description) !== undefined) existing.description = asString(parsed.metadata.description);
@@ -2528,6 +2530,20 @@ function handleUploadRoutes(
   return undefined;
 }
 
+function serializePermission(perm: StoredPermission, includeExpiration = false) {
+  return {
+    kind: "drive#permission",
+    id: perm.id,
+    type: perm.type,
+    role: perm.role,
+    ...(perm.emailAddress !== undefined ? { emailAddress: perm.emailAddress } : {}),
+    ...(perm.displayName !== undefined ? { displayName: perm.displayName } : {}),
+    ...(perm.domain !== undefined ? { domain: perm.domain } : {}),
+    ...(perm.allowFileDiscovery !== undefined ? { allowFileDiscovery: perm.allowFileDiscovery } : {}),
+    ...(includeExpiration && perm.expirationTime !== undefined ? { expirationTime: perm.expirationTime } : {}),
+  };
+}
+
 function handlePermissionsRoutes(
   state: DriveAccountState,
   file: StoredDriveFile,
@@ -2539,17 +2555,7 @@ function handlePermissionsRoutes(
   if (subpath === "" && method === "GET") {
     return jsonAnswer(200, {
       kind: "drive#permissionList",
-      permissions: file.permissions.map((p) => ({
-        kind: "drive#permission",
-        id: p.id,
-        type: p.type,
-        role: p.role,
-        ...(p.emailAddress !== undefined ? { emailAddress: p.emailAddress } : {}),
-        ...(p.displayName !== undefined ? { displayName: p.displayName } : {}),
-        ...(p.domain !== undefined ? { domain: p.domain } : {}),
-        ...(p.allowFileDiscovery !== undefined ? { allowFileDiscovery: p.allowFileDiscovery } : {}),
-        ...(p.expirationTime !== undefined ? { expirationTime: p.expirationTime } : {}),
-      })),
+      permissions: file.permissions.map((p) => serializePermission(p, true)),
     });
   }
   if (subpath === "" && method === "POST") {
@@ -2590,16 +2596,7 @@ function handlePermissionsRoutes(
     if (existingIdx >= 0) file.permissions[existingIdx] = created;
     else file.permissions.push(created);
     if (role !== "owner") file.shared = true;
-    return jsonAnswer(200, {
-      kind: "drive#permission",
-      id: created.id,
-      type: created.type,
-      role: created.role,
-      ...(created.emailAddress !== undefined ? { emailAddress: created.emailAddress } : {}),
-      ...(created.displayName !== undefined ? { displayName: created.displayName } : {}),
-      ...(created.domain !== undefined ? { domain: created.domain } : {}),
-      ...(created.allowFileDiscovery !== undefined ? { allowFileDiscovery: created.allowFileDiscovery } : {}),
-    });
+    return jsonAnswer(200, serializePermission(created));
   }
   const singleMatch = /^\/([^/]+)$/.exec(subpath);
   if (singleMatch !== null) {
@@ -2607,18 +2604,7 @@ function handlePermissionsRoutes(
     const idx = file.permissions.findIndex((p) => p.id === permId);
     const perm = idx >= 0 ? file.permissions[idx] : undefined;
     if (perm === undefined) return driveError(404, "NOT_FOUND", "Permission not found");
-    if (method === "GET") {
-      return jsonAnswer(200, {
-        kind: "drive#permission",
-        id: perm.id,
-        type: perm.type,
-        role: perm.role,
-        ...(perm.emailAddress !== undefined ? { emailAddress: perm.emailAddress } : {}),
-        ...(perm.displayName !== undefined ? { displayName: perm.displayName } : {}),
-        ...(perm.domain !== undefined ? { domain: perm.domain } : {}),
-        ...(perm.allowFileDiscovery !== undefined ? { allowFileDiscovery: perm.allowFileDiscovery } : {}),
-      });
-    }
+    if (method === "GET") return jsonAnswer(200, serializePermission(perm));
     if (method === "PATCH") {
       const parsed = parseJsonObject(body);
       if (parsed === undefined) return driveError(400, "INVALID_ARGUMENT", "Invalid permission update payload");
@@ -2628,16 +2614,7 @@ function handlePermissionsRoutes(
       }
       if (asBoolean(parsed.allowFileDiscovery) !== undefined) perm.allowFileDiscovery = asBoolean(parsed.allowFileDiscovery);
       if (asString(parsed.expirationTime) !== undefined) perm.expirationTime = asString(parsed.expirationTime);
-      return jsonAnswer(200, {
-        kind: "drive#permission",
-        id: perm.id,
-        type: perm.type,
-        role: perm.role,
-        ...(perm.emailAddress !== undefined ? { emailAddress: perm.emailAddress } : {}),
-        ...(perm.displayName !== undefined ? { displayName: perm.displayName } : {}),
-        ...(perm.domain !== undefined ? { domain: perm.domain } : {}),
-        ...(perm.allowFileDiscovery !== undefined ? { allowFileDiscovery: perm.allowFileDiscovery } : {}),
-      });
+      return jsonAnswer(200, serializePermission(perm));
     }
     if (method === "DELETE") {
       if (perm.role === "owner") return driveError(403, "PERMISSION_DENIED", "Cannot delete the owner permission", "cannotDeleteOwner");
@@ -3266,8 +3243,9 @@ function handleDriveV3Routes(
           "insufficientFilePermissions",
         );
       }
+      const purgeDriveId = driveIdParam;
       for (const [id, file] of [...state.files.entries()]) {
-        if (file.trashed && file.driveId === driveIdParam) {
+        if (file.trashed && file.driveId === purgeDriveId) {
           state.files.delete(id);
           state.documents.delete(id);
           state.spreadsheets.delete(id);
@@ -3277,12 +3255,8 @@ function handleDriveV3Routes(
       return { status: 204, type: "text/plain", body: Buffer.alloc(0) };
     }
     for (const [id, file] of [...state.files.entries()]) {
-      if (file.trashed && file.driveId === undefined) {
-        state.files.delete(id);
-        state.documents.delete(id);
-        state.spreadsheets.delete(id);
-        state.presentations.delete(id);
-      }
+      if (!file.trashed || file.driveId !== undefined) continue;
+      for (const bucket of [state.files, state.documents, state.spreadsheets, state.presentations]) bucket.delete(id);
     }
     return { status: 204, type: "text/plain", body: Buffer.alloc(0) };
   }
@@ -3402,12 +3376,75 @@ function serializeDocument(doc: StoredDocument, includeTabsContent: boolean) {
   };
 }
 
+function parseReplaceAllSpec(replaceAll: Record<string, unknown>): { readonly regex: RegExp; readonly replacement: string } | undefined {
+  const contains = asRecord(replaceAll.containsText);
+  const needle = asString(contains?.text) ?? "";
+  if (needle === "") return undefined;
+  const matchCase = asBoolean(contains?.matchCase) ?? false;
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return { regex: new RegExp(escaped, matchCase ? "g" : "gi"), replacement: asString(replaceAll.replaceText) ?? "" };
+}
+
+function appendWorkspaceComment(
+  state: DriveAccountState,
+  fileId: string,
+  insertComment: Record<string, unknown>,
+  anchor: string | undefined,
+): Record<string, unknown> | DriveWireAnswer {
+  const content = asString(insertComment.content) ?? asString(insertComment.text);
+  if (content === undefined || content.trim() === "") return driveError(400, "INVALID_ARGUMENT", "insertComment requires content");
+  const file = state.files.get(fileId);
+  state.commentSeq += 1;
+  const commentId = `comment-${state.commentSeq}`;
+  const nowIso = new Date().toISOString();
+  if (file !== undefined) {
+    file.comments.push({
+      id: commentId,
+      content,
+      author: makeUser(state.email, state.name, true),
+      createdTime: nowIso,
+      modifiedTime: nowIso,
+      deleted: false,
+      resolved: false,
+      anchor,
+      replies: [],
+    });
+  }
+  return { insertComment: { commentId } };
+}
+
+function docNonParagraphLength(block: Exclude<DocBlock, DocParagraphBlock>): number {
+  return 1 + block.cells.reduce((acc, row) => acc + row.reduce((ra, c) => ra + c.length + 2, 0), 0);
+}
+
+function walkDocParagraphElements(
+  doc: StoredDocument,
+  transform: (block: DocParagraphBlock, el: DocElement, elStart: number, elEnd: number, len: number) => DocElement[],
+): void {
+  let cursor = 1;
+  for (const block of doc.blocks) {
+    if (block.kind !== "paragraph") {
+      cursor += docNonParagraphLength(block);
+      continue;
+    }
+    const nextElements: DocElement[] = [];
+    for (const el of block.elements) {
+      const len = el.kind === "text" ? (el.run?.text.length ?? 0) : 1;
+      const elStart = cursor;
+      const elEnd = cursor + len;
+      cursor = elEnd;
+      nextElements.push(...transform(block, el, elStart, elEnd, len));
+    }
+    block.elements = nextElements;
+  }
+}
+
 function docInsertTextAt(doc: StoredDocument, text: string, targetIndex: number | undefined): void {
   let cursor = 1;
   let lastPara: DocParagraphBlock | undefined;
   for (const block of doc.blocks) {
     if (block.kind !== "paragraph") {
-      cursor += 1 + block.cells.reduce((acc, row) => acc + row.reduce((ra, c) => ra + c.length + 2, 0), 0);
+      cursor += docNonParagraphLength(block);
       continue;
     }
     lastPara = block;
@@ -3449,68 +3486,34 @@ function docInsertTextAt(doc: StoredDocument, text: string, targetIndex: number 
 
 function docDeleteRange(doc: StoredDocument, startIndex: number, endIndex: number): void {
   if (endIndex <= startIndex) return;
-  let cursor = 1;
+  walkDocParagraphElements(doc, (_block, el, elStart, elEnd) => {
+    if (elEnd <= startIndex || elStart >= endIndex) return [el];
+    if (el.kind === "text" && el.run !== undefined) {
+      const keepBefore = Math.max(0, startIndex - elStart);
+      const keepAfter = Math.max(0, endIndex - elStart);
+      const remaining = `${el.run.text.slice(0, keepBefore)}${el.run.text.slice(keepAfter)}`;
+      if (remaining.length > 0) return [{ kind: "text", run: { text: remaining, textStyle: { ...el.run.textStyle } } }];
+    }
+    return [];
+  });
   for (const block of doc.blocks) {
-    if (block.kind !== "paragraph") {
-      cursor += 1 + block.cells.reduce((acc, row) => acc + row.reduce((ra, c) => ra + c.length + 2, 0), 0);
-      continue;
+    if (block.kind === "paragraph" && block.elements.length === 0) {
+      block.elements.push({ kind: "text", run: { text: "\n", textStyle: {} } });
     }
-    const nextElements: DocElement[] = [];
-    for (const el of block.elements) {
-      const len = el.kind === "text" ? (el.run?.text.length ?? 0) : 1;
-      const elStart = cursor;
-      const elEnd = cursor + len;
-      cursor = elEnd;
-      if (elEnd <= startIndex || elStart >= endIndex) {
-        nextElements.push(el);
-        continue;
-      }
-      if (el.kind === "text" && el.run !== undefined) {
-        const keepBefore = Math.max(0, startIndex - elStart);
-        const keepAfter = Math.max(0, endIndex - elStart);
-        const remaining = `${el.run.text.slice(0, keepBefore)}${el.run.text.slice(keepAfter)}`;
-        if (remaining.length > 0) nextElements.push({ kind: "text", run: { text: remaining, textStyle: { ...el.run.textStyle } } });
-      }
-    }
-    if (nextElements.length === 0) {
-      nextElements.push({ kind: "text", run: { text: "\n", textStyle: {} } });
-    }
-    block.elements = nextElements;
   }
 }
 
 function docUpdateTextStyle(doc: StoredDocument, startIndex: number, endIndex: number, stylePatch: Record<string, unknown>): void {
-  let cursor = 1;
-  for (const block of doc.blocks) {
-    if (block.kind !== "paragraph") {
-      cursor += 1 + block.cells.reduce((acc, row) => acc + row.reduce((ra, c) => ra + c.length + 2, 0), 0);
-      continue;
-    }
-    const nextElements: DocElement[] = [];
-    for (const el of block.elements) {
-      const len = el.kind === "text" ? (el.run?.text.length ?? 0) : 1;
-      const elStart = cursor;
-      const elEnd = cursor + len;
-      cursor = elEnd;
-      if (el.kind !== "text" || el.run === undefined || elEnd <= startIndex || elStart >= endIndex) {
-        nextElements.push(el);
-        continue;
-      }
-      const splitStart = Math.max(0, startIndex - elStart);
-      const splitEnd = Math.min(len, endIndex - elStart);
-      if (splitStart > 0) {
-        nextElements.push({ kind: "text", run: { text: el.run.text.slice(0, splitStart), textStyle: { ...el.run.textStyle } } });
-      }
-      nextElements.push({
-        kind: "text",
-        run: { text: el.run.text.slice(splitStart, splitEnd), textStyle: { ...el.run.textStyle, ...stylePatch } },
-      });
-      if (splitEnd < len) {
-        nextElements.push({ kind: "text", run: { text: el.run.text.slice(splitEnd), textStyle: { ...el.run.textStyle } } });
-      }
-    }
-    block.elements = nextElements;
-  }
+  walkDocParagraphElements(doc, (_block, el, elStart, elEnd, len) => {
+    if (el.kind !== "text" || el.run === undefined || elEnd <= startIndex || elStart >= endIndex) return [el];
+    const splitStart = Math.max(0, startIndex - elStart);
+    const splitEnd = Math.min(len, endIndex - elStart);
+    const pieces: DocElement[] = [];
+    if (splitStart > 0) pieces.push({ kind: "text", run: { text: el.run.text.slice(0, splitStart), textStyle: { ...el.run.textStyle } } });
+    pieces.push({ kind: "text", run: { text: el.run.text.slice(splitStart, splitEnd), textStyle: { ...el.run.textStyle, ...stylePatch } } });
+    if (splitEnd < len) pieces.push({ kind: "text", run: { text: el.run.text.slice(splitEnd), textStyle: { ...el.run.textStyle } } });
+    return pieces;
+  });
 }
 
 function docBlocksInRange(doc: StoredDocument, startIndex: number, endIndex: number): DocParagraphBlock[] {
@@ -3518,7 +3521,7 @@ function docBlocksInRange(doc: StoredDocument, startIndex: number, endIndex: num
   let cursor = 1;
   for (const block of doc.blocks) {
     if (block.kind !== "paragraph") {
-      cursor += 1 + block.cells.reduce((acc, row) => acc + row.reduce((ra, c) => ra + c.length + 2, 0), 0);
+      cursor += docNonParagraphLength(block);
       continue;
     }
     const len = block.elements.reduce((acc, el) => acc + (el.kind === "text" ? (el.run?.text.length ?? 0) : 1), 0);
@@ -3617,22 +3620,17 @@ function applyDocsBatchRequest(
   }
   const replaceAll = asRecord(reqObj.replaceAllText);
   if (replaceAll !== undefined) {
-    const contains = asRecord(replaceAll.containsText);
-    const needle = asString(contains?.text) ?? "";
-    const matchCase = asBoolean(contains?.matchCase) ?? false;
-    const replacement = asString(replaceAll.replaceText) ?? "";
+    const parsed = parseReplaceAllSpec(replaceAll);
     let count = 0;
-    if (needle !== "") {
-      const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const regex = new RegExp(escaped, matchCase ? "g" : "gi");
+    if (parsed !== undefined) {
       for (const block of doc.blocks) {
         if (block.kind === "paragraph") {
           for (const el of block.elements) {
             if (el.kind === "text" && el.run !== undefined) {
-              const matches = el.run.text.match(regex);
+              const matches = el.run.text.match(parsed.regex);
               if (matches !== null) {
                 count += matches.length;
-                el.run.text = el.run.text.replace(regex, replacement);
+                el.run.text = el.run.text.replace(parsed.regex, parsed.replacement);
               }
             }
           }
@@ -3665,26 +3663,7 @@ function applyDocsBatchRequest(
   }
   const insertComment = asRecord(reqObj.insertComment);
   if (insertComment !== undefined) {
-    const content = asString(insertComment.content) ?? asString(insertComment.text);
-    if (content === undefined || content.trim() === "") return driveError(400, "INVALID_ARGUMENT", "insertComment requires content");
-    const file = state.files.get(doc.documentId);
-    state.commentSeq += 1;
-    const commentId = `comment-${state.commentSeq}`;
-    const nowIso = new Date().toISOString();
-    if (file !== undefined) {
-      file.comments.push({
-        id: commentId,
-        content,
-        author: makeUser(state.email, state.name, true),
-        createdTime: nowIso,
-        modifiedTime: nowIso,
-        deleted: false,
-        resolved: false,
-        anchor: JSON.stringify(insertComment.anchor ?? insertComment.range ?? {}),
-        replies: [],
-      });
-    }
-    return { insertComment: { commentId } };
+    return appendWorkspaceComment(state, doc.documentId, insertComment, JSON.stringify(insertComment.anchor ?? insertComment.range ?? {}));
   }
   return {};
 }
@@ -3758,17 +3737,12 @@ function serializeSheetGridData(
   startCol: number,
   endCol: number,
 ) {
-  let maxRow = startRow - 1;
-  let maxCol = startCol - 1;
-  for (const key of sheet.cells.keys()) {
-    const [rStr, cStr] = key.split(":");
-    const r = Number(rStr);
-    const c = Number(cStr);
-    if (r >= startRow && r <= endRow && c >= startCol && c <= endCol) {
-      if (r > maxRow) maxRow = r;
-      if (c > maxCol) maxCol = c;
-    }
-  }
+  const { maxRow, maxCol } = sheetCellBounds(
+    sheet,
+    (r, c) => r >= startRow && r <= endRow && c >= startCol && c <= endCol,
+    startRow - 1,
+    startCol - 1,
+  );
   const rowData: { readonly values: Record<string, unknown>[] }[] = [];
   for (let r = startRow; r <= maxRow; r += 1) {
     const values: Record<string, unknown>[] = [];
@@ -3842,20 +3816,12 @@ function readValueRange(
   const parsed = parseA1Range(workbook, rawRange);
   if (parsed === undefined) return undefined;
   const { sheet, startRow, endRow, startCol, endCol } = parsed;
-  let lastRow = startRow - 1;
-  let lastCol = startCol - 1;
-  for (const key of sheet.cells.keys()) {
-    const [rStr, cStr] = key.split(":");
-    const r = Number(rStr);
-    const c = Number(cStr);
-    if (r >= startRow && r <= endRow && c >= startCol && c <= endCol) {
-      const cell = sheet.cells.get(key);
-      if (cell?.userEnteredValue !== undefined) {
-        if (r > lastRow) lastRow = r;
-        if (c > lastCol) lastCol = c;
-      }
-    }
-  }
+  const { maxRow: lastRow, maxCol: lastCol } = sheetCellBounds(
+    sheet,
+    (r, c, cell) => r >= startRow && r <= endRow && c >= startCol && c <= endCol && cell?.userEnteredValue !== undefined,
+    startRow - 1,
+    startCol - 1,
+  );
   const renderCell = (cell: StoredCell | undefined): unknown => {
     if (cell === undefined || cell.userEnteredValue === undefined) return "";
     if (valueRenderOption === "FORMULA" && "formulaValue" in cell.userEnteredValue) return cell.userEnteredValue.formulaValue;
@@ -4102,28 +4068,20 @@ function applySheetsBatchRequest(
     }
     return {};
   }
+  const applyDimensionShift = (spec: Record<string, unknown>, sign: 1 | -1, kindName: string) => {
+    const range = asRecord(spec.range);
+    const sheet = workbook.sheets.find((s) => s.sheetId === (asNumber(range?.sheetId) ?? 0));
+    const dim = asString(range?.dimension);
+    const start = asNumber(range?.startIndex) ?? 0;
+    const end = asNumber(range?.endIndex) ?? start + 1;
+    if (sheet === undefined || (dim !== "ROWS" && dim !== "COLUMNS")) return driveError(400, "INVALID_ARGUMENT", `Invalid ${kindName} request`);
+    shiftSheetDimension(sheet, dim, start, sign * Math.max(1, end - start));
+    return {};
+  };
   const insDim = asRecord(reqObj.insertDimension);
-  if (insDim !== undefined) {
-    const range = asRecord(insDim.range);
-    const sheet = workbook.sheets.find((s) => s.sheetId === (asNumber(range?.sheetId) ?? 0));
-    const dim = asString(range?.dimension);
-    const start = asNumber(range?.startIndex) ?? 0;
-    const end = asNumber(range?.endIndex) ?? start + 1;
-    if (sheet === undefined || (dim !== "ROWS" && dim !== "COLUMNS")) return driveError(400, "INVALID_ARGUMENT", "Invalid insertDimension request");
-    shiftSheetDimension(sheet, dim, start, Math.max(1, end - start));
-    return {};
-  }
+  if (insDim !== undefined) return applyDimensionShift(insDim, 1, "insertDimension");
   const delDim = asRecord(reqObj.deleteDimension);
-  if (delDim !== undefined) {
-    const range = asRecord(delDim.range);
-    const sheet = workbook.sheets.find((s) => s.sheetId === (asNumber(range?.sheetId) ?? 0));
-    const dim = asString(range?.dimension);
-    const start = asNumber(range?.startIndex) ?? 0;
-    const end = asNumber(range?.endIndex) ?? start + 1;
-    if (sheet === undefined || (dim !== "ROWS" && dim !== "COLUMNS")) return driveError(400, "INVALID_ARGUMENT", "Invalid deleteDimension request");
-    shiftSheetDimension(sheet, dim, start, -Math.max(1, end - start));
-    return {};
-  }
+  if (delDim !== undefined) return applyDimensionShift(delDim, -1, "deleteDimension");
   const repeatCell = asRecord(reqObj.repeatCell);
   if (repeatCell !== undefined) {
     const range = parseGridRange(asRecord(repeatCell.range));
@@ -4275,16 +4233,28 @@ function handleSheetsRoutes(
   }
 
   const appendMatch = /^\/spreadsheets\/([^/]+)\/values\/(.+):append$/.exec(rest);
-  if (appendMatch !== null && method === "POST") {
-    const id = decodeURIComponent(appendMatch[1] ?? "");
-    const range = decodeURIComponent(appendMatch[2] ?? "");
+  const resolveSheetRange = (rawId: string, rawRange: string) => {
+    const id = decodeURIComponent(rawId);
+    const range = decodeURIComponent(rawRange);
     const wb = state.spreadsheets.get(id);
     if (wb === undefined) return driveError(404, "NOT_FOUND", `Spreadsheet not found: ${id}`);
     const parsedRange = parseA1Range(wb, range);
     if (parsedRange === undefined) return driveError(400, "INVALID_ARGUMENT", `Invalid range: ${range}`);
+    return { id, range, wb, parsedRange };
+  };
+  const parseWriteValues = () => {
     const parsedBody = parseJsonObject(body);
-    const values = Array.isArray(parsedBody?.values) ? (parsedBody.values as unknown[][]) : [];
-    const valueInputOption = url.searchParams.get("valueInputOption") ?? "USER_ENTERED";
+    return {
+      values: Array.isArray(parsedBody?.values) ? (parsedBody.values as unknown[][]) : [],
+      valueInputOption: url.searchParams.get("valueInputOption") ?? "USER_ENTERED",
+    };
+  };
+
+  if (appendMatch !== null && method === "POST") {
+    const resolved = resolveSheetRange(appendMatch[1] ?? "", appendMatch[2] ?? "");
+    if ("status" in resolved) return resolved;
+    const { id, wb, parsedRange } = resolved;
+    const { values, valueInputOption } = parseWriteValues();
     let nextRow = parsedRange.startRow;
     for (const key of parsedRange.sheet.cells.keys()) {
       const [rStr, cStr] = key.split(":");
@@ -4306,12 +4276,9 @@ function handleSheetsRoutes(
 
   const clearMatch = /^\/spreadsheets\/([^/]+)\/values\/(.+):clear$/.exec(rest);
   if (clearMatch !== null && method === "POST") {
-    const id = decodeURIComponent(clearMatch[1] ?? "");
-    const range = decodeURIComponent(clearMatch[2] ?? "");
-    const wb = state.spreadsheets.get(id);
-    if (wb === undefined) return driveError(404, "NOT_FOUND", `Spreadsheet not found: ${id}`);
-    const parsedRange = parseA1Range(wb, range);
-    if (parsedRange === undefined) return driveError(400, "INVALID_ARGUMENT", `Invalid range: ${range}`);
+    const resolved = resolveSheetRange(clearMatch[1] ?? "", clearMatch[2] ?? "");
+    if ("status" in resolved) return resolved;
+    const { id, wb, parsedRange } = resolved;
     for (let r = parsedRange.startRow; r <= parsedRange.endRow; r += 1) {
       for (let c = parsedRange.startCol; c <= parsedRange.endCol; c += 1) {
         const existing = parsedRange.sheet.cells.get(cellKey(r, c));
@@ -4347,9 +4314,7 @@ function handleSheetsRoutes(
     if (method === "PUT") {
       const parsedRange = parseA1Range(wb, range);
       if (parsedRange === undefined) return driveError(400, "INVALID_ARGUMENT", `Invalid range: ${range}`);
-      const parsedBody = parseJsonObject(body);
-      const values = Array.isArray(parsedBody?.values) ? (parsedBody.values as unknown[][]) : [];
-      const valueInputOption = url.searchParams.get("valueInputOption") ?? "USER_ENTERED";
+      const { values, valueInputOption } = parseWriteValues();
       const updates = writeGridValues(wb, parsedRange.sheet, parsedRange.startRow, parsedRange.startCol, values, valueInputOption);
       const file = state.files.get(id);
       if (file !== undefined) bumpFileRevision(state, file);
@@ -4635,33 +4600,23 @@ function applySlidesBatchRequest(
   }
   const replaceAll = asRecord(reqObj.replaceAllText);
   if (replaceAll !== undefined) {
-    const contains = asRecord(replaceAll.containsText);
-    const needle = asString(contains?.text) ?? "";
-    const matchCase = asBoolean(contains?.matchCase) ?? false;
-    const replacement = asString(replaceAll.replaceText) ?? "";
+    const parsed = parseReplaceAllSpec(replaceAll);
     const pageIds = asStringArray(replaceAll.pageObjectIds);
     let count = 0;
-    if (needle !== "") {
-      const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const regex = new RegExp(escaped, matchCase ? "g" : "gi");
-      for (const slide of pres.slides) {
-        if (pageIds !== undefined && !pageIds.includes(slide.objectId)) continue;
-        for (const el of slide.elements) {
-          for (const span of el.textSpans ?? []) {
-            const matches = span.content.match(regex);
-            if (matches !== null) {
-              count += matches.length;
-              span.content = span.content.replace(regex, replacement);
-            }
-          }
-        }
-        for (const span of slide.speakerNotes) {
-          const matches = span.content.match(regex);
+    if (parsed !== undefined) {
+      const replaceSpans = (spans: readonly SlideTextSpan[]) => {
+        for (const span of spans) {
+          const matches = span.content.match(parsed.regex);
           if (matches !== null) {
             count += matches.length;
-            span.content = span.content.replace(regex, replacement);
+            span.content = span.content.replace(parsed.regex, parsed.replacement);
           }
         }
+      };
+      for (const slide of pres.slides) {
+        if (pageIds !== undefined && !pageIds.includes(slide.objectId)) continue;
+        for (const el of slide.elements) replaceSpans(el.textSpans ?? []);
+        replaceSpans(slide.speakerNotes);
       }
     }
     return { replaceAllText: { occurrencesChanged: count } };
@@ -4686,26 +4641,7 @@ function applySlidesBatchRequest(
   }
   const insertComment = asRecord(reqObj.insertComment);
   if (insertComment !== undefined) {
-    const content = asString(insertComment.content) ?? asString(insertComment.text);
-    if (content === undefined || content.trim() === "") return driveError(400, "INVALID_ARGUMENT", "insertComment requires content");
-    const file = state.files.get(pres.presentationId);
-    state.commentSeq += 1;
-    const commentId = `comment-${state.commentSeq}`;
-    const nowIso = new Date().toISOString();
-    if (file !== undefined) {
-      file.comments.push({
-        id: commentId,
-        content,
-        author: makeUser(state.email, state.name, true),
-        createdTime: nowIso,
-        modifiedTime: nowIso,
-        deleted: false,
-        resolved: false,
-        anchor: asString(insertComment.objectId),
-        replies: [],
-      });
-    }
-    return { insertComment: { commentId } };
+    return appendWorkspaceComment(state, pres.presentationId, insertComment, asString(insertComment.objectId));
   }
   return {};
 }
