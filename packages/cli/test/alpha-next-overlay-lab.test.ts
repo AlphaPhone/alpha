@@ -281,6 +281,19 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   expect(initialBlocker("Contacts", liveUi(contacts, access + liveNode("Allow")))).toContain("access");
 });
 
+test('live journeys distinguish missing Files access and the opposite map style from failed actions (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+  const files = (nodes: string) => liveUi("ai.alphacompute.native.files", nodes);
+  const access = liveNode("Choose what Files can open");
+  expect(initialBlocker("Files", files(access))).toBeUndefined();
+  expect(initialBlocker("Files", files(access + liveNode("Allow all files access")))).toContain("access screen");
+  expect(initialBlocker("Files", files(liveNode("Files tools") + liveNode("Internal storage")))).toBeUndefined();
+  const map = (next: string, search = "") => liveUi("ai.alphacompute.native.maps",
+    liveField("Search", search) + liveNode("Zoom in") + liveNode("Zoom out") + liveNode(next));
+  expect(initialBlocker("Maps", map("Dark map"))).toContain("light style");
+  expect(initialBlocker("Maps", map("Dark map", "Paris"))).toBeUndefined();
+  expect(initialBlocker("Maps", map("Light map"))).toBeUndefined();
+});
+
 test('live drafts wait for the owner and the exact new receipt (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
   const decision = (label: string) => liveNode(label, 'enabled="true" clickable="true"', "Button");
   const active = overlayState("mode=SHEET turnInFlight=true");
