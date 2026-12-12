@@ -30,8 +30,12 @@ public final class SignalAttachmentCrypto {
     public static final int MAX_MESSAGE_UPLOAD_PLAINTEXT_BYTES = 4 * 1024 * 1024;
     /** Maximum raw plaintext bytes accepted when downloading and decrypting an inbound attachment. */
     public static final int MAX_DOWNLOAD_PLAINTEXT_BYTES = 8 * 1024 * 1024;
-    /** Maximum encrypted Signal CDN attachment payload size accepted during download. */
-    public static final int MAX_CIPHERTEXT_BYTES = MAX_DOWNLOAD_PLAINTEXT_BYTES + IV_BYTES + AES_BLOCK_BYTES + MAC_BYTES;
+    /** Maximum encrypted Signal CDN attachment payload size accepted during download (accounts for Signal exponential zero-padding). */
+    public static final int MAX_CIPHERTEXT_BYTES =
+        getPaddedSize(MAX_DOWNLOAD_PLAINTEXT_BYTES) + IV_BYTES + AES_BLOCK_BYTES + MAC_BYTES;
+
+    private static final double EXPONENTIAL_PADDING_BASE = 1.05;
+    private static final int MIN_PADDED_ATTACHMENT_BYTES = 541;
 
     private static final Pattern SAFE_ATTACHMENT_ID = Pattern.compile("^[A-Za-z0-9_-]{1,128}$");
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
@@ -78,6 +82,20 @@ public final class SignalAttachmentCrypto {
         return encrypt(plaintext, key64, iv16, MAX_MESSAGE_UPLOAD_PLAINTEXT_BYTES);
     }
 
+    /**
+     * Computes Signal's standard exponential padded attachment length (matching Signal-Android's
+     * {@code PaddingInputStream.getPaddedSize}) so ciphertext length does not leak exact file size.
+     */
+    public static int getPaddedSize(int plaintextSize) {
+        if (plaintextSize <= 0) {
+            return MIN_PADDED_ATTACHMENT_BYTES;
+        }
+        int bucket = (int) Math.floor(
+            Math.pow(EXPONENTIAL_PADDING_BASE, Math.ceil(Math.log(plaintextSize) / Math.log(EXPONENTIAL_PADDING_BASE)))
+        );
+        return Math.max(MIN_PADDED_ATTACHMENT_BYTES, Math.max(plaintextSize, bucket));
+    }
+
     static EncryptedAttachment encrypt(byte[] plaintext, byte[] key64, byte[] iv16, int maxPlaintextBytes)
         throws GeneralSecurityException {
         if (plaintext == null || plaintext.length == 0) {
@@ -96,9 +114,12 @@ public final class SignalAttachmentCrypto {
         byte[] aesKey = Arrays.copyOfRange(key64, 0, AES_KEY_BYTES);
         byte[] macKey = Arrays.copyOfRange(key64, AES_KEY_BYTES, KEY_BYTES);
 
+        int paddedLen = getPaddedSize(plaintext.length);
+        byte[] paddedPlaintext = paddedLen == plaintext.length ? plaintext : Arrays.copyOf(plaintext, paddedLen);
+
         Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
         cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(aesKey, "AES"), new IvParameterSpec(iv16));
-        byte[] aesCiphertext = cipher.doFinal(plaintext);
+        byte[] aesCiphertext = cipher.doFinal(paddedPlaintext);
 
         Mac hmac = Mac.getInstance("HmacSHA256");
         hmac.init(new SecretKeySpec(macKey, "HmacSHA256"));
@@ -150,8 +171,9 @@ public final class SignalAttachmentCrypto {
         if (expectedPlaintextSize < 0 || expectedPlaintextSize > maxPlaintextBytes) {
             throw new GeneralSecurityException("Declared attachment size exceeds limit");
         }
+        int maxPaddedPlaintextBytes = getPaddedSize(maxPlaintextBytes);
         int minCiphertextBytes = IV_BYTES + AES_BLOCK_BYTES + MAC_BYTES;
-        int maxCiphertextBytes = maxPlaintextBytes + IV_BYTES + AES_BLOCK_BYTES + MAC_BYTES;
+        int maxCiphertextBytes = maxPaddedPlaintextBytes + IV_BYTES + AES_BLOCK_BYTES + MAC_BYTES;
         if (ciphertext == null || ciphertext.length < minCiphertextBytes) {
             throw new GeneralSecurityException("Encrypted attachment payload is truncated");
         }
@@ -185,7 +207,7 @@ public final class SignalAttachmentCrypto {
         cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(aesKey, "AES"), new IvParameterSpec(iv));
         byte[] decrypted = cipher.doFinal(ciphertext, IV_BYTES, aesLen);
 
-        if (decrypted.length > maxPlaintextBytes) {
+        if (decrypted.length > maxPaddedPlaintextBytes) {
             throw new GeneralSecurityException("Decrypted attachment exceeds maximum allowed size");
         }
         if (expectedPlaintextSize > 0) {
@@ -200,6 +222,8 @@ public final class SignalAttachmentCrypto {
                 }
                 return Arrays.copyOf(decrypted, expectedPlaintextSize);
             }
+        } else if (decrypted.length > maxPlaintextBytes) {
+            throw new GeneralSecurityException("Decrypted attachment exceeds maximum allowed size");
         }
         return decrypted;
     }

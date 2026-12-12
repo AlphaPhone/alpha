@@ -152,10 +152,12 @@ export function accountSettings(cloud: string): Readonly<Record<string, readonly
         : []),
     ],
     [signalModuleName]: [
-      ...(signalServiceUrl !== "" ? [{ setting: "SIGNAL_SERVICE_URL", held: signalServiceUrl, secret: false }] : []),
-      { setting: "SIGNAL_SERVICE_URL", launched: true, secret: false },
+      signalServiceUrl !== ""
+        ? { setting: "SIGNAL_SERVICE_URL", held: signalServiceUrl, secret: false }
+        : { setting: "SIGNAL_SERVICE_URL", launched: true, secret: false },
       { setting: "ALPHA_SIGNAL_BRIDGE_URL", launched: true, secret: false },
       { setting: "ALPHA_SIGNAL_BRIDGE_TOKEN", launched: true, secret: true },
+      { setting: "SIGNAL_STORE_KEY", launched: true, secret: true },
     ],
   }
 }
@@ -307,7 +309,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       'import { androidInferenceEngine } from "../../packages/os/dist/src/inference/index.js"',
     ] : []),
     ...bundled.map((name, index) => `import * as plugin${index} from ${JSON.stringify(name)}`),
-    ...allHosted.map(({ name, module }, index) => `import { ${module} as host${index}${name === product.name ? ", makeNativeNotesCleanup, notesTranscriptionRoutes, withAlphaSignalAndroidBridge, withBackNavigationView, withInboxReads, withNotesAskFirst, withSlackActions" : name === localSpeechModule ? ", localInferenceProvider" : name === slackModuleName ? ", slackPlugin" : name === signalModuleName ? ", signalAccountModuleWith" : ""} } from ${JSON.stringify(name)}`),
+    ...allHosted.map(({ name, module }, index) => `import { ${module} as host${index}${name === product.name ? ", makeNativeNotesCleanup, notesTranscriptionRoutes, withBackNavigationView, withInboxReads, withNotesAskFirst, withSlackActions" : name === localSpeechModule ? ", localInferenceProvider" : name === slackModuleName ? ", slackPlugin" : ""} } from ${JSON.stringify(name)}`),
     ...disableUndiciHttp2,
     ...hostServices,
     `const notesCleanup = makeNativeNotesCleanup(${JSON.stringify(nativeNotesCleanup)})`,
@@ -362,9 +364,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
     `  hostModules: new Map([${allHosted.map(({ name }, index) => {
       const moduleFactory = name === slackModuleName
         ? `host${index}({ services: slackPlugin.services, signInRedirects: new Map(${JSON.stringify([["standalone", slackStandaloneRedirectUri]])}) })`
-        : name === signalModuleName
-          ? `withAlphaSignalAndroidBridge(host${index}, signalAccountModuleWith)`
-          : `host${index}`
+        : `host${index}`
       let factory = moduleFactory
       if (name === "@elizaos/plugin-notes") factory = `(context) => { context.runtime.setSetting("ELIZA_NOTES_TRASH_RETENTION_DAYS", ${JSON.stringify(notesTrashDays)}); return Effect.map(host${index}({ verifyRecordingCleanup: notesCleanup.verifyRecordingCleanup })(context), (module) => withNotesAskFirst(module)); }`
       if (name === walletModuleName) {

@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -18,6 +19,7 @@ import java.util.Base64;
 import java.util.Comparator;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -61,6 +63,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     private static final int GCM_IV_BYTES = 12;
     private static final int GCM_TAG_BITS = 128;
     private static final int MAX_MESSAGES_PER_CHAT = 500;
+    private static final int MAX_KYBER_USED_BASE_KEYS = 512;
+    private static final int MAX_LIVE_EVENTS = 500;
     private static final Set<PosixFilePermission> DIR_PRIVATE = PosixFilePermissions.fromString("rwx------");
     private static final Set<PosixFilePermission> FILE_PRIVATE = PosixFilePermissions.fromString("rw-------");
 
@@ -93,7 +97,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
-    /** Persisted Signal conversation summary. */
+    /** Persisted Signal conversation summary and settings. */
     public record ChatRecord(
         String id,
         String type,
@@ -102,9 +106,45 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         String aci,
         String lastMessage,
         long lastMessageAt,
-        int unreadCount
+        int unreadCount,
+        boolean pinned,
+        boolean muted,
+        boolean archived,
+        boolean blocked,
+        int disappearingSeconds,
+        String safetyState,
+        List<String> memberIds,
+        List<String> adminIds,
+        boolean adminOnly,
+        String description
     ) {
+        public ChatRecord {
+            safetyState = (safetyState == null || safetyState.isBlank()) ? "unverified" : safetyState;
+            memberIds = memberIds == null ? List.of() : List.copyOf(memberIds);
+            adminIds = adminIds == null ? List.of() : List.copyOf(adminIds);
+        }
+
+        public ChatRecord(
+            String id,
+            String type,
+            String title,
+            String number,
+            String aci,
+            String lastMessage,
+            long lastMessageAt,
+            int unreadCount
+        ) {
+            this(
+                id, type, title, number, aci, lastMessage, lastMessageAt, unreadCount,
+                false, false, false, false, 0, "unverified", List.of(), List.of(), false, null
+            );
+        }
+
         public JSONObject toJson() throws JSONException {
+            JSONArray membersArr = new JSONArray();
+            for (String member : memberIds) membersArr.put(member);
+            JSONArray adminsArr = new JSONArray();
+            for (String admin : adminIds) adminsArr.put(admin);
             return new JSONObject()
                 .put("id", id)
                 .put("type", type)
@@ -113,7 +153,58 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 .put("aci", aci == null ? JSONObject.NULL : aci)
                 .put("lastMessage", lastMessage == null ? JSONObject.NULL : lastMessage)
                 .put("lastMessageAt", lastMessageAt > 0L ? lastMessageAt : JSONObject.NULL)
-                .put("unreadCount", unreadCount);
+                .put("unreadCount", unreadCount)
+                .put("pinned", pinned)
+                .put("muted", muted)
+                .put("archived", archived)
+                .put("blocked", blocked)
+                .put("disappearingSeconds", Math.max(0, disappearingSeconds))
+                .put("safetyState", safetyState)
+                .put("memberCount", memberIds.size())
+                .put("members", membersArr)
+                .put("admins", adminsArr)
+                .put("adminOnly", adminOnly)
+                .put("description", description == null ? JSONObject.NULL : description);
+        }
+    }
+
+    /** Persisted local Signal profile preferences. */
+    public record ProfileState(
+        String displayName,
+        String about,
+        String aboutEmoji,
+        String username
+    ) {
+        public JSONObject toJson() throws JSONException {
+            return new JSONObject()
+                .put("displayName", displayName == null ? JSONObject.NULL : displayName)
+                .put("about", about == null ? JSONObject.NULL : about)
+                .put("aboutEmoji", aboutEmoji == null ? JSONObject.NULL : aboutEmoji)
+                .put("username", username == null ? JSONObject.NULL : username);
+        }
+    }
+
+    /** Persisted Signal privacy preferences. */
+    public record PrivacyState(
+        boolean readReceipts,
+        boolean typingIndicators,
+        boolean linkPreviews,
+        boolean sealedSender,
+        int defaultDisappearingSeconds,
+        String phoneNumberSharing
+    ) {
+        public static PrivacyState defaults() {
+            return new PrivacyState(true, true, false, true, 0, "contacts");
+        }
+
+        public JSONObject toJson() throws JSONException {
+            return new JSONObject()
+                .put("readReceipts", readReceipts)
+                .put("typingIndicators", typingIndicators)
+                .put("linkPreviews", linkPreviews)
+                .put("sealedSender", sealedSender)
+                .put("defaultDisappearingSeconds", Math.max(0, defaultDisappearingSeconds))
+                .put("phoneNumberSharing", phoneNumberSharing == null || phoneNumberSharing.isBlank() ? "contacts" : phoneNumberSharing);
         }
     }
 
@@ -196,10 +287,44 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         String text,
         long timestamp,
         boolean read,
-        List<AttachmentRecord> attachments
+        List<AttachmentRecord> attachments,
+        long replyToTimestamp,
+        String quoteText,
+        String quoteAuthor,
+        long editedAt,
+        int editCount,
+        boolean deletedForEveryone,
+        boolean deletedForMe,
+        String receiptStatus,
+        Map<String, String> reactions,
+        int expiresInSeconds
     ) {
         public MessageRecord {
             attachments = attachments == null ? List.of() : List.copyOf(attachments);
+            reactions = reactions == null ? Map.of() : Map.copyOf(reactions);
+            receiptStatus = (receiptStatus == null || receiptStatus.isBlank())
+                ? ("outbound".equals(direction) ? (read ? "read" : "sent") : "received")
+                : receiptStatus;
+        }
+
+        public MessageRecord(
+            String id,
+            String chatId,
+            String senderId,
+            String senderName,
+            String direction,
+            String text,
+            long timestamp,
+            boolean read,
+            List<AttachmentRecord> attachments
+        ) {
+            this(
+                id, chatId, senderId, senderName, direction, text, timestamp, read, attachments,
+                0L, null, null, 0L, 0, false, false,
+                "outbound".equals(direction) ? (read ? "read" : "sent") : "received",
+                Map.of(),
+                0
+            );
         }
 
         public MessageRecord(
@@ -228,7 +353,27 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 .put("direction", direction)
                 .put("text", text)
                 .put("timestamp", timestamp)
-                .put("read", read);
+                .put("read", read)
+                .put("receiptStatus", receiptStatus)
+                .put("editedAt", editedAt > 0L ? editedAt : JSONObject.NULL)
+                .put("editCount", editCount)
+                .put("deletedForEveryone", deletedForEveryone)
+                .put("deletedForMe", deletedForMe)
+                .put("expiresInSeconds", Math.max(0, expiresInSeconds));
+            if (replyToTimestamp > 0L) {
+                obj.put("replyTo", replyToTimestamp);
+                obj.put("quote", new JSONObject()
+                    .put("id", replyToTimestamp)
+                    .put("author", quoteAuthor == null ? JSONObject.NULL : quoteAuthor)
+                    .put("text", quoteText == null ? "" : quoteText));
+            }
+            if (!reactions.isEmpty()) {
+                JSONArray reactArr = new JSONArray();
+                for (Map.Entry<String, String> entry : reactions.entrySet()) {
+                    reactArr.put(new JSONObject().put("sender", entry.getKey()).put("emoji", entry.getValue()));
+                }
+                obj.put("reactions", reactArr);
+            }
             if (!attachments.isEmpty()) {
                 JSONArray arr = new JSONArray();
                 for (AttachmentRecord att : attachments) {
@@ -249,7 +394,17 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 .put("direction", direction)
                 .put("text", text)
                 .put("timestamp", timestamp)
-                .put("read", read);
+                .put("read", read)
+                .put("replyToTimestamp", replyToTimestamp)
+                .put("quoteText", quoteText == null ? JSONObject.NULL : quoteText)
+                .put("quoteAuthor", quoteAuthor == null ? JSONObject.NULL : quoteAuthor)
+                .put("editedAt", editedAt)
+                .put("editCount", editCount)
+                .put("deletedForEveryone", deletedForEveryone)
+                .put("deletedForMe", deletedForMe)
+                .put("receiptStatus", receiptStatus)
+                .put("reactions", new JSONObject(reactions))
+                .put("expiresInSeconds", Math.max(0, expiresInSeconds));
             if (!attachments.isEmpty()) {
                 JSONArray arr = new JSONArray();
                 for (AttachmentRecord att : attachments) {
@@ -263,20 +418,29 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
 
     private final Path storeFile;
     private final Object lock = new Object();
-    private final CipherEngine cipherEngine;
+    private final String keyAlias;
+    private CipherEngine cipherEngine;
     private boolean retired;
+    private String storeLockError;
 
     private AccountState account;
+    private ProfileState profile = new ProfileState(null, null, null, null);
+    private PrivacyState privacy = PrivacyState.defaults();
+    private int nextPreKeyId = 1;
+    private long nextEventSeq = 1L;
     private final Map<String, String> remoteIdentities = new LinkedHashMap<>();
+    private final Map<String, String> identityTrustStates = new LinkedHashMap<>();
     private final Map<String, String> sessions = new LinkedHashMap<>();
     private final Map<Integer, String> preKeys = new LinkedHashMap<>();
     private final Map<Integer, String> signedPreKeys = new LinkedHashMap<>();
     private final Map<Integer, String> kyberPreKeys = new LinkedHashMap<>();
+    private final Set<Integer> lastResortKyberPreKeyIds = new LinkedHashSet<>();
     private final Map<String, String> kyberUsedBaseKeys = new LinkedHashMap<>();
     private final Map<String, String> senderKeys = new LinkedHashMap<>();
     private final Map<String, ChatRecord> chats = new LinkedHashMap<>();
     private final Map<String, List<MessageRecord>> messagesByChat = new LinkedHashMap<>();
     private final Map<String, AttachmentRecord> attachmentsById = new LinkedHashMap<>();
+    private final List<JSONObject> liveEvents = new ArrayList<>();
 
     /** An unscoped legacy store cannot prove its owner. Leave it untouched and require a new link. */
     static Path storePath(Context context, String scope) {
@@ -288,11 +452,62 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
 
     static SignalEncryptedStore open(Context context, String scope) {
         Path file = storePath(context, scope);
-        return new SignalEncryptedStore(file, keystoreCipher(KEY_ALIAS_PREFIX + scope));
+        String alias = KEY_ALIAS_PREFIX + scope;
+        return new SignalEncryptedStore(file, keystoreCipher(alias, Files.notExists(file)), alias);
+    }
+
+    /** True when an existing {@code store.enc} failed to decrypt at startup; writes fail closed to prevent data loss. */
+    public boolean isStoreLocked() {
+        return storeLockError != null;
+    }
+
+    /** Diagnostic reason when {@link #isStoreLocked()} is true, or null otherwise. */
+    public String storeLockError() {
+        return storeLockError;
+    }
+
+    /** Allocates and persists the next monotonically increasing prekey ID (1..0x00ffffff). */
+    public int allocatePreKeyId() {
+        synchronized (lock) {
+            requireCurrent();
+            int allocated = nextPreKeyId > 0x00ff_ffff ? 1 : nextPreKeyId;
+            while (preKeys.containsKey(allocated) || signedPreKeys.containsKey(allocated) || kyberPreKeys.containsKey(allocated)) {
+                if (++allocated > 0x00ff_ffff) throw new IllegalStateException("Signal prekey IDs exhausted");
+            }
+            nextPreKeyId = allocated + 1;
+            persistLocked();
+            return allocated;
+        }
+    }
+
+    /** Returns count of locally stored one-time EC prekeys. */
+    public int oneTimePreKeyCount() {
+        synchronized (lock) {
+            return preKeys.size();
+        }
+    }
+
+    /** Stores a last-resort ML-KEM-1024 Kyber prekey (retained across uses, unlike one-time Kyber prekeys). */
+    public void storeLastResortKyberPreKey(int kyberPreKeyId, KyberPreKeyRecord record) {
+        synchronized (lock) {
+            kyberPreKeys.put(kyberPreKeyId, Base64.getEncoder().encodeToString(record.serialize()));
+            lastResortKyberPreKeyIds.add(kyberPreKeyId);
+            persistLocked();
+        }
+    }
+
+    /** Returns a {@link SignalProtocolStore} view bound to the PNI identity key pair for PNI-addressed PreKey decryption. */
+    public SignalProtocolStore pniProtocolStore() {
+        return new PniProtocolStoreView(this);
     }
 
     /** Opens an encrypted Signal store at {@code storeFile} using {@code cipherEngine}. */
     public SignalEncryptedStore(Path storeFile, CipherEngine cipherEngine) {
+        this(storeFile, cipherEngine, null);
+    }
+
+    private SignalEncryptedStore(Path storeFile, CipherEngine cipherEngine, String keyAlias) {
+        this.keyAlias = keyAlias;
         this.storeFile = Objects.requireNonNull(storeFile, "storeFile");
         this.cipherEngine = Objects.requireNonNull(cipherEngine, "cipherEngine");
         loadFromDisk();
@@ -316,12 +531,13 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         return new AesGcmCipherEngine(key, new SecureRandom(), providerGeneratesIv);
     }
 
-    private static CipherEngine keystoreCipher(String alias) {
+    private static CipherEngine keystoreCipher(String alias, boolean createIfMissing) {
         try {
             KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
             ks.load(null);
             SecretKey key = (SecretKey) ks.getKey(alias, null);
             if (key == null) {
+                if (!createIfMissing) throw new IllegalStateException("Missing Signal owner key");
                 KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER);
                 KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
                     alias,
@@ -341,9 +557,16 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
+    // Wiping a link destroys only its owner key. A new link may start on the same bridge.
+    private CipherEngine cipherLocked() {
+        if (cipherEngine == null) cipherEngine = keystoreCipher(keyAlias, true);
+        return cipherEngine;
+    }
+
     /** Returns the persisted Signal account state, or null when unlinked. */
     public AccountState account() {
         synchronized (lock) {
+            requireCurrent();
             return account;
         }
     }
@@ -351,8 +574,15 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     /** Persists linked Signal account credentials and identity keys atomically to encrypted disk. */
     public void saveAccount(AccountState next) {
         synchronized (lock) {
+            requireCurrent();
+            AccountState prior = account;
             account = next;
-            persistLocked();
+            try {
+                persistLocked();
+            } catch (RuntimeException failed) {
+                account = prior;
+                throw failed;
+            }
         }
     }
 
@@ -426,6 +656,32 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         boolean read,
         List<AttachmentRecord> attachments
     ) {
+        return recordMessage(
+            chatId, chatType, chatTitle, chatNumber, chatAci, messageId, senderId, senderName,
+            direction, text, timestamp, read, attachments, 0L, null, null, 0
+        );
+    }
+
+    /** Records an inbound or outbound message with optional attachments, quote metadata, and disappearing timer. */
+    public MessageRecord recordMessage(
+        String chatId,
+        String chatType,
+        String chatTitle,
+        String chatNumber,
+        String chatAci,
+        String messageId,
+        String senderId,
+        String senderName,
+        String direction,
+        String text,
+        long timestamp,
+        boolean read,
+        List<AttachmentRecord> attachments,
+        long replyToTimestamp,
+        String quoteText,
+        String quoteAuthor,
+        int expiresInSeconds
+    ) {
         synchronized (lock) {
             String resolvedChatId = chatId.trim();
             String resolvedMsgId = (messageId == null || messageId.isBlank())
@@ -439,6 +695,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 }
             }
             List<AttachmentRecord> safeAttachments = attachments == null ? List.of() : List.copyOf(attachments);
+            String initialReceipt = "outbound".equals(direction) ? (read ? "read" : "sent") : "received";
             MessageRecord record = new MessageRecord(
                 resolvedMsgId,
                 resolvedChatId,
@@ -448,7 +705,17 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 text == null ? "" : text,
                 resolvedTs,
                 read,
-                safeAttachments
+                safeAttachments,
+                Math.max(0L, replyToTimestamp),
+                quoteText,
+                quoteAuthor,
+                0L,
+                0,
+                false,
+                false,
+                initialReceipt,
+                Map.of(),
+                Math.max(0, expiresInSeconds)
             );
             list.add(record);
             for (AttachmentRecord att : safeAttachments) {
@@ -471,27 +738,70 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             if ("inbound".equals(direction) && !read) {
                 unread += 1;
             }
-            String finalTitle = (chatTitle != null && !chatTitle.isBlank())
-                ? chatTitle
-                : (prior != null && !prior.title().isBlank() ? prior.title() : resolvedChatId);
-            String finalNumber = (chatNumber != null && !chatNumber.isBlank())
-                ? chatNumber
-                : (prior != null ? prior.number() : null);
-            String finalAci = (chatAci != null && !chatAci.isBlank())
-                ? chatAci
-                : (prior != null ? prior.aci() : null);
             String finalType = (chatType != null && !chatType.isBlank())
                 ? chatType
-                : (prior != null ? prior.type() : "direct");
+                : (prior != null ? prior.type() : (resolvedChatId.startsWith("group:") ? "group" : "direct"));
+            // Never overwrite an established group title with a sender's phone/name on inbound messages.
+            String finalTitle;
+            if ("group".equals(finalType) && prior != null && prior.title() != null && !prior.title().isBlank()
+                && !prior.title().equals(resolvedChatId)) {
+                finalTitle = (chatTitle != null && !chatTitle.isBlank() && !chatTitle.equals(senderId)
+                    && !chatTitle.equals(chatNumber))
+                    ? chatTitle
+                    : prior.title();
+            } else {
+                finalTitle = (chatTitle != null && !chatTitle.isBlank())
+                    ? chatTitle
+                    : (prior != null && !prior.title().isBlank() ? prior.title() : resolvedChatId);
+            }
+            String finalNumber = "group".equals(finalType)
+                ? null
+                : ((chatNumber != null && !chatNumber.isBlank()) ? chatNumber : (prior != null ? prior.number() : null));
+            String finalAci = "group".equals(finalType)
+                ? null
+                : ((chatAci != null && !chatAci.isBlank()) ? chatAci : (prior != null ? prior.aci() : null));
             long lastTs = prior == null ? resolvedTs : Math.max(prior.lastMessageAt(), resolvedTs);
             String previewText = formatMessagePreview(record);
             String lastText = (prior == null || resolvedTs >= prior.lastMessageAt()) ? previewText : prior.lastMessage();
 
+            List<String> nextMembers = prior == null ? new ArrayList<>() : new ArrayList<>(prior.memberIds());
+            if ("group".equals(finalType) && senderId != null && !senderId.isBlank() && !nextMembers.contains(senderId)) {
+                nextMembers.add(senderId);
+            }
+            int nextDisappearing = expiresInSeconds > 0
+                ? expiresInSeconds
+                : (prior != null ? prior.disappearingSeconds() : 0);
+            String safetyKey = finalAci != null ? finalAci : resolvedChatId;
+            String safety = identityTrustStates.getOrDefault(
+                safetyKey,
+                prior != null ? prior.safetyState() : "unverified"
+            );
+
             chats.put(
                 resolvedChatId,
-                new ChatRecord(resolvedChatId, finalType, finalTitle, finalNumber, finalAci, lastText, lastTs, unread)
+                new ChatRecord(
+                    resolvedChatId,
+                    finalType,
+                    finalTitle,
+                    finalNumber,
+                    finalAci,
+                    lastText,
+                    lastTs,
+                    unread,
+                    prior != null && prior.pinned(),
+                    prior != null && prior.muted(),
+                    prior != null && prior.archived(),
+                    prior != null && prior.blocked(),
+                    nextDisappearing,
+                    safety,
+                    nextMembers,
+                    prior != null ? prior.adminIds() : List.of(),
+                    prior != null && prior.adminOnly(),
+                    prior != null ? prior.description() : null
+                )
             );
             persistLocked();
+            appendEventLocked("message", resolvedChatId, record.id(), resolvedTs);
             return record;
         }
     }
@@ -518,7 +828,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         synchronized (lock) {
             try {
                 requireCurrent();
-                byte[] encrypted = cipherEngine.encrypt(plaintextBytes);
+                byte[] encrypted = cipherLocked().encrypt(plaintextBytes);
                 writePrivateBytes(attachmentBlobPath(safeId), encrypted);
             } catch (GeneralSecurityException | IOException failed) {
                 throw new IllegalStateException("Failed to persist encrypted Signal attachment blob", failed);
@@ -531,12 +841,13 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         if (!SignalAttachmentCrypto.isValidAttachmentId(attachmentId)) return null;
         String safeId = attachmentId.trim();
         synchronized (lock) {
+            requireCurrent();
             Path blobPath = attachmentBlobPath(safeId);
             if (!Files.isRegularFile(blobPath)) return null;
             try {
                 byte[] encrypted = Files.readAllBytes(blobPath);
                 if (encrypted.length == 0) return null;
-                return cipherEngine.decrypt(encrypted);
+                return cipherLocked().decrypt(encrypted);
             } catch (GeneralSecurityException | IOException failed) {
                 return null;
             }
@@ -546,7 +857,498 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     /** Returns true when an encrypted local cache file exists for {@code attachmentId}. */
     public boolean hasAttachmentBlob(String attachmentId) {
         if (!SignalAttachmentCrypto.isValidAttachmentId(attachmentId)) return false;
-        return Files.isRegularFile(attachmentBlobPath(attachmentId.trim()));
+        synchronized (lock) {
+            requireCurrent();
+            return Files.isRegularFile(attachmentBlobPath(attachmentId.trim()));
+        }
+    }
+
+    /** Marks inbound messages in {@code chatId} up to {@code upToTimestamp} (or all if <= 0) as read and clears unread badge. */
+    public int markChatRead(String chatId, long upToTimestamp) {
+        if (chatId == null || chatId.isBlank()) return 0;
+        synchronized (lock) {
+            String key = chatId.trim();
+            List<MessageRecord> list = messagesByChat.get(key);
+            int marked = 0;
+            int remainingUnread = 0;
+            if (list != null) {
+                for (int i = 0; i < list.size(); i++) {
+                    MessageRecord m = list.get(i);
+                    if ("inbound".equals(m.direction()) && !m.read()) {
+                        if (upToTimestamp <= 0L || m.timestamp() <= upToTimestamp) {
+                            list.set(i, new MessageRecord(
+                                m.id(), m.chatId(), m.senderId(), m.senderName(), m.direction(),
+                                m.text(), m.timestamp(), true, m.attachments(),
+                                m.replyToTimestamp(), m.quoteText(), m.quoteAuthor(),
+                                m.editedAt(), m.editCount(), m.deletedForEveryone(), m.deletedForMe(),
+                                "read", m.reactions(), m.expiresInSeconds()
+                            ));
+                            marked += 1;
+                        } else {
+                            remainingUnread += 1;
+                        }
+                    }
+                }
+            }
+            ChatRecord prior = chats.get(key);
+            if (prior != null && (marked > 0 || prior.unreadCount() != remainingUnread)) {
+                chats.put(key, copyChatWith(
+                    prior, null, null, null, null, null, null, remainingUnread, null, null, null, null, null
+                ));
+                persistLocked();
+                appendEventLocked("read", key, null, upToTimestamp > 0L ? upToTimestamp : System.currentTimeMillis());
+            }
+            return marked;
+        }
+    }
+
+    /** Updates chat flags (pin/mute/archive/block/disappearingSeconds); null parameters leave existing values unchanged. */
+    public ChatRecord updateChatSettings(
+        String chatId,
+        Boolean pinned,
+        Boolean muted,
+        Boolean archived,
+        Boolean blocked,
+        Integer disappearingSeconds
+    ) {
+        if (chatId == null || chatId.isBlank()) return null;
+        synchronized (lock) {
+            String key = chatId.trim();
+            ChatRecord prior = chats.get(key);
+            if (prior == null) {
+                prior = new ChatRecord(
+                    key,
+                    key.startsWith("group:") ? "group" : "direct",
+                    key,
+                    null,
+                    key.startsWith("group:") ? null : key,
+                    null,
+                    0L,
+                    0
+                );
+            }
+            ChatRecord updated = copyChatWith(
+                prior, null, pinned, muted, archived, blocked, disappearingSeconds, null, null, null, null, null, null
+            );
+            chats.put(key, updated);
+            persistLocked();
+            appendEventLocked("chat_updated", key, null, System.currentTimeMillis());
+            return updated;
+        }
+    }
+
+    /** Clears message history in {@code chatId} while keeping the conversation record. */
+    public void clearChatMessages(String chatId) {
+        if (chatId == null || chatId.isBlank()) return;
+        synchronized (lock) {
+            String key = chatId.trim();
+            List<MessageRecord> removed = messagesByChat.remove(key);
+            if (removed != null) {
+                for (MessageRecord m : removed) {
+                    for (AttachmentRecord att : m.attachments()) {
+                        attachmentsById.remove(att.id());
+                        deleteAttachmentBlobQuietly(att.id());
+                    }
+                }
+            }
+            ChatRecord prior = chats.get(key);
+            if (prior != null) {
+                chats.put(key, new ChatRecord(
+                    prior.id(), prior.type(), prior.title(), prior.number(), prior.aci(),
+                    null, prior.lastMessageAt(), 0,
+                    prior.pinned(), prior.muted(), prior.archived(), prior.blocked(),
+                    prior.disappearingSeconds(), prior.safetyState(), prior.memberIds(),
+                    prior.adminIds(), prior.adminOnly(), prior.description()
+                ));
+            }
+            persistLocked();
+            appendEventLocked("chat_cleared", key, null, System.currentTimeMillis());
+        }
+    }
+
+    /** Deletes {@code chatId} and its locally cached messages/attachments. */
+    public boolean deleteChat(String chatId) {
+        if (chatId == null || chatId.isBlank()) return false;
+        synchronized (lock) {
+            String key = chatId.trim();
+            List<MessageRecord> removed = messagesByChat.remove(key);
+            if (removed != null) {
+                for (MessageRecord m : removed) {
+                    for (AttachmentRecord att : m.attachments()) {
+                        attachmentsById.remove(att.id());
+                        deleteAttachmentBlobQuietly(att.id());
+                    }
+                }
+            }
+            boolean existed = chats.remove(key) != null || removed != null;
+            if (existed) {
+                persistLocked();
+                appendEventLocked("chat_deleted", key, null, System.currentTimeMillis());
+            }
+            return existed;
+        }
+    }
+
+    /** Creates or updates a Group V2 record with members, admins, title, description, and disappearing timer. */
+    public ChatRecord upsertGroup(
+        String groupId,
+        String title,
+        List<String> members,
+        List<String> admins,
+        Integer disappearingSeconds,
+        Boolean adminOnly,
+        String description
+    ) {
+        synchronized (lock) {
+            String key = groupId.trim();
+            ChatRecord prior = chats.get(key);
+            String finalTitle = (title != null && !title.isBlank())
+                ? title.trim()
+                : (prior != null ? prior.title() : key);
+            List<String> finalMembers = members != null
+                ? new ArrayList<>(new LinkedHashSet<>(members))
+                : (prior != null ? prior.memberIds() : List.of());
+            List<String> finalAdmins = admins != null
+                ? new ArrayList<>(new LinkedHashSet<>(admins))
+                : (prior != null ? prior.adminIds() : List.of());
+            ChatRecord next = new ChatRecord(
+                key,
+                "group",
+                finalTitle,
+                null,
+                null,
+                prior != null ? prior.lastMessage() : null,
+                prior != null && prior.lastMessageAt() > 0L ? prior.lastMessageAt() : System.currentTimeMillis(),
+                prior != null ? prior.unreadCount() : 0,
+                prior != null && prior.pinned(),
+                prior != null && prior.muted(),
+                prior != null && prior.archived(),
+                prior != null && prior.blocked(),
+                disappearingSeconds != null ? Math.max(0, disappearingSeconds) : (prior != null ? prior.disappearingSeconds() : 0),
+                prior != null ? prior.safetyState() : "unverified",
+                finalMembers,
+                finalAdmins,
+                adminOnly != null ? adminOnly : (prior != null && prior.adminOnly()),
+                description != null ? description : (prior != null ? prior.description() : null)
+            );
+            chats.put(key, next);
+            persistLocked();
+            appendEventLocked("group_updated", key, null, System.currentTimeMillis());
+            return next;
+        }
+    }
+
+    /** Applies an inbound or outbound emoji reaction to a stored message matching {@code targetTimestamp}. */
+    public MessageRecord applyReaction(String chatId, long targetTimestamp, String senderId, String emoji, boolean remove) {
+        if (chatId == null || targetTimestamp <= 0L || senderId == null || senderId.isBlank()) return null;
+        synchronized (lock) {
+            List<MessageRecord> list = messagesByChat.get(chatId.trim());
+            if (list == null) return null;
+            for (int i = 0; i < list.size(); i++) {
+                MessageRecord m = list.get(i);
+                if (m.timestamp() == targetTimestamp) {
+                    Map<String, String> nextReactions = new LinkedHashMap<>(m.reactions());
+                    if (remove || emoji == null || emoji.isBlank()) {
+                        nextReactions.remove(senderId);
+                    } else {
+                        nextReactions.put(senderId, emoji);
+                    }
+                    MessageRecord updated = new MessageRecord(
+                        m.id(), m.chatId(), m.senderId(), m.senderName(), m.direction(),
+                        m.text(), m.timestamp(), m.read(), m.attachments(),
+                        m.replyToTimestamp(), m.quoteText(), m.quoteAuthor(),
+                        m.editedAt(), m.editCount(), m.deletedForEveryone(), m.deletedForMe(),
+                        m.receiptStatus(), nextReactions, m.expiresInSeconds()
+                    );
+                    list.set(i, updated);
+                    persistLocked();
+                    appendEventLocked("reaction", chatId.trim(), m.id(), System.currentTimeMillis());
+                    return updated;
+                }
+            }
+            return null;
+        }
+    }
+
+    /** Applies an edit to a stored message matching {@code targetTimestamp}. */
+    public MessageRecord applyEdit(String chatId, long targetTimestamp, String newText, long editedAt) {
+        if (chatId == null || targetTimestamp <= 0L || newText == null) return null;
+        synchronized (lock) {
+            List<MessageRecord> list = messagesByChat.get(chatId.trim());
+            if (list == null) return null;
+            for (int i = 0; i < list.size(); i++) {
+                MessageRecord m = list.get(i);
+                if (m.timestamp() == targetTimestamp) {
+                    MessageRecord updated = new MessageRecord(
+                        m.id(), m.chatId(), m.senderId(), m.senderName(), m.direction(),
+                        newText, m.timestamp(), m.read(), m.attachments(),
+                        m.replyToTimestamp(), m.quoteText(), m.quoteAuthor(),
+                        editedAt > 0L ? editedAt : System.currentTimeMillis(),
+                        m.editCount() + 1,
+                        m.deletedForEveryone(), m.deletedForMe(),
+                        m.receiptStatus(), m.reactions(), m.expiresInSeconds()
+                    );
+                    list.set(i, updated);
+                    persistLocked();
+                    appendEventLocked("edit", chatId.trim(), m.id(), updated.editedAt());
+                    return updated;
+                }
+            }
+            return null;
+        }
+    }
+
+    /** Applies a local or remote delete to a stored message matching {@code targetTimestamp}. */
+    public MessageRecord applyDelete(String chatId, long targetTimestamp, boolean forEveryone) {
+        if (chatId == null || targetTimestamp <= 0L) return null;
+        synchronized (lock) {
+            List<MessageRecord> list = messagesByChat.get(chatId.trim());
+            if (list == null) return null;
+            for (int i = 0; i < list.size(); i++) {
+                MessageRecord m = list.get(i);
+                if (m.timestamp() == targetTimestamp) {
+                    for (AttachmentRecord att : m.attachments()) {
+                        attachmentsById.remove(att.id());
+                        deleteAttachmentBlobQuietly(att.id());
+                    }
+                    MessageRecord updated = new MessageRecord(
+                        m.id(), m.chatId(), m.senderId(), m.senderName(), m.direction(),
+                        "", m.timestamp(), true, List.of(),
+                        0L, null, null,
+                        m.editedAt(), m.editCount(),
+                        forEveryone || m.deletedForEveryone(),
+                        !forEveryone || m.deletedForMe(),
+                        m.receiptStatus(), Map.of(), m.expiresInSeconds()
+                    );
+                    list.set(i, updated);
+                    persistLocked();
+                    appendEventLocked("delete", chatId.trim(), m.id(), System.currentTimeMillis());
+                    return updated;
+                }
+            }
+            return null;
+        }
+    }
+
+    /** Updates delivery/read receipt status on outbound messages sent to {@code chatId}. */
+    public void applyReceipt(String chatId, List<Long> timestamps, String status) {
+        if (chatId == null || timestamps == null || timestamps.isEmpty()) return;
+        synchronized (lock) {
+            List<MessageRecord> list = messagesByChat.get(chatId.trim());
+            if (list == null) return;
+            boolean changed = false;
+            Set<Long> targetSet = new LinkedHashSet<>(timestamps);
+            for (int i = 0; i < list.size(); i++) {
+                MessageRecord m = list.get(i);
+                if ("outbound".equals(m.direction()) && targetSet.contains(m.timestamp())) {
+                    boolean nextRead = m.read() || "read".equals(status);
+                    String nextStatus = "read".equals(m.receiptStatus()) ? "read" : status;
+                    list.set(i, new MessageRecord(
+                        m.id(), m.chatId(), m.senderId(), m.senderName(), m.direction(),
+                        m.text(), m.timestamp(), nextRead, m.attachments(),
+                        m.replyToTimestamp(), m.quoteText(), m.quoteAuthor(),
+                        m.editedAt(), m.editCount(), m.deletedForEveryone(), m.deletedForMe(),
+                        nextStatus, m.reactions(), m.expiresInSeconds()
+                    ));
+                    changed = true;
+                }
+            }
+            if (changed) {
+                persistLocked();
+                appendEventLocked("receipt", chatId.trim(), null, System.currentTimeMillis());
+            }
+        }
+    }
+
+    /** Looks up a message in {@code chatId} by its timestamp (or message id string). */
+    public MessageRecord findMessage(String chatId, long timestamp) {
+        if (chatId == null || timestamp <= 0L) return null;
+        synchronized (lock) {
+            List<MessageRecord> list = messagesByChat.get(chatId.trim());
+            if (list == null) return null;
+            for (MessageRecord m : list) {
+                if (m.timestamp() == timestamp) return m;
+            }
+            return null;
+        }
+    }
+
+    /** Returns the safety number verification state for {@code addressOrChatId} ({@code unverified|verified|changed}). */
+    public String getSafetyState(String addressOrChatId) {
+        if (addressOrChatId == null || addressOrChatId.isBlank()) return "unverified";
+        synchronized (lock) {
+            String key = addressOrChatId.trim();
+            String direct = identityTrustStates.get(key);
+            if (direct != null) return direct;
+            ChatRecord chat = findChat(key);
+            if (chat != null && chat.aci() != null && identityTrustStates.containsKey(chat.aci())) {
+                return identityTrustStates.get(chat.aci());
+            }
+            return chat != null ? chat.safetyState() : "unverified";
+        }
+    }
+
+    /** Marks a contact's current identity key as verified and clears any safety-number-changed send lock. */
+    public void markSafetyVerified(String addressOrChatId) {
+        if (addressOrChatId == null || addressOrChatId.isBlank()) return;
+        synchronized (lock) {
+            String key = addressOrChatId.trim();
+            ChatRecord chat = findChat(key);
+            String identityName = (chat != null && chat.aci() != null) ? chat.aci() : key;
+            identityTrustStates.put(identityName, "verified");
+            if (chat != null) {
+                chats.put(chat.id(), copyChatWith(
+                    chat, null, null, null, null, null, null, null, "verified", null, null, null, null
+                ));
+            }
+            persistLocked();
+            appendEventLocked("safety_verified", chat != null ? chat.id() : key, null, System.currentTimeMillis());
+        }
+    }
+
+    /** Returns persisted local profile settings. */
+    public ProfileState profile() {
+        synchronized (lock) {
+            return profile;
+        }
+    }
+
+    /** Updates persisted local profile settings. */
+    public ProfileState saveProfile(String displayName, String about, String aboutEmoji, String username) {
+        synchronized (lock) {
+            profile = new ProfileState(
+                displayName != null ? displayName : profile.displayName(),
+                about != null ? about : profile.about(),
+                aboutEmoji != null ? aboutEmoji : profile.aboutEmoji(),
+                username != null ? username : profile.username()
+            );
+            persistLocked();
+            return profile;
+        }
+    }
+
+    /** Returns persisted privacy preferences. */
+    public PrivacyState privacy() {
+        synchronized (lock) {
+            return privacy;
+        }
+    }
+
+    /** Updates persisted privacy preferences. */
+    public PrivacyState savePrivacy(
+        Boolean readReceipts,
+        Boolean typingIndicators,
+        Boolean linkPreviews,
+        Boolean sealedSender,
+        Integer defaultDisappearingSeconds,
+        String phoneNumberSharing
+    ) {
+        synchronized (lock) {
+            privacy = new PrivacyState(
+                readReceipts != null ? readReceipts : privacy.readReceipts(),
+                typingIndicators != null ? typingIndicators : privacy.typingIndicators(),
+                linkPreviews != null ? linkPreviews : privacy.linkPreviews(),
+                sealedSender != null ? sealedSender : privacy.sealedSender(),
+                defaultDisappearingSeconds != null ? Math.max(0, defaultDisappearingSeconds) : privacy.defaultDisappearingSeconds(),
+                phoneNumberSharing != null && !phoneNumberSharing.isBlank() ? phoneNumberSharing : privacy.phoneNumberSharing()
+            );
+            persistLocked();
+            return privacy;
+        }
+    }
+
+    /** Appends a live inbound/state event to the in-memory ring buffer for {@code GET /events?after=<seq>}. */
+    public void recordLiveEvent(String type, String chatId, String messageId, long timestamp, JSONObject extra) {
+        synchronized (lock) {
+            requireCurrent();
+            appendEventLocked(type, chatId, messageId, timestamp, extra);
+        }
+    }
+
+    /** Returns live events strictly after {@code afterSeq}, capped at {@code limit}, along with the latest sequence. */
+    public JSONObject pollEvents(long afterSeq, int limit) throws JSONException {
+        int max = Math.max(1, Math.min(limit, 200));
+        JSONArray out = new JSONArray();
+        long latestSeq;
+        synchronized (lock) {
+            requireCurrent();
+            latestSeq = nextEventSeq - 1L;
+            for (JSONObject ev : liveEvents) {
+                if (ev.optLong("seq", 0L) > afterSeq) {
+                    out.put(new JSONObject(ev.toString()));
+                    if (out.length() >= max) break;
+                }
+            }
+        }
+        return new JSONObject()
+            .put("ok", true)
+            .put("after", afterSeq)
+            .put("latestSeq", Math.max(0L, latestSeq))
+            .put("events", out);
+    }
+
+    private void appendEventLocked(String type, String chatId, String messageId, long timestamp) {
+        appendEventLocked(type, chatId, messageId, timestamp, null);
+    }
+
+    private void appendEventLocked(String type, String chatId, String messageId, long timestamp, JSONObject extra) {
+        try {
+            long seq = nextEventSeq++;
+            JSONObject ev = new JSONObject()
+                .put("seq", seq)
+                .put("type", type)
+                .put("chatId", chatId == null ? JSONObject.NULL : chatId)
+                .put("messageId", messageId == null ? JSONObject.NULL : messageId)
+                .put("timestamp", timestamp > 0L ? timestamp : System.currentTimeMillis());
+            if (extra != null) {
+                for (Iterator<String> it = extra.keys(); it.hasNext(); ) {
+                    String k = it.next();
+                    ev.put(k, extra.get(k));
+                }
+            }
+            liveEvents.add(ev);
+            if (liveEvents.size() > MAX_LIVE_EVENTS) {
+                liveEvents.subList(0, liveEvents.size() - MAX_LIVE_EVENTS).clear();
+            }
+        } catch (JSONException ignored) {
+        }
+    }
+
+    private static ChatRecord copyChatWith(
+        ChatRecord prior,
+        String title,
+        Boolean pinned,
+        Boolean muted,
+        Boolean archived,
+        Boolean blocked,
+        Integer disappearingSeconds,
+        Integer unreadCount,
+        String safetyState,
+        List<String> members,
+        List<String> admins,
+        Boolean adminOnly,
+        String description
+    ) {
+        return new ChatRecord(
+            prior.id(),
+            prior.type(),
+            title != null ? title : prior.title(),
+            prior.number(),
+            prior.aci(),
+            prior.lastMessage(),
+            prior.lastMessageAt(),
+            unreadCount != null ? Math.max(0, unreadCount) : prior.unreadCount(),
+            pinned != null ? pinned : prior.pinned(),
+            muted != null ? muted : prior.muted(),
+            archived != null ? archived : prior.archived(),
+            blocked != null ? blocked : prior.blocked(),
+            disappearingSeconds != null ? Math.max(0, disappearingSeconds) : prior.disappearingSeconds(),
+            safetyState != null ? safetyState : prior.safetyState(),
+            members != null ? members : prior.memberIds(),
+            admins != null ? admins : prior.adminIds(),
+            adminOnly != null ? adminOnly : prior.adminOnly(),
+            description != null ? description : prior.description()
+        );
     }
 
     private Path attachmentsDir() {
@@ -561,6 +1363,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     private void deleteAttachmentBlobQuietly(String attachmentId) {
         if (!SignalAttachmentCrypto.isValidAttachmentId(attachmentId)) return;
         try {
+            requireCurrent();
             Files.deleteIfExists(attachmentBlobPath(attachmentId.trim()));
         } catch (IOException ignored) {
         }
@@ -728,35 +1531,48 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
 
     private void requireCurrent() {
         if (retired) throw new IllegalStateException("Signal store retired");
+        if (isStoreLocked()) throw new IllegalStateException("STORE_LOCKED: refusing to access unreadable Signal store");
     }
 
     /** Permanently wipes all Signal credentials, protocol keys, sessions, chats, and encrypted store files. */
     public void wipe() {
         synchronized (lock) {
             requireCurrent();
-            account = null;
-            remoteIdentities.clear();
-            sessions.clear();
-            preKeys.clear();
-            signedPreKeys.clear();
-            kyberPreKeys.clear();
-            kyberUsedBaseKeys.clear();
-            senderKeys.clear();
-            chats.clear();
-            messagesByChat.clear();
-            attachmentsById.clear();
             try {
-                Files.deleteIfExists(storeFile);
                 Path blobsDir = attachmentsDir();
-                if (Files.exists(blobsDir)) {
+                if (!Files.notExists(blobsDir)) {
                     try (var stream = Files.walk(blobsDir)) {
                         var paths = stream.sorted(Comparator.reverseOrder()).iterator();
                         while (paths.hasNext()) Files.deleteIfExists(paths.next());
                     }
                 }
-            } catch (IOException failed) {
+                Files.deleteIfExists(storeFile);
+                if (keyAlias != null) {
+                    KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
+                    ks.load(null);
+                    ks.deleteEntry(keyAlias);
+                    cipherEngine = null;
+                }
+            } catch (GeneralSecurityException | IOException failed) {
                 throw new IllegalStateException("Could not clear Signal state", failed);
             }
+            account = null;
+            profile = new ProfileState(null, null, null, null);
+            privacy = PrivacyState.defaults();
+            nextPreKeyId = 1;
+            remoteIdentities.clear();
+            identityTrustStates.clear();
+            sessions.clear();
+            preKeys.clear();
+            signedPreKeys.clear();
+            kyberPreKeys.clear();
+            lastResortKyberPreKeyIds.clear();
+            kyberUsedBaseKeys.clear();
+            senderKeys.clear();
+            chats.clear();
+            messagesByChat.clear();
+            attachmentsById.clear();
+            liveEvents.clear();
         }
     }
 
@@ -783,14 +1599,24 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
 
     @Override public IdentityKeyStore.IdentityChange saveIdentity(SignalProtocolAddress address, IdentityKey identityKey) {
         synchronized (lock) {
-            String key = addressKey(address);
+            String key = identityKeyName(address);
             String encoded = Base64.getEncoder().encodeToString(identityKey.serialize());
             String prior = remoteIdentities.put(key, encoded);
-            persistLocked();
-            if (prior == null || prior.equals(encoded)) {
-                return IdentityKeyStore.IdentityChange.NEW_OR_UNCHANGED;
+            boolean replaced = prior != null && !prior.equals(encoded);
+            if (replaced) {
+                identityTrustStates.put(key, "changed");
+                ChatRecord chat = findChat(key);
+                if (chat != null) {
+                    chats.put(chat.id(), copyChatWith(
+                        chat, null, null, null, null, null, null, null, "changed", null, null, null, null
+                    ));
+                }
+                appendEventLocked("safety_changed", chat != null ? chat.id() : key, null, System.currentTimeMillis());
             }
-            return IdentityKeyStore.IdentityChange.REPLACED_EXISTING;
+            persistLocked();
+            return replaced
+                ? IdentityKeyStore.IdentityChange.REPLACED_EXISTING
+                : IdentityKeyStore.IdentityChange.NEW_OR_UNCHANGED;
         }
     }
 
@@ -800,16 +1626,27 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         IdentityKeyStore.Direction direction
     ) {
         synchronized (lock) {
-            String stored = remoteIdentities.get(addressKey(address));
-            if (stored == null) return true;
+            String key = identityKeyName(address);
+            String stored = remoteIdentities.get(key);
             String encoded = Base64.getEncoder().encodeToString(identityKey.serialize());
+            if (direction == IdentityKeyStore.Direction.RECEIVING) {
+                // Signal-Android trust model: never drop incoming messages on key change; record changed state instead.
+                if (stored != null && !stored.equals(encoded)) {
+                    identityTrustStates.put(key, "changed");
+                }
+                return true;
+            }
+            if (stored == null) return true;
+            if ("changed".equals(identityTrustStates.get(key))) {
+                return false;
+            }
             return stored.equals(encoded);
         }
     }
 
     @Override public IdentityKey getIdentity(SignalProtocolAddress address) {
         synchronized (lock) {
-            String encoded = remoteIdentities.get(addressKey(address));
+            String encoded = remoteIdentities.get(identityKeyName(address));
             if (encoded == null) return null;
             try {
                 return new IdentityKey(Base64.getDecoder().decode(encoded));
@@ -817,6 +1654,24 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 return null;
             }
         }
+    }
+
+    /** Returns the stored remote IdentityKey for an ACI/address name, or null if unknown. */
+    public IdentityKey getIdentityByName(String name) {
+        if (name == null || name.isBlank()) return null;
+        synchronized (lock) {
+            String encoded = remoteIdentities.get(name.trim());
+            if (encoded == null) return null;
+            try {
+                return new IdentityKey(Base64.getDecoder().decode(encoded));
+            } catch (InvalidKeyException invalid) {
+                return null;
+            }
+        }
+    }
+
+    private static String identityKeyName(SignalProtocolAddress address) {
+        return address.getName();
     }
 
     @Override public SessionRecord loadSession(SignalProtocolAddress address) {
@@ -1035,6 +1890,15 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 throw new ReusedBaseKeyException("Kyber prekey base key already used");
             }
             kyberUsedBaseKeys.put(usageKey, "1");
+            while (kyberUsedBaseKeys.size() > MAX_KYBER_USED_BASE_KEYS) {
+                Iterator<String> oldest = kyberUsedBaseKeys.keySet().iterator();
+                if (!oldest.hasNext()) break;
+                oldest.next();
+                oldest.remove();
+            }
+            if (!lastResortKyberPreKeyIds.contains(kyberPreKeyId)) {
+                kyberPreKeys.remove(kyberPreKeyId);
+            }
             persistLocked();
         }
     }
@@ -1065,23 +1929,34 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
 
     private void loadFromDisk() {
         synchronized (lock) {
-            if (!Files.isRegularFile(storeFile)) return;
+            if (Files.notExists(storeFile)) return;
             try {
+                if (!Files.isRegularFile(storeFile)) throw new IOException("Invalid Signal store");
                 byte[] encrypted = Files.readAllBytes(storeFile);
-                byte[] plaintext = cipherEngine.decrypt(encrypted);
+                byte[] plaintext = cipherLocked().decrypt(encrypted);
                 JSONObject root = new JSONObject(new String(plaintext, StandardCharsets.UTF_8));
                 readAccount(root.optJSONObject("account"));
-                readStringMap(root.optJSONObject("remoteIdentities"), remoteIdentities);
+                readProfile(root.optJSONObject("profile"));
+                readPrivacy(root.optJSONObject("privacy"));
+                readRemoteIdentities(root.optJSONObject("remoteIdentities"));
+                readStringMap(root.optJSONObject("identityTrustStates"), identityTrustStates);
                 readStringMap(root.optJSONObject("sessions"), sessions);
                 readIntMap(root.optJSONObject("preKeys"), preKeys);
                 readIntMap(root.optJSONObject("signedPreKeys"), signedPreKeys);
                 readIntMap(root.optJSONObject("kyberPreKeys"), kyberPreKeys);
+                readIntSet(root.optJSONArray("lastResortKyberPreKeyIds"), lastResortKyberPreKeyIds);
                 readStringMap(root.optJSONObject("kyberUsedBaseKeys"), kyberUsedBaseKeys);
                 readStringMap(root.optJSONObject("senderKeys"), senderKeys);
                 readChats(root.optJSONArray("chats"));
                 readMessages(root.optJSONObject("messagesByChat"));
-            } catch (Exception unreadable) {
-                throw new IllegalStateException("Cannot read encrypted Signal state", unreadable);
+                int maxExisting = 0;
+                for (Integer id : preKeys.keySet()) maxExisting = Math.max(maxExisting, id);
+                for (Integer id : signedPreKeys.keySet()) maxExisting = Math.max(maxExisting, id);
+                for (Integer id : kyberPreKeys.keySet()) maxExisting = Math.max(maxExisting, id);
+                nextPreKeyId = Math.max(root.optInt("nextPreKeyId", 1), maxExisting + 1);
+            } catch (Exception failed) {
+                // Fail closed: never overwrite an existing encrypted store if initial load fails.
+                storeLockError = failed.getClass().getSimpleName();
             }
         }
     }
@@ -1093,11 +1968,18 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             if (account != null) {
                 root.put("account", writeAccount(account));
             }
+            root.put("profile", profile.toJson());
+            root.put("privacy", privacy.toJson());
+            root.put("nextPreKeyId", nextPreKeyId);
             root.put("remoteIdentities", new JSONObject(remoteIdentities));
+            root.put("identityTrustStates", new JSONObject(identityTrustStates));
             root.put("sessions", new JSONObject(sessions));
             root.put("preKeys", writeIntMap(preKeys));
             root.put("signedPreKeys", writeIntMap(signedPreKeys));
             root.put("kyberPreKeys", writeIntMap(kyberPreKeys));
+            JSONArray lastResortArr = new JSONArray();
+            for (Integer id : lastResortKyberPreKeyIds) lastResortArr.put(id);
+            root.put("lastResortKyberPreKeyIds", lastResortArr);
             root.put("kyberUsedBaseKeys", new JSONObject(kyberUsedBaseKeys));
             root.put("senderKeys", new JSONObject(senderKeys));
             JSONArray chatsArr = new JSONArray();
@@ -1114,7 +1996,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 msgRoot.put(entry.getKey(), arr);
             }
             root.put("messagesByChat", msgRoot);
-            byte[] encrypted = cipherEngine.encrypt(root.toString().getBytes(StandardCharsets.UTF_8));
+            byte[] encrypted = cipherLocked().encrypt(root.toString().getBytes(StandardCharsets.UTF_8));
             writePrivateBytes(storeFile, encrypted);
         } catch (JSONException | GeneralSecurityException | IOException failed) {
             throw new IllegalStateException("Failed to persist encrypted Signal store", failed);
@@ -1185,6 +2067,71 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         return obj;
     }
 
+    private void readProfile(JSONObject obj) {
+        if (obj == null) return;
+        profile = new ProfileState(
+            optNullableString(obj, "displayName"),
+            optNullableString(obj, "about"),
+            optNullableString(obj, "aboutEmoji"),
+            optNullableString(obj, "username")
+        );
+    }
+
+    private void readPrivacy(JSONObject obj) {
+        if (obj == null) return;
+        privacy = new PrivacyState(
+            obj.optBoolean("readReceipts", true),
+            obj.optBoolean("typingIndicators", true),
+            obj.optBoolean("linkPreviews", false),
+            obj.optBoolean("sealedSender", true),
+            Math.max(0, obj.optInt("defaultDisappearingSeconds", 0)),
+            obj.optString("phoneNumberSharing", "contacts")
+        );
+    }
+
+    private void readRemoteIdentities(JSONObject obj) {
+        if (obj == null) return;
+        for (Iterator<String> keys = obj.keys(); keys.hasNext(); ) {
+            String rawKey = keys.next();
+            String val = obj.optString(rawKey, null);
+            if (val == null) continue;
+            // Migrate legacy "<name>.<deviceId>" keys to account-level "<name>" keys.
+            int dot = rawKey.lastIndexOf('.');
+            String normalized = rawKey;
+            if (dot > 0 && dot + 1 < rawKey.length()) {
+                boolean allDigits = true;
+                for (int i = dot + 1; i < rawKey.length(); i++) {
+                    if (!Character.isDigit(rawKey.charAt(i))) {
+                        allDigits = false;
+                        break;
+                    }
+                }
+                if (allDigits) {
+                    normalized = rawKey.substring(0, dot);
+                }
+            }
+            remoteIdentities.put(normalized, val);
+        }
+    }
+
+    private static void readIntSet(JSONArray arr, Set<Integer> target) {
+        if (arr == null) return;
+        for (int i = 0; i < arr.length(); i++) {
+            int val = arr.optInt(i, -1);
+            if (val > 0) target.add(val);
+        }
+    }
+
+    private static List<String> readStringList(JSONArray arr) {
+        if (arr == null) return List.of();
+        List<String> out = new ArrayList<>(arr.length());
+        for (int i = 0; i < arr.length(); i++) {
+            String v = arr.optString(i, "").trim();
+            if (!v.isEmpty()) out.add(v);
+        }
+        return out;
+    }
+
     private void readChats(JSONArray arr) {
         if (arr == null) return;
         for (int i = 0; i < arr.length(); i++) {
@@ -1202,7 +2149,17 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     optNullableString(obj, "aci"),
                     optNullableString(obj, "lastMessage"),
                     obj.optLong("lastMessageAt", 0L),
-                    obj.optInt("unreadCount", 0)
+                    obj.optInt("unreadCount", 0),
+                    obj.optBoolean("pinned", false),
+                    obj.optBoolean("muted", false),
+                    obj.optBoolean("archived", false),
+                    obj.optBoolean("blocked", false),
+                    Math.max(0, obj.optInt("disappearingSeconds", 0)),
+                    obj.optString("safetyState", "unverified"),
+                    readStringList(obj.optJSONArray("members")),
+                    readStringList(obj.optJSONArray("admins")),
+                    obj.optBoolean("adminOnly", false),
+                    optNullableString(obj, "description")
                 )
             );
         }
@@ -1229,6 +2186,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                         }
                     }
                 }
+                Map<String, String> reactions = new LinkedHashMap<>();
+                readStringMap(item.optJSONObject("reactions"), reactions);
                 list.add(
                     new MessageRecord(
                         item.optString("id", ""),
@@ -1239,7 +2198,17 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                         item.optString("text", ""),
                         item.optLong("timestamp", 0L),
                         item.optBoolean("read", false),
-                        attachments
+                        attachments,
+                        item.optLong("replyToTimestamp", 0L),
+                        optNullableString(item, "quoteText"),
+                        optNullableString(item, "quoteAuthor"),
+                        item.optLong("editedAt", 0L),
+                        item.optInt("editCount", 0),
+                        item.optBoolean("deletedForEveryone", false),
+                        item.optBoolean("deletedForMe", false),
+                        optNullableString(item, "receiptStatus"),
+                        reactions,
+                        Math.max(0, item.optInt("expiresInSeconds", 0))
                     )
                 );
             }
@@ -1271,7 +2240,146 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             Files.setPosixFilePermissions(tmp, FILE_PRIVATE);
         } catch (UnsupportedOperationException | IOException ignored) {
         }
-        Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        try {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException fallback) {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private static final class PniProtocolStoreView implements SignalProtocolStore {
+        private final SignalEncryptedStore delegate;
+
+        PniProtocolStoreView(SignalEncryptedStore delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override public IdentityKeyPair getIdentityKeyPair() {
+            synchronized (delegate.lock) {
+                if (delegate.account == null || delegate.account.pniIdentityKeyPairBase64() == null) {
+                    return delegate.getIdentityKeyPair();
+                }
+                try {
+                    return new IdentityKeyPair(Base64.getDecoder().decode(delegate.account.pniIdentityKeyPairBase64()));
+                } catch (InvalidKeyException invalid) {
+                    throw new IllegalStateException("Stored Signal PNI identity key pair is corrupt", invalid);
+                }
+            }
+        }
+
+        @Override public int getLocalRegistrationId() {
+            synchronized (delegate.lock) {
+                if (delegate.account == null) return 0;
+                return delegate.account.pniRegistrationId() > 0
+                    ? delegate.account.pniRegistrationId()
+                    : delegate.account.aciRegistrationId();
+            }
+        }
+
+        @Override public IdentityKeyStore.IdentityChange saveIdentity(SignalProtocolAddress address, IdentityKey identityKey) {
+            return delegate.saveIdentity(address, identityKey);
+        }
+
+        @Override public boolean isTrustedIdentity(SignalProtocolAddress address, IdentityKey identityKey, IdentityKeyStore.Direction direction) {
+            return delegate.isTrustedIdentity(address, identityKey, direction);
+        }
+
+        @Override public IdentityKey getIdentity(SignalProtocolAddress address) {
+            return delegate.getIdentity(address);
+        }
+
+        @Override public SessionRecord loadSession(SignalProtocolAddress address) {
+            return delegate.loadSession(address);
+        }
+
+        @Override public List<SessionRecord> loadExistingSessions(List<SignalProtocolAddress> addresses) throws NoSessionException {
+            return delegate.loadExistingSessions(addresses);
+        }
+
+        @Override public List<Integer> getSubDeviceSessions(String name) {
+            return delegate.getSubDeviceSessions(name);
+        }
+
+        @Override public void storeSession(SignalProtocolAddress address, SessionRecord record) {
+            delegate.storeSession(address, record);
+        }
+
+        @Override public boolean containsSession(SignalProtocolAddress address) {
+            return delegate.containsSession(address);
+        }
+
+        @Override public void deleteSession(SignalProtocolAddress address) {
+            delegate.deleteSession(address);
+        }
+
+        @Override public void deleteAllSessions(String name) {
+            delegate.deleteAllSessions(name);
+        }
+
+        @Override public PreKeyRecord loadPreKey(int preKeyId) throws InvalidKeyIdException {
+            return delegate.loadPreKey(preKeyId);
+        }
+
+        @Override public void storePreKey(int preKeyId, PreKeyRecord record) {
+            delegate.storePreKey(preKeyId, record);
+        }
+
+        @Override public boolean containsPreKey(int preKeyId) {
+            return delegate.containsPreKey(preKeyId);
+        }
+
+        @Override public void removePreKey(int preKeyId) {
+            delegate.removePreKey(preKeyId);
+        }
+
+        @Override public SignedPreKeyRecord loadSignedPreKey(int signedPreKeyId) throws InvalidKeyIdException {
+            return delegate.loadSignedPreKey(signedPreKeyId);
+        }
+
+        @Override public List<SignedPreKeyRecord> loadSignedPreKeys() {
+            return delegate.loadSignedPreKeys();
+        }
+
+        @Override public void storeSignedPreKey(int signedPreKeyId, SignedPreKeyRecord record) {
+            delegate.storeSignedPreKey(signedPreKeyId, record);
+        }
+
+        @Override public boolean containsSignedPreKey(int signedPreKeyId) {
+            return delegate.containsSignedPreKey(signedPreKeyId);
+        }
+
+        @Override public void removeSignedPreKey(int signedPreKeyId) {
+            delegate.removeSignedPreKey(signedPreKeyId);
+        }
+
+        @Override public KyberPreKeyRecord loadKyberPreKey(int kyberPreKeyId) throws InvalidKeyIdException {
+            return delegate.loadKyberPreKey(kyberPreKeyId);
+        }
+
+        @Override public List<KyberPreKeyRecord> loadKyberPreKeys() {
+            return delegate.loadKyberPreKeys();
+        }
+
+        @Override public void storeKyberPreKey(int kyberPreKeyId, KyberPreKeyRecord record) {
+            delegate.storeKyberPreKey(kyberPreKeyId, record);
+        }
+
+        @Override public boolean containsKyberPreKey(int kyberPreKeyId) {
+            return delegate.containsKyberPreKey(kyberPreKeyId);
+        }
+
+        @Override public void markKyberPreKeyUsed(int kyberPreKeyId, int signedPreKeyId, ECPublicKey baseKey)
+            throws ReusedBaseKeyException {
+            delegate.markKyberPreKeyUsed(kyberPreKeyId, signedPreKeyId, baseKey);
+        }
+
+        @Override public void storeSenderKey(SignalProtocolAddress sender, UUID distributionId, SenderKeyRecord record) {
+            delegate.storeSenderKey(sender, distributionId, record);
+        }
+
+        @Override public SenderKeyRecord loadSenderKey(SignalProtocolAddress sender, UUID distributionId) {
+            return delegate.loadSenderKey(sender, distributionId);
+        }
     }
 
     private static final class AesGcmCipherEngine implements CipherEngine {

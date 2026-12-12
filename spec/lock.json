@@ -251,7 +251,7 @@
         "b2923051a890"
       ],
       "Story: Run Alpha's agent on the phone / The agent is Alpha, made by Alpha Compute, with a system prompt": [
-        "94b6bc62a95a",
+        "9612b0ce9929",
         "d112cecddc0f"
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
@@ -271,8 +271,8 @@
         "2f0d9257d8d7"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
-        "c4f1f3b22011",
-        "37372bb659da",
+        "90fb7eeec216",
+        "ac0c39f1a557",
         "74f851e4d5eb"
       ],
       "Story: Run Alpha's agent on the phone / Slack questions use the owner's dated message history, and an exact Slack send waits for review": [
@@ -320,52 +320,52 @@
       ],
       "Story: Run Alpha's agent on the phone / The page reaches exactly the routes its platform services call, and nothing else": [
         "5c9cb9396bc2",
-        "3404967f289d"
+        "934f66f494d4"
       ],
-      "Story: Run Alpha's agent on the phone / Signal's resident account contract reserves its four actions and account routes for Alpha's Signal plugin": [
-        "cbc12d8f5da1",
-        "9d07250ceb6e",
-        "bca63932b1ee"
+      "Story: Run Alpha's agent on the phone / Signal's resident account contract reserves its actions and account routes for Alpha's Signal plugin": [
+        "efc047a5af78",
+        "3f58d5d2d2dc",
+        "6e40b4ddc3cf"
       ],
       "Story: Run Alpha's agent on the phone / The local browser can request a private transcription of a reviewed note": [
         "db92a6bc67d0",
         "ff98bb9d4aff",
-        "bca63932b1ee"
+        "6e40b4ddc3cf"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native speech transport can call the resident recognizer": [
         "dbec7b4f08a1",
         "ab70a2c6afa7",
-        "bca63932b1ee"
+        "6e40b4ddc3cf"
       ],
       "Story: Run Alpha's agent on the phone / Android's digest inbox verifies the launch before admitting results": [
         "9d632bdbf825",
         "c468c6340334",
-        "bca63932b1ee"
+        "6e40b4ddc3cf"
       ],
       "Story: Run Alpha's agent on the phone / A browser can confirm only its own recording cleanup": [
         "3585f69a5637",
         "8e2d0eb2311d",
-        "bca63932b1ee"
+        "6e40b4ddc3cf"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's native channel can verify that a reviewed recording was erased": [
         "759c8226595b",
         "156996ac25e9",
-        "8141b994a352"
+        "959b25feed16"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts": [
         "ded78383e1ab",
         "bcd1b83a0537",
-        "114f8957665d"
+        "e7bce875e595"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's own review of a recap's Phone Messages can prepare or record it": [
         "a5e5b6d3d0f8",
         "0304fb76fcd3",
-        "411f5cb2ccf8"
+        "e2feb5aa40f6"
       ],
       "Story: Run Alpha's agent on the phone / The page names the query values each gated route can receive": [
         "b5c51c14bbe7",
         "d2c8bd99442b",
-        "bca63932b1ee"
+        "6e40b4ddc3cf"
       ],
       "Story: Run Alpha's agent on the phone / The agent keeps its memory across restarts, without embeddings": [
         "7e7151f98cf5",
@@ -403,12 +403,12 @@
       "Story: Build the pack only from the pinned eliza / A pack is admitted only when its manifest names the pinned commit, Node 26, the local speech module, the plugins it carries, the Alpha product plugin, a pinned workflow worker and every allowed action": [
         "78c83e0f9887",
         "9663462a5dd2",
-        "366bd8a96b85"
+        "32c9d1d3727c"
       ],
       "Story: Build the pack only from the pinned eliza / Every package the bundle carries is the pinned eliza's, except the pack's entry and Alpha's product plugin": [
         "1184ef8f65bc",
         "dafeeb185755",
-        "366bd8a96b85"
+        "32c9d1d3727c"
       ],
       "Story: Build the pack only from the pinned eliza / The launch names the pack's pinned workflow worker, and the agent refuses any other with its configuration code": [
         "a8f3daf1f3eb",
@@ -21684,7 +21684,7 @@
         "1d1839e397fe"
       ],
       "Story: Link and use my Signal account on my phone / The chats show only while the agent says the account is linked, and linking shows otherwise": [
-        "9207432263ef",
+        "fa326ba710ed",
         "aed64447fc79"
       ],
       "Story: Link and use my Signal account on my phone / Signal says it is not on the phone while the agent answers that it has no Signal, instead of waiting for a link": [

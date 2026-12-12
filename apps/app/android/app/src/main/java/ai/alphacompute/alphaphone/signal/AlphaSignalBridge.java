@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.signal;
 
 import android.content.Context;
+import android.util.Log;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -51,8 +52,9 @@ public final class AlphaSignalBridge {
     private static final int MAX_ATTACHMENTS_PER_MESSAGE = 4;
     private static final int MAX_FILENAME_CHARS = 180;
     private static final int MAX_CONTENT_TYPE_CHARS = 128;
+    private static final String TAG = "AlphaSignalBridge";
     private static final int SOCKET_TIMEOUT_MS = 25_000;
-    private static final int MAX_TEXT_CHARS = 8_192;
+    private static final int MAX_TEXT_CHARS = 4_096;
     private static final int MAX_DEVICE_NAME_CHARS = 64;
     private static final int TOKEN_BYTE_LENGTH = 32;
 
@@ -163,11 +165,11 @@ public final class AlphaSignalBridge {
             ServerSocket server = new ServerSocket(0, 16, loopback);
             String token = mintHexToken();
             ThreadPoolExecutor workers = new ThreadPoolExecutor(
-                1,
+                4,
                 8,
                 30L,
                 TimeUnit.SECONDS,
-                new ArrayBlockingQueue<>(16),
+                new ArrayBlockingQueue<>(32),
                 r -> {
                     Thread t = new Thread(r, "AlphaSignalBridgeWorker");
                     t.setDaemon(true);
@@ -291,7 +293,12 @@ public final class AlphaSignalBridge {
 
     private Reply processHttpRequest(InputStream in, int boundPort) throws IOException {
         int[] headerBudget = new int[] { MAX_HEADER_BYTES };
-        String startLine = readCrLfLine(in, headerBudget);
+        String startLine;
+        try {
+            startLine = readCrLfLine(in, headerBudget);
+        } catch (EOFException truncated) {
+            return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Truncated HTTP request");
+        }
         if (startLine == null) {
             return Reply.fail(431, "Request Header Fields Too Large", "HEADERS_TOO_LARGE", "HTTP headers exceed 8 KiB");
         }
@@ -316,7 +323,12 @@ public final class AlphaSignalBridge {
         boolean originPresent = false;
         int seenHeaders = 0;
         while (true) {
-            String line = readCrLfLine(in, headerBudget);
+            String line;
+            try {
+                line = readCrLfLine(in, headerBudget);
+            } catch (EOFException truncated) {
+                return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Truncated HTTP headers");
+            }
             if (line == null) {
                 return Reply.fail(431, "Request Header Fields Too Large", "HEADERS_TOO_LARGE", "HTTP headers exceed 8 KiB");
             }
@@ -355,8 +367,8 @@ public final class AlphaSignalBridge {
         if (!verifyBearerAuth(headers.get("authorization"))) {
             return Reply.fail(401, "Unauthorized", "UNAUTHORIZED", "Valid Bearer token required");
         }
-        if (!"GET".equals(method) && !"POST".equals(method)) {
-            return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Only GET and POST are supported");
+        if (!"GET".equals(method) && !"POST".equals(method) && !"PATCH".equals(method) && !"DELETE".equals(method) && !"PUT".equals(method)) {
+            return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Unsupported HTTP method: " + method);
         }
 
         int qMark = target.indexOf('?');
@@ -366,7 +378,7 @@ public final class AlphaSignalBridge {
             return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Invalid request path");
         }
 
-        int allowedBodyBytes = ("POST".equals(method) && "/send-media".equals(rawPath))
+        int allowedBodyBytes = ("POST".equals(method) && ("/send-media".equals(rawPath) || "/attachments".equals(rawPath)))
             ? MAX_MEDIA_BODY_BYTES
             : MAX_BODY_BYTES;
         int bodyLength = 0;
@@ -472,7 +484,7 @@ public final class AlphaSignalBridge {
                     return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId is required");
                 }
                 if (text.isEmpty() || text.length() > MAX_TEXT_CHARS || text.indexOf('\0') >= 0) {
-                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "text must be 1..8192 non-null characters");
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "text must be 1.." + MAX_TEXT_CHARS + " non-null characters");
                 }
                 return Reply.ok(backend.sendMessage(chatId, text));
             }
@@ -490,13 +502,262 @@ public final class AlphaSignalBridge {
                 }
                 String text = req.isNull("text") ? "" : req.optString("text", "");
                 if (text.length() > MAX_TEXT_CHARS || text.indexOf('\0') >= 0) {
-                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "text must be <= 8192 non-null characters");
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "text must be <= " + MAX_TEXT_CHARS + " non-null characters");
                 }
                 List<SignalClientEngine.OutboundAttachment> attachments = parseOutboundAttachments(req);
                 if (attachments == null || attachments.isEmpty()) {
                     return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "At least one valid attachment is required");
                 }
                 return Reply.ok(backend.sendMediaMessage(chatId, text.trim(), attachments));
+            }
+            if ("/events".equals(path) || "/updates".equals(path)) {
+                if (!"GET".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected GET");
+                }
+                long after = parseLongQuery(query.get("after"), 0L);
+                int limit = parseIntQuery(query.get("limit"), 100, 1, 200);
+                return Reply.ok(backend.pollEvents(after, limit));
+            }
+            if ("/reply".equals(path)) {
+                if (!"POST".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+                }
+                JSONObject req = parseRequiredJson(body);
+                if (req == null) return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
+                String chatId = firstNonBlank(req.optString("chatId", ""), req.optString("chat", ""));
+                long replyTo = req.optLong("replyTo", req.optLong("targetTimestamp", 0L));
+                String text = firstNonBlank(req.optString("text", ""), req.optString("body", ""));
+                if (chatId.isEmpty() || containsControlChar(chatId) || replyTo <= 0L) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId and replyTo timestamp are required");
+                }
+                if (text.isEmpty() || text.length() > MAX_TEXT_CHARS || text.indexOf('\0') >= 0) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "text must be 1.." + MAX_TEXT_CHARS + " non-null characters");
+                }
+                return Reply.ok(backend.replyMessage(chatId, replyTo, text));
+            }
+            if ("/react".equals(path)) {
+                if (!"POST".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+                }
+                JSONObject req = parseRequiredJson(body);
+                if (req == null) return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
+                String chatId = firstNonBlank(req.optString("chatId", ""), req.optString("chat", ""));
+                long targetTs = req.optLong("message", req.optLong("targetTimestamp", 0L));
+                String emoji = req.optString("emoji", "").trim();
+                boolean remove = req.optBoolean("remove", emoji.isEmpty());
+                if (chatId.isEmpty() || containsControlChar(chatId) || targetTs <= 0L || emoji.length() > 16) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Valid chatId, targetTimestamp, and emoji are required");
+                }
+                return Reply.ok(backend.reactMessage(chatId, targetTs, emoji, remove));
+            }
+            if ("/edit".equals(path)) {
+                if (!"POST".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+                }
+                JSONObject req = parseRequiredJson(body);
+                if (req == null) return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
+                String chatId = firstNonBlank(req.optString("chatId", ""), req.optString("chat", ""));
+                long targetTs = req.optLong("message", req.optLong("targetTimestamp", 0L));
+                String text = firstNonBlank(req.optString("text", ""), req.optString("body", ""));
+                if (chatId.isEmpty() || containsControlChar(chatId) || targetTs <= 0L) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId and targetTimestamp are required");
+                }
+                if (text.isEmpty() || text.length() > MAX_TEXT_CHARS || text.indexOf('\0') >= 0) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "text must be 1.." + MAX_TEXT_CHARS + " non-null characters");
+                }
+                return Reply.ok(backend.editMessage(chatId, targetTs, text));
+            }
+            if ("/delete".equals(path)) {
+                if (!"POST".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+                }
+                JSONObject req = parseRequiredJson(body);
+                if (req == null) return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
+                String chatId = firstNonBlank(req.optString("chatId", ""), req.optString("chat", ""));
+                long targetTs = req.optLong("message", req.optLong("targetTimestamp", 0L));
+                boolean forEveryone = req.optBoolean("forEveryone", false);
+                if (chatId.isEmpty() || containsControlChar(chatId) || targetTs <= 0L) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId and targetTimestamp are required");
+                }
+                return Reply.ok(backend.deleteMessage(chatId, targetTs, forEveryone));
+            }
+            if ("/read".equals(path)) {
+                if (!"POST".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+                }
+                JSONObject req = parseRequiredJson(body);
+                if (req == null) return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
+                String chatId = firstNonBlank(req.optString("chatId", ""), req.optString("chat", ""));
+                long upTo = req.optLong("upTo", req.optLong("timestamp", 0L));
+                if (chatId.isEmpty() || containsControlChar(chatId)) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId is required");
+                }
+                return Reply.ok(backend.markRead(chatId, upTo));
+            }
+            if ("/typing".equals(path)) {
+                if (!"POST".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+                }
+                JSONObject req = parseRequiredJson(body);
+                if (req == null) return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
+                String chatId = firstNonBlank(req.optString("chatId", ""), req.optString("chat", ""));
+                boolean typing = req.optBoolean("typing", false);
+                if (chatId.isEmpty() || containsControlChar(chatId)) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId is required");
+                }
+                return Reply.ok(backend.sendTyping(chatId, typing));
+            }
+            if (path.startsWith("/chats/")) {
+                Reply chatActionReply = dispatchChatSubroute(method, path, body);
+                if (chatActionReply != null) {
+                    return chatActionReply;
+                }
+            }
+            if (path.startsWith("/safety-number/")) {
+                if (path.endsWith("/verify")) {
+                    if (!"POST".equals(method)) {
+                        return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+                    }
+                    String encoded = path.substring("/safety-number/".length(), path.length() - "/verify".length());
+                    String chatId = decodePathSegment(encoded).trim();
+                    if (chatId.isEmpty() || encoded.contains("/")) {
+                        return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Missing chatId");
+                    }
+                    return Reply.ok(backend.verifySafetyNumber(chatId));
+                }
+                if (!"GET".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected GET");
+                }
+                String encoded = path.substring("/safety-number/".length());
+                String chatId = decodePathSegment(encoded).trim();
+                if (chatId.isEmpty() || encoded.contains("/")) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Missing chatId");
+                }
+                return Reply.ok(backend.getSafetyNumber(chatId));
+            }
+            if ("/profile".equals(path)) {
+                if ("GET".equals(method)) {
+                    return Reply.ok(backend.getProfile());
+                }
+                if ("PATCH".equals(method) || "PUT".equals(method) || "POST".equals(method)) {
+                    JSONObject req = parseOptionalJson(body);
+                    return Reply.ok(backend.updateProfile(
+                        req.has("displayName") && !req.isNull("displayName") ? req.optString("displayName", "").trim() : null,
+                        req.has("about") && !req.isNull("about") ? req.optString("about", "").trim() : null,
+                        req.has("aboutEmoji") && !req.isNull("aboutEmoji") ? req.optString("aboutEmoji", "").trim() : null,
+                        req.has("username") && !req.isNull("username") ? req.optString("username", "").trim() : null
+                    ));
+                }
+                return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected GET or PATCH");
+            }
+            if ("/privacy".equals(path)) {
+                if ("GET".equals(method)) {
+                    return Reply.ok(backend.getPrivacy());
+                }
+                if ("PATCH".equals(method) || "PUT".equals(method) || "POST".equals(method)) {
+                    JSONObject req = parseOptionalJson(body);
+                    return Reply.ok(backend.updatePrivacy(
+                        req.has("readReceipts") ? req.optBoolean("readReceipts") : null,
+                        req.has("typingIndicators") ? req.optBoolean("typingIndicators") : null,
+                        req.has("linkPreviews") ? req.optBoolean("linkPreviews") : null,
+                        req.has("sealedSender") ? req.optBoolean("sealedSender") : null,
+                        req.has("defaultDisappearingSeconds") ? req.optInt("defaultDisappearingSeconds", 0) : null,
+                        req.has("phoneNumberSharing") && !req.isNull("phoneNumberSharing") ? req.optString("phoneNumberSharing", "").trim() : null
+                    ));
+                }
+                return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected GET or PATCH");
+            }
+            if ("/devices".equals(path)) {
+                if (!"GET".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected GET");
+                }
+                return Reply.ok(backend.listDevices());
+            }
+            if ("/devices/unlink".equals(path)) {
+                if (!"POST".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+                }
+                JSONObject req = parseRequiredJson(body);
+                if (req == null) return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
+                int deviceId = req.optInt("deviceId", 0);
+                if (deviceId <= 0) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Valid deviceId is required");
+                }
+                return Reply.ok(backend.unlinkDevice(deviceId));
+            }
+            if ("/groups".equals(path)) {
+                if (!"POST".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+                }
+                JSONObject req = parseRequiredJson(body);
+                if (req == null) return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
+                String title = req.optString("title", "").trim();
+                if (title.isEmpty() || title.length() > 128 || containsControlChar(title)) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Group title is required");
+                }
+                List<String> members = parseStringArray(req.optJSONArray("members"));
+                int disappearingSeconds = Math.max(0, req.optInt("disappearingSeconds", 0));
+                boolean adminOnly = req.optBoolean("adminOnly", false);
+                String description = req.has("description") && !req.isNull("description") ? req.optString("description", "").trim() : null;
+                return Reply.ok(backend.createGroup(title, members, disappearingSeconds, adminOnly, description));
+            }
+            if (path.startsWith("/groups/")) {
+                String rest = path.substring("/groups/".length());
+                if ("join".equals(rest)) {
+                    return Reply.fail(404, "Not Found", "NOT_FOUND", "Unknown endpoint: " + path);
+                }
+                int firstSlash = rest.indexOf('/');
+                if (firstSlash > 0) {
+                    String groupId = decodePathSegment(rest.substring(0, firstSlash)).trim();
+                    if (groupId.isEmpty()) {
+                        return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Missing groupId");
+                    }
+                    String suffix = rest.substring(firstSlash + 1);
+                    if ("members".equals(suffix)) {
+                        if (!"POST".equals(method)) {
+                            return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+                        }
+                        JSONObject req = parseRequiredJson(body);
+                        if (req == null) return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
+                        List<String> members = parseStringArray(req.optJSONArray("members"));
+                        if (members.isEmpty()) {
+                            return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "members array is required");
+                        }
+                        return Reply.ok(backend.updateGroup(groupId, null, null, members, null, null, null, null));
+                    }
+                    if (suffix.startsWith("members/")) {
+                        String encodedAci = suffix.substring("members/".length());
+                        if (!encodedAci.isEmpty() && !encodedAci.contains("/")) {
+                            if (!"DELETE".equals(method)) {
+                                return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected DELETE");
+                            }
+                            String aci = decodePathSegment(encodedAci).trim();
+                            if (aci.isEmpty()) {
+                                return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Missing member aci");
+                            }
+                            return Reply.ok(backend.updateGroup(groupId, null, null, null, List.of(aci), null, null, null));
+                        }
+                    }
+                    return Reply.fail(404, "Not Found", "NOT_FOUND", "Unknown endpoint: " + path);
+                }
+                if (!"PATCH".equals(method) && !"PUT".equals(method) && !"POST".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected PATCH");
+                }
+                if (rest.isEmpty()) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Missing groupId");
+                }
+                String groupId = decodePathSegment(rest).trim();
+                JSONObject req = parseOptionalJson(body);
+                return Reply.ok(backend.updateGroup(
+                    groupId,
+                    req.has("title") && !req.isNull("title") ? req.optString("title", "").trim() : null,
+                    req.has("adminOnly") ? req.optBoolean("adminOnly") : null,
+                    req.has("addMembers") ? parseStringArray(req.optJSONArray("addMembers")) : null,
+                    req.has("removeMembers") ? parseStringArray(req.optJSONArray("removeMembers")) : null,
+                    req.has("promoteAdmin") && !req.isNull("promoteAdmin") ? req.optString("promoteAdmin", "").trim() : null,
+                    req.has("demoteAdmin") && !req.isNull("demoteAdmin") ? req.optString("demoteAdmin", "").trim() : null,
+                    req.has("description") && !req.isNull("description") ? req.optString("description", "").trim() : null
+                ));
             }
             if (path.startsWith("/attachments/")) {
                 if (!"GET".equals(method)) {
@@ -526,8 +787,58 @@ public final class AlphaSignalBridge {
         } catch (JSONException malformed) {
             return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "Invalid JSON payload");
         } catch (RuntimeException failed) {
+            Log.e(TAG, "Unhandled Signal bridge error on " + method + " " + path, failed);
             return Reply.fail(500, "Internal Server Error", "INTERNAL_ERROR", "Signal bridge error");
         }
+    }
+
+    private Reply dispatchChatSubroute(String method, String path, byte[] body)
+        throws SignalClientEngine.BridgeException, JSONException {
+        String rest = path.substring("/chats/".length());
+        if (rest.isEmpty()) return null;
+        int slash = rest.indexOf('/');
+        if (slash < 0) {
+            if ("DELETE".equals(method)) {
+                String chatId = decodePathSegment(rest).trim();
+                if (chatId.isEmpty()) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Missing chatId");
+                }
+                return Reply.ok(backend.deleteChat(chatId));
+            }
+            return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected DELETE");
+        }
+        String encodedChatId = rest.substring(0, slash);
+        String action = rest.substring(slash + 1);
+        if (encodedChatId.isEmpty() || action.contains("/")) {
+            return null;
+        }
+        String chatId = decodePathSegment(encodedChatId).trim();
+        if (chatId.isEmpty()) {
+            return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId must not be blank");
+        }
+        if (!"POST".equals(method)) {
+            return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+        }
+        JSONObject req = parseOptionalJson(body);
+        return switch (action) {
+            case "disappearing" -> Reply.ok(backend.setDisappearing(chatId, Math.max(0, req.optInt("seconds", 0))));
+            case "pin" -> Reply.ok(backend.updateChatFlags(chatId, req.optBoolean("pinned", true), null, null, null));
+            case "mute" -> Reply.ok(backend.updateChatFlags(chatId, null, req.optBoolean("muted", true), null, null));
+            case "archive" -> Reply.ok(backend.updateChatFlags(chatId, null, null, req.optBoolean("archived", true), null));
+            case "block" -> Reply.ok(backend.updateChatFlags(chatId, null, null, null, req.optBoolean("blocked", true)));
+            case "clear" -> Reply.ok(backend.clearChat(chatId));
+            default -> null;
+        };
+    }
+
+    private static List<String> parseStringArray(JSONArray arr) {
+        if (arr == null) return List.of();
+        List<String> out = new ArrayList<>(arr.length());
+        for (int i = 0; i < arr.length(); i++) {
+            String val = arr.optString(i, "").trim();
+            if (!val.isEmpty()) out.add(val);
+        }
+        return out;
     }
 
     private boolean verifyBearerAuth(String headerValue) {
@@ -650,7 +961,7 @@ public final class AlphaSignalBridge {
         while (true) {
             int next = in.read();
             if (next < 0) {
-                return out.size() == 0 ? "" : out.toString(StandardCharsets.UTF_8);
+                throw new EOFException("Unexpected EOF while reading HTTP header line");
             }
             budget[0] -= 1;
             if (budget[0] < 0) return null;

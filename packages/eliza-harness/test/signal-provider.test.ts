@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "@effect/vitest";
 import { assertNoSecrets } from "vibestack/emulate";
 import {
+  DEFAULT_SIGNAL_MAX_ATTACHMENT_BYTES,
   DEFAULT_SIGNAL_MAX_PIN_TRIES,
   DEFAULT_SIGNAL_VERIFY_CODE,
   type RunningSignalProvider,
@@ -219,22 +220,21 @@ describe("Signal Service emulator", () => {
     expect(registered.status).toBe(200);
     const alice = (await registered.json()) as { aci: string; pni: string; deviceId: number; number: string };
     expect(alice.deviceId).toBe(1);
-    expect(alice.aci).toMatch(/^aci-/);
+    expect(alice.aci).toMatch(/^aci:/);
     expect(alice.pni).toMatch(/^pni-/);
 
-    const putKeys = await fetch(`${signal.origin}/v2/keys`, {
-      method: "PUT",
-      headers: {
-        "content-type": "application/json",
-        authorization: basicAuth(alice.aci, "pw-primary"),
-      },
-      body: JSON.stringify({
-        aciIdentityKey: "idkey-alice-v1",
-        aciSignedPreKey: { keyId: 7, publicKey: "spk-7", signature: "sig-7" },
-        aciPqLastResortPreKey: { keyId: 9, publicKey: "pq-9", signature: "pqsig-9" },
-        aciPreKeys: [{ keyId: 101, publicKey: "otpk-101" }],
-      }),
-    });
+    const uploadPreKey = (signedId: number, oneTimeId: number) =>
+      fetch(`${signal.origin}/v2/keys`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", authorization: basicAuth(alice.aci, "pw-primary") },
+        body: JSON.stringify({
+          aciIdentityKey: "idkey-alice-v1",
+          aciSignedPreKey: { keyId: signedId, publicKey: `spk-${signedId}`, signature: `sig-${signedId}` },
+          aciPqLastResortPreKey: { keyId: 9, publicKey: "pq-9", signature: "pqsig-9" },
+          aciPreKeys: [{ keyId: oneTimeId, publicKey: `otpk-${oneTimeId}` }],
+        }),
+      });
+    const putKeys = await uploadPreKey(7, 101);
     expect(putKeys.status).toBe(200);
     expect(await putKeys.json()).toMatchObject({ ok: true, preKeyCount: 1 });
 
@@ -248,6 +248,29 @@ describe("Signal Service emulator", () => {
     };
     expect(keyBundle.identityKey).toBe("idkey-alice-v1");
     expect(keyBundle.devices[0]?.preKey?.keyId).toBe(101);
+
+    const rePutKeys = await uploadPreKey(8, 102);
+    expect(rePutKeys.status).toBe(200);
+    const reRegistered = await fetch(`${signal.origin}/v1/registration`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        sessionId: challengedBody.id,
+        profileName: "Alice Updated",
+        pin: "9315",
+        registrationLock: true,
+      }),
+    });
+    expect(reRegistered.status).toBe(200);
+    const aliceAfterReReg = (await reRegistered.json()) as { aci: string; pni: string; password: string };
+    expect(aliceAfterReReg.aci).toBe(alice.aci);
+    expect(aliceAfterReReg.pni).toBe(alice.pni);
+    expect(aliceAfterReReg.password).toBe("pw-primary");
+    const keysAfterReReg = await fetch(`${signal.origin}/v2/keys/${alice.aci}`, {
+      headers: { authorization: basicAuth(alice.aci, "pw-primary") },
+    });
+    expect(keysAfterReReg.status).toBe(200);
+    expect(((await keysAfterReReg.json()) as { devices: { preKey?: { keyId: number } }[] }).devices[0]?.preKey?.keyId).toBe(102);
 
     const expiredSession = await fetch(`${signal.origin}/v1/verification/session`, {
       method: "POST",
@@ -597,8 +620,9 @@ describe("Signal Service emulator", () => {
       headers: { "content-type": "application/json", authorization: basicAuth("aci-bob", "pw-b") },
       body: JSON.stringify({ type: "receipt", receiptType: "read", timestamps: [100] }),
     });
-    expect(await aliceWs.nextMessage((m) => m.type === "envelope")).toMatchObject({
-      envelope: { type: "receipt", receiptType: "read", receiptTimestamps: [100] },
+    expect(await aliceWs.nextMessage((m) => m.type === "receipt")).toMatchObject({
+      type: "receipt",
+      envelope: { type: "receipt", receiptType: "read", receiptTimestamps: [100], timestamps: [100] },
     });
 
     await fetch(`${signal.origin}/v1/messages/aci-alice`, {
@@ -606,8 +630,9 @@ describe("Signal Service emulator", () => {
       headers: { "content-type": "application/json", authorization: basicAuth("aci-bob", "pw-b") },
       body: JSON.stringify({ type: "typing", action: "started" }),
     });
-    expect(await aliceWs.nextMessage((m) => m.type === "envelope")).toMatchObject({
-      envelope: { type: "typing", typingAction: "started" },
+    expect(await aliceWs.nextMessage((m) => m.type === "typing")).toMatchObject({
+      type: "typing",
+      envelope: { type: "typing", typingAction: "started", action: "started", typing: true },
     });
 
     const createGroup = await fetch(`${signal.origin}/v2/groups`, {
@@ -763,5 +788,345 @@ describe("Signal Service emulator", () => {
 
     aliceReconnected.close();
     bobWs.close();
+  });
+
+  it("supports 4 MiB default attachments, binary vs JSON download, captionless media, string attachments, and numeric deleteForEveryone", async () => {
+    expect(DEFAULT_SIGNAL_MAX_ATTACHMENT_BYTES).toBe(4 * 1024 * 1024);
+    const defaultSignal = await startSignalProvider();
+    try {
+      await fetch(`${defaultSignal.origin}/__control/seed`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          accounts: [
+            { aci: "aci:alice", number: "+14155550201", password: "pw-a", profileName: "Alice" },
+            { aci: "aci:bob", number: "+14155550202", password: "pw-b", profileName: "Bob" },
+          ],
+        }),
+      });
+      const bobWs = await openWs(
+        `${defaultSignal.wsOrigin}/v1/websocket/?login=${encodeURIComponent("aci:bob")}&password=${encodeURIComponent("pw-b")}`,
+      );
+      expect(await bobWs.nextMessage()).toMatchObject({ type: "queue_empty" });
+
+      const oneMib = Buffer.alloc(1024 * 1024, 0x5a);
+      const largeUpload = await fetch(`${defaultSignal.origin}/v1/attachments`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream", authorization: basicAuth("aci:alice", "pw-a") },
+        body: oneMib,
+      });
+      expect(largeUpload.status).toBe(200);
+      expect(await largeUpload.json()).toMatchObject({ size: oneMib.byteLength });
+
+      const overCap = await fetch(`${defaultSignal.origin}/v1/attachments`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream", authorization: basicAuth("aci:alice", "pw-a") },
+        body: Buffer.alloc(DEFAULT_SIGNAL_MAX_ATTACHMENT_BYTES + 1, 0x7f),
+      });
+      expect(overCap.status).toBe(413);
+
+      const imgBytes = Buffer.from("fake-png-binary-payload");
+      const imgUpload = await fetch(`${defaultSignal.origin}/v1/attachments`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: basicAuth("aci:alice", "pw-a") },
+        body: JSON.stringify({
+          mime: "image/png",
+          fileName: "cat.png",
+          base64: imgBytes.toString("base64"),
+        }),
+      });
+      expect(imgUpload.status).toBe(200);
+      const imgMeta = (await imgUpload.json()) as { id: string };
+
+      const rawDownload = await fetch(`${defaultSignal.origin}/v1/attachments/${imgMeta.id}`, {
+        headers: { authorization: basicAuth("aci:bob", "pw-b") },
+      });
+      expect(rawDownload.status).toBe(200);
+      expect(rawDownload.headers.get("content-type")).toBe("image/png");
+      expect(Buffer.from(await rawDownload.arrayBuffer()).equals(imgBytes)).toBe(true);
+
+      const jsonByQuery = await fetch(`${defaultSignal.origin}/v1/attachments/${imgMeta.id}?format=json`, {
+        headers: { authorization: basicAuth("aci:bob", "pw-b") },
+      });
+      expect(jsonByQuery.status).toBe(200);
+      expect(await jsonByQuery.json()).toMatchObject({
+        id: imgMeta.id,
+        mime: "image/png",
+        fileName: "cat.png",
+        size: imgBytes.byteLength,
+        base64: imgBytes.toString("base64"),
+      });
+
+      const jsonByAccept = await fetch(`${defaultSignal.origin}/v1/attachments/${imgMeta.id}`, {
+        headers: { authorization: basicAuth("aci:bob", "pw-b"), accept: "application/json" },
+      });
+      expect(jsonByAccept.status).toBe(200);
+      expect(await jsonByAccept.json()).toMatchObject({ id: imgMeta.id, mime: "image/png", base64: imgBytes.toString("base64") });
+
+      const forcedBinary = await fetch(`${defaultSignal.origin}/v1/attachments/${imgMeta.id}?format=binary`, {
+        headers: { authorization: basicAuth("aci:bob", "pw-b"), accept: "application/json" },
+      });
+      expect(forcedBinary.status).toBe(200);
+      expect(Buffer.from(await forcedBinary.arrayBuffer()).equals(imgBytes)).toBe(true);
+
+      const captionless = await fetch(`${defaultSignal.origin}/v1/messages/aci:bob`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", authorization: basicAuth("aci:alice", "pw-a") },
+        body: JSON.stringify({ type: "data", body: "", attachments: [imgMeta.id] }),
+      });
+      expect(captionless.status).toBe(200);
+      const captionlessBody = (await captionless.json()) as { attachments: Record<string, unknown>[] };
+      expect(captionlessBody.attachments[0]).toMatchObject({ id: imgMeta.id, mime: "image/png", fileName: "cat.png", size: imgBytes.byteLength });
+      const bobImgEnv = await bobWs.nextMessage((m) => m.type === "envelope");
+      expect(bobImgEnv.envelope).toMatchObject({
+        body: "",
+        attachments: [{ id: imgMeta.id, mime: "image/png", fileName: "cat.png" }],
+      });
+
+      const numDelete = await fetch(`${defaultSignal.origin}/v1/messages/aci:bob`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", authorization: basicAuth("aci:alice", "pw-a") },
+        body: JSON.stringify({ type: "data", deleteForEveryone: 4242 }),
+      });
+      expect(numDelete.status).toBe(200);
+      expect((await bobWs.nextMessage((m) => m.type === "envelope")).envelope).toMatchObject({
+        deleteForEveryone: { targetTimestamp: 4242, targetSentTimestamp: 4242 },
+      });
+
+      const objDelete = await fetch(`${defaultSignal.origin}/v1/messages/aci:bob`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", authorization: basicAuth("aci:alice", "pw-a") },
+        body: JSON.stringify({ type: "data", deleteForEveryone: { targetTimestamp: 5151 } }),
+      });
+      expect(objDelete.status).toBe(200);
+      expect((await bobWs.nextMessage((m) => m.type === "envelope")).envelope).toMatchObject({
+        deleteForEveryone: { targetTimestamp: 5151 },
+      });
+
+      bobWs.close();
+    } finally {
+      await defaultSignal.stop();
+    }
+  });
+
+  it("handles profile, PIN/regLock, privacy, group invite links/join, blocklist, and symmetric 12x5 safety numbers", async () => {
+    await fetch(`${signal.origin}/__control/seed`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        accounts: [
+          { aci: "aci:alice", number: "+14155550301", password: "pw-a", profileName: "Alice", identityKey: "pub-alice-key-1" },
+          { aci: "aci:bob", number: "+14155550302", password: "pw-b", profileName: "Bob", identityKey: "pub-bob-key-1" },
+          { aci: "aci:carol", number: "+14155550303", password: "pw-c", profileName: "Carol", identityKey: "pub-carol-key-1" },
+        ],
+      }),
+    });
+
+    const aliceAuth = { "content-type": "application/json", authorization: basicAuth("aci:alice", "pw-a") };
+    const bobAuth = { "content-type": "application/json", authorization: basicAuth("aci:bob", "pw-b") };
+    const carolAuth = { "content-type": "application/json", authorization: basicAuth("aci:carol", "pw-c") };
+
+    const snAlice = (await (await fetch(`${signal.origin}/v1/safety-number/aci:bob`, { headers: aliceAuth })).json()) as { digits60: string };
+    const snBob = (await (await fetch(`${signal.origin}/v1/safety-number/aci:alice`, { headers: bobAuth })).json()) as { digits60: string };
+    expect(snAlice.digits60).toMatch(/^\d{5}( \d{5}){11}$/);
+    expect(snAlice.digits60).toBe(snBob.digits60);
+
+    const badName = await fetch(`${signal.origin}/v1/profile`, { method: "PUT", headers: aliceAuth, body: JSON.stringify({ displayName: "   " }) });
+    expect(badName.status).toBe(400);
+    const profRes = await fetch(`${signal.origin}/v1/profile`, {
+      method: "PUT",
+      headers: aliceAuth,
+      body: JSON.stringify({ displayName: "Alice A.", about: "Building Alpha", aboutEmoji: "🚀", avatar: "att_avatar_1", username: "alice.01" }),
+    });
+    expect(profRes.status).toBe(200);
+    expect(await profRes.json()).toMatchObject({
+      displayName: "Alice A.",
+      about: "Building Alpha",
+      aboutEmoji: "🚀",
+      avatar: "att_avatar_1",
+      username: "alice.01",
+    });
+    const dupUser = await fetch(`${signal.origin}/v1/profile`, { method: "PUT", headers: bobAuth, body: JSON.stringify({ username: "ALICE.01" }) });
+    expect(dupUser.status).toBe(409);
+
+    const regLockNoPin = await fetch(`${signal.origin}/v2/pin`, { method: "PUT", headers: aliceAuth, body: JSON.stringify({ registrationLock: true }) });
+    expect(regLockNoPin.status).toBe(400);
+    const shortPin = await fetch(`${signal.origin}/v2/pin`, { method: "PUT", headers: aliceAuth, body: JSON.stringify({ pin: "12" }) });
+    expect(shortPin.status).toBe(400);
+    const setPin = await fetch(`${signal.origin}/v2/pin`, {
+      method: "PUT",
+      headers: aliceAuth,
+      body: JSON.stringify({ pin: "4829", registrationLock: true }),
+    });
+    expect(setPin.status).toBe(200);
+    expect(await setPin.json()).toMatchObject({ hasPin: true, registrationLock: true });
+    const wrongCurrent = await fetch(`${signal.origin}/v2/pin`, {
+      method: "PUT",
+      headers: aliceAuth,
+      body: JSON.stringify({ currentPin: "0000", pin: "9999" }),
+    });
+    expect(wrongCurrent.status).toBe(403);
+    const changedPin = await fetch(`${signal.origin}/v2/pin`, {
+      method: "PUT",
+      headers: aliceAuth,
+      body: JSON.stringify({ currentPin: "4829", pin: "7391", registrationLock: false }),
+    });
+    expect(changedPin.status).toBe(200);
+    expect(await changedPin.json()).toMatchObject({ hasPin: true, registrationLock: false });
+    const svrWithNewPin = await fetch(`${signal.origin}/v1/svr2/restore`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ number: "+14155550301", pin: "7391" }),
+    });
+    expect(svrWithNewPin.status).toBe(200);
+
+    const badSharing = await fetch(`${signal.origin}/v1/privacy`, {
+      method: "PUT",
+      headers: aliceAuth,
+      body: JSON.stringify({ phoneNumberSharing: "strangers" }),
+    });
+    expect(badSharing.status).toBe(400);
+    const privRes = await fetch(`${signal.origin}/v1/privacy`, {
+      method: "PUT",
+      headers: aliceAuth,
+      body: JSON.stringify({
+        readReceipts: false,
+        typingIndicators: false,
+        linkPreviews: false,
+        sealedSender: true,
+        defaultDisappearingSeconds: 3600,
+        phoneNumberSharing: "nobody",
+      }),
+    });
+    expect(privRes.status).toBe(200);
+    expect(await privRes.json()).toMatchObject({
+      readReceipts: false,
+      typingIndicators: false,
+      linkPreviews: false,
+      sealedSender: true,
+      defaultDisappearingSeconds: 3600,
+      phoneNumberSharing: "nobody",
+    });
+
+    const grpCreate = await fetch(`${signal.origin}/v2/groups`, {
+      method: "POST",
+      headers: aliceAuth,
+      body: JSON.stringify({ title: "Signal Crew", description: "Private crew", members: ["aci:bob"], announceOnly: true }),
+    });
+    expect(grpCreate.status).toBe(200);
+    const grp = (await grpCreate.json()) as { id: string; description: string };
+    expect(grp.description).toBe("Private crew");
+
+    const nonAdminLink = await fetch(`${signal.origin}/v2/groups/${encodeURIComponent(grp.id)}/invite-link`, {
+      method: "POST",
+      headers: bobAuth,
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(nonAdminLink.status).toBe(403);
+
+    const inviteRes = await fetch(`${signal.origin}/v2/groups/${encodeURIComponent(grp.id)}/invite-link`, {
+      method: "POST",
+      headers: aliceAuth,
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(inviteRes.status).toBe(200);
+    const inviteBody = (await inviteRes.json()) as { inviteLink: string };
+    expect(inviteBody.inviteLink).toMatch(/^https:\/\/signal\.group\/#grp_/);
+
+    const carolJoin = await fetch(`${signal.origin}/v2/groups/join`, {
+      method: "POST",
+      headers: carolAuth,
+      body: JSON.stringify({ inviteLink: inviteBody.inviteLink }),
+    });
+    expect(carolJoin.status).toBe(200);
+    expect(await carolJoin.json()).toMatchObject({ ok: true, joined: true, id: grp.id });
+
+    const disableLink = await fetch(`${signal.origin}/v2/groups/${encodeURIComponent(grp.id)}/invite-link`, {
+      method: "POST",
+      headers: aliceAuth,
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(disableLink.status).toBe(200);
+    const joinRevoked = await fetch(`${signal.origin}/v2/groups/join`, {
+      method: "POST",
+      headers: carolAuth,
+      body: JSON.stringify({ inviteLink: inviteBody.inviteLink }),
+    });
+    expect(joinRevoked.status).toBe(404);
+
+    const blockSelf = await fetch(`${signal.origin}/v1/blocklist`, { method: "POST", headers: aliceAuth, body: JSON.stringify({ aci: "aci:alice" }) });
+    expect(blockSelf.status).toBe(400);
+    const blockBob = await fetch(`${signal.origin}/v1/blocklist`, { method: "POST", headers: aliceAuth, body: JSON.stringify({ aci: "aci:bob" }) });
+    expect(blockBob.status).toBe(200);
+    expect(await blockBob.json()).toMatchObject({ blocked: true, blocklist: ["aci:bob"] });
+
+    const sendWhileBlocked = await fetch(`${signal.origin}/v1/messages/aci:bob`, {
+      method: "PUT",
+      headers: aliceAuth,
+      body: JSON.stringify({ body: "Should fail" }),
+    });
+    expect(sendWhileBlocked.status).toBe(403);
+
+    const aliceWs = await openWs(
+      `${signal.wsOrigin}/v1/websocket/?login=${encodeURIComponent("aci:alice")}&password=${encodeURIComponent("pw-a")}`,
+    );
+    expect(await aliceWs.nextMessage((m) => m.type === "group_update")).toMatchObject({ type: "group_update", groupId: grp.id });
+    expect(await aliceWs.nextMessage((m) => m.type === "queue_empty")).toMatchObject({ type: "queue_empty" });
+    const bobBlockedSend = await fetch(`${signal.origin}/v1/messages/aci:alice`, {
+      method: "PUT",
+      headers: bobAuth,
+      body: JSON.stringify({ body: "Silently dropped" }),
+    });
+    expect(bobBlockedSend.status).toBe(200);
+
+    const unblockBob = await fetch(`${signal.origin}/v1/blocklist/${encodeURIComponent("aci:bob")}`, {
+      method: "DELETE",
+      headers: aliceAuth,
+    });
+    expect(unblockBob.status).toBe(200);
+    expect(await unblockBob.json()).toMatchObject({ blocked: false, removed: true, blocklist: [] });
+
+    const bobAfterUnblock = await fetch(`${signal.origin}/v1/messages/aci:alice`, {
+      method: "PUT",
+      headers: bobAuth,
+      body: JSON.stringify({ body: "Delivered after unblock" }),
+    });
+    expect(bobAfterUnblock.status).toBe(200);
+    expect((await aliceWs.nextMessage((m) => m.type === "envelope")).envelope).toMatchObject({ body: "Delivered after unblock" });
+
+    const inboundTypingStart = await fetch(`${signal.origin}/__control/inbound`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ toAci: "aci:alice", fromAci: "aci:bob", type: "typing", action: "started" }),
+    });
+    expect(inboundTypingStart.status).toBe(200);
+    expect(await aliceWs.nextMessage((m) => m.type === "typing")).toMatchObject({
+      type: "typing",
+      envelope: { sourceAci: "aci:bob", type: "typing", typingAction: "started", action: "started", typing: true },
+    });
+
+    const inboundTypingStop = await fetch(`${signal.origin}/__control/inbound`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ toAci: "aci:alice", fromAci: "aci:bob", type: "typing", typing: false }),
+    });
+    expect(inboundTypingStop.status).toBe(200);
+    expect(await aliceWs.nextMessage((m) => m.type === "typing")).toMatchObject({
+      type: "typing",
+      envelope: { sourceAci: "aci:bob", type: "typing", typingAction: "stopped", action: "stopped", typing: false },
+    });
+
+    const inboundReceipt = await fetch(`${signal.origin}/__control/inbound`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ toAci: "aci:alice", fromAci: "aci:bob", type: "receipt", receiptType: "read", timestamps: [4242] }),
+    });
+    expect(inboundReceipt.status).toBe(200);
+    expect(await aliceWs.nextMessage((m) => m.type === "receipt")).toMatchObject({
+      type: "receipt",
+      envelope: { sourceAci: "aci:bob", type: "receipt", receiptType: "read", receiptTimestamps: [4242], timestamps: [4242] },
+    });
+
+    aliceWs.close();
   });
 });

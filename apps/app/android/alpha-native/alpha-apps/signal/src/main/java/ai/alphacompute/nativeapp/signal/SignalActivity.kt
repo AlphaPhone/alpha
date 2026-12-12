@@ -18,6 +18,7 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
+import android.view.WindowManager
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -50,7 +51,18 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal data class PendingExport(val visit: Long, val attachment: SignalAttachment, val bytes: ByteArray)
+private val SUPPORTED_UPLOAD_MIMES = setOf(
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "audio/aac",
+    "audio/ogg",
+    "video/mp4",
+    "application/pdf",
+    "text/plain",
+)
+private val SUPPORTED_PICKER_MIMES = SUPPORTED_UPLOAD_MIMES.toTypedArray()
 
 internal class SignalSessions(scope: CoroutineScope, private val probe: BinderBrokerProbe) {
     class Binding(val session: ResidentSession, val store: SignalStore, val jobs: CoroutineScope)
@@ -60,7 +72,6 @@ internal class SignalSessions(scope: CoroutineScope, private val probe: BinderBr
     var pendingIntent: Intent? = null
     var pendingIntentVersion by mutableIntStateOf(0)
     var pendingImportVisit: Long? = null
-    var pendingExport: PendingExport? = null
     private var resumed = false
 
     init {
@@ -71,7 +82,7 @@ internal class SignalSessions(scope: CoroutineScope, private val probe: BinderBr
                 previous?.jobs?.cancel()
                 if (previous != null) pendingIntent = null
                 pendingImportVisit = null
-                pendingExport = null
+                previous?.store?.consumePendingExport()
                 active.value = session?.let {
                     val scoped = BinderResidentAgentClient(probe.forSession(it), "signal")
                     Binding(
@@ -122,9 +133,9 @@ internal class SignalTask(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun exportAttachmentToUri(uri: Uri, export: PendingExport) {
+    fun exportAttachmentToUri(uri: Uri, export: PendingSignalExport) {
         val store = sessions.binding.value?.store ?: return
-        val (visit, attachment, bytes) = export
+        val (attachment, bytes, visit) = export
         fun current() = sessions.isCurrent(store) && visit == store.chatVisit &&
             store.uiState.value.containsAttachment(attachment, bytes)
         if (uri.scheme != "content" || !current()) return
@@ -148,12 +159,15 @@ internal class SignalTask(application: Application) : AndroidViewModel(applicati
     private fun readBoundedAttachmentFromUri(uri: Uri, fallbackContentType: String): Result<PendingSignalAttachment> =
         runCatching {
             val rawName = resolveDisplayName(uri)
-            val resolvedMime = contentResolver.getType(uri)?.trim()?.takeIf { it.isNotEmpty() }
-            val mime = when {
-                resolvedMime != null && !resolvedMime.equals("application/octet-stream", ignoreCase = true) -> resolvedMime
-                else -> inferMimeFromFileName(rawName) ?: resolvedMime ?: fallbackContentType
+            val resolvedMime = contentResolver.getType(uri)?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+            val inferred = inferMimeFromFileName(rawName)
+            val rawMime = when {
+                resolvedMime != null && resolvedMime in SUPPORTED_UPLOAD_MIMES -> resolvedMime
+                inferred != null && inferred in SUPPORTED_UPLOAD_MIMES -> inferred
+                fallbackContentType in SUPPORTED_UPLOAD_MIMES && resolvedMime == null -> fallbackContentType
+                else -> error("Unsupported file type. Supported formats: JPEG, PNG, WebP, GIF, MP4, AAC, OGG, PDF, and plain text.")
             }
-            val fileName = rawName ?: if (mime.startsWith("image/", ignoreCase = true)) {
+            val fileName = rawName ?: if (rawMime.startsWith("image/", ignoreCase = true)) {
                 "photo.jpg"
             } else {
                 "attachment"
@@ -168,7 +182,7 @@ internal class SignalTask(application: Application) : AndroidViewModel(applicati
                     if (read < 0) break
                     total += read
                     if (total > limit) {
-                        error("Selected file exceeds the 4 MiB Signal message limit.")
+                        error("Selected file exceeds the 4 MiB limit.")
                     }
                     out.write(buf, 0, read)
                 }
@@ -178,7 +192,7 @@ internal class SignalTask(application: Application) : AndroidViewModel(applicati
 
             var width = 0
             var height = 0
-            if (mime.startsWith("image/", ignoreCase = true)) {
+            if (rawMime.startsWith("image/", ignoreCase = true)) {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
                 if (bounds.outWidth > 0 && bounds.outHeight > 0) {
@@ -188,7 +202,7 @@ internal class SignalTask(application: Application) : AndroidViewModel(applicati
             }
             PendingSignalAttachment(
                 localId = "local-${UUID.randomUUID()}",
-                contentType = mime,
+                contentType = rawMime,
                 fileName = fileName.take(180),
                 bytes = bytes,
                 width = width,
@@ -267,8 +281,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     private val saveAttachmentLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("*/*"),
     ) { uri ->
-        val export = sessions.pendingExport
-        sessions.pendingExport = null
+        val export = sessions.binding.value?.store?.consumePendingExport()
         if (uri != null && export != null) task.exportAttachmentToUri(uri, export)
     }
 
@@ -313,6 +326,13 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
             val connectionState by agentClient.connectionState.collectAsState()
             val renderedProposal = uiState.pendingProposal
             val contextSnapshot = remember(uiState) { SignalContextBuilder.fromState(uiState) }
+            SideEffect {
+                if (contextSnapshot.sensitive || uiState.checkingIdentity) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
 
             var binderReadyForQueuedIntents by remember { mutableStateOf(false) }
 
@@ -381,16 +401,44 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     uiState = uiState,
                     contactPhotoLoader = contactPhotoLoader,
                     onRetryStatus = { submit { refreshStatusAndData() } },
+                    onSelectOnboardingChoice = store::selectOnboardingChoice,
                     onDeviceNameChange = store::updateDeviceName,
                     onStartLink = { submit { startDeviceLinking() } },
                     onCancelLink = store::cancelDeviceLinking,
-                    onConfirmLink = { submit { confirmDeviceLinking() } },
+                    onConfirmLink = { submit { confirmDeviceLink() } },
                     onPollLinkStatus = { submit { pollLinkStatus() } },
+                    onRegisterPhoneChange = store::updateRegisterPhone,
+                    onStartRegistration = { transport -> submit { startRegistration(transport) } },
+                    onRegisterCaptchaChange = store::updateRegisterCaptcha,
+                    onSubmitCaptcha = { submit { submitRegistrationCaptcha() } },
+                    onRegisterCodeChange = store::updateRegisterCode,
+                    onVerifyCode = { submit { verifyRegistrationCode() } },
+                    onRegisterDisplayNameChange = store::updateRegisterDisplayName,
+                    onRegisterPinChange = store::updateRegisterPin,
+                    onRegisterRegLockChange = store::updateRegisterRegLock,
+                    onSaveProfilePin = { submit { saveRegistrationProfilePin() } },
+                    onMigrateMethodChange = store::updateMigrateMethod,
+                    onMigratePhoneChange = store::updateMigratePhone,
+                    onStartMigration = { method -> submit { startMigration(method) } },
+                    onMigratePinChange = store::updateMigratePin,
+                    onVerifyMigrationPin = { submit { verifyMigrationPin() } },
+                    onConfirmTransferSas = { matched -> submit { confirmTransferSas(matched) } },
+                    onMigratePassphraseChange = store::updateMigratePassphrase,
+                    onMigrateBackupPayloadChange = store::updateMigrateBackupPayload,
+                    onImportBackup = { submit { importEncryptedBackup() } },
                     onFilterChange = { filter -> submit { setFilter(filter) } },
                     onSearchChange = store::updateSearchQuery,
                     onRunSearch = { submit { runSearch() } },
-                    onOpenChat = { chatId -> submit { openChat(chatId) } },
+                    onOpenChat = { chatId, title -> submit { openChat(chatId, fallbackTitle = title) } },
                     onCloseChat = { submit { closeChat() } },
+                    onCreateChat = { recipient, title -> submit { createNewChat(recipient, title) } },
+                    onCreateGroup = { title, members -> submit { createGroup(title, members) } },
+                    onTogglePin = { chat -> submit { togglePinChat(chat) } },
+                    onToggleMute = { chat -> submit { toggleMuteChat(chat) } },
+                    onToggleArchive = { chat -> submit { toggleArchiveChat(chat) } },
+                    onRespondRequest = { chatId, decision -> submit { respondToRequest(chatId, decision) } },
+                    onSetDisappearing = { chatId, seconds -> submit { setDisappearingTimer(chatId, seconds) } },
+                    onLeaveGroup = { groupId -> submit { leaveGroup(groupId) } },
                     onComposerChange = { if (sameVisit()) store.updateComposer(it) },
                     onSendMessage = {
                         if (store.uiState.value === uiState) submit { sendMessage(userInitiatedTap = true) }
@@ -420,12 +468,18 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     onInChatSearchToggle = store::setInChatSearchOpen,
                     onInChatSearchQueryChange = store::updateInChatSearchQuery,
                     onRunInChatSearch = { submit { runInChatSearch() } },
+                    onOpenSafetyNumber = { chatId -> submit { openSafetyNumber(chatId) } },
+                    onVerifySafetyNumber = { chatId -> submit { verifySafetyNumber(chatId) } },
+                    onCloseSafetyNumber = store::closeSafetyNumber,
+                    onOpenSettings = { open -> submit { setSettingsOpen(open) } },
+                    onUnlinkCompanionDevice = { deviceId -> submit { unlinkCompanionDevice(deviceId) } },
+                    onUpdatePolicy = { policy -> submit { updatePolicy(policy) } },
                     onApproveProposal = { submit { decideProposal(renderedProposal, approve = true) } },
                     onDeclineProposal = { submit { decideProposal(renderedProposal, approve = false) } },
                     onUnlinkConfirmChange = store::setUnlinkConfirmOpen,
                     onConfirmUnlink = {
                         if (uiState.unlinkConfirmOpen && store.uiState.value.unlinkConfirmOpen) {
-                            submit { unlinkDevice(wipe = true) }
+                            submit { unlinkDevice() }
                         }
                     },
                     onDismissBanner = store::dismissBanner,
@@ -500,7 +554,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     override fun describeScreen(state: SignalScreenFrame) = store.signalScreenSurface(state)
 
     private fun launchPhotoPicker() {
-        if (sessions.pendingImportVisit != null || sessions.pendingExport != null) return
+        if (sessions.pendingImportVisit != null || store.hasPendingExport) return
         sessions.pendingImportVisit = store.chatVisit
         val launched = runCatching {
             if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(this)) {
@@ -508,7 +562,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                 )
             } else {
-                fallbackImagePickerLauncher.launch(arrayOf("image/*"))
+                fallbackImagePickerLauncher.launch(arrayOf("image/jpeg", "image/png", "image/webp", "image/gif"))
             }
             true
         }.getOrDefault(false)
@@ -519,10 +573,10 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     }
 
     private fun launchFilePicker() {
-        if (sessions.pendingImportVisit != null || sessions.pendingExport != null) return
+        if (sessions.pendingImportVisit != null || store.hasPendingExport) return
         sessions.pendingImportVisit = store.chatVisit
         val launched = runCatching {
-            filePickerLauncher.launch(arrayOf("*/*"))
+            filePickerLauncher.launch(SUPPORTED_PICKER_MIMES)
             true
         }.getOrDefault(false)
         if (!launched) {
@@ -532,14 +586,14 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     }
 
     private fun launchSaveAttachment(attachment: SignalAttachment, bytes: ByteArray) {
-        if (sessions.pendingExport != null || sessions.pendingImportVisit != null || !store.uiState.value.containsAttachment(attachment, bytes)) return
-        sessions.pendingExport = PendingExport(store.chatVisit, attachment, bytes)
+        if (store.hasPendingExport || sessions.pendingImportVisit != null || !store.uiState.value.containsAttachment(attachment, bytes)) return
+        store.stagePendingExport(attachment, bytes)
         val launched = runCatching {
             saveAttachmentLauncher.launch(attachment.displayName)
             true
         }.getOrDefault(false)
         if (!launched) {
-            sessions.pendingExport = null
+            store.consumePendingExport()
             store.reportError("Document saver is unavailable on this device.")
         }
     }

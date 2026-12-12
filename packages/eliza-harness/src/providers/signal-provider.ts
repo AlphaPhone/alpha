@@ -30,18 +30,26 @@ export const DEFAULT_SIGNAL_MAX_PIN_TRIES = 10;
 /** Default resend cooldown enforced between SMS/Voice verification code requests. */
 export const DEFAULT_SIGNAL_RESEND_COOLDOWN_MS = 30_000;
 
-/** Default attachment size cap in bytes enforced by `POST /v1/attachments`. */
-export const DEFAULT_SIGNAL_MAX_ATTACHMENT_BYTES = 512 * 1024;
+/** Default attachment size cap in bytes enforced by `POST /v1/attachments` (4 MiB). */
+export const DEFAULT_SIGNAL_MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024;
 
 /** Allowed Signal disappearing-message timer values in seconds. */
 export const SIGNAL_VALID_EXPIRE_TIMERS: readonly number[] = [0, 30, 300, 3600, 86_400, 604_800, 2_419_200];
 
 const E164_RE = /^\+[1-9]\d{6,14}$/;
+const USERNAME_RE = /^[a-zA-Z0-9_.-]{3,64}$/;
 const MAX_MESSAGE_CHARS = 4096;
+const MAX_DISPLAY_NAME_CHARS = 128;
+const MAX_ABOUT_CHARS = 256;
+const MAX_ABOUT_EMOJI_CHARS = 32;
+const MIN_PIN_CHARS = 4;
 const MAX_RESENDS_PER_SESSION = 3;
 const CODE_TTL_MS = 300_000;
 const TRANSFER_TTL_MS = 300_000;
+const SAFETY_NUMBER_VERSION = Buffer.from([0x00, 0x02]);
+const SAFETY_NUMBER_ITERATIONS = 5200;
 const VALID_TIMER_SET = new Set<number>(SIGNAL_VALID_EXPIRE_TIMERS);
+const VALID_PHONE_SHARING_SET = new Set<string>(["everybody", "everyone", "contacts", "nobody"]);
 
 /** Verification session tracked during Signal primary phone registration. */
 export interface SignalVerificationSession {
@@ -88,10 +96,23 @@ export interface SignalAccountRecord {
   readonly number: string;
   password: string;
   profileName: string;
+  about: string;
+  aboutEmoji: string;
+  avatar?: string;
+  username?: string;
   identityKey: string;
   pin?: string;
   registrationLock: boolean;
   recoveryPassword: string;
+  privacy: {
+    readReceipts: boolean;
+    typingIndicators: boolean;
+    linkPreviews: boolean;
+    sealedSender: boolean;
+    defaultDisappearingSeconds: number;
+    phoneNumberSharing: string;
+  };
+  readonly blocklist: string[];
   readonly devices: SignalDeviceRecord[];
   readonly preKeys: Record<string, SignalPreKeyBundle>;
   readonly safetyMismatches: Record<string, { readonly peerAci: string; readonly identityKey: string; readonly safetyNumber: string }>;
@@ -112,6 +133,9 @@ export interface SignalGroupRecord {
   revision: number;
   disappearingTimer: number;
   announceOnly: boolean;
+  inviteLink?: string;
+  inviteToken?: string;
+  inviteLinkRequiresApproval?: boolean;
   readonly members: SignalGroupMember[];
   readonly createdAt: number;
 }
@@ -284,15 +308,32 @@ function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
-function computeSafetyNumber(aciA: string, keyA: string, aciB: string, keyB: string): string {
-  const ordered = aciA < aciB ? `${aciA}:${keyA}|${aciB}:${keyB}` : `${aciB}:${keyB}|${aciA}:${keyA}`;
-  const digest = createHash("sha512").update(ordered).digest();
-  let digits = "";
-  for (let i = 0; i < 60; i += 1) {
-    const byte = digest[i % digest.byteLength] ?? 0;
-    digits += String(byte % 10);
+function hashSafetyParty(id: string, key: string): string {
+  const keyBytes = Buffer.from(key, "utf8");
+  const idBytes = Buffer.from(id, "utf8");
+  let digest = createHash("sha512").update(SAFETY_NUMBER_VERSION).update(keyBytes).update(idBytes).digest();
+  for (let i = 1; i < SAFETY_NUMBER_ITERATIONS; i += 1) {
+    digest = createHash("sha512").update(digest).update(keyBytes).digest();
   }
-  return digits;
+  const chunks: string[] = [];
+  for (let i = 0; i < 6; i += 1) {
+    const o = i * 5;
+    const val = (
+      ((digest[o] ?? 0) * 4_294_967_296)
+      + ((digest[o + 1] ?? 0) * 16_777_216)
+      + ((digest[o + 2] ?? 0) * 65_536)
+      + ((digest[o + 3] ?? 0) * 256)
+      + (digest[o + 4] ?? 0)
+    ) % 100_000;
+    chunks.push(String(val).padStart(5, "0"));
+  }
+  return chunks.join(" ");
+}
+
+function computeSafetyNumber(aciA: string, keyA: string, aciB: string, keyB: string): string {
+  const partA = hashSafetyParty(aciA, keyA);
+  const partB = hashSafetyParty(aciB, keyB);
+  return partA <= partB ? `${partA} ${partB}` : `${partB} ${partA}`;
 }
 
 function computeBackupMac(passphrase: string, payload: string): string {
@@ -359,8 +400,33 @@ function pendingKey(aci: string, deviceId: number): string {
   return `${aci}:${String(deviceId)}`;
 }
 
+function syncSvr2Record(state: SignalState, account: SignalAccountRecord, resetTries: boolean): void {
+  if (account.pin === undefined) return;
+  const existing = ownGet(state.svr2, account.number);
+  const existingBackup = existing?.backup ?? {
+    profile: { name: account.profileName, number: account.number },
+    contacts: [],
+    groups: [],
+    settings: { registrationLock: account.registrationLock },
+  };
+  const existingProfile = asRecord(existingBackup.profile) ?? {};
+  const existingSettings = asRecord(existingBackup.settings) ?? {};
+  state.svr2[account.number] = {
+    aci: account.aci,
+    number: account.number,
+    pin: account.pin,
+    triesRemaining: resetTries || !existing ? DEFAULT_SIGNAL_MAX_PIN_TRIES : existing.triesRemaining,
+    recoveryPassword: existing?.recoveryPassword ?? account.recoveryPassword,
+    backup: {
+      ...existingBackup,
+      profile: { ...existingProfile, name: account.profileName, number: account.number },
+      settings: { ...existingSettings, registrationLock: account.registrationLock },
+    },
+  };
+}
+
 function addAccountToState(state: SignalState, seed: SignalSeedAccount): SignalAccountRecord {
-  const aci = seed.aci ?? `aci-${randomUUID()}`;
+  const aci = seed.aci ?? `aci:${randomUUID()}`;
   const pni = seed.pni ?? `pni-${randomUUID()}`;
   const password = seed.password ?? randomToken("sigpw_", 12);
   const identityKey = seed.identityKey ?? randomToken("idkey_", 24);
@@ -381,10 +447,21 @@ function addAccountToState(state: SignalState, seed: SignalSeedAccount): SignalA
     number: seed.number,
     password,
     profileName: seed.profileName ?? seed.number,
+    about: "",
+    aboutEmoji: "",
     identityKey,
     ...(seed.pin !== undefined ? { pin: seed.pin } : {}),
     registrationLock: seed.registrationLock === true,
     recoveryPassword,
+    privacy: {
+      readReceipts: true,
+      typingIndicators: true,
+      linkPreviews: true,
+      sealedSender: true,
+      defaultDisappearingSeconds: 0,
+      phoneNumberSharing: "contacts",
+    },
+    blocklist: [],
     devices: [primaryDevice],
     preKeys: {
       "1": {
@@ -400,21 +477,7 @@ function addAccountToState(state: SignalState, seed: SignalSeedAccount): SignalA
   };
   state.accounts[aci] = account;
   state.numberToAci[seed.number] = aci;
-  if (seed.pin !== undefined) {
-    state.svr2[seed.number] = {
-      aci,
-      number: seed.number,
-      pin: seed.pin,
-      triesRemaining: DEFAULT_SIGNAL_MAX_PIN_TRIES,
-      recoveryPassword,
-      backup: {
-        profile: { name: account.profileName, number: account.number },
-        contacts: [],
-        groups: [],
-        settings: { registrationLock: account.registrationLock },
-      },
-    };
-  }
+  syncSvr2Record(state, account, true);
   return account;
 }
 
@@ -492,6 +555,26 @@ function authenticateCredentials(
   return { account, device };
 }
 
+function parseColonAuth(state: SignalState, raw: string): AuthenticatedCaller | undefined {
+  const lastSep = raw.lastIndexOf(":");
+  if (lastSep > 0) {
+    const matched = authenticateCredentials(state, raw.slice(0, lastSep), raw.slice(lastSep + 1));
+    if (matched) return matched;
+  }
+  const firstSep = raw.indexOf(":");
+  if (firstSep > 0 && firstSep !== lastSep) {
+    const matched = authenticateCredentials(state, raw.slice(0, firstSep), raw.slice(firstSep + 1));
+    if (matched) return matched;
+    if (raw.startsWith("aci:")) {
+      const aciSep = raw.indexOf(":", 4);
+      if (aciSep > 4 && aciSep !== lastSep) {
+        return authenticateCredentials(state, raw.slice(0, aciSep), raw.slice(aciSep + 1));
+      }
+    }
+  }
+  return undefined;
+}
+
 function authenticateRequest(
   state: SignalState,
   headers: Readonly<Record<string, string>>,
@@ -501,22 +584,18 @@ function authenticateRequest(
   if (auth && /^Basic\s+/i.test(auth.trim())) {
     const encoded = auth.trim().slice(6).trim();
     const decoded = Buffer.from(encoded, "base64").toString("utf8");
-    const sep = decoded.indexOf(":");
-    if (sep > 0) {
-      return authenticateCredentials(state, decoded.slice(0, sep), decoded.slice(sep + 1));
-    }
+    const matched = parseColonAuth(state, decoded);
+    if (matched) return matched;
   }
   const token = bearerToken(headers);
   if (token) {
-    const sep = token.indexOf(":");
-    if (sep > 0) {
-      return authenticateCredentials(state, token.slice(0, sep), token.slice(sep + 1));
-    }
+    const matched = parseColonAuth(state, token);
+    if (matched) return matched;
     for (const account of Object.values(state.accounts)) {
-      const matched = account.devices.find((item) => safeEqual(item.password, token));
-      if (matched) {
-        matched.lastSeen = Date.now();
-        return { account, device: matched };
+      const dev = account.devices.find((item) => safeEqual(item.password, token));
+      if (dev) {
+        dev.lastSeen = Date.now();
+        return { account, device: dev };
       }
     }
   }
@@ -582,6 +661,90 @@ function requireActiveTransfer(
   return session;
 }
 
+function storedAttachmentMeta(stored: SignalAttachmentRecord): Record<string, unknown> {
+  return {
+    id: stored.id,
+    contentType: stored.contentType,
+    mime: stored.contentType,
+    size: stored.size,
+    digest: stored.digest,
+    ...(stored.filename ? { filename: stored.filename, fileName: stored.filename } : {}),
+  };
+}
+
+function resolveMessageAttachments(
+  state: SignalState,
+  raw: unknown,
+): readonly Record<string, unknown>[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const resolved: Record<string, unknown>[] = [];
+  for (const item of raw) {
+    if (typeof item === "string") {
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      const stored = ownGet(state.attachments, trimmed);
+      resolved.push(stored ? storedAttachmentMeta(stored) : { id: trimmed });
+      continue;
+    }
+    const rec = asRecord(item);
+    if (!rec) continue;
+    const attId = asString(rec.id);
+    const stored = attId ? ownGet(state.attachments, attId) : undefined;
+    resolved.push(stored ? { ...storedAttachmentMeta(stored), ...rec } : rec);
+  }
+  return resolved.length > 0 ? resolved : undefined;
+}
+
+function parseReceiptAndTyping(body: Record<string, unknown>): {
+  readonly receiptType?: SignalMessageRecord["receiptType"];
+  readonly receiptTimestamps?: readonly number[];
+  readonly typingAction?: SignalMessageRecord["typingAction"];
+} {
+  const rawTimestamps = Array.isArray(body.timestamps)
+    ? body.timestamps
+    : Array.isArray(body.receiptTimestamps)
+      ? body.receiptTimestamps
+      : undefined;
+  const receiptTimestamps = rawTimestamps
+    ? rawTimestamps.map((item) => asNumber(item)).filter((item): item is number => item !== undefined)
+    : undefined;
+  const receiptTypeRaw = asString(body.receiptType);
+  const receiptType = receiptTypeRaw === "delivery" || receiptTypeRaw === "read" || receiptTypeRaw === "viewed"
+    ? receiptTypeRaw
+    : undefined;
+  const typingRaw = asString(body.action) ?? asString(body.typingAction);
+  const typingFlag = asBoolean(body.typing);
+  const typingAction = typingRaw === "started" || typingRaw === "stopped"
+    ? typingRaw
+    : typingFlag !== undefined
+      ? (typingFlag ? "started" : "stopped")
+      : undefined;
+  return {
+    ...(receiptType ? { receiptType } : {}),
+    ...(receiptTimestamps ? { receiptTimestamps } : {}),
+    ...(typingAction ? { typingAction } : {}),
+  };
+}
+
+function buildDeliveryFrame(
+  record: SignalMessageRecord,
+  extra?: { readonly id?: string; readonly sync?: boolean },
+): Record<string, unknown> {
+  const envelope: Record<string, unknown> = {
+    ...record,
+    ...(record.typingAction !== undefined
+      ? { action: record.typingAction, typing: record.typingAction === "started" }
+      : {}),
+    ...(record.receiptTimestamps !== undefined ? { timestamps: record.receiptTimestamps } : {}),
+  };
+  return {
+    type: record.type === "data" ? "envelope" : record.type,
+    id: extra?.id ?? record.id,
+    ...(extra?.sync ? { sync: true } : {}),
+    envelope,
+  };
+}
+
 function buildSignalMessageRecord(input: {
   readonly seq: number;
   readonly type: SignalMessageRecord["type"];
@@ -602,7 +765,10 @@ function buildSignalMessageRecord(input: {
   const quote = asRecord(input.body.quote);
   const reaction = asRecord(input.body.reaction);
   const edit = asRecord(input.body.edit);
-  const deleteForEveryone = asRecord(input.body.deleteForEveryone);
+  const rawDelete = input.body.deleteForEveryone;
+  const rawDeleteNum = asNumber(rawDelete);
+  const deleteForEveryone = asRecord(rawDelete)
+    ?? (rawDeleteNum !== undefined ? { targetTimestamp: rawDeleteNum, targetSentTimestamp: rawDeleteNum } : undefined);
   return {
     id: `msg-${String(input.seq)}`,
     seq: input.seq,
@@ -847,24 +1013,51 @@ function handleRegistrationAndKeys(
     }
 
     const existingAccount = existingAci ? ownGet(state.accounts, existingAci) : undefined;
-    const identityKey = asString(body.aciIdentityKey) ?? existingAccount?.identityKey ?? randomToken("idkey_", 24);
-    const password = asString(body.password) ?? existingAccount?.password ?? randomToken("sigpw_", 12);
-    const pin = asString(body.pin) ?? existingAccount?.pin;
-    const registrationLock = asBoolean(body.registrationLock) ?? asBoolean(body.regLock) ?? existingAccount?.registrationLock ?? false;
-    const profileName = asString(body.profileName) ?? asString(body.displayName) ?? existingAccount?.profileName ?? number;
-    const registrationId = asNumber(body.registrationId) ?? existingAccount?.devices[0]?.registrationId ?? 1001;
-    const account = addAccountToState(state, {
-      aci: existingAci,
-      number,
-      password,
-      profileName,
-      identityKey,
-      ...(pin !== undefined ? { pin } : {}),
-      registrationLock,
-    });
-    const primaryDevice = account.devices[0];
-    if (primaryDevice) {
-      account.devices[0] = { ...primaryDevice, registrationId };
+    const explicitPassword = asString(body.password);
+    const explicitIdentityKey = asString(body.aciIdentityKey);
+    const explicitPin = asString(body.pin);
+    const explicitRegLock = asBoolean(body.registrationLock) ?? asBoolean(body.regLock);
+    const explicitProfileName = asString(body.profileName) ?? asString(body.displayName);
+    const explicitRegistrationId = asNumber(body.registrationId);
+
+    let account: SignalAccountRecord;
+    let registrationId: number;
+    if (existingAccount) {
+      if (explicitPassword !== undefined) {
+        existingAccount.password = explicitPassword;
+        const primaryIdx = existingAccount.devices.findIndex((d) => d.isPrimary);
+        const primary = primaryIdx >= 0 ? existingAccount.devices[primaryIdx] : undefined;
+        if (primary) existingAccount.devices[primaryIdx] = { ...primary, password: explicitPassword };
+      }
+      if (explicitIdentityKey !== undefined) existingAccount.identityKey = explicitIdentityKey;
+      if (explicitProfileName !== undefined) existingAccount.profileName = explicitProfileName;
+      if (explicitPin !== undefined) existingAccount.pin = explicitPin;
+      if (explicitRegLock !== undefined) existingAccount.registrationLock = explicitRegLock;
+      if (explicitRegistrationId !== undefined) {
+        const primaryIdx = existingAccount.devices.findIndex((d) => d.isPrimary);
+        const primary = primaryIdx >= 0 ? existingAccount.devices[primaryIdx] : undefined;
+        if (primary) existingAccount.devices[primaryIdx] = { ...primary, registrationId: explicitRegistrationId };
+      }
+      registrationId = explicitRegistrationId ?? existingAccount.devices[0]?.registrationId ?? 1001;
+      syncSvr2Record(state, existingAccount, explicitPin !== undefined);
+      account = existingAccount;
+    } else {
+      const identityKey = explicitIdentityKey ?? randomToken("idkey_", 24);
+      const password = explicitPassword ?? randomToken("sigpw_", 12);
+      registrationId = explicitRegistrationId ?? 1001;
+      account = addAccountToState(state, {
+        aci: existingAci,
+        number,
+        password,
+        profileName: explicitProfileName ?? number,
+        identityKey,
+        ...(explicitPin !== undefined ? { pin: explicitPin } : {}),
+        registrationLock: explicitRegLock ?? false,
+      });
+      const primaryDevice = account.devices[0];
+      if (primaryDevice) {
+        account.devices[0] = { ...primaryDevice, registrationId };
+      }
     }
     const signedPreKey = asRecord(body.aciSignedPreKey);
     const pqPreKey = asRecord(body.aciPqLastResortPreKey);
@@ -872,7 +1065,7 @@ function handleRegistrationAndKeys(
       account.preKeys["1"] = {
         deviceId: 1,
         registrationId,
-        identityKey,
+        identityKey: account.identityKey,
         signedPreKey,
         ...(pqPreKey ? { pqPreKey } : {}),
         preKeys: [],
@@ -950,6 +1143,270 @@ function handleRegistrationAndKeys(
   return false;
 }
 
+function buildProfileResponse(account: SignalAccountRecord): Record<string, unknown> {
+  return {
+    ok: true,
+    aci: account.aci,
+    number: account.number,
+    displayName: account.profileName,
+    profileName: account.profileName,
+    about: account.about,
+    aboutEmoji: account.aboutEmoji,
+    ...(account.avatar !== undefined ? { avatar: account.avatar } : {}),
+    ...(account.username !== undefined ? { username: account.username } : {}),
+  };
+}
+
+function pinStatusResponse(account: SignalAccountRecord): Record<string, unknown> {
+  return {
+    ok: true,
+    aci: account.aci,
+    pinSet: account.pin !== undefined,
+    hasPin: account.pin !== undefined,
+    registrationLock: account.registrationLock,
+    regLock: account.registrationLock,
+  };
+}
+
+function respondBlocklistUpdate(
+  state: SignalState,
+  sockets: SocketRegistry,
+  ctx: EmulatorContext<SignalState>,
+  caller: AuthenticatedCaller,
+  res: ServerResponse,
+  extra: Record<string, unknown>,
+): void {
+  const blocklist = [...caller.account.blocklist];
+  deliverToAccount(state, sockets, ctx.namespace, caller.account, {
+    type: "blocklist_updated",
+    blocked: blocklist,
+  }, caller.device.id);
+  ctx.save();
+  sendJson(res, 200, { ok: true, ...extra, blocklist });
+}
+
+function handleProfileAndPin(
+  parsed: ParsedRequest,
+  res: ServerResponse,
+  ctx: EmulatorContext<SignalState>,
+  sockets: SocketRegistry,
+): boolean {
+  const state = ctx.getState();
+
+  if (parsed.pathname === "/v1/profile" && (parsed.method === "GET" || parsed.method === "PUT" || parsed.method === "PATCH")) {
+    const caller = requireAuthenticatedCaller(state, parsed, res);
+    if (!caller) return true;
+    if (parsed.method === "GET") {
+      sendJson(res, 200, buildProfileResponse(caller.account));
+      return true;
+    }
+    const body = asRecord(parsed.body) ?? {};
+    const rawName = asString(body.displayName) ?? asString(body.profileName) ?? asString(body.name);
+    if (rawName !== undefined) {
+      const trimmed = rawName.trim();
+      if (trimmed.length === 0) {
+        sendJson(res, 400, { error: "invalid_display_name" });
+        return true;
+      }
+      if (trimmed.length > MAX_DISPLAY_NAME_CHARS) {
+        sendJson(res, 400, { error: "display_name_too_long", maxChars: MAX_DISPLAY_NAME_CHARS });
+        return true;
+      }
+      caller.account.profileName = trimmed;
+    }
+    const rawAbout = asString(body.about);
+    if (rawAbout !== undefined) {
+      if (rawAbout.length > MAX_ABOUT_CHARS) {
+        sendJson(res, 400, { error: "about_too_long", maxChars: MAX_ABOUT_CHARS });
+        return true;
+      }
+      caller.account.about = rawAbout;
+    }
+    const rawEmoji = asString(body.aboutEmoji);
+    if (rawEmoji !== undefined) {
+      if (rawEmoji.length > MAX_ABOUT_EMOJI_CHARS) {
+        sendJson(res, 400, { error: "about_emoji_too_long", maxChars: MAX_ABOUT_EMOJI_CHARS });
+        return true;
+      }
+      caller.account.aboutEmoji = rawEmoji;
+    }
+    if ("avatar" in body) {
+      const rawAvatar = asString(body.avatar);
+      if (body.avatar === null || rawAvatar === "") {
+        delete caller.account.avatar;
+      } else if (rawAvatar !== undefined) {
+        caller.account.avatar = rawAvatar;
+      }
+    }
+    if ("username" in body) {
+      const rawUsername = asString(body.username);
+      if (body.username === null || rawUsername === "") {
+        delete caller.account.username;
+      } else if (rawUsername !== undefined) {
+        const trimmed = rawUsername.trim();
+        if (!USERNAME_RE.test(trimmed)) {
+          sendJson(res, 400, { error: "invalid_username" });
+          return true;
+        }
+        const lower = trimmed.toLowerCase();
+        const taken = Object.values(state.accounts).some(
+          (acc) => acc.aci !== caller.account.aci && acc.username?.toLowerCase() === lower,
+        );
+        if (taken) {
+          sendJson(res, 409, { error: "username_taken" });
+          return true;
+        }
+        caller.account.username = trimmed;
+      }
+    }
+    syncSvr2Record(state, caller.account, false);
+    const payload = buildProfileResponse(caller.account);
+    deliverToAccount(state, sockets, ctx.namespace, caller.account, {
+      type: "profile_updated",
+      ...payload,
+    }, caller.device.id);
+    ctx.save();
+    sendJson(res, 200, payload);
+    return true;
+  }
+
+  if (parsed.pathname === "/v2/pin" && (parsed.method === "GET" || parsed.method === "PUT" || parsed.method === "DELETE")) {
+    const caller = requireAuthenticatedCaller(state, parsed, res);
+    if (!caller) return true;
+    if (parsed.method === "GET") {
+      sendJson(res, 200, pinStatusResponse(caller.account));
+      return true;
+    }
+    if (parsed.method === "DELETE") {
+      const delBody = asRecord(parsed.body) ?? {};
+      const delCurrentPin = asString(delBody.currentPin);
+      if (delCurrentPin !== undefined && caller.account.pin !== undefined && !safeEqual(delCurrentPin, caller.account.pin)) {
+        sendJson(res, 403, { error: "pin_mismatch" });
+        return true;
+      }
+      delete caller.account.pin;
+      caller.account.registrationLock = false;
+      delete state.svr2[caller.account.number];
+      ctx.save();
+      sendJson(res, 200, pinStatusResponse(caller.account));
+      return true;
+    }
+    const body = asRecord(parsed.body) ?? {};
+    const nextPin = asString(body.pin);
+    const currentPin = asString(body.currentPin);
+    const nextRegLock = asBoolean(body.registrationLock) ?? asBoolean(body.regLock);
+    if (nextPin === undefined && nextRegLock === undefined) {
+      sendJson(res, 400, { error: "missing_pin_or_registration_lock" });
+      return true;
+    }
+    if (currentPin !== undefined && caller.account.pin !== undefined && !safeEqual(currentPin, caller.account.pin)) {
+      sendJson(res, 403, { error: "pin_mismatch" });
+      return true;
+    }
+    if (nextPin !== undefined && nextPin.trim().length < MIN_PIN_CHARS) {
+      sendJson(res, 400, { error: "invalid_pin", minChars: MIN_PIN_CHARS });
+      return true;
+    }
+    const effectivePin = nextPin ?? caller.account.pin;
+    if (nextRegLock === true && effectivePin === undefined) {
+      sendJson(res, 400, { error: "pin_required_for_registration_lock" });
+      return true;
+    }
+    if (nextPin !== undefined) caller.account.pin = nextPin;
+    if (nextRegLock !== undefined) caller.account.registrationLock = nextRegLock;
+    syncSvr2Record(state, caller.account, nextPin !== undefined);
+    ctx.save();
+    sendJson(res, 200, pinStatusResponse(caller.account));
+    return true;
+  }
+
+  return false;
+}
+
+function handlePrivacyAndBlocklist(
+  parsed: ParsedRequest,
+  res: ServerResponse,
+  ctx: EmulatorContext<SignalState>,
+  sockets: SocketRegistry,
+): boolean {
+  const state = ctx.getState();
+
+  if (parsed.pathname === "/v1/privacy" && (parsed.method === "GET" || parsed.method === "PUT" || parsed.method === "PATCH")) {
+    const caller = requireAuthenticatedCaller(state, parsed, res);
+    if (!caller) return true;
+    if (parsed.method === "GET") {
+      sendJson(res, 200, { ok: true, ...caller.account.privacy });
+      return true;
+    }
+    const body = asRecord(parsed.body) ?? {};
+    const readReceipts = asBoolean(body.readReceipts);
+    const typingIndicators = asBoolean(body.typingIndicators);
+    const linkPreviews = asBoolean(body.linkPreviews);
+    const sealedSender = asBoolean(body.sealedSender);
+    const defaultDisappearingSeconds = asNumber(body.defaultDisappearingSeconds);
+    const phoneNumberSharing = asString(body.phoneNumberSharing);
+    if (defaultDisappearingSeconds !== undefined && !VALID_TIMER_SET.has(defaultDisappearingSeconds)) {
+      sendJson(res, 400, { error: "invalid_expire_timer", allowed: SIGNAL_VALID_EXPIRE_TIMERS });
+      return true;
+    }
+    if (phoneNumberSharing !== undefined && !VALID_PHONE_SHARING_SET.has(phoneNumberSharing.toLowerCase())) {
+      sendJson(res, 400, { error: "invalid_phone_number_sharing" });
+      return true;
+    }
+    if (readReceipts !== undefined) caller.account.privacy.readReceipts = readReceipts;
+    if (typingIndicators !== undefined) caller.account.privacy.typingIndicators = typingIndicators;
+    if (linkPreviews !== undefined) caller.account.privacy.linkPreviews = linkPreviews;
+    if (sealedSender !== undefined) caller.account.privacy.sealedSender = sealedSender;
+    if (defaultDisappearingSeconds !== undefined) caller.account.privacy.defaultDisappearingSeconds = defaultDisappearingSeconds;
+    if (phoneNumberSharing !== undefined) caller.account.privacy.phoneNumberSharing = phoneNumberSharing;
+    deliverToAccount(state, sockets, ctx.namespace, caller.account, {
+      type: "privacy_updated",
+      privacy: caller.account.privacy,
+    }, caller.device.id);
+    ctx.save();
+    sendJson(res, 200, { ok: true, ...caller.account.privacy });
+    return true;
+  }
+
+  if (parsed.pathname === "/v1/blocklist" && (parsed.method === "GET" || parsed.method === "POST")) {
+    const caller = requireAuthenticatedCaller(state, parsed, res);
+    if (!caller) return true;
+    if (parsed.method === "GET") {
+      sendJson(res, 200, { ok: true, blocked: [...caller.account.blocklist] });
+      return true;
+    }
+    const body = asRecord(parsed.body) ?? {};
+    const target = (asString(body.aci) ?? asString(body.target) ?? asString(body.chat) ?? asString(body.identifier) ?? "").trim();
+    if (!target) {
+      sendJson(res, 400, { error: "missing_aci" });
+      return true;
+    }
+    if (target === caller.account.aci) {
+      sendJson(res, 400, { error: "cannot_block_self" });
+      return true;
+    }
+    if (!caller.account.blocklist.includes(target)) {
+      caller.account.blocklist.push(target);
+    }
+    respondBlocklistUpdate(state, sockets, ctx, caller, res, { aci: target, blocked: true });
+    return true;
+  }
+
+  const unblockMatch = /^\/v1\/blocklist\/([^/]+)$/.exec(parsed.pathname);
+  if (parsed.method === "DELETE" && unblockMatch?.[1]) {
+    const caller = requireAuthenticatedCaller(state, parsed, res);
+    if (!caller) return true;
+    const target = decodeURIComponent(unblockMatch[1]);
+    const idx = caller.account.blocklist.indexOf(target);
+    const removed = idx >= 0;
+    if (removed) caller.account.blocklist.splice(idx, 1);
+    respondBlocklistUpdate(state, sockets, ctx, caller, res, { aci: target, blocked: false, removed });
+    return true;
+  }
+
+  return false;
+}
+
 function deliverProvisioningEnvelope(
   state: SignalState,
   sockets: SocketRegistry,
@@ -976,6 +1433,8 @@ function deliverProvisioningEnvelope(
     uuid,
     body: envelopeBody,
     verificationCode,
+    provisioningCode: verificationCode,
+    aci: primaryAccount.aci,
     primaryAci: primaryAccount.aci,
     number: primaryAccount.number,
   });
@@ -991,6 +1450,25 @@ function handleProvisioningAndDevices(
   const state = ctx.getState();
 
   const provMatch = /^\/v1\/provisioning\/([^/]+)$/.exec(parsed.pathname);
+  if (parsed.method === "GET" && provMatch?.[1]) {
+    const uuid = decodeURIComponent(provMatch[1]);
+    const ticket = Object.values(state.provisioningTickets).find((item) => item.uuid === uuid && !item.used);
+    if (!ticket) {
+      sendJson(res, 404, { error: "provisioning_pending" });
+      return true;
+    }
+    const primary = ownGet(state.accounts, ticket.primaryAci);
+    sendJson(res, 200, {
+      ok: true,
+      uuid,
+      verificationCode: ticket.code,
+      provisioningCode: ticket.code,
+      aci: ticket.primaryAci,
+      primaryAci: ticket.primaryAci,
+      ...(primary ? { number: primary.number } : {}),
+    });
+    return true;
+  }
   if (parsed.method === "PUT" && provMatch?.[1]) {
     const caller = requireAuthenticatedCaller(state, parsed, res);
     if (!caller) return true;
@@ -1158,12 +1636,14 @@ function handleMigrationAndBackup(
     }
     record.triesRemaining = DEFAULT_SIGNAL_MAX_PIN_TRIES;
     ctx.save();
+    const account = ownGet(state.accounts, record.aci);
     sendJson(res, 200, {
       ok: true,
       aci: record.aci,
       number: record.number,
       triesRemaining: record.triesRemaining,
       recoveryPassword: record.recoveryPassword,
+      ...(account ? { password: account.password, profile: { name: account.profileName, displayName: account.profileName, number: account.number } } : {}),
       backup: record.backup,
     });
     return true;
@@ -1172,7 +1652,7 @@ function handleMigrationAndBackup(
   if (parsed.method === "POST" && parsed.pathname === "/v1/transfer/session") {
     const body = asRecord(parsed.body) ?? {};
     const caller = authenticateRequest(state, parsed.headers, parsed.url);
-    const sourceAci = caller?.account.aci ?? asString(body.sourceAci) ?? "aci-source";
+    const sourceAci = caller?.account.aci ?? asString(body.sourceAci) ?? "aci:source";
     const id = `xfer_${String(++state.seq)}_${randomToken("", 6)}`;
     const sasCode = asString(body.sasCode) ?? String(100_000 + ((state.seq * 7919) % 900_000));
     const payload = asRecord(body.payload) ?? {
@@ -1234,7 +1714,14 @@ function handleMigrationAndBackup(
     }
     session.delivered = true;
     ctx.save();
-    sendJson(res, 200, { id: session.id, aci: session.sourceAci, sourceAci: session.sourceAci, payload: session.payload });
+    const sourceAccount = ownGet(state.accounts, session.sourceAci);
+    sendJson(res, 200, {
+      id: session.id,
+      aci: session.sourceAci,
+      sourceAci: session.sourceAci,
+      ...(sourceAccount ? { password: sourceAccount.password, profile: { name: sourceAccount.profileName, displayName: sourceAccount.profileName, phone: sourceAccount.number } } : {}),
+      payload: session.payload,
+    });
     return true;
   }
 
@@ -1245,6 +1732,19 @@ function handleMigrationAndBackup(
       sendJson(res, 400, { error: "missing_passphrase" });
       return true;
     }
+    const ensureBackupAccount = (restoredObj: Record<string, unknown>): { readonly aci: string; readonly password: string } => {
+      const profileRec = asRecord(restoredObj.profile);
+      const rawAci = asString(restoredObj.aci) ?? asString(profileRec?.aci);
+      const existing = rawAci ? resolveAccountByIdentifier(state, rawAci) : undefined;
+      if (existing) return { aci: existing.aci, password: existing.password };
+      const created = addAccountToState(state, {
+        ...(rawAci ? { aci: rawAci } : {}),
+        number: asString(profileRec?.phone) ?? `+1555${String(1000000 + (++state.seq)).slice(-7)}`,
+        profileName: asString(profileRec?.name) ?? asString(profileRec?.displayName) ?? "Restored Backup",
+      });
+      ctx.save();
+      return { aci: created.aci, password: created.password };
+    };
     const backupId = asString(body.backupId);
     if (backupId) {
       const stored = ownGet(state.backups, backupId);
@@ -1258,7 +1758,8 @@ function handleMigrationAndBackup(
         sendJson(res, 403, { error: "backup_corrupt" });
         return true;
       }
-      sendJson(res, 200, { ok: true, verified: true, backupId: stored.id, restored: stored.restored });
+      const identity = ensureBackupAccount(stored.restored);
+      sendJson(res, 200, { ok: true, verified: true, backupId: stored.id, ...identity, restored: stored.restored });
       return true;
     }
     const payload = asString(body.payload);
@@ -1279,7 +1780,9 @@ function handleMigrationAndBackup(
       sendJson(res, 403, { error: "backup_corrupt" });
       return true;
     }
-    sendJson(res, 200, { ok: true, verified: true, restored });
+    const restoredRec = asRecord(restored);
+    const identity = restoredRec ? ensureBackupAccount(restoredRec) : undefined;
+    sendJson(res, 200, { ok: true, verified: true, ...(identity ?? {}), restored });
     return true;
   }
 
@@ -1293,6 +1796,30 @@ function handleMessagingAndSafety(
   sockets: SocketRegistry,
 ): boolean {
   const state = ctx.getState();
+
+  const safetyGetMatch = /^\/v1\/safety-number\/([^/]+)$/.exec(parsed.pathname);
+  if (parsed.method === "GET" && safetyGetMatch?.[1]) {
+    const caller = requireAuthenticatedCaller(state, parsed, res);
+    if (!caller) return true;
+    const peerAci = decodeURIComponent(safetyGetMatch[1]);
+    const peer = resolveAccountByIdentifier(state, peerAci);
+    const resolvedPeerAci = peer?.aci ?? peerAci;
+    const mismatch = ownGet(caller.account.safetyMismatches, resolvedPeerAci) ?? ownGet(caller.account.safetyMismatches, peerAci);
+    const peerKey = mismatch?.identityKey ?? peer?.identityKey ?? resolvedPeerAci;
+    const safetyNumber = mismatch?.safetyNumber
+      ?? computeSafetyNumber(caller.account.aci, caller.account.identityKey, resolvedPeerAci, peerKey);
+    const fingerprint = createHash("sha256").update(safetyNumber, "utf8").digest("hex").slice(0, 32);
+    sendJson(res, 200, {
+      ok: true,
+      peerAci: resolvedPeerAci,
+      remoteIdentityKey: peerKey,
+      digits60: safetyNumber,
+      safetyNumber,
+      fingerprint,
+      state: mismatch ? "changed" : "verified",
+    });
+    return true;
+  }
 
   const ackMatch = /^\/v1\/safety-number\/([^/]+)\/acknowledge$/.exec(parsed.pathname);
   if (parsed.method === "POST" && ackMatch?.[1]) {
@@ -1316,7 +1843,7 @@ function handleMessagingAndSafety(
       sendJson(res, 400, { error: "invalid_message_type" });
       return true;
     }
-    const textBody = asString(body.body);
+    const textBody = asString(body.body) ?? asString(body.text);
     if (textBody !== undefined && textBody.length > MAX_MESSAGE_CHARS) {
       sendJson(res, 400, { error: "message_too_long", maxChars: MAX_MESSAGE_CHARS });
       return true;
@@ -1345,6 +1872,10 @@ function handleMessagingAndSafety(
         .filter((acc): acc is SignalAccountRecord => acc !== undefined);
     } else {
       const peer = resolveAccountByIdentifier(state, destination);
+      if (caller.account.blocklist.includes(destination) || (peer && caller.account.blocklist.includes(peer.aci))) {
+        sendJson(res, 403, { error: "recipient_blocked", code: "recipient_blocked" });
+        return true;
+      }
       if (peer) recipientAccounts = [peer];
     }
 
@@ -1383,18 +1914,8 @@ function handleMessagingAndSafety(
 
     const timestamp = asNumber(body.timestamp) ?? Date.now();
     const seq = ++state.seq;
-    const rawAttachments = Array.isArray(body.attachments)
-      ? body.attachments.map((item) => asRecord(item)).filter((item): item is Record<string, unknown> => item !== undefined)
-      : undefined;
-    const rawReceiptTimestamps = Array.isArray(body.timestamps)
-      ? body.timestamps.map((item) => asNumber(item)).filter((item): item is number => item !== undefined)
-      : undefined;
-    const receiptTypeRaw = asString(body.receiptType);
-    const receiptType = receiptTypeRaw === "delivery" || receiptTypeRaw === "read" || receiptTypeRaw === "viewed"
-      ? receiptTypeRaw
-      : undefined;
-    const typingRaw = asString(body.action);
-    const typingAction = typingRaw === "started" || typingRaw === "stopped" ? typingRaw : undefined;
+    const rawAttachments = resolveMessageAttachments(state, body.attachments);
+    const meta = parseReceiptAndTyping(body);
 
     const record = buildSignalMessageRecord({
       seq,
@@ -1408,24 +1929,23 @@ function handleMessagingAndSafety(
       ...(textBody !== undefined ? { textBody } : {}),
       ...(expireTimer !== undefined ? { expireTimer } : {}),
       ...(rawAttachments ? { attachments: rawAttachments } : {}),
-      ...(receiptType ? { receiptType } : {}),
-      ...(rawReceiptTimestamps ? { receiptTimestamps: rawReceiptTimestamps } : {}),
-      ...(typingAction ? { typingAction } : {}),
+      ...meta,
     });
     state.messages.push(record);
 
-    const envelopeFrame = { type: "envelope", id: record.id, envelope: record };
-    for (const recipient of recipientAccounts) {
+    const envelopeFrame = buildDeliveryFrame(record);
+    const deliverableRecipients = groupId
+      ? recipientAccounts
+      : recipientAccounts.filter((recipient) => !recipient.blocklist.includes(caller.account.aci));
+    for (const recipient of deliverableRecipients) {
       deliverToAccount(state, sockets, ctx.namespace, recipient, envelopeFrame);
     }
     const needsSync = caller.account.devices.length > 1;
     if (needsSync) {
-      deliverToAccount(state, sockets, ctx.namespace, caller.account, {
-        type: "envelope",
+      deliverToAccount(state, sockets, ctx.namespace, caller.account, buildDeliveryFrame(record, {
         id: `${record.id}-sync`,
         sync: true,
-        envelope: record,
-      }, caller.device.id);
+      }), caller.device.id);
     }
     ctx.save();
     sendJson(res, 200, {
@@ -1434,7 +1954,131 @@ function handleMessagingAndSafety(
       destination,
       needsSync,
       recipients: recipientAccounts.map((acc) => acc.aci),
+      ...(rawAttachments ? { attachments: rawAttachments } : {}),
     });
+    return true;
+  }
+
+  return false;
+}
+
+function notifyGroupMembers(
+  state: SignalState,
+  sockets: SocketRegistry,
+  namespace: string,
+  acis: Iterable<string>,
+  group: SignalGroupRecord,
+  action: "created" | "updated" | "left",
+): void {
+  for (const aci of acis) {
+    const acc = ownGet(state.accounts, aci);
+    if (acc) {
+      deliverToAccount(state, sockets, namespace, acc, {
+        type: "group_update",
+        groupId: group.id,
+        revision: group.revision,
+        action,
+        group,
+      });
+    }
+  }
+}
+
+function requireGroupMember(
+  state: SignalState,
+  rawGroupId: string,
+  caller: AuthenticatedCaller,
+  res: ServerResponse,
+): { readonly group: SignalGroupRecord; readonly callerMember: SignalGroupMember } | undefined {
+  const group = ownGet(state.groups, decodeURIComponent(rawGroupId));
+  if (!group) {
+    sendJson(res, 404, { error: "group_not_found" });
+    return undefined;
+  }
+  const callerMember = group.members.find((member) => member.aci === caller.account.aci);
+  if (!callerMember) {
+    sendJson(res, 403, { error: "not_group_member" });
+    return undefined;
+  }
+  return { group, callerMember };
+}
+
+function handleGroupInviteRoutes(
+  parsed: ParsedRequest,
+  res: ServerResponse,
+  ctx: EmulatorContext<SignalState>,
+  sockets: SocketRegistry,
+): boolean {
+  const state = ctx.getState();
+
+  const inviteLinkMatch = /^\/v2\/groups\/([^/]+)\/invite-link$/.exec(parsed.pathname);
+  if (parsed.method === "POST" && inviteLinkMatch?.[1]) {
+    const caller = requireAuthenticatedCaller(state, parsed, res);
+    if (!caller) return true;
+    const found = requireGroupMember(state, inviteLinkMatch[1], caller, res);
+    if (!found) return true;
+    const { group, callerMember } = found;
+    if (group.announceOnly && callerMember.role !== "admin") {
+      sendJson(res, 403, { error: "admin_required" });
+      return true;
+    }
+    const body = asRecord(parsed.body) ?? {};
+    const enabled = asBoolean(body.enabled) ?? true;
+    const reset = asBoolean(body.reset) === true;
+    const requiresApproval = asBoolean(body.requiresApproval);
+    if (!enabled) {
+      delete group.inviteLink;
+      delete group.inviteToken;
+      group.inviteLinkRequiresApproval = false;
+    } else {
+      if (reset || !group.inviteToken || !group.inviteLink) {
+        const token = randomToken("grp_", 16);
+        group.inviteToken = token;
+        group.inviteLink = `https://signal.group/#${token}`;
+      }
+      if (requiresApproval !== undefined) group.inviteLinkRequiresApproval = requiresApproval;
+    }
+    group.revision += 1;
+    notifyGroupMembers(state, sockets, ctx.namespace, group.members.map((m) => m.aci), group, "updated");
+    ctx.save();
+    sendJson(res, 200, {
+      ok: true,
+      groupId: group.id,
+      revision: group.revision,
+      enabled: group.inviteLink !== undefined,
+      requiresApproval: group.inviteLinkRequiresApproval === true,
+      inviteLink: group.inviteLink ?? null,
+      group,
+    });
+    return true;
+  }
+
+  if (parsed.method === "POST" && parsed.pathname === "/v2/groups/join") {
+    const caller = requireAuthenticatedCaller(state, parsed, res);
+    if (!caller) return true;
+    const body = asRecord(parsed.body) ?? {};
+    const rawLink = (asString(body.inviteLink) ?? asString(body.link) ?? asString(body.url) ?? asString(body.token) ?? "").trim();
+    if (!rawLink) {
+      sendJson(res, 400, { error: "missing_invite_link" });
+      return true;
+    }
+    const hashIdx = rawLink.indexOf("#");
+    const candidateToken = hashIdx >= 0 ? rawLink.slice(hashIdx + 1).trim() : rawLink;
+    const group = Object.values(state.groups).find(
+      (item) => (item.inviteToken !== undefined && safeEqual(item.inviteToken, candidateToken))
+        || (item.inviteLink !== undefined && safeEqual(item.inviteLink, rawLink)),
+    );
+    if (!group) {
+      sendJson(res, 404, { error: "invalid_invite_link" });
+      return true;
+    }
+    if (!group.members.some((m) => m.aci === caller.account.aci)) {
+      group.members.push({ aci: caller.account.aci, role: "member", joinedAt: Date.now() });
+      group.revision += 1;
+      notifyGroupMembers(state, sockets, ctx.namespace, group.members.map((m) => m.aci), group, "updated");
+      ctx.save();
+    }
+    sendJson(res, 200, { ...group, ok: true, joined: true, group });
     return true;
   }
 
@@ -1447,6 +2091,7 @@ function handleGroupsAndAttachments(
   ctx: EmulatorContext<SignalState>,
   sockets: SocketRegistry,
 ): boolean {
+  if (handleGroupInviteRoutes(parsed, res, ctx, sockets)) return true;
   const state = ctx.getState();
 
   if (parsed.method === "POST" && parsed.pathname === "/v2/groups") {
@@ -1483,18 +2128,7 @@ function handleGroupsAndAttachments(
       createdAt: now,
     };
     state.groups[id] = group;
-    for (const member of members) {
-      const acc = ownGet(state.accounts, member.aci);
-      if (acc) {
-        deliverToAccount(state, sockets, ctx.namespace, acc, {
-          type: "group_update",
-          groupId: group.id,
-          revision: group.revision,
-          action: "created",
-          group,
-        });
-      }
-    }
+    notifyGroupMembers(state, sockets, ctx.namespace, members.map((m) => m.aci), group, "created");
     ctx.save();
     sendJson(res, 200, group);
     return true;
@@ -1504,17 +2138,9 @@ function handleGroupsAndAttachments(
   if (groupMatch?.[1] && (parsed.method === "GET" || parsed.method === "PATCH")) {
     const caller = requireAuthenticatedCaller(state, parsed, res);
     if (!caller) return true;
-    const groupId = decodeURIComponent(groupMatch[1]);
-    const group = ownGet(state.groups, groupId);
-    if (!group) {
-      sendJson(res, 404, { error: "group_not_found" });
-      return true;
-    }
-    const callerMember = group.members.find((member) => member.aci === caller.account.aci);
-    if (!callerMember) {
-      sendJson(res, 403, { error: "not_group_member" });
-      return true;
-    }
+    const found = requireGroupMember(state, groupMatch[1], caller, res);
+    if (!found) return true;
+    const { group, callerMember } = found;
     if (parsed.method === "GET") {
       sendJson(res, 200, group);
       return true;
@@ -1575,18 +2201,7 @@ function handleGroupsAndAttachments(
       if (idx >= 0) group.members.splice(idx, 1);
     }
     group.revision += 1;
-    for (const aci of notifyAcis) {
-      const acc = ownGet(state.accounts, aci);
-      if (acc) {
-        deliverToAccount(state, sockets, ctx.namespace, acc, {
-          type: "group_update",
-          groupId: group.id,
-          revision: group.revision,
-          action: leave ? "left" : "updated",
-          group,
-        });
-      }
-    }
+    notifyGroupMembers(state, sockets, ctx.namespace, notifyAcis, group, leave ? "left" : "updated");
     ctx.save();
     sendJson(res, 200, group);
     return true;
@@ -1651,6 +2266,22 @@ function handleGroupsAndAttachments(
     const attachment = ownGet(state.attachments, id);
     if (!attachment) {
       sendJson(res, 404, { error: "attachment_not_found" });
+      return true;
+    }
+    const formatParam = parsed.query.format?.toLowerCase();
+    const acceptHeader = (ownGet(parsed.headers, "accept") ?? "").toLowerCase();
+    const wantsJson = formatParam === "json"
+      || (formatParam !== "binary" && acceptHeader.includes("application/json"));
+    if (wantsJson) {
+      sendJson(res, 200, {
+        id: attachment.id,
+        mime: attachment.contentType,
+        contentType: attachment.contentType,
+        ...(attachment.filename ? { fileName: attachment.filename, filename: attachment.filename } : {}),
+        size: attachment.size,
+        digest: attachment.digest,
+        base64: attachment.dataBase64,
+      });
       return true;
     }
     const bytes = Buffer.from(attachment.dataBase64, "base64");
@@ -1784,7 +2415,7 @@ function handleSignalControl(
   if (parsed.method === "POST" && parsed.pathname === "/__control/inbound") {
     const body = asRecord(parsed.body) ?? {};
     const toAci = asString(body.toAci) ?? asString(body.destination);
-    const fromAci = asString(body.fromAci) ?? asString(body.sourceAci) ?? "aci-remote-peer";
+    const fromAci = asString(body.fromAci) ?? asString(body.sourceAci) ?? "aci:remote-peer";
     if (!toAci) {
       sendJson(res, 400, { ok: false, error: "missing_to_aci" });
       return true;
@@ -1798,8 +2429,10 @@ function handleSignalControl(
     const rawType = asString(body.type);
     const msgType = rawType === "receipt" || rawType === "typing" || rawType === "group_update" ? rawType : "data";
     const inboundGroupId = asString(body.groupId);
-    const inboundText = asString(body.body);
+    const inboundText = asString(body.body) ?? asString(body.text);
     const inboundExpire = asNumber(body.expireTimer);
+    const inboundAttachments = resolveMessageAttachments(state, body.attachments);
+    const inboundMeta = parseReceiptAndTyping(body);
     const record = buildSignalMessageRecord({
       seq,
       type: msgType,
@@ -1811,14 +2444,12 @@ function handleSignalControl(
       body,
       ...(inboundText !== undefined ? { textBody: inboundText } : {}),
       ...(inboundExpire !== undefined ? { expireTimer: inboundExpire } : {}),
+      ...(inboundAttachments ? { attachments: inboundAttachments } : {}),
+      ...inboundMeta,
       ...(asBoolean(body.isMessageRequest) ? { isMessageRequest: true } : {}),
     });
     state.messages.push(record);
-    deliverToAccount(state, sockets, ctx.namespace, recipient, {
-      type: "envelope",
-      id: record.id,
-      envelope: record,
-    });
+    deliverToAccount(state, sockets, ctx.namespace, recipient, buildDeliveryFrame(record));
     ctx.save();
     sendJson(res, 200, { ok: true, id: record.id, envelope: record });
     return true;
@@ -2132,6 +2763,8 @@ export async function startSignalProvider(
     onRequest: (parsed, res, ctx) => {
       if (handleVerificationSession(parsed, res, ctx)) return;
       if (handleRegistrationAndKeys(parsed, res, ctx)) return;
+      if (handleProfileAndPin(parsed, res, ctx, sockets)) return;
+      if (handlePrivacyAndBlocklist(parsed, res, ctx, sockets)) return;
       if (handleProvisioningAndDevices(parsed, res, ctx, sockets)) return;
       if (handleMigrationAndBackup(parsed, res, ctx)) return;
       if (handleMessagingAndSafety(parsed, res, ctx, sockets)) return;
