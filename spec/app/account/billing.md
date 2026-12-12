@@ -1,9 +1,8 @@
 # Billing
 
-What the owner pays for in the browser: subscribing to Plus or Pro, adding
-funds, and paying an invoice a plan change needs, all on Stripe's pages.
-Nothing here decides what the plan is: a checkout is confirmed with Cloud
-on return, and every outcome is read back by a check of the
+The owner uses Stripe in the browser to subscribe to Plus or Pro,
+manage billing or pay an invoice a plan change needs. On return, Alpha
+confirms a checkout with Cloud and checks the
 [Plan](./plan.md), which this machine asks for with `CheckPlan`. Changing
 and cancelling a plan are in [Plan changes](./change.md), whose
 `PayInvoice` is `payInvoice` here; codes are in [Codes](./codes.md). The
@@ -15,7 +14,7 @@ two machines.
 ## Story: Pay in the browser
 
 > As the owner, I want to see the plans and their prices, buy Plus or Pro
-> or add funds on Stripe's page, and find Alpha up to date when I come
+> or manage billing on Stripe's page, and find Alpha up to date when I come
 > back, or when I give up waiting. If the browser cannot open or the
 > payment cannot be confirmed, I want Alpha to check that same checkout
 > without opening another one.
@@ -28,16 +27,16 @@ import attempt as A from "../../kit/attempt"
 import outside as O from "./outside"
 import plan as P from "./plan"
 
-type Goal = Subscribe | Fund | Pay
+type Goal = Subscribe | Portal | Pay
 type ReviewChoice = NoPurchaseReview | PurchaseReview({ ticket: int, tier: P::Tier, number: int })
 type Paid = Settled | NotPaid | NotKnown | Expired
 type Notice = Quiet | PlanActive | NotYetPaid | CheckoutExpired | ConfirmUnknown | CheckoutUnavailable | BrowserUnopened
 type Effect =
-  ReadOffers({ check: int }) | OpenCheckout({ visit: int, tier: P::Tier }) | OpenFunds({ visit: int, amount: int })
+  ReadOffers({ check: int }) | OpenCheckout({ visit: int, tier: P::Tier }) | OpenPortal({ visit: int, signIn: int })
   | OpenInvoice({ visit: int }) | ConfirmCheckout({ attempt: int }) | CheckPlan
 type Checkout = { signIn: int, command: str, session: str }
 type Billing = {
-  review: ReviewChoice, reviewNumber: int, offers: R::Read, visit: O::Visit, goal: Goal, chosen: P::Tier, amount: int, resumedFor: int,
+  review: ReviewChoice, reviewNumber: int, offers: R::Read, visit: O::Visit, goal: Goal, chosen: P::Tier, resumedFor: int,
   pending: bool, pendingEnds: int, checkout: Checkout, confirm: A::Attempt, unsettled: bool, notice: Notice,
 }
 type Moved = { state: Billing, out: List[Effect] }
@@ -45,7 +44,7 @@ type Moved = { state: Billing, out: List[Effect] }
 pure val noCheckout: Checkout = { signIn: 0, command: "", session: "" }
 
 pure val initial: Billing = {
-  review: NoPurchaseReview, reviewNumber: 0, offers: R::unread, visit: O::novisit, goal: Subscribe, chosen: P::Plus, amount: 0, resumedFor: 0,
+  review: NoPurchaseReview, reviewNumber: 0, offers: R::unread, visit: O::novisit, goal: Subscribe, chosen: P::Plus, resumedFor: 0,
   pending: false, pendingEnds: 0, checkout: noCheckout, confirm: A::plan(0), unsettled: false, notice: Quiet,
 }
 
@@ -54,7 +53,6 @@ pure val visitValues = Set(1, 2)
 pure val ticketValues = Set(1, 2, 3)
 pure val reviewedValues = Set(1, 2, 3)
 pure val attemptValues = Set(1, 2)
-pure val amountValues = Set(1, 10)
 pure val nowValues = Set(10, 200, 5000, 100000, 1800000, 86401000)
 pure val expiresAtValues = Set(0, 1000, 86400000)
 pure val commandValues = Set("", "command1", "command2")
@@ -207,15 +205,30 @@ pure def lawACompletedCheckoutOnlyRequestsThePlan(b: Billing, visit: int, signIn
     done.state.checkout == noCheckout and done.state.notice == Quiet and done.out == List(CheckPlan))
 ```
 
-### Adding from five to a thousand dollars of funds opens Stripe's page
+### Only the signed-in owner can open the billing portal for an eligible account
+
+Manage billing opens a fresh Stripe portal where the owner can check
+invoices and manage payment details. Alpha offers it for the current
+owner's subscription or billing history. Cloud checks the customer and
+requires a recent sign-in. Alpha checks the same owner and visit before
+opening the page. It requests no amount and starts no checkout.
 
 ```quint
-pure def canAddFunds(b: Billing, amount: int, signIn: int, origin: O::Origin, elsewhere: bool, now: int): bool =
-  signIn > 0 and O::acts(origin) and quiet(b) and not(elsewhere) and amount >= 5 and amount <= 1000
+pure def canManageBilling(b: Billing, signIn: int, origin: O::Origin, elsewhere: bool, eligible: bool, now: int): bool =
+  signIn > 0 and O::acts(origin) and eligible and quiet(b) and not(elsewhere)
 
-pure def addFunds(b: Billing, amount: int, signIn: int, origin: O::Origin, elsewhere: bool, now: int): Moved =
-  { state: { ...b, visit: O::go(b.visit, now), goal: Fund, amount: amount, pending: false, notice: Quiet },
-    out: List(OpenFunds({ visit: b.visit.number + 1, amount: amount })) }
+pure def manageBilling(b: Billing, signIn: int, origin: O::Origin, elsewhere: bool, eligible: bool, now: int): Moved =
+  { state: { ...b, review: NoPurchaseReview, visit: O::go(b.visit, now), goal: Portal, pending: false, checkout: noCheckout, notice: Quiet },
+    out: List(OpenPortal({ visit: b.visit.number + 1, signIn: signIn })) }
+
+pure val eval_refuse_canManageBilling = { signIn: 1, origin: O::ByCard, elsewhere: false, eligible: true, now: 10 }
+
+pure def lawOnlyTheOwnerCanOpenThePortal(b: Billing, signIn: int, origin: O::Origin, elsewhere: bool, eligible: bool, now: int): bool =
+  val opened = manageBilling(b, signIn, origin, elsewhere, eligible, now)
+  canManageBilling(b, signIn, origin, elsewhere, eligible, now) implies
+    (signIn > 0 and origin == O::ByOwner and eligible and not(elsewhere) and quiet(b)
+      and opened.state.goal == Portal and opened.state.visit.open and not(opened.state.pending)
+      and opened.state.checkout == noCheckout and opened.out == List(OpenPortal({ visit: opened.state.visit.number, signIn: signIn })))
 ```
 
 ### A payment a plan change needs opens Stripe's invoice page
@@ -249,8 +262,9 @@ pure def confirming(now: int, b: Billing): Moved =
       out: List(ConfirmCheckout({ attempt: b.confirm.id + 1 }), CheckPlan) }
 
 pure def canReturned(b: Billing, visit: int, signIn: int, session: str, now: int): bool =
-  O::canReturn(b.visit, visit) and (b.goal != Subscribe or
-    (signIn > 0 and b.checkout.signIn == signIn and session != "" and b.checkout.session == session))
+  O::canReturn(b.visit, visit) and
+    (if (b.goal == Subscribe) signIn > 0 and b.checkout.signIn == signIn and session != "" and b.checkout.session == session
+      else session == "")
 
 pure def returned(b: Billing, visit: int, signIn: int, session: str, now: int): Moved = confirming(now, { ...b, visit: O::back(b.visit) })
 
@@ -271,13 +285,22 @@ pure def visitTimedOut(b: Billing, now: int): Moved = confirming(now, { ...b, vi
 
 The return may still come. If Stripe has already closed or Alpha has
 stopped waiting, the owner can recheck the known checkout until its
-deadline. A recheck never starts a payment.
+deadline. A recheck never starts a payment. Coming back from the portal
+or an invoice closes the visit and checks the plan once. Those visits
+have no checkout session to confirm.
 
 ```quint
 pure def canResumed(b: Billing, now: int): bool =
   b.visit.open and b.resumedFor != b.visit.number and (not(b.pending) or b.checkout.session != "")
 
-pure def resumed(b: Billing, now: int): Moved = confirming(now, { ...b, resumedFor: b.visit.number })
+pure def resumed(b: Billing, now: int): Moved =
+  if (b.goal == Subscribe) confirming(now, { ...b, resumedFor: b.visit.number })
+  else { state: { ...b, visit: O::back(b.visit), resumedFor: b.visit.number }, out: List(CheckPlan) }
+
+pure def lawReturningFromThePortalOnlyChecksThePlan(b: Billing, now: int): bool =
+  val after = resumed(b, now)
+  b.goal == Portal and canResumed(b, now) implies
+    (not(after.state.visit.open) and after.state.confirm == b.confirm and after.out == List(CheckPlan))
 
 pure def canCheckPayment(b: Billing, now: int): bool =
   b.pending and b.checkout.session != "" and b.confirm.outcome != A::Sent and not(b.unsettled)
@@ -287,8 +310,8 @@ pure def checkPayment(b: Billing, now: int): Moved = confirming(now, b)
 
 ### A page the phone could not open in the browser is said so, and ends its visit as coming back does
 
-A checkout, funds or invoice page that did not open still confirms its
-checkout and checks the plan, as a return does. A past invoice's page
+A checkout, portal or invoice page that did not open still checks the
+plan and confirms any checkout, as a return does. A past invoice's page
 that did not open is said so too, with no visit to end.
 
 ```quint
@@ -366,7 +389,7 @@ pure val eval_witness_canPlanAnswered = (
 )
 
 pure def asksCloud(out: List[Effect]): bool =
-  out.some(e => match e { | OpenCheckout(x) => true | OpenFunds(x) => true | ConfirmCheckout(x) => true | _ => false })
+  out.some(e => match e { | OpenCheckout(x) => true | OpenPortal(x) => true | ConfirmCheckout(x) => true | _ => false })
 
 pure def stepNothingIsBoughtWhileAnOutcomeIsUnknown(before: Billing, after: Billing, out: List[Effect]): bool =
   before.unsettled implies not(asksCloud(out))
@@ -408,10 +431,12 @@ pure def dismissNotice(b: Billing): Billing = { ...b, notice: Quiet }
 pure def sometimesAtCheckoutForPro(b: Billing): bool = b.visit.open and b.goal == Subscribe and b.chosen == P::Pro
 ```
 
-### Funds can be added in the browser
+### The owner can manage billing in the browser
 
 ```quint
-pure def sometimesAddingFunds(b: Billing): bool = b.visit.open and b.goal == Fund and b.amount == 10
+pure def sometimesManagingBilling(b: Billing): bool = b.visit.open and b.goal == Portal
+
+pure val eval_witness_sometimesManagingBilling = ("manageBilling", 1, O::ByOwner, false, true, 10)
 ```
 
 ### An invoice can be paid in the browser
@@ -568,8 +593,14 @@ pure def returnedCold(b: Billing, visit: int): Moved = { state: { ...b, visit: O
 
 ### A visit can be orphaned by a restart
 
+An older build saved a portal visit as a funding visit with an amount.
+Alpha discards that amount, keeps the visit number and applies the same
+restart rules. Restart never opens a page or retries a purchase.
+
 ```quint
-pure def sometimesOrphanedByARestart(b: Billing): bool = b.visit.orphan and b.goal == Fund
+pure def sometimesOrphanedByARestart(b: Billing): bool = b.visit.orphan and b.goal == Portal
+
+pure val eval_witness_sometimesOrphanedByARestart = (("manageBilling", 1, O::ByOwner, false, true, 10), "restart")
 ```
 
 ### Erasing Alpha ends every visit and refuses every answer still in flight

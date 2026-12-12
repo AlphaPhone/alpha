@@ -12,7 +12,7 @@ import { Cloud, Device, Refused, attemptedUsing, billReturned, isCloudInvoice, n
 import { Attempts, type Job, Time, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { AccountShelf, authorityOf, readSignInStatus, type InvoiceEntry } from "./bridge.vibe"
 import { nowMillis, toMillis } from "./clock.vibe"
-import { offerMatches, paidOf, tierOf } from "./billing.vibe"
+import { offerMatches, paidOf, storedBilling, tierOf } from "./billing.vibe"
 import { bindCommand, permitsAction, type PlanAction, readInvoice, readQuote, samePlan, sendPlanAction } from "./change-cloud.vibe"
 import { billingSubscription, sameBuyer } from "./profile.vibe"
 
@@ -303,15 +303,15 @@ effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!Billing
   try openBillingUrl(visit, signIn, session, url && stripePage(url, "checkout.stripe.com") ? url : undefined, "leaving unopened checkout")
 }
 
-effect function openPortalVisit(visit: number, preferredUrl?: string): void!!(Cloud | AccountShelf | Billing.Machine | Session.Machine) {
+effect function openPortalVisit(visit: number, signIn: number, preferredUrl?: string): void!!(Cloud | AccountShelf | Billing.Machine | Session.Machine) {
   const billing = try Billing.Machine
   const owner = try Session.Machine
-  const signIn = Session.currentSignIn(try owner.get())
-  if (!Billing.canReturned(try billing.get(), visit, signIn, "", 0)) return
+  const state = try billing.get()
+  if (Session.currentSignIn(try owner.get()) !== signIn || !Billing.canReturned(state, visit, signIn, "", 0)) return
   const buyer = try billingOwner(signIn)
   let targetUrl: string | undefined
   if (buyer && Billing.canReturned(try billing.get(), visit, signIn, "", 0)) {
-    if (preferredUrl === undefined) {
+    if (state.goal === "Portal") {
       const portal = effect {
         const cloud = try Cloud
         const request = HttpClientRequest.post("/api/v1/subscriptions/portal")
@@ -319,7 +319,7 @@ effect function openPortalVisit(visit: number, preferredUrl?: string): void!!(Cl
         return try Schema.decodeUnknownEffect(PortalReply)(body)
       } catch () => undefined
       if (portal && stripePage(portal.url, "billing.stripe.com") && (try billingOwner(signIn))?.credentialId === buyer.credentialId) targetUrl = portal.url
-    } else if (isCloudInvoice(preferredUrl) && (try (try AccountShelf).invoiceUrl()) === preferredUrl) {
+    } else if (state.goal === "Pay" && preferredUrl !== undefined && isCloudInvoice(preferredUrl) && (try (try AccountShelf).invoiceUrl()) === preferredUrl) {
       targetUrl = preferredUrl
     }
   }
@@ -372,10 +372,10 @@ function carryBilling(fx: Billing.Effect): Job<Billing.Event, BillingPorts, []> 
   return match (fx) {
     when { tag: "ReadOffers", let check }: answer("read offers", readOffersAndInvoices(check), { type: "offersRead", ticket: check, ok: false });
     when { tag: "OpenCheckout", let visit, let tier }: run("open checkout", openCheckoutVisit(visit, tier));
-    // spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"
-    when { tag: "OpenFunds", let visit }: run("open funds", openPortalVisit(visit));
+    // spec/app/account/plan.md, "Story: Manage my plan when Cloud refuses for billing"
+    when { tag: "OpenPortal", let visit, let signIn }: run("manage billing", openPortalVisit(visit, signIn));
     when { tag: "OpenInvoice", let visit }: run("open invoice", effect {
-      try openPortalVisit(visit, try (try AccountShelf).invoiceUrl())
+      try openPortalVisit(visit, Session.currentSignIn(try (try Session.Machine).get()), try (try AccountShelf).invoiceUrl())
     });
     when { tag: "ConfirmCheckout", let attempt }: answer("confirm checkout", confirmCheckoutAttempt(attempt), { type: "checkoutConfirmed", attempt, signIn: 0, command: "", result: "NotKnown" });
     when { tag: "CheckPlan" }: run("billing check plan", requestPlanCheck());
@@ -396,8 +396,11 @@ function billingTimers(state: Billing.Billing) {
 const resumeBillingVisit = started(effect {
   const device = try Device
   const billing = try Billing.Machine
-  const triggers = Stream.merge(Stream.filter(device.visible, (shown) => shown), billReturned)
-  try Stream.runForEach(triggers, effect () => {
+  const triggers = Stream.merge(
+    Stream.map(Stream.filter(device.visible, (shown) => shown), () => "foreground" as const),
+    Stream.map(billReturned, () => "link" as const),
+  )
+  try Stream.runForEach(triggers, effect (source) => {
     const current = try billing.get()
     if (!current.visit.open && !current.visit.orphan) return
     if (current.visit.open && current.goal === "Subscribe" && current.checkout.session === "") return
@@ -410,7 +413,9 @@ const resumeBillingVisit = started(effect {
       try contained(billing.send({ type: "returned", visit: current.visit.number, signIn: current.checkout.signIn, session: returned, now: untimed }), "billing visit returned")
       return
     }
-    if (Billing.canResumed(current, 0)) {
+    if (source === "foreground" && returned === null) {
+      const latest = try billing.get()
+      if (latest.visit.number !== current.visit.number || !Billing.canResumed(latest, 0)) return
       try contained(billing.send({ type: "resumed", now: untimed }), "billing visit resumed")
     }
   })
@@ -438,9 +443,9 @@ export effect function openBillingOffers() {
   }
 }
 
-/** Browser checkout, funds, invoice continuation, and checkout confirmation machine. */
+/** Browser checkout, billing management, invoice continuation and checkout confirmation. */
 export const billingMachine = together(
-  reacting(Billing, { keep: 1, open: [{ type: "restart" }], carry: carryBilling, timers: billingTimers }),
+  reacting({ ...Billing, stored: storedBilling }, { keep: 1, open: [{ type: "restart" }], carry: carryBilling, timers: billingTimers }),
   resumeBillingVisit,
 )
 

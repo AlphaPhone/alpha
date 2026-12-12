@@ -11,6 +11,7 @@ import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.forSession
+import ai.alphacompute.os.settings.account.AccountBillingController
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -332,6 +333,8 @@ class AndroidSettingsPlatformBridge(
                 errorCode = "disconnected",
                 errorMessage = "Alpha service is not connected.",
             )
+        val binding = cloudBinding(method, path, expectedCredentialId)
+            ?: return@withContext SettingsBrokerReply(errorCode = "sign-in-required")
         val callId = "settings-cloud-${UUID.randomUUID()}"
         val deferred = CompletableDeferred<SettingsBrokerReply>()
         val callback = object : IAlphaCloudCallback.Stub() {
@@ -386,8 +389,8 @@ class AndroidSettingsPlatformBridge(
                     headersJson,
                     payload.inlineBody(),
                     payload.bodyFd(),
-                    expectedCredentialId,
-                    null,
+                    binding.key,
+                    binding.session,
                     callback,
                 )
             }
@@ -589,7 +592,20 @@ class AndroidSettingsPlatformBridge(
         }
     }
 
+    internal data class CloudBinding(val key: String? = null, val session: String? = null)
+
     companion object {
+        internal fun cloudBinding(method: String, path: String, owner: String?): CloudBinding? {
+            val session = when (path) {
+                AccountBillingController.PATH_SUBSCRIPTION_PORTAL,
+                AccountBillingController.PATH_SUBSCRIPTION_CANCEL,
+                AccountBillingController.PATH_SUBSCRIPTION_CANCEL_UNDO -> method == "POST"
+                AccountBillingController.PATH_SUBSCRIPTION_CANCEL_UNDO_REVIEW -> method == "GET"
+                else -> return CloudBinding(key = owner)
+            }
+            return if (session && !owner.isNullOrBlank()) CloudBinding(session = owner) else null
+        }
+
         internal fun encodeOptionalCloudBody(bodyJson: String?): ByteArray? =
             bodyJson?.takeIf { it.isNotEmpty() }?.toByteArray(StandardCharsets.UTF_8)
 

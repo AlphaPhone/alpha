@@ -312,7 +312,8 @@ it.effect("take a turn, look up the bill and pay it once, whatever the model say
 // spec/assistant.md, "Story: Take a turn"; spec/assistant.md, "Story: Look up the bill"; spec/assistant.md, "Story: Pay a bill"; spec/assistant.md, "Story: Keep my details safe"; spec/assistant.md, "Story: Deliver promised effects after a restart"
 it.effect("emulates model and biller over loopback HTTP with strict canned rules, fault retries and wire logs", () => scoped(effect {
   const fs = try FileSystem.FileSystem
-  const card = try Schema.decodeUnknownEffect(Schemas.SecretCard)("4242")
+  const cardValue = "4242 4242 4242 4242"
+  const card = try Schema.decodeUnknownEffect(Schemas.SecretCard)(cardValue)
   const file = `${try fs.makeTempDirectoryScoped()}/assistant-emulated.json`
   const namespace = "assistant-journey"
   const rules: readonly CannedRule<ModelChooseRequest, unknown>[] = [
@@ -342,7 +343,7 @@ it.effect("emulates model and biller over loopback HTTP with strict canned rules
     const performRequests = wireRequests.filter((r) => r.path === "/v1/world/perform")
     const state = try Effect.try(() => emulator.getState(namespace))
     try Effect.try(() => {
-      assert.notInclude(JSON.stringify(modelRequests), "4242")
+      assert.notInclude(JSON.stringify(modelRequests), cardValue)
       assert.deepStrictEqual(
         {
           asked: [asked.state.phase, asked.state.bill, asked.refused],

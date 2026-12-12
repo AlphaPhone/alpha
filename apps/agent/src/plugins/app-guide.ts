@@ -459,7 +459,9 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "sign out",
       "billing",
       "credits",
-      "add credits",
+      "manage billing",
+      "billing portal",
+      "top up",
       "subscription",
       "lifetime pro",
       "gift",
@@ -473,7 +475,7 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "connect google",
       "disconnect"
     ],
-    "content": "Settings > Account (Alpha Cloud, Alpha's own account): Sign in with an email or phone number, Send code and the Verification code, or Continue with Google; Sign out, which asks to confirm; Billing shows your plan. Active subscriptions include unlimited cloud usage. A verified alphacompute.ai email automatically receives free lifetime Pro. Accounts that pay by usage can check their balance in Billing and select Add credits. Referral codes are optional; AI > Voice engine chooses Local voice or Cloud voice, and AI > Language Model > Own API Key uses the person's own key; Google has Connect Google, and Disconnect beside the account, then Confirm disconnect."
+    "content": "Settings > Account (Alpha Cloud, Alpha's own account): Sign in with an email or phone number, Send code and the Verification code, or Continue with Google; Sign out, which asks to confirm; Billing shows your plan. Active subscriptions include unlimited cloud usage. A verified alphacompute.ai email automatically receives free lifetime Pro. Accounts that pay by usage can check their balance in Billing. Review available plans there. The app doesn’t offer one-time credit purchases. Subscribers and customers with invoice history can use Manage billing to open the Stripe billing portal after verification. Referral codes are optional; AI > Voice engine chooses Local voice or Cloud voice, and AI > Language Model > Own API Key uses the person's own key; Google has Connect Google, and Disconnect beside the account, then Confirm disconnect."
   },
   {
     "id": "guide.settings_general",

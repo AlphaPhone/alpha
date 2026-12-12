@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 import { type Context, Effect, Exit, Layer, Schema, Stream } from "effect";
+import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Resident from "../gen/app__account.effect.vibe";
+import * as Billing from "../gen/app__account__billing.effect.vibe";
 import * as Binding from "../gen/app__account__binding.effect.vibe";
 import * as PlanChange from "../gen/app__account__change.effect.vibe";
 import * as GoogleLinks from "../gen/app__account__google.effect.vibe";
@@ -18,8 +20,10 @@ import * as Layers from "../gen/app__shell__layers.effect.vibe";
 import * as UpdatePage from "../gen/app__update__page.effect.vibe";
 import { allowanceOwner, allowanceSpent } from "../src/account/allowance.vibe";
 import { accountMachines } from "../src/account/account.vibe";
+import { checkout, storedBilling } from "../src/account/billing.vibe";
 import { AccountShelf } from "../src/account/bridge.vibe";
-import { accountProfile } from "../src/account/profile.vibe";
+import { accountIdNumber } from "../src/account/clock.vibe";
+import { accountProfile, openAccount } from "../src/account/profile.vibe";
 import { From, rooted, together, untimed, whole } from "../src/runtime/index.vibe";
 import { type AccountScene, accountPlatform, accountScene, makeSnapshot } from "./fakes/account.ts";
 
@@ -102,6 +106,94 @@ function deferred() {
 }
 
 describe("Account story specifications", () => {
+  it('allows only the eligible owner to manage billing (spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account")', async () => {
+    const { scene, runtime, wait, signIn } = await startSignedInAccount();
+    await wait(Plan.Machine, (p) => p.standing === "Member");
+    const event = { type: "manageBilling", signIn, origin: "ByOwner", elsewhere: false, eligible: true, now: untimed } as const;
+    for (const denied of [{ origin: "ByCard" }, { origin: "ByAgent" }, { eligible: false }, { elsewhere: true }, { signIn: 0 }] as const) {
+      expect(Exit.isFailure(await runtime.runPromiseExit(Billing.Machine.use((m) => m.send({ ...event, ...denied }))))).toBe(true);
+    }
+    expect(scene.billingRequests).toEqual([]);
+    await runtime.runPromise(Billing.Machine.use((m) => m.send(event)));
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://billing.stripe.com/portal"]));
+    expect(Exit.isFailure(await runtime.runPromiseExit(Billing.Machine.use((m) => m.send(event))))).toBe(true);
+    const returned = await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "resumed", now: untimed })));
+    expect(returned.state).toMatchObject({ goal: "Portal", visit: { open: false }, pending: false, notice: "Quiet" });
+    expect(returned.out).toEqual([{ tag: "CheckPlan" }]);
+    expect(scene.billingRequests).toHaveLength(1);
+    const [portal] = scene.billingRequests;
+    expect(portal).toMatchObject({ target: "/api/v1/subscriptions/portal", expectedSessionCredentialId: scene.credentialId });
+    expect(portal.expectedCredentialId).toBeUndefined();
+    expect(portal.body).toBeUndefined();
+  });
+
+  it.each(["allowed", "reauth", "replaced"] as const)('binds a compact billing portal to the native owner (%s) (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (outcome) => {
+    const scene = accountScene({ portalStatus: outcome === "reauth" ? 428 : 200 });
+    const root = rooted(Layer.provideMerge(whole(together(
+      Shell.machine(), Layers.machine(), Pages.machine(), checkout(() => undefined, () => undefined),
+    )), accountPlatform(scene)));
+    cleanups.push(() => root.dispose());
+    const { runtime } = root;
+    await runtime.runPromise(Shell.Machine.use((m) => m.send({ type: "openView", view: "Settings" })));
+    await runtime.runPromise(openAccount("Settings"));
+    const signIn = accountIdNumber(scene.credentialId);
+    const gate = deferred();
+    scene.holdPortal = gate.promise;
+    try {
+      await runtime.runPromise(Billing.Machine.use((m) => m.send({
+        type: "manageBilling", signIn, origin: "ByOwner", eligible: true, elsewhere: false, now: untimed,
+      })));
+      await vi.waitFor(() => expect(scene.holdPortal).toBeUndefined());
+      expect(scene.billingRequests[0]).toMatchObject({ target: "/api/v1/subscriptions/portal", expectedSessionCredentialId: scene.credentialId });
+      window.dispatchEvent(new Event("alpha-billing-return"));
+      await runtime.runPromise(TestClock.adjust(1));
+      expect(await runtime.runPromise(Billing.Machine.use((m) => m.get()))).toMatchObject({ goal: "Portal", visit: { open: true } });
+      if (outcome === "replaced") scene.credentialId = "replacement";
+    } finally {
+      gate.release();
+    }
+    if (outcome === "allowed") {
+      await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://billing.stripe.com/portal"]));
+    } else {
+      await vi.waitFor(async () => expect(await runtime.runPromise(Billing.Machine.use((m) => m.get()))).toMatchObject({
+        visit: { open: false }, notice: "BrowserUnopened",
+      }));
+      expect(scene.openedExternalUrls).toEqual([]);
+    }
+    expect(scene.billingRequests).toHaveLength(1);
+  });
+
+  it(`reports a missing invoice without opening a portal (spec/app/account/billing.md, "A payment a plan change needs opens Stripe's invoice page")`, async () => {
+    const { scene, runtime, wait } = await startSignedInAccount();
+    await wait(Plan.Machine, (p) => p.standing === "Member");
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "payInvoice", now: untimed })));
+    await vi.waitFor(async () => expect(await runtime.runPromise(Billing.Machine.use((m) => m.get()))).toMatchObject({
+      goal: "Pay", visit: { open: false }, notice: "BrowserUnopened",
+    }));
+    expect(scene.billingRequests).toEqual([]);
+    expect(scene.openedExternalUrls).toEqual([]);
+  });
+
+  it.each(["Fund", "Subscribe"] as const)('recovers an earlier %s visit without replaying it (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (goal) => {
+    const key = "alpha/app/account/billing@1";
+    const earlier = {
+      ...Billing.initial, goal, amount: 35, visit: { number: 7, at: 50, open: true, orphan: false },
+      ...(goal === "Subscribe" ? { pending: true, pendingEnds: 20_000, checkout: { signIn: 9, command: "cmd", session: "cs_7" }, confirm: { id: 4, outcome: "Sent" } } : {}),
+    };
+    const restarted = await Effect.runPromise(Effect.gen(function* () {
+      const store = yield* KeyValueStore.KeyValueStore;
+      yield* store.set(key, JSON.stringify(earlier));
+      return yield* Billing.Machine.use((m) => m.send({ type: "restart" })).pipe(Effect.provide(storedBilling(key)));
+    }).pipe(Effect.provide(KeyValueStore.layerMemory)));
+    expect(restarted.state).toMatchObject({
+      goal: goal === "Fund" ? "Portal" : "Subscribe", visit: { number: 7, open: false, orphan: true },
+      pending: false, checkout: Billing.noCheckout, unsettled: goal === "Subscribe",
+      confirm: goal === "Subscribe" ? { id: 4, outcome: "Unknown" } : Billing.initial.confirm,
+    });
+    expect(restarted.state).not.toHaveProperty("amount");
+    expect(restarted.out).toEqual([{ tag: "CheckPlan" }]);
+  });
+
   it('isolates plan changes per sign-in, marks interrupted attempts unknown on restart, and wipes on erase (spec/app/account/change.md, "Story: Keep plan changes to their sign-in")', async () => {
     const { runtime, wait } = await startAccountRuntime({ planChangeOutcome: "succeeded" });
     await wait(Session.Machine, (s) => s.known && s.account > 0);
@@ -313,7 +405,7 @@ describe("Account story specifications", () => {
     expect(GoogleLinks.canConnect(await runtime.runPromise(GoogleLinks.Machine.use((m) => m.get())), true, false, false, false, false, signIn, "ByAgent", scene.now)).toBe(false);
   });
 
-  it('turns Cloud AI off on a current sign-in billing refusal and gates the funding sheet accordingly (spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing")', async () => {
+  it('turns Cloud AI off on a current sign-in billing refusal and gates the funding sheet accordingly (spec/app/account/plan.md, "Story: Manage my plan when Cloud refuses for billing")', async () => {
     const { scene, runtime, wait, signIn } = await startSignedInAccount();
     const member = await wait(Plan.Machine, (s) => s.standing === "Member");
     expect(Plan.aiOn(member)).toBe(true);

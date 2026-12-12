@@ -1,10 +1,10 @@
 {
   "key": "alpha/app/account/billing@1",
   "spec": "spec/app/account/billing.md",
-  "shape": "473fe4d5a1a48fd7",
+  "shape": "7eeec3e0bce2ab05",
   "sealed": {
-    "shape": "473fe4d5a1a48fd7",
-    "state": "48d6410c26e493ba"
+    "shape": "7eeec3e0bce2ab05",
+    "state": "b119fba75356644b"
   },
   "state": {
     "review": {
@@ -23,7 +23,6 @@
     },
     "goal": "Subscribe",
     "chosen": "Plus",
-    "amount": 0,
     "resumedFor": 0,
     "pending": false,
     "pendingEnds": 0,
@@ -93,7 +92,6 @@
         },
         "goal": "Subscribe",
         "chosen": "Plus",
-        "amount": 0,
         "resumedFor": 0,
         "pending": false,
         "pendingEnds": 0,
@@ -108,6 +106,43 @@
         },
         "unsettled": false,
         "notice": "Quiet"
+      }
+    },
+    {
+      "from": "628fbb426 (#1995)",
+      "until": "f267e7ceba",
+      "state": {
+        "review": {
+          "tag": "NoPurchaseReview"
+        },
+        "reviewNumber": 0,
+        "offers": {
+          "status": "Idle",
+          "ticket": 0
+        },
+        "visit": {
+          "open": false,
+          "number": 0,
+          "orphan": false,
+          "at": 0
+        },
+        "goal": "Subscribe",
+        "chosen": "Plus",
+        "amount": 0,
+        "resumedFor": 0,
+        "pending": false,
+        "pendingEnds": 0,
+        "checkout": {
+          "signIn": 0,
+          "command": "",
+          "session": ""
+        },
+        "confirm": {
+          "id": 0,
+          "outcome": "Planned"
+        },
+        "unsettled": false,
+        "notice": "BrowserUnopened"
       }
     }
   ],

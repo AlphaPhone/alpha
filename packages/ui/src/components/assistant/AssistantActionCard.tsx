@@ -4,7 +4,7 @@ import { StatusDot } from "../StatusDot.tsx";
 import { AssistantCardFrame, type AssistantCardFrameProps } from "./AssistantCardFrame.tsx";
 
 export type AssistantActionCardProps = Pick<AssistantCardFrameProps, "settled"> & {
-  /** What Alpha needs: a plan to follow, a sign-in, a retry, a provider to choose or funds to add. */
+  /** What Alpha needs: a plan to follow, a sign-in, a retry, a provider to choose or a plan to review. */
   action: "plan" | "signIn" | "retry" | "provider" | "funding";
   /** What happened or what is needed. */
   title: string;
@@ -27,11 +27,11 @@ const kinds = {
   signIn: { icon: <LogIn />, label: "Sign in" },
   retry: { icon: <RotateCcw />, label: "Retry" },
   provider: { icon: <Server />, label: "Choose provider" },
-  funding: { icon: <Wallet />, label: "Add funds" },
+  funding: { icon: <Wallet />, label: "Manage plan" },
 };
 
 /**
- * What a reply needs of the owner to carry on: follow a plan, sign in, retry, choose a provider or add funds. Only the latest reply is answered.
+ * What a reply needs of the owner to carry on: follow a plan, sign in, retry, choose a provider or review your plan. Only the latest reply is answered.
  * @model spec/app/assistant/cards.md
  */
 export function AssistantActionCard({ action, title, detail, steps = [], label, waiting = false, notTaken = false, onAct, settled }: AssistantActionCardProps) {

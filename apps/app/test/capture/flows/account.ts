@@ -1821,7 +1821,7 @@ export const account: AreaFlows = {
       async run(capture) {
         const { page, shot, world } = capture;
         const dismiss = page.getByRole("button", { name: "Dismiss plan notice" }).and(page.locator('[data-quint="dismissHomeNotice"]'));
-        await page.getByText("Cloud AI is off. Choose a plan or add funds in Account.").waitFor();
+        await page.getByText("Cloud AI is off. Choose a plan in Account.").waitFor();
         await shot("Home explains why Cloud AI is off");
         await dismiss.click();
         await dismiss.waitFor({ state: "hidden" });
@@ -3047,7 +3047,7 @@ export const account: AreaFlows = {
       phone: checkoutWorld,
       stories: [
         'spec/app/account/outside.md, "Story: Keep the agent out of my account"',
-        'spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"',
+        'spec/app/account/plan.md, "Story: Manage my plan when Cloud refuses for billing"',
       ],
       async run(capture) {
         const { page, world, shot } = capture;
