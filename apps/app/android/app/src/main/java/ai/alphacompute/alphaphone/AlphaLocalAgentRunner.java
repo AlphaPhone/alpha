@@ -380,7 +380,6 @@ public final class AlphaLocalAgentRunner {
   // lastEnvironment, so crash recovery cannot inherit a retired launch's bearers.
   Map<String, String> providerEnvironment(long epoch, AlphaAgentCredentials.Owner owner, Map<String, String> base) {
     var environment = new LinkedHashMap<>(base);
-    AlphaAgentService.refreshLocalLaunchPreferences(appContext, environment);
     bridgeEpoch = epoch;
     AlphaAgentService.injectResidentBridges(appContext, environment, owner, epoch,
       () -> bridgeEpoch == epoch && status.epoch() == epoch && matchesOwner(owner));
@@ -416,9 +415,13 @@ public final class AlphaLocalAgentRunner {
     }
 
     AgentConfig config;
+    Map<String, String> processEnvironment;
     try {
+      processEnvironment = AlphaAgentService.localProcessEnvironment(appContext, environment, activeOwner,
+        () -> status.epoch() == epoch);
+      if (status.epoch() != epoch) return;
       config = AgentService.config(appContext);
-    } catch (AgentConfig.Refused | IOException refused) {
+    } catch (AgentConfig.Refused | IOException | RuntimeException refused) {
       failLocked(epoch, "config", refused.getMessage());
       return;
     }
@@ -471,7 +474,7 @@ public final class AlphaLocalAgentRunner {
       Files.deleteIfExists(socketPath);
 
       if (!Objects.equals(consent, AlphaAgentService.kept(appContext, owner))) consent = null;
-      var launchEnvironment = providerEnvironment(epoch, owner, environment);
+      var launchEnvironment = providerEnvironment(epoch, owner, processEnvironment);
       String launchJson = buildLocalLaunchDocument(prepared.workflowWorker(), launchEnvironment, consent, directLlm,
         AlphaAgentCredentials.localAccount(appContext, owner));
       Path launchFile = writePrivateFile(directories.runtime(), LAUNCH_FILE_NAME, launchJson);
@@ -495,11 +498,7 @@ public final class AlphaLocalAgentRunner {
       procEnv.put("HOME", stateDir.toAbsolutePath().toString());
       procEnv.put("TMPDIR", tmpDir.toAbsolutePath().toString());
       procEnv.put("ELIZA_STATE_DIR", stateDir.toAbsolutePath().toString());
-      for (Map.Entry<String, String> entry : environment.entrySet()) {
-        if (entry.getKey() != null && entry.getValue() != null) {
-          procEnv.put(entry.getKey(), entry.getValue());
-        }
-      }
+      procEnv.putAll(processEnvironment);
       if (secretEnv != null) {
         for (Map.Entry<String, String> entry : secretEnv.entrySet()) {
           if (entry.getKey() != null && entry.getValue() != null && !entry.getKey().isEmpty()) {

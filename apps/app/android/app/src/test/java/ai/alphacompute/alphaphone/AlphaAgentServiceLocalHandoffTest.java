@@ -10,6 +10,7 @@ import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.overlay.AlphaBootReceiver;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.alphaphone.contacts.AlphaContactsBridge;
+import ai.alphacompute.alphaphone.signal.AlphaSignalBridge;
 import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.IAlphaAgentBroker;
@@ -19,6 +20,9 @@ import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.os.agent.AgentService;
 import ai.eliza.os.agent.HealthPolicy;
+import ai.eliza.os.agent.inference.InferenceHost;
+import ai.eliza.voice.LocalInferenceHost;
+import ai.eliza.voice.VoiceAssets;
 import ai.eliza.plugins.securestore.nativeonly.NativeSecureStore;
 import ai.eliza.plugins.signin.CredentialPolicy;
 import ai.eliza.plugins.signin.DeviceCredentialStore;
@@ -49,6 +53,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -513,9 +518,14 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void retryRefreshesCurrentModelWithoutChangingTheLaunchBackend() throws Exception {
         var runner = AlphaLocalAgentRunner.shared(app);
-        var original = Map.of("ALPHA_LLM_MODE", "own-key", "ALPHA_LOCAL_MODEL", "gemma-4-e2b-it-q4");
+        var original = Map.of("ALPHA_LLM_MODE", "own-key", "ALPHA_LOCAL_MODEL", "gemma-4-e2b-it-q4",
+            "ALPHA_VOICE_MODE", "local", AlphaSignalBridge.ENV_BRIDGE_TOKEN, "retired",
+            AlphaSignalBridge.ENV_BRIDGE_URL, "retired", AlphaContactsBridge.ENV_BRIDGE_TOKEN, "retired",
+            AlphaContactsBridge.ENV_BRIDGE_URL, "retired", "ALPHA_LOCAL_SPEECH_SOCKET", "retired");
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_VOICE_MODE, "cloud"));
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LOCAL_MODEL, "qwen3.5-4b-q4"));
         assertTrue(runner.stopAndAwait(5_000L));
         var owner = AlphaAgentCredentials.owner(app);
@@ -523,13 +533,42 @@ public final class AlphaAgentServiceLocalHandoffTest {
         long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
             ReflectionHelpers.ClassParameter.from(boolean.class, false));
         try {
-            var replay = runner.providerEnvironment(epoch, owner, original);
-            assertEquals("qwen3.5-4b-q4", replay.get("ALPHA_LOCAL_MODEL"));
-            assertEquals("own-key", replay.get("ALPHA_LLM_MODE"));
+            var process = AlphaAgentService.localProcessEnvironment(app, original, owner, () -> true);
+            var replay = runner.providerEnvironment(epoch, owner, process);
+            assertEquals(Map.of("ALPHA_LLM_MODE", "own-key", "ALPHA_LOCAL_MODEL", "qwen3.5-4b-q4",
+                "ALPHA_VOICE_MODE", "cloud"), process);
+            assertTrue(replay.entrySet().containsAll(process.entrySet()));
+            assertFalse(replay.containsValue("retired"));
             assertEquals("gemma-4-e2b-it-q4", original.get("ALPHA_LOCAL_MODEL"));
         } finally {
             assertTrue(runner.stopAndAwait(5_000L));
             assertTrue(AlphaPreferencesProvider.removeForCore(app, AlphaIpcContract.KEY_LOCAL_MODEL));
+            assertTrue(AlphaPreferencesProvider.removeForCore(app, AlphaIpcContract.KEY_VOICE_MODE));
+        }
+    }
+
+    @Test
+    @Config(application = Application.class, manifest = Config.NONE)
+    public void localReadinessAndRestartReconcileTheShadeAndInvalidateUnavailableDigests() throws Exception {
+        var credentials = new Journal().open(System::currentTimeMillis);
+        var delivery = HostedDigestDelivery.start(app, credentials);
+        AlphaAgentNoticesPlugin.observe(app, credentials, null);
+        ExecutorService settling = ReflectionHelpers.getStaticField(AlphaAgentNoticesPlugin.class, "SETTLING");
+        ExecutorService ready = ReflectionHelpers.getStaticField(AlphaLocalAgentRunner.class, "NOTICES");
+        settling.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        var shown = app.getSharedPreferences("alpha-agent-notices", Context.MODE_PRIVATE);
+        var refreshed = new AtomicLong();
+        try (var subscription = delivery.subscribe(refreshed::incrementAndGet)) {
+            for (int launch = 1; launch <= 2; launch++) {
+                assertTrue(shown.edit().putString("owner", "a".repeat(64)).commit());
+                ReflectionHelpers.callStaticMethod(AlphaLocalAgentRunner.class, "notifyReadyObservers");
+                ready.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                settling.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
+                assertFalse(shown.contains("owner"));
+                assertEquals(launch, refreshed.get());
+                assertEquals(null, delivery.read());
+            }
         }
     }
 
@@ -1087,13 +1126,70 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertFalse("Stopped status must not expose an error detail", status.has("error"));
     }
 
+    @Implements(value = VoiceAssets.class, isInAndroidSdk = false)
+    public static final class TestVoiceAssets {
+        static volatile Thread installer;
+
+        @Implementation protected static VoiceAssets.Bundle install(Context context) {
+            installer = Thread.currentThread();
+            return null;
+        }
+    }
+
+    @Implements(value = LocalInferenceHost.class, isInAndroidSdk = false)
+    public static final class DelayedSpeech {
+        static CountDownLatch starting;
+        static CountDownLatch release;
+        static volatile AtomicBoolean running;
+
+        @Implementation protected static InferenceHost start(Context context, String socket, VoiceAssets.Bundle bundle, File models) {
+            InferenceHost host = new InferenceHost(socket, "", models, null, 0L);
+            running = ReflectionHelpers.getField(host, "running");
+            running.set(true);
+            starting.countDown();
+            try {
+                if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("Speech setup blocked the caller");
+            } catch (InterruptedException interrupted) {
+                throw new AssertionError(interrupted);
+            }
+            return host;
+        }
+    }
+
+    @Test
+    @Config(shadows = {TestVoiceAssets.class, DelayedSpeech.class}, instrumentedPackages = "ai.eliza.voice")
+    public void speechInstallationOnTheRunnerCannotPublishAfterTheOwnerStops() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.stopAndAwait(5_000L));
+        DelayedSpeech.starting = new CountDownLatch(1);
+        DelayedSpeech.release = new CountDownLatch(1);
+        try {
+            assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+            assertTrue(DelayedSpeech.starting.await(5, TimeUnit.SECONDS));
+            assertNotEquals(Thread.currentThread(), TestVoiceAssets.installer);
+            assertTrue(DelayedSpeech.running.get());
+            assertFalse(AlphaAgentService.localSpeechHostReady());
+            AlphaAgentService.stopForOwner(app);
+            assertStoppedSnapshot(runner);
+        } finally {
+            DelayedSpeech.release.countDown();
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+        assertFalse(DelayedSpeech.running.get());
+        assertFalse(AlphaAgentService.localSpeechHostReady());
+        AlphaAgentService.ensureAgentStarted(app);
+        assertStoppedSnapshot(runner);
+    }
+
     @Test
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
-    public void keepGoogleConsentPersistsAndPreservesActiveLocalRunner() {
+    public void keepGoogleConsentPersistsAndPreservesActiveLocalRunner() throws Exception {
         UnavailableVoiceBundle.requested.set(false);
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         AlphaAgentService.startAgent(app);
         AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
+        ScheduledThreadPoolExecutor launches = ReflectionHelpers.getField(runner, "serial");
+        launches.submit(() -> {}).get(5, TimeUnit.SECONDS);
         assertTrue(UnavailableVoiceBundle.requested.get());
         assertTrue(runner.isActive());
 

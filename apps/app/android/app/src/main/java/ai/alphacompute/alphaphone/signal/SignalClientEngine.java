@@ -1134,7 +1134,8 @@ public final class SignalClientEngine {
                 blob.cdnId(),
                 blob.key() != null && blob.key().length > 0 ? Base64.getEncoder().encodeToString(blob.key()) : null,
                 blob.digest() != null && blob.digest().length > 0 ? Base64.getEncoder().encodeToString(blob.digest()) : null,
-                blob.uploadTimestamp()
+                blob.uploadTimestamp(),
+                false
             );
             byte[] plaintext = downloadAndDecryptAttachment(record);
             List<SignalProtoWire.ContactDetails> contacts = SignalProtoWire.decodeContactDetailsStream(

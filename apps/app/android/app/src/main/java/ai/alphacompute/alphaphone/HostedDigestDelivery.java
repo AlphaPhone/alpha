@@ -1,7 +1,6 @@
 // spec/app/digests/index.md
 package ai.alphacompute.alphaphone;
 
-import ai.eliza.os.agent.AgentService;
 import ai.eliza.plugins.signin.CredentialPolicy.Account;
 import ai.eliza.plugins.signin.CredentialPolicy.Custody;
 import ai.eliza.plugins.signin.CredentialPolicy.Notice;
@@ -31,7 +30,7 @@ final class HostedDigestDelivery {
   if (process != null) return process;
   HostedDigestDelivery delivery = new HostedDigestDelivery(context, credentials);
   process = delivery;
-  AgentService.onReady(() -> delivery.onReady());
+  AlphaAgentService.onReady(delivery::onReady);
   return delivery;
  }
 

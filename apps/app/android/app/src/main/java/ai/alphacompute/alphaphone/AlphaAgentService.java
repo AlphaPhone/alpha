@@ -85,6 +85,7 @@ public final class AlphaAgentService extends AgentService {
     return thread;
   });
   private static SpeechHost sharedSpeech;
+  private static long speechGeneration;
   private static AutoCloseable pendingStartModeSync;
   private static long startModeSyncRevision;
 
@@ -437,7 +438,7 @@ public final class AlphaAgentService extends AgentService {
       String state = snapshot.optString("state");
       return snapshot.optLong("epoch") == epoch && ("starting".equals(state) || "running".equals(state));
     });
-    String speechName = ensureSpeechHost(this);
+    String speechName = ensureSpeechHost(app, owner, () -> owner.equals(AlphaAgentCredentials.cloudOwner(epoch)));
     if (speechName != null) {
       variables.put(SPEECH_SOCKET, speechName);
     }
@@ -476,10 +477,6 @@ public final class AlphaAgentService extends AgentService {
     String launchMode = directLlm != null ? "own-key" : "local";
     variables.put(AI_MODE_ENV, launchMode);
     variables.put(LLM_MODE_ENV, launchMode);
-    String speechName = ensureSpeechHost(appContext);
-    if (speechName != null) {
-      variables.put(SPEECH_SOCKET, speechName);
-    }
     long voiceUpdatedAtMs = directVoice != null ? directVoice.updatedAtMs() : 0L;
     AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(appContext);
     if (restart) {
@@ -543,29 +540,42 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
-  private static String ensureSpeechHost(Context context) {
+  private static boolean canStartSpeech(Context app, AlphaAgentCredentials.Owner owner) {
+    return owner != null && !owner.equals(stoppedOwner) && isUnlockedForegroundUser(app)
+      && owner.equals(AlphaAgentCredentials.owner(app));
+  }
+
+  private static String ensureSpeechHost(Context app, AlphaAgentCredentials.Owner owner, BooleanSupplier launchCurrent) {
+    if (!launchCurrent.getAsBoolean() || !canStartSpeech(app, owner)) return null;
+    long generation;
     synchronized (SHARED_SPEECH_LOCK) {
       if (sharedSpeech != null) return sharedSpeech.name();
+      generation = speechGeneration;
     }
     SpeechHost started;
     try {
-      Context appContext = context.getApplicationContext();
       String name = "alpha-talk-" + UUID.randomUUID();
-      File models = new File(appContext.getNoBackupFilesDir(), "resident-speech-models");
+      File models = new File(app.getNoBackupFilesDir(), "resident-speech-models");
       if (!models.isDirectory() && !models.mkdirs()) return null;
-      started = new SpeechHost(name, LocalInferenceHost.start(appContext, name, VoiceAssets.install(appContext), models));
-    } catch (IOException | IllegalStateException | LinkageError unavailable) {
+      var assets = VoiceAssets.install(app);
+      if (!launchCurrent.getAsBoolean() || !canStartSpeech(app, owner)) return null;
+      started = new SpeechHost(name, LocalInferenceHost.start(app, name, assets, models));
+    } catch (IOException | RuntimeException | LinkageError unavailable) {
       return null;
     }
+    boolean authorized = canStartSpeech(app, owner);
+    String existing = null;
     synchronized (SHARED_SPEECH_LOCK) {
-      if (sharedSpeech == null) {
-        sharedSpeech = started;
-        return started.name();
+      if (authorized && generation == speechGeneration && launchCurrent.getAsBoolean()) {
+        if (sharedSpeech == null) {
+          sharedSpeech = started;
+          return started.name();
+        }
+        existing = sharedSpeech.name();
       }
-      String existing = sharedSpeech.name();
-      started.host().stop();
-      return existing;
     }
+    started.host().stop();
+    return existing;
   }
 
   /**
@@ -747,9 +757,21 @@ public final class AlphaAgentService extends AgentService {
     return active == null || active.isBlank() ? AlphaLocalLlmCatalog.DEFAULT_MODEL_ID : active;
   }
 
-  static void refreshLocalLaunchPreferences(Context context, Map<String, String> variables) {
+  static Map<String, String> localProcessEnvironment(Context context, Map<String, String> base,
+                                                      AlphaAgentCredentials.Owner owner, BooleanSupplier current) {
+    var variables = new LinkedHashMap<>(base);
+    variables.remove(AlphaSignalBridge.ENV_BRIDGE_URL);
+    variables.remove(AlphaSignalBridge.ENV_BRIDGE_TOKEN);
+    variables.remove(AlphaContactsBridge.ENV_BRIDGE_URL);
+    variables.remove(AlphaContactsBridge.ENV_BRIDGE_TOKEN);
+    variables.remove(SPEECH_SOCKET);
+    if (variables.containsKey(VOICE_MODE_ENV)) {
+      String speechName = ensureSpeechHost(context, owner, current);
+      if (speechName != null) variables.put(SPEECH_SOCKET, speechName);
+      variables.put(VOICE_MODE_ENV, isLocalVoiceMode(context) ? "local" : "cloud");
+    }
     if (variables.containsKey(LOCAL_MODEL_ENV)) variables.put(LOCAL_MODEL_ENV, resolvedLocalModel(context));
-    if (variables.containsKey(VOICE_MODE_ENV)) variables.put(VOICE_MODE_ENV, isLocalVoiceMode(context) ? "local" : "cloud");
+    return variables;
   }
 
   private static void cancelPendingStartModeSyncLocked() {
@@ -860,6 +882,7 @@ public final class AlphaAgentService extends AgentService {
     AlphaLocalAgentRunner.shared(appContext).stop();
     SpeechHost stopped;
     synchronized (SHARED_SPEECH_LOCK) {
+      speechGeneration++;
       stopped = sharedSpeech;
       sharedSpeech = null;
     }
