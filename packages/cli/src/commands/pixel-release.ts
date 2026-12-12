@@ -1098,9 +1098,9 @@ export const pixelReleaseCommand = defineCommand({
       if (signer?.privateBridgeSelection === "original-v1508-v1532") throw new Error("The original pair must use the historical signer");
       const controller = request.action === "sign" ? request.controllerCommit : run.commit;
       const guest = await readGuest(ctx.rootDir, run, signer?.toolCommit ?? controller, signer !== undefined);
-      data = await withReleaseDirectory(request.action, work => input.kind === "build"
-        ? build(guest, run, input.delivery, work, input.suiteApks)
-        : sign(guest, run, controller, input.receipt, work, signer));
+      data = input.kind === "build"
+        ? await withReleaseDirectory(input.kind, work => build(guest, run, input.delivery, work, input.suiteApks))
+        : await withReleaseDirectory(input.kind, work => sign(guest, run, controller, input.receipt, work, signer));
     }
     return { ok: true, data, lines: [`Pixel release receipt gs://${data.stored.bucket}/${data.stored.object}#${data.stored.generation}`] };
   },
