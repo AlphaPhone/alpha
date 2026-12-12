@@ -77,12 +77,12 @@ public final class AlphaOverlayErrorUxTest {
         var controller = new AlphaFloatingOverlayController(app, () -> new AlphaAgentService.Session(1L, "owner"));
         AtomicInteger streamCalls = new AtomicInteger();
         List<String> receivedPrompts = new CopyOnWriteArrayList<>();
-        CountDownLatch failedAttemptDone = new CountDownLatch(2);
+        CountDownLatch failedAttemptDone = new CountDownLatch(1);
         CountDownLatch retryAttemptDone = new CountDownLatch(1);
         AgentChannel channel = newControlledChannel(prompt -> {
             receivedPrompts.add(prompt);
             int call = streamCalls.incrementAndGet();
-            if (call <= 2) {
+            if (call == 1) {
                 failedAttemptDone.countDown();
                 return new TurnResponse(
                     200,
@@ -138,7 +138,7 @@ public final class AlphaOverlayErrorUxTest {
             assertEquals("Send", send.getContentDescription());
             assertFalse(controller.isTurnInFlight());
             assertEquals(failedRoute, controller.chatClientForTest().draftRoute());
-            assertEquals(2, streamCalls.get());
+            assertEquals(1, streamCalls.get());
             assertNotNull(findTextView(root, AlphaOverlayChatClient.PROVIDER_ISSUE_ERROR));
             assertNull(findByContentDescription(root, "Try again"));
 
@@ -147,7 +147,7 @@ public final class AlphaOverlayErrorUxTest {
             waitForMainCondition(() -> retryAttemptDone.getCount() == 0L);
             waitForMainCondition(() -> findTextView(root, "Alarm set for 7:00 AM.") != null);
 
-            assertEquals(List.of("Set an alarm for 7am", "Set an alarm for 7am", "Set an alarm for 7am tomorrow"), receivedPrompts);
+            assertEquals(List.of("Set an alarm for 7am", "Set an alarm for 7am tomorrow"), receivedPrompts);
             assertNull(findByContentDescription(root, "Try again"));
             assertNotNull(findTextView(root, "Alarm set for 7:00 AM."));
         } finally {

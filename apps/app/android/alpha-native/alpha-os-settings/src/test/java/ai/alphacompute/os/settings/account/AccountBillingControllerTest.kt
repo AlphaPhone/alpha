@@ -35,7 +35,7 @@ class AccountBillingControllerTest {
         var cloudHandler: suspend (String, String, String, String, String?) -> SettingsBrokerReply = { _, _, _, _, _ ->
             SettingsBrokerReply(status = 404, body = "{}")
         }
-        var corePluginHandler: (String, String, String) -> CorePluginReply = { _, _, _ ->
+        var corePluginHandler: suspend (String, String, String) -> CorePluginReply = { _, _, _ ->
             CorePluginReply(ok = false, errorCode = "UNIMPLEMENTED", errorMessage = "unimplemented")
         }
         var googleConsentResult: Boolean = true
@@ -54,6 +54,7 @@ class AccountBillingControllerTest {
         val scopedConsents = mutableListOf<Pair<String, AgentGoogleConsent>>()
         var onConsentSaved: () -> Unit = {}
         val openedUrls = mutableListOf<String>()
+        var externalOpenResult = true
         var reconnectAgentCount: Int = 0
         private val platformListeners = mutableListOf<(String, String) -> Unit>()
 
@@ -130,7 +131,7 @@ class AccountBillingControllerTest {
 
         override fun openExternalUrl(url: String): Boolean {
             openedUrls.add(url)
-            return true
+            return externalOpenResult
         }
 
         override fun observePlatformEvents(listener: (String, String) -> Unit): () -> Unit {
@@ -1797,10 +1798,26 @@ class AccountBillingControllerTest {
 
         now = 1000L
         start = hosted
-        for (answer in listOf(
-            """{"status":"paid"}""", completed.replace("cmd", "earlier"), hosted.replace("cs_123", "cs_old"),
-            completed.replace("completed", "stale_intent"), completed.replace("completed", "expired"),
-        )) {
+        controller.startPlanCheckout("pro_monthly")
+        advanceUntilIdle()
+        val original = bridge.openedUrls.size
+        for (answer in listOf("""{"status":"paid"}""", completed.replace("cmd", "earlier"), hosted.replace("cs_123", "cs_old"))) {
+            confirmed = answer
+            val before = confirms
+            controller.onActivityResumed()
+            advanceUntilIdle()
+            assertEquals(before + 1, confirms)
+            assertTrue(controller.state.value.statusMessage.orEmpty().contains("Could not confirm"))
+            controller.startPlanCheckout("pro_monthly")
+            advanceUntilIdle()
+            assertEquals(original, bridge.openedUrls.size)
+        }
+        confirmed = completed
+        controller.onActivityResumed()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("Subscription confirmed"))
+
+        for (answer in listOf(completed.replace("completed", "stale_intent"), completed.replace("completed", "expired"))) {
             confirmed = answer
             val before = confirms
             controller.startPlanCheckout("pro_monthly")
@@ -1824,6 +1841,125 @@ class AccountBillingControllerTest {
         bridge.emitPlatformEvent("billingReturned", """{"session":"cs_123"}""")
         advanceUntilIdle()
         assertTrue(controller.state.value.statusMessage.orEmpty().contains("Subscription confirmed"))
+        controller.close()
+    }
+
+    // spec/app/account/billing.md, "Story: Pay in the browser"
+    @Test
+    fun unopenedCheckoutConfirmsOnceAndKeepsItsNoticeUntilPaid() = runTest {
+        val bridge = populatedAccountBridge()
+        bridge.externalOpenResult = false
+        val cloud = bridge.cloudHandler
+        val hosted = """{"status":"open","commandId":"cmd","sessionId":"cs_1","checkoutUrl":"https://checkout.stripe.com/c/pay/cs_1","expiresAt":2000}"""
+        var answer = hosted
+        var confirmations = 0
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            when (path) {
+                AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT -> SettingsBrokerReply(status = 200, body = hosted)
+                AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT_CONFIRM -> {
+                    confirmations++
+                    assertEquals("""{"sessionId":"cs_1"}""", body)
+                    SettingsBrokerReply(status = 200, body = answer)
+                }
+                else -> cloud(method, path, query, headers, body)
+            }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), clockMs = { 1000L })
+        controller.start()
+        advanceUntilIdle()
+        controller.startPlanCheckout("pro_monthly")
+        advanceUntilIdle()
+        assertEquals(1, confirmations)
+        assertEquals("Could not open checkout link.", controller.state.value.statusMessage)
+        bridge.emitPlatformEvent("billingReturned", """{"session":"cs_1"}""")
+        controller.startPlanCheckout("pro_monthly")
+        advanceUntilIdle()
+        assertEquals(1, confirmations)
+        answer = "{}"
+        controller.onActivityResumed()
+        advanceUntilIdle()
+        assertEquals(2, confirmations)
+        assertEquals("Could not open checkout link.", controller.state.value.statusMessage)
+        answer = """{"status":"completed","commandId":"cmd"}"""
+        controller.onActivityResumed()
+        advanceUntilIdle()
+        assertEquals(3, confirmations)
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("Subscription confirmed"))
+        assertEquals(1, bridge.openedUrls.size)
+        assertEquals(1, bridge.recordedCloudCalls.count { it.second == AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT })
+        controller.close()
+    }
+
+    // spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in"
+    @Test
+    fun uncertainConfirmationNeedsACurrentPlanBeforeRecheckingAndCannotCrossOwners() = runTest {
+        val bridge = populatedAccountBridge()
+        val cloud = bridge.cloudHandler
+        val opening = CompletableDeferred<Unit>()
+        val complete = CompletableDeferred<Unit>()
+        bridge.corePluginHandler = { _, method, _ ->
+            if (method == "openExternal") opening.await()
+            CorePluginReply(ok = false)
+        }
+        var confirmations = 0
+        var invalidPlan = false
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            when {
+                path == AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT -> SettingsBrokerReply(
+                    status = 200,
+                    body = """{"status":"open","commandId":"cmd","sessionId":"cs_1","checkoutUrl":"https://checkout.stripe.com/c/pay/cs_1","expiresAt":2000}""",
+                )
+                path == AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT_CONFIRM -> {
+                    confirmations++
+                    assertEquals("""{"sessionId":"cs_1"}""", body)
+                    if (confirmations == 1) SettingsBrokerReply(status = 503, body = "{}")
+                    else {
+                        complete.await()
+                        SettingsBrokerReply(status = 200, body = """{"status":"completed","commandId":"cmd"}""")
+                    }
+                }
+                path == AccountBillingController.PATH_BILLING_LIMITS && invalidPlan ->
+                    SettingsBrokerReply(status = 200, body = """{"data":{"plan":{}}}""")
+                else -> cloud(method, path, query, headers, body)
+            }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), clockMs = { 1000L })
+        controller.start()
+        advanceUntilIdle()
+        controller.startPlanCheckout("pro_monthly")
+        advanceUntilIdle()
+        invalidPlan = true
+        bridge.emitPlatformEvent("billingReturned", """{"session":"cs_1"}""")
+        runCurrent()
+        assertEquals(0, confirmations)
+        opening.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(1, confirmations)
+        assertNull(controller.state.value.plan)
+        controller.onActivityResumed()
+        advanceUntilIdle()
+        assertEquals(1, confirmations)
+        invalidPlan = false
+        controller.onActivityResumed()
+        advanceUntilIdle()
+        assertNotNull(controller.state.value.plan)
+        bridge.emitPlatformEvent("billingReturned", """{"session":"cs_1"}""")
+        controller.startPlanCheckout("pro_monthly")
+        advanceUntilIdle()
+        assertEquals(1, confirmations)
+        controller.onActivityResumed()
+        runCurrent()
+        assertEquals(2, confirmations)
+        controller.onActivityResumed()
+        controller.startPlanCheckout("pro_monthly")
+        bridge.signInHandler = { _, _ -> """{"account":{"signedIn":true,"credentialId":"replacement"}}""" }
+        complete.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(2, confirmations)
+        assertEquals("replacement", controller.state.value.signIn.credentialId)
+        assertNull(controller.state.value.statusMessage)
+        assertEquals(1, bridge.openedUrls.size)
+        assertEquals(1, bridge.recordedCloudCalls.count { it.second == AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT })
         controller.close()
     }
 

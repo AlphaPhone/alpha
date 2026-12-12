@@ -942,6 +942,18 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(lengthPicker.after(durations("10m"))).toBe(true);
   expect(lengthPicker.after(durations("15m"))).toBe(false);
   expect(lengthPicker.after(durations("10m", liveNode("Vibrate")))).toBe(false);
+  const pkg = "ai.alphacompute.native.files";
+  const rows = [1, 2, 3].map((index) => '<node clickable="true" bounds="[0,' + (index - 1) * 60 + '][200,' + index * 60 + ']">'
+    + liveNode("Row 0" + index) + "</node>").join("");
+  const tree = "<hierarchy>" + (liveNode("AlphaRows5594") + liveNode("Parent folder") + rows)
+    .replaceAll("<node ", `<node package="${pkg}" `) + "</hierarchy>";
+  const bar = { top: 120, bottom: 198, left: 10, right: 190 };
+  const list = parseLiveWindow(tree, pkg, undefined, bar);
+  const atBar = liveStep("files-clearance", 0, list);
+  const clear = "Files\nVisible controls include Parent folder, Files options, Open folder in position 1, Open folder in position 2";
+  expect(atBar.reply.test(clear + ".")).toBe(true);
+  expect(atBar.reply.test(clear + ", Open folder in position 3.")).toBe(false);
+  expect(parseLiveWindow(tree, pkg)?.lastVisibleFolder).toBeUndefined();
   const folders = liveStep("files-scroll", 0);
   const shown = "Files\nVisible controls include Parent folder, Open folder in position 61.";
   expect(folders.reply.test(shown)).toBe(true);
