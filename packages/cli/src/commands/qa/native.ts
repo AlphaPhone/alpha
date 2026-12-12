@@ -870,6 +870,9 @@ export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: Cl
       || !await installed({ adb }, nativePackage(live.app))) {
       return { ok: false, message: "This journey needs a disposable API 36 emulator with native " + live.app + " installed." };
     }
+    if (!await installed({ adb }, "ai.alphacompute.os.settings")) {
+      return { ok: false, message: "Install Alpha OS Settings signed with the same key as Core. Core needs it to verify See screen." };
+    }
   } else if (!(await wakeAndUnlock(adb))) return { ok: false, message: "The phone stays locked: unlock it and run again." };
   const density = Number(/(\d+)/.exec(await adb.shell("wm density | tail -1"))?.[1] ?? "160") / 160;
   const height = Number(/(\d+)x(\d+)/.exec(await adb.shell("wm size | tail -1"))?.[2] ?? "0");
