@@ -1138,14 +1138,25 @@ public final class AlphaFloatingOverlayControllerTest {
         draft.getExtras().putString("value", "private draft");
         assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(draft), 1));
         draft.getExtras().remove("value");
-        var conversation = AlphaNativeScreen.Offer.parse(telegram, List.of(draft,
-            nativeAction("telegram", layer, "field", "Search messages in chat")), 2);
+        var search = nativeAction("telegram", layer, "field", "Search messages in chat");
+        var clear = nativeAction("telegram", layer, "button", "Clear search");
+        assertNotNull(AlphaNativeScreen.Offer.parse(telegram, List.of(draft, search), 2));
+        var conversation = AlphaNativeScreen.Offer.parse(telegram, List.of(draft, search, clear), 2);
         assertNotNull(conversation);
         JSONObject observation = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, conversation));
         var controls = observation.getJSONObject("screen").getJSONArray("controls");
         assertFalse(observation.toString().contains("private draft"));
         assertEquals("destructive", controls.getJSONObject(0).getString("consequence"));
         assertFalse(controls.getJSONObject(1).has("consequence"));
+        assertFalse(controls.getJSONObject(2).has("consequence"));
+        assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(draft, clear), 2));
+        var listSearch = nativeAction("telegram", "telegram-chats", "field", "Search Telegram");
+        var listClear = nativeAction("telegram", "telegram-chats", "button", "Clear search");
+        assertNotNull(AlphaNativeScreen.Offer.parse(telegram, List.of(listSearch, listClear), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(listClear), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(listSearch, clear), 3));
+        clear.getExtras().putString("value", "private query");
+        assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(search, clear), 3));
         assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(draft,
             nativeAction("telegram", layer, "button", "Send")), 2));
     }
