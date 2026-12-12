@@ -2180,7 +2180,7 @@ private fun CalendarFormPage(
                     )
                     Spacer(Modifier.width(14.dp))
                     Text(
-                        text = "All day",
+                        text = CalendarDraftControl.AllDay.label,
                         fontSize = 15.sp,
                         color = palette.foreground,
                         modifier = Modifier.weight(1f),
@@ -2188,6 +2188,7 @@ private fun CalendarFormPage(
                     Switch(
                         checked = draft.isAllDay,
                         onCheckedChange = onAllDayChange,
+                        modifier = Modifier.onGloballyPositioned { onControlPlaced(CalendarDraftControl.AllDay, it) },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = palette.onAlphaBlue,
                             checkedTrackColor = palette.alphaBlue,

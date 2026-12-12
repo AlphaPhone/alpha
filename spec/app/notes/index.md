@@ -150,6 +150,11 @@ note the agent made or changed elsewhere meanwhile, without waiting.
 If the resident was starting and Notes could not identify its owner, the
 resident becoming ready retries the existing read on that same visible visit.
 
+While the same owner’s last successful empty list refreshes, its empty-state
+buttons stay mounted but disabled. A pending screen press can use the same
+button once the unchanged list returns. A failure, owner change or different
+note or folder revision invalidates the previous target.
+
 ```quint
 pure def canRefresh(s: Notes): bool = isOwner(s.owner)
 

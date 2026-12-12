@@ -973,7 +973,7 @@ public final class AlphaFloatingOverlayControllerTest {
         assertEquals("destructive", controls.getJSONObject(0).getString("consequence"));
         assertEquals("destructive", controls.getJSONObject(1).getString("consequence"));
         assertFalse(description.toString().contains("private event title"));
-        for (String label : List.of("Earlier start", "Later start", "Shorter duration", "Longer duration")) {
+        for (String label : List.of("Earlier start", "Later start", "Shorter duration", "Longer duration", "All day")) {
             for (String layer : List.of("calendar-new-event", "calendar-edit-event")) {
                 assertNotNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", layer, "button", label)), 3));
             }
@@ -1056,6 +1056,17 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(nativeAction("reminders", layer, "button", label)), 3));
             }
             assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(nativeAction("reminders", "reminders-editor-alert", "button", label)), 3));
+        }
+        for (var choice : Map.of("reminders-editor-priority", "High", "reminders-editor-repeat", "Every 3 months",
+            "reminders-editor-alert", "15 minutes before").entrySet()) {
+            var page = AlphaNativeScreen.Offer.parse(reminders, List.of(
+                nativeAction("reminders", choice.getKey(), "button", "Back"),
+                nativeAction("reminders", choice.getKey(), "button", choice.getValue())), 3);
+            assertNotNull(page);
+            JSONObject shown = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, page));
+            assertFalse(shown.getJSONObject("screen").getJSONArray("controls").getJSONObject(1).has("consequence"));
+            assertNull(AlphaNativeScreen.Offer.parse(reminders,
+                List.of(nativeAction("reminders", "reminders-editor-list", "button", choice.getValue())), 3));
         }
         for (String layer : List.of("reminders-list", "reminders-editor", "reminders-editor-alert")) {
             var back = AlphaNativeScreen.Offer.parse(reminders, List.of(nativeAction("reminders", layer, "button", "Back")), 3);

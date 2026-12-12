@@ -844,8 +844,8 @@ class ClockStore(
                 alarms = fresh.alarms,
                 timers = fresh.timers,
                 worldCities = fresh.worldCities,
-                canScheduleExactAlarms = scheduler.canScheduleExactAlarms(),
-                nowEpochMs = wallClockMs(),
+                canScheduleExactAlarms = fresh.canScheduleExactAlarms,
+                nowEpochMs = fresh.nowEpochMs,
             )
         }
     }
@@ -1628,7 +1628,6 @@ class ClockStore(
                 timers = updatedTimers,
                 stopwatch = updatedSw,
                 nowEpochMs = now,
-                canScheduleExactAlarms = scheduler.canScheduleExactAlarms(),
                 statusBanner = missedTimersBanner(missedTimers) ?: state.statusBanner,
             )
         }
@@ -1792,17 +1791,6 @@ class ClockStore(
                 val acked = client.syncSnapshot(body)
                 if (acked != null) {
                     applyRemoteSnapshotLocked(acked, clearLocalDirty = true)
-                }
-            } else {
-                synchronized(metaLock) {
-                    dirtyAlarmIds.clear()
-                    dirtyTimerIds.clear()
-                    pendingDeletedAlarmIds.clear()
-                    pendingDeletedTimerIds.clear()
-                    pendingDeletedWorldIds.clear()
-                    dirtyWorld = false
-                    dirtyStopwatch = false
-                    persistSyncMetaLocked()
                 }
             }
             _uiState.update { it.copy(isSyncing = false, agentLive = true) }
@@ -2152,6 +2140,8 @@ class ClockStore(
                     persistence.putMeta(META_STOPWATCH_STATE, ClockJsonCodec.encodeStopwatch(remoteStopwatch))
                 }
             }
+            val changed = remote.version > remoteVersion || syncedAlarmIds != knownAlarms ||
+                syncedTimerIds != knownTimers || syncedWorldCityIds != knownWorld
             remoteVersion = maxOf(remoteVersion, remote.version)
             if (clearLocalDirty) {
                 dirtyAlarmIds.clear()
@@ -2162,7 +2152,7 @@ class ClockStore(
                 dirtyWorld = false
                 dirtyStopwatch = false
             }
-            persistSyncMetaLocked()
+            if (changed || clearLocalDirty) persistSyncMetaLocked()
         }
 
         _uiState.update { state ->
@@ -2172,7 +2162,6 @@ class ClockStore(
                 stopwatch = mergedStopwatch,
                 worldCities = sortedCities,
                 nowEpochMs = now,
-                canScheduleExactAlarms = scheduler.canScheduleExactAlarms(),
             )
         }
     }

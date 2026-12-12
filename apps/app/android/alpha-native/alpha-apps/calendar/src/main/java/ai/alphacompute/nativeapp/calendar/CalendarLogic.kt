@@ -209,6 +209,10 @@ data class CalendarDraft(
 
 sealed interface CalendarDraftControl {
     val label: String
+
+    data object AllDay : CalendarDraftControl {
+        override val label = "All day"
+    }
 }
 
 enum class CalendarDraftField(override val label: String) : CalendarDraftControl {

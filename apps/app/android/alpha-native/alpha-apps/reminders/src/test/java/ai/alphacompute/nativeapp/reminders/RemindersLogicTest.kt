@@ -389,6 +389,7 @@ class RemindersLogicTest {
         )
         val editorControls = timingControls + setOf(
             REMINDERS_BACK_LABEL, REMINDERS_TITLE_LABEL, REMINDERS_NOTES_LABEL, ReminderEditorPage.PRIORITY.title,
+            ReminderEditorPage.REPEAT.title, ReminderEditorPage.ALERT.title, ReminderEditorPage.LIST.title,
         )
         visibleAfter = editorControls
         assertEquals(true, press(REMINDERS_NEW_LABEL))
@@ -431,6 +432,32 @@ class RemindersLogicTest {
         assertEquals(draft.visit, store.uiState.value.editorDraft?.visit)
         assertEquals("A local draft", store.uiState.value.editorDraft?.title)
 
+        val beforeChoices = requireNotNull(store.uiState.value.editorDraft)
+        visibleAfter = setOf(REMINDERS_BACK_LABEL, "High", "Low", "Daily")
+        assertEquals(true, press(ReminderEditorPage.PRIORITY.title))
+        assertFalse(offer().targets.any { it.label == "Medium" || it.label == "Daily" })
+        val stalePriority = offer().targets.single { it.label == "Low" }
+        visibleAfter = editorControls
+        assertEquals(true, press("High"))
+        assertEquals(false, actions.perform(assistant, rendered, stalePriority.id, ScreenInput.Press))
+        assertEquals(beforeChoices.copy(priority = ReminderPriority.HIGH), store.uiState.value.editorDraft)
+        visibleAfter = setOf(REMINDERS_BACK_LABEL, "Every 3 months", "High")
+        assertEquals(true, press(ReminderEditorPage.REPEAT.title))
+        assertFalse(offer().targets.any { it.label == "High" })
+        visibleAfter = editorControls
+        assertEquals(true, press("Every 3 months"))
+        visibleAfter = setOf(REMINDERS_BACK_LABEL, "15 minutes before")
+        assertEquals(true, press(ReminderEditorPage.ALERT.title))
+        visibleAfter = editorControls
+        assertEquals(true, press("15 minutes before"))
+        assertEquals(beforeChoices.copy(priority = ReminderPriority.HIGH, recurrence = ReminderRecurrence.QUARTERLY,
+            alertMinutes = 15), store.uiState.value.editorDraft)
+        visibleAfter = setOf(REMINDERS_BACK_LABEL, "High", "Private list")
+        assertEquals(true, press(ReminderEditorPage.LIST.title))
+        assertEquals(REMINDERS_BACK_LABEL, offer().targets.single().label)
+        visibleAfter = editorControls
+        assertEquals(true, press(REMINDERS_BACK_LABEL))
+
         visibleAfter = listControls
         assertEquals(true, press(REMINDERS_BACK_LABEL))
         assertNull(store.uiState.value.editorDraft)
@@ -452,6 +479,16 @@ class RemindersLogicTest {
         assertEquals(true, press("Date"))
         assertEquals(true, press("Date"))
         assertEquals("2026-12-08", store.uiState.value.editorDraft?.dueDate)
+        visibleAfter = setOf(REMINDERS_BACK_LABEL, "None", "High")
+        assertEquals(true, press(ReminderEditorPage.PRIORITY.title))
+        visibleAfter = editorControls
+        assertEquals(true, press("None"))
+        assertEquals("reminders-edit-editor", offer().layer)
+        visibleAfter = setOf(REMINDERS_BACK_LABEL, "High")
+        assertEquals(true, press(ReminderEditorPage.PRIORITY.title))
+        visibleAfter = emptySet()
+        assertNull(press("High"))
+        assertEquals(ReminderPriority.HIGH, store.uiState.value.editorDraft?.priority)
         assertEquals(listOf(seeded), persistence.loadItems())
         assertEquals(originalAlarms, scheduler.scheduled)
         assertEquals(originalCancellations, scheduler.cancelled)

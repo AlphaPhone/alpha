@@ -41,7 +41,9 @@ and end together by fifteen minutes. **Shorter duration** and **Longer
 duration** adjust the end by a quarter hour, with a minimum duration of
 fifteen minutes. A step can cross midnight or keep a multiday event.
 Calendar offers only available, visible steps and confirms the change on
-the same draft. All-day events offer no time steps. **Cancel** discards
+the same draft. The fully visible **All day** switch toggles that draft
+between timed and all-day without changing the stored times. All-day
+events offer no time steps. **Cancel** discards
 the open native draft only after the owner reviews the exact request.
 The owner uses Calendar's own Save and Delete controls.
 

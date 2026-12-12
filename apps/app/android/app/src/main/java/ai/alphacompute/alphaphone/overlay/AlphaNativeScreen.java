@@ -117,7 +117,7 @@ final class AlphaNativeScreen {
     private static final Set<Control> CALENDAR_OVERVIEW = Set.of(CALENDAR_MONTH_PICKER, CALENDAR_TODAY, CALENDAR_ADD);
     private static final Set<Control> CALENDAR_DRAFT = withButtons(Set.of(CALENDAR_CANCEL, new Control("field", "Title"),
         new Control("field", "Location"), new Control("field", "Notes")),
-        "Earlier start", "Later start", "Shorter duration", "Longer duration");
+        "Earlier start", "Later start", "Shorter duration", "Longer duration", "All day");
     private static final ComponentName NATIVE_CLOCK = new ComponentName("ai.alphacompute.native.clock",
         "ai.alphacompute.nativeapp.clock.ClockActivity");
     private static final String CLOCK_NEW_ALARM = "clock-new-alarm";
@@ -427,9 +427,11 @@ final class AlphaNativeScreen {
             REMINDERS_EDITOR, REMINDERS_EDITOR_CONTROLS,
             REMINDERS_EDIT_EDITOR, REMINDERS_EDITOR_CONTROLS,
             "reminders-editor-list", REMINDERS_EDITOR_PAGE,
-            "reminders-editor-priority", REMINDERS_EDITOR_PAGE,
-            "reminders-editor-repeat", REMINDERS_EDITOR_PAGE,
-            "reminders-editor-alert", REMINDERS_EDITOR_PAGE)),
+            "reminders-editor-priority", withButtons(REMINDERS_EDITOR_PAGE, "None", "Low", "Medium", "High"),
+            "reminders-editor-repeat", withButtons(REMINDERS_EDITOR_PAGE, "Never", "Daily", "Weekdays", "Weekends",
+                "Weekly", "Biweekly", "Monthly", "Every 3 months", "Every 6 months", "Yearly"),
+            "reminders-editor-alert", withButtons(REMINDERS_EDITOR_PAGE, "No alert", "At due time", "5 minutes before",
+                "15 minutes before", "30 minutes before", "1 hour before"))),
         new App(NATIVE_TELEGRAM, "Telegram", Map.of(
             "telegram-chats", Set.of(new Control("field", "Search Telegram"), new Control("button", "New chat"),
                 new Control("button", "More Telegram options"), new Control("button", "All"),

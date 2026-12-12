@@ -43,6 +43,9 @@ class ClockAgentSyncTest {
     }
 
     private class TrackingScheduler : ClockAlertScheduler {
+        var exactAllowed = true
+        override fun canScheduleExactAlarms(): Boolean = exactAllowed
+
         val scheduledAlarms = LinkedHashMap<String, AlarmRecord>()
         val canceledAlarms = mutableListOf<String>()
         val scheduledTimers = LinkedHashMap<String, TimerRecord>()
@@ -117,6 +120,14 @@ class ClockAgentSyncTest {
         assertEquals(1, state.worldCities.size)
         assertEquals("Tokyo", state.worldCities.single().city)
         assertEquals("Asia/Tokyo", state.worldCities.single().timeZoneId)
+
+        scheduler.exactAllowed = false
+        store.tick()
+        assertTrue(store.syncWithAgent())
+        assertTrue(store.uiState.value.canScheduleExactAlarms)
+        store.reloadFromPersistence()
+        assertFalse(store.uiState.value.canScheduleExactAlarms)
+        assertEquals("Tokyo", store.uiState.value.worldCities.single().city)
 
         timerPresent = false
         assertTrue(store.syncWithAgent())
