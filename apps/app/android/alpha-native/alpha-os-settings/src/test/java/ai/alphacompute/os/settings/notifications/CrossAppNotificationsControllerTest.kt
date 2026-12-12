@@ -117,6 +117,25 @@ class CrossAppNotificationsControllerTest {
     }
 
     @Test
+    fun pausedCollectionDoesNotReportAnAndroidConnectionWaitUntilResumed() {
+        val paused = CrossAppNotificationsUiState(
+            revision = "policy-1",
+            enabled = true,
+            paused = true,
+            accessGranted = true,
+            connected = false,
+        )
+        assertEquals("Paused until resumed", paused.collectionSummary)
+        assertEquals("Paused until resumed", paused.copy(connected = true).collectionSummary)
+        assertEquals("Let Alpha read notifications from chosen apps", paused.copy(enabled = false).collectionSummary)
+        assertEquals("Notification settings unavailable", paused.copy(revision = "").collectionSummary)
+        val resumed = paused.copy(paused = false)
+        assertEquals("Allow notification access in Android Settings", resumed.copy(accessGranted = false).collectionSummary)
+        assertEquals("Waiting for Android to connect", resumed.collectionSummary)
+        assertEquals("Collection enabled on this device", resumed.copy(connected = true).collectionSummary)
+    }
+
+    @Test
     fun enforcesFailClosedHistoryRequiresCollectionAndTracksResumeAndClear() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val adapter = FakeAdapter().apply {

@@ -50,6 +50,18 @@ data class CrossAppNotificationsUiState(
     val available get() = revision.isNotBlank()
     val ready get() = available && !loading && review == null
     val selectedAppsCount get() = apps.size
+    val collectionSummary: String
+        get() = when {
+            loading -> "Checking notification settings…"
+            !available -> "Notification settings unavailable"
+            !enabled -> "Let Alpha read notifications from chosen apps"
+            paused -> "Paused until resumed"
+            !accessGranted -> "Allow notification access in Android Settings"
+            !connected -> "Waiting for Android to connect"
+            selectedAppsCount == 0 -> "Collection enabled on this device"
+            selectedAppsCount == 1 -> "Collecting from 1 selected app"
+            else -> "Collecting from $selectedAppsCount selected apps"
+        }
 }
 
 interface CrossAppNotificationsAdapter {

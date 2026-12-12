@@ -117,20 +117,9 @@ internal fun NotificationsScreen(
                     )
                 }
                 item {
-                    val collectionSummary = when {
-                        crossAppState.loading -> "Checking notification settings…"
-                        !crossAppState.available -> "Notification settings unavailable"
-                        crossAppState.enabled && !crossAppState.accessGranted -> "Allow notification access in Android Settings"
-                        crossAppState.enabled && !crossAppState.connected -> "Waiting for Android to connect"
-                        crossAppState.paused -> "Paused until resumed"
-                        crossAppState.enabled && crossAppState.selectedAppsCount > 0 ->
-                            "Collecting from ${crossAppState.selectedAppsCount} selected apps"
-                        crossAppState.enabled -> "Collection enabled on this device"
-                        else -> "Let Alpha read notifications from chosen apps"
-                    }
                     SettingsSwitchRow(
                         title = "Cross-app notifications",
-                        summary = collectionSummary,
+                        summary = crossAppState.collectionSummary,
                         leadingIcon = Icons.Rounded.NotificationsActive,
                         checked = crossAppState.enabled,
                         enabled = crossAppState.ready,
