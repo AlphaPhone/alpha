@@ -23,7 +23,7 @@ const IosRecipient = lazy(() => import("../account/ProviderView.tsx").then(({ Io
 function describe(recipient: string) {
   return <span data-alpha-inference=""
     data-story='spec/app/assistant/context.md, "Story: Know when my words leave the phone"' data-quint="disclosed"
-    className="block rounded-panel bg-background px-2 text-center text-caption leading-4 text-muted-foreground">{recipient}</span>;
+    className="block rounded-panel bg-background px-2 text-center text-caption text-muted-foreground">{recipient}</span>;
 }
 
 /** Name only the destination verified for this resident and the current sign-in. */
