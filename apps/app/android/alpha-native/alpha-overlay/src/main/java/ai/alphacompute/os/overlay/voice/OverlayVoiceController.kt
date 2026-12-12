@@ -290,14 +290,14 @@ class OverlayVoiceController(
         }
     }
 
-    fun finishForHandoff(): VoiceFinalizer.Ticket? {
+    fun finishForHandoff(onUnclaimed: (String?) -> Unit): VoiceFinalizer.Ticket? {
         val capture = finalizer ?: return null
         finalizer = null
         recognizer = null
         noiseFloorGuard.reset()
         currentState = VoiceCaptureReducer.onStopOrError(currentState)
         onStateChanged(currentState)
-        return capture.detach().also { outgoing = it }
+        return capture.detach { words -> onUnclaimed(words) }.also { outgoing = it }
     }
 
     private fun stopSystemRecognition() {

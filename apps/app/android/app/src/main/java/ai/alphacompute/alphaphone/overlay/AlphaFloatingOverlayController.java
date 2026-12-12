@@ -1771,9 +1771,10 @@ public final class AlphaFloatingOverlayController implements
             if (rootView == null) ensureWindowAttached(true);
             if (rootView != null && mode != Mode.SHEET) setMode(Mode.VOICE_ACTIVE);
             chatClient.continueHandedOffVoice(conversation, heardBefore, this::deliverAmbientVoice, finalWords,
-                () -> !isDeviceLocked() && !isSensitiveHidden() && sameOwner.getAsBoolean());
+                () -> !isDeviceLocked() && !isSensitiveHidden() && sameOwner.getAsBoolean(),
+                AlphaVoiceContinuation.OVERLAY_DRAFT.equals(source));
         };
-        if ("alpha-overlay".equals(source) && NATIVE_OVERLAY_PACKAGE.equals(foregroundPackage)) {
+        if (AlphaVoiceContinuation.fromOverlay(source) && NATIVE_OVERLAY_PACKAGE.equals(foregroundPackage)) {
             pendingVoiceHandoff = resume;
             pendingFinalWords = finalWords;
             mainHandler.postDelayed(expireVoiceHandoff, PENDING_EXPAND_TTL_MS);

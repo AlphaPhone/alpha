@@ -705,26 +705,31 @@ class WorkflowsLogicTest {
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun visibleRoutineNavigationConfirmsTheExactDetailAndListWithoutWaitingForHistory() = runTest {
-        val cached = RoutineItem("read-second", AutomationKind.WORKFLOW, "Private second", "Instructions", enabled = true)
-        val cache = InMemoryWorkflowsCachePersistence().apply { saveRoutines(listOf(cached)) }
+        val first = RoutineItem("read-first", AutomationKind.WORKFLOW, "Private first", "Instructions", enabled = true)
+        val second = first.copy(id = "read-second", name = "Private second")
+        val cache = InMemoryWorkflowsCachePersistence().apply { saveRoutines(listOf(first, second)) }
         val waitForHistory = CompletableDeferred<Unit>()
-        var refreshed = false
+        var listing = true
         val probe = FakeWorkflowsProbe { request ->
             assertEquals("GET", request.method)
-            val json = if (refreshed) {
-                assertEquals(WorkflowsApiRoutes.workflowExecutions(cached.id), request.path)
-                waitForHistory.await()
-                """{"executions":[]}"""
-            } else when (request.path) {
-                WorkflowsApiRoutes.WORKFLOWS -> """{"workflows":[
-                    {"id":"read-first","name":"Private first","active":true,"versionId":"v1"},
-                    {"id":"read-second","name":"Private second","active":true,"versionId":"v2"}]}"""
-                WorkflowsApiRoutes.TRIGGERS -> """{"triggers":[]}"""
-                WorkflowsApiRoutes.SCHEDULED_TASKS -> """{"tasks":[]}"""
-                WorkflowsApiRoutes.APPROVALS_PENDING -> """{"ownerEntityId":"owner","approvals":[]}"""
-                else -> """{"executions":[]}"""
+            if (listing) {
+                val body = when (request.path) {
+                    WorkflowsApiRoutes.WORKFLOWS -> """{"workflows":[
+                        {"id":"read-first","name":"Private first","active":true,"versionId":"v1"},
+                        {"id":"read-second","name":"Private second","active":true,"versionId":"v2"}
+                    ]}"""
+                    WorkflowsApiRoutes.TRIGGERS -> """{"triggers":[]}"""
+                    WorkflowsApiRoutes.SCHEDULED_TASKS -> """{"tasks":[]}"""
+                    WorkflowsApiRoutes.APPROVALS_PENDING -> """{"ownerEntityId":"owner","approvals":[]}"""
+                    WorkflowsApiRoutes.workflowExecutions(first.id),
+                    WorkflowsApiRoutes.workflowExecutions(second.id) -> """{"executions":[]}"""
+                    else -> error("Unexpected list request")
+                }
+                return@FakeWorkflowsProbe BrokerResponseFrame(request.callId, 200, body)
             }
-            BrokerResponseFrame(request.callId, 200, json)
+            assertEquals(WorkflowsApiRoutes.workflowExecutions(second.id), request.path)
+            waitForHistory.await()
+            BrokerResponseFrame(request.callId, 200, """{"executions":[]}""")
         }
         val store = WorkflowsStore(WorkflowsAgentClient(probe), cache)
         val assistant = Any()
@@ -740,13 +745,12 @@ class WorkflowsLogicTest {
         }
 
         store.updateSearch("Private")
-        assertNull(target(position, draw(rows = listOf(MountedRoutineRow(2, cached, Any())))))
+        assertNull(target(position, draw(rows = listOf(MountedRoutineRow(2, second, Any())))))
+        assertTrue(probe.requests.isEmpty())
         assertTrue(store.refreshAll())
-        refreshed = true
+        listing = false
         probe.requests.clear()
-        val (first, second) = store.uiState.value.routines
-        assertEquals(cached.id, second.id)
-        val row = MountedRoutineRow(2, second, Any())
+        val row = MountedRoutineRow(2, store.uiState.value.filteredRoutines.single { it.id == second.id }, Any())
         val fromList = draw(rows = listOf(row))
         val stale = requireNotNull(target(position, fromList))
         assertFalse(requireNotNull(actions.offer(assistant, fromList)).toString().contains(second.name))

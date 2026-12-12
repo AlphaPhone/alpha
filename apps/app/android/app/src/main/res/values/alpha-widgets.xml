@@ -10,6 +10,7 @@
     <string name="alpha_day_widget_label">Alpha Day</string>
     <string name="alpha_day_widget_description">Date and upcoming schedule</string>
     <string name="alpha_day_widget_default_summary">Nothing scheduled</string>
+    <string name="alpha_day_widget_open">Open Calendar</string>
     <string name="alpha_day_widget_preview_dow">THU</string>
     <string name="alpha_day_widget_preview_num">10</string>
     <string name="alpha_day_widget_preview_weekday">Thursday</string>
@@ -24,6 +25,7 @@
     <string name="alpha_comms_widget_description">Recent messages and calls</string>
     <string name="alpha_comms_widget_eyebrow">Comms</string>
     <string name="alpha_comms_widget_default_headline">No new messages</string>
+    <string name="alpha_comms_widget_open">Open messages</string>
 
     <string name="alpha_mail_widget_label">Alpha Inbox</string>
     <string name="alpha_mail_widget_description">Unread mail from Inbox</string>

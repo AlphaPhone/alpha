@@ -12,7 +12,9 @@ Alpha is raised; voice asks it to move and hears where it went.
 ## Story: Hold a spoken conversation
 
 > As the owner, I want to talk with Alpha hands-free: it listens, sends what
-> I said when I finish, answers aloud, and listens again.
+> I said when I finish, answers aloud, and listens again. If I dictate
+> into a draft, quote or edit, changing apps keeps my words unsent.
+> I can stop Read aloud without feeding the reply into the microphone.
 
 ### Voice holds the conversation's phase, its session and turn, the microphone, what was heard, the reply being spoken, and the recorder, permission and route it shares
 
@@ -196,6 +198,37 @@ pure def lawNativeTalkRequiresCurrentOwnerEpochAndReadiness(
 ): bool =
   (not(engineReady) or not(residentRouteReady) or not(sameOwner) or not(sameEpoch) or not(captureActive))
     implies not(nativeCaptureAdmitted(engineReady, residentRouteReady, sameOwner, sameEpoch, captureActive))
+```
+
+### The floating pill respects the sheet's draft and the active reading
+
+The sheet hands off the words it heard and whether they must stay a
+draft. Core also checks the destination composer. A quote, edit or draft
+at the source stays private to that sheet. A busy composer at either end
+keeps the words unsent. With an idle composer, a verified prefix and new
+speech, the pill can send. The normal account, recording and session
+checks apply before either an edit or a send.
+
+Read aloud is unavailable while the sheet is requesting permission,
+listening, paused or recognizing. Each new reading owns a distinct
+playback ticket. Completion or failure releases only that ticket.
+
+```quint
+type SheetSpeechResult = IgnoreSheetWords | KeepSheetDraft | PostSheetWords
+pure def sheetSpeechResult(
+  sameCapture: bool, hasWords: bool, draftOnly: bool, busyDestination: bool, verifiedPrefix: bool, newSpeech: bool
+): SheetSpeechResult =
+  if (not(sameCapture and hasWords)) IgnoreSheetWords
+  else if (draftOnly or busyDestination or not(verifiedPrefix and newSpeech)) KeepSheetDraft
+  else PostSheetWords
+pure def lawSheetDraftSurvivesHandoff(
+  sameCapture: bool, hasWords: bool, draftOnly: bool, busyDestination: bool, verifiedPrefix: bool, newSpeech: bool
+): bool =
+  val delivery = sheetSpeechResult(sameCapture, hasWords, draftOnly, busyDestination, verifiedPrefix, newSpeech)
+  ((not(sameCapture) or not(hasWords)) implies delivery == IgnoreSheetWords) and
+    ((sameCapture and hasWords and (draftOnly or busyDestination)) implies delivery == KeepSheetDraft) and
+    ((delivery == PostSheetWords) == (sameCapture and hasWords and not(draftOnly or busyDestination) and verifiedPrefix and newSpeech))
+
 ```
 
 ### The speech pipeline warms on startup, foreground return and account readiness without opening the microphone

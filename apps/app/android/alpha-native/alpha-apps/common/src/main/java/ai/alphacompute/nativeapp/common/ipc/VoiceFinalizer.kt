@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
+import java.util.function.Consumer
 
 class VoiceFinalizer internal constructor(
     listener: RecognitionListener,
@@ -77,12 +78,12 @@ class VoiceFinalizer internal constructor(
         sender?.onAudioEnded() ?: listener?.onEndOfSpeech()
     }
 
-    fun detach(): Ticket {
+    fun detach(onUnclaimed: Consumer<String?>? = null): Ticket {
         check(sender == null)
-        val pending = AlphaVoiceContinuation.Sender(release)
+        val pending = AlphaVoiceContinuation.Sender(release, onUnclaimed)
         listener = null
         sender = pending
-        if (ended) pending.onAudioEnded() else runCatching(stop).onFailure { pending.close() }
+        if (ended) pending.onAudioEnded() else runCatching(stop).onFailure { pending.complete(null) }
         return Ticket(pending)
     }
 

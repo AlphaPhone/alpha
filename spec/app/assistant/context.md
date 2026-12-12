@@ -1117,7 +1117,16 @@ from the current composer and uses the sheet's visible microphone control,
 with the normal microphone permission and capture status. A recording
 started by the sheet's dictation control keeps going when the sheet collapses
 into the floating pill, its window is hosted again or the owner switches to
-another app, and what it hears is then the next spoken turn from the pill.
+another app. The pill can send a new spoken turn only when the sheet and
+pill both allow sending. When the owner dictates while quoting a reply,
+editing a message or keeping text in the composer, the words remain
+unsent after the switch. The sheet keeps the original quote, edit and draft private.
+The handoff tells the pill to keep the recognized words for review.
+Read aloud is unavailable during capture. The owner can stop a reading
+from the voice controls. If Android cannot confirm the stop, the sheet
+keeps the microphone closed and asks the owner to restart Alpha. A
+callback from a previous reading cannot silence a new one, even when the
+owner plays the same message again.
 Stopping voice, starting a new recording, locking the device, opening a
 protected app or replacing the owner or resident session ends the old
 capture. A late result puts nothing in the composer and sends no request.
