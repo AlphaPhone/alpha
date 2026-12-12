@@ -688,13 +688,16 @@ sys.exit(2)
       put("build-receipt.json", { ...build, launcherSha256: "f".repeat(64) });
       expect((await execute("--check")).message).toContain("Different admitted source or launcher");
       const headlessCoreSha = digest(Buffer.from("headless-core-apk"));
-      put("build-receipt.json", { ...build, nativeUi: true, launcherSha256: headlessCoreSha });
-      put("sign-receipt.json", { ...signed, launcherSha256: headlessCoreSha });
+      const suiteChecksums = `${headlessCoreSha}  alpha-core-headless-release.apk\n`;
+      const suiteChecksumsSha256 = digest(Buffer.from(suiteChecksums));
+      const suiteManifestSha256 = digest(Buffer.from("staged suite"));
+      put("build-receipt.json", { ...build, nativeUi: true, launcherSha256: headlessCoreSha, suiteChecksums, suiteManifestSha256 });
+      put("sign-receipt.json", { ...signed, launcherSha256: headlessCoreSha, suiteChecksumsSha256, suiteManifestSha256 });
       expect((await execute("--check")).message).toContain("Different admitted source or launcher");
       put("suite-receipt.json", {
         schema: "alpha-pixel-suite/v1", run: "48099492775", attempt: "1", sourceSha: pixel,
         signerSha256: digest(Buffer.from("alpha-release-signer")), headlessCoreApk: "alpha-core-headless-release.apk",
-        headlessCoreSha256: headlessCoreSha, apkCount: 22,
+        headlessCoreSha256: headlessCoreSha, apkCount: 22, suiteChecksumsSha256,
       });
       expect((await execute("--check")).code).toBe(0);
       fs.unlinkSync(path.join(dir, "suite-receipt.json"));
@@ -1899,6 +1902,10 @@ sys.exit(2)
     expect(script.indexOf("gms_actual=")).toBeLessThan(script.indexOf('storage -T "${images[0]}"'));
     expect(script).toContain("fetch-heliboard.py");
     expect(script).toContain("fetch-seedvault.py");
+    expect(script).toContain('profile alpha-aosp-nsjail /srv/aosp/prebuilts/build-tools/linux-x86/bin/nsjail');
+    expect(script).toContain('8882d74d4d7f02a26ec6c429fc7428bc6f00ee9bff61111dd84cb366c810bf12 "$nsjail" | sha256sum -c -');
+    expect(script).not.toMatch(/sysctl .*apparmor|>\s*\/proc\/sys\/kernel\/apparmor/);
+    expect(script.indexOf('"$nsjail" -Mo')).toBeLessThan(script.indexOf('m -j"$JOBS"'));
     expect(script).toContain("--with-heliboard");
     expect(script).toContain("--with-seedvault");
     expect(script).toContain("suite stage");

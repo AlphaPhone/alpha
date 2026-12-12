@@ -158,11 +158,17 @@ export function pixelBundleInputs(input: { run: string; attempt: string; signAtt
     const headlessCoreSha = string(suite.headlessCoreSha256, sha, "Headless Core digest");
     string(suite.sourceSha, commit, "suite source");
     string(suite.signerSha256, sha, "suite signer");
-    if (build.launcherSha256 !== headlessCoreSha || sign.launcherSha256 !== headlessCoreSha) {
+    const checksumDigest = string(suite.suiteChecksumsSha256, sha, "admitted suite checksums SHA-256");
+    const manifest = string(build.suiteManifestSha256, sha, "built suite manifest SHA-256");
+    if (build.launcherSha256 !== headlessCoreSha || sign.launcherSha256 !== headlessCoreSha ||
+        sign.suiteManifestSha256 !== manifest || sign.suiteChecksumsSha256 !== checksumDigest ||
+        typeof build.suiteChecksums !== "string" || createHash("sha256").update(build.suiteChecksums).digest("hex") !== checksumDigest) {
       throw new Error("Different admitted source or launcher");
     }
   } else if (build.nativeUi === undefined) {
-    if (suite !== undefined || build.launcherSha256 !== delivery.sha256 || sign.launcherSha256 !== delivery.sha256) {
+    if (suite !== undefined || build.suiteChecksums !== undefined || build.suiteManifestSha256 !== undefined ||
+        sign.suiteChecksumsSha256 !== undefined || sign.suiteManifestSha256 !== undefined ||
+        build.launcherSha256 !== delivery.sha256 || sign.launcherSha256 !== delivery.sha256) {
       throw new Error("Different admitted source or launcher");
     }
   } else {

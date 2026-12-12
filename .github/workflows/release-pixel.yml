@@ -265,7 +265,7 @@ jobs:
           [[ "$expected_signer" =~ ^[0-9a-f]{64}$ ]]
           apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
-          mapfile -t apks < <(cd "$suite_dir" && LC_ALL=C ls -1 *.apk)
+          mapfile -t apks < <(cd "$suite_dir" && LC_ALL=C ls -1 -- *.apk)
           (( ${#apks[@]} >= 22 )) || { echo "Expected Headless Core plus 21 pure-native suite APKs (>= 22), found ${#apks[@]}" >&2; exit 1; }
           for name in "${apks[@]}"; do
             cert_output=$("$apksigner" verify --print-certs "$suite_dir/$name")
@@ -291,9 +291,10 @@ jobs:
             --arg sourceSha "$SUITE_SHA" \
             --arg signerSha256 "$expected_signer" \
             --arg headlessCoreApk "alpha-core-headless-release.apk" \
+            --arg suiteChecksumsSha256 "$(sha256sum "$suite_dir/SHA256SUMS.txt" | cut -d ' ' -f 1)" \
             --arg headlessCoreSha256 "$headless_sha" \
             --argjson apkCount "${#apks[@]}" \
-            '{$schema,$run,$attempt,$sourceSha,$signerSha256,$headlessCoreApk,$headlessCoreSha256,$apkCount}' \
+            '{$schema,$run,$attempt,$sourceSha,$signerSha256,$headlessCoreApk,$headlessCoreSha256,$suiteChecksumsSha256,$apkCount}' \
             > "$suite_dir/suite-receipt.json"
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         if: inputs.native_ui

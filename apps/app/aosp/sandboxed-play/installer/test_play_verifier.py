@@ -205,6 +205,88 @@ class SandboxedPlayVerifierTest(unittest.TestCase):
             self.assertFalse(sources.matches(signed, sources.LIB, sources.digest(template), b'b' * 64))
             self.assertFalse(sources.matches(signed, 'other', sources.digest(template), b'a' * 64))
 
+    def test_missing_release_enrollment_refuses_before_fetch(self):
+        from unittest.mock import patch
+        sys.path.insert(0, str(ROOT))
+        try:
+            import platform_sources as sources
+            fetch = runpy.run_path(str(ROOT / 'fetch-gmscompat.py'))
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                (root / 'signing').mkdir()
+                (root / 'signing/alpha-key-manifest.json').write_text(json.dumps({'schemaVersion': 1, 'keys': []}))
+                with patch.object(sources, 'HERE', root / 'sandboxed-play'), \
+                        patch.object(subprocess, 'run', side_effect=AssertionError("unexpected checkout")):
+                    with self.assertRaisesRegex(ValueError, 'enrolled APK'):
+                        fetch['main'](['--aosp-root', str(root), '--release'])
+        finally:
+            sys.path.pop(0)
+
+    def test_release_uses_only_the_enrolled_final_signer_and_keeps_development_distinct(self):
+        from unittest.mock import patch
+        sys.path.insert(0, str(ROOT))
+        try:
+            import platform_sources as sources
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            dev_cert = root / (sources.SOURCE_KEY + '.x509.pem')
+            dev_cert.parent.mkdir(parents=True)
+            dev_cert.write_bytes(b'development certificate')
+            public = root / 'signing/public'
+            public.mkdir(parents=True)
+            final_cert = public / 'module.x509.pem'
+            final_cert.write_bytes(b'final certificate')
+            dev = sources.digest(dev_cert.read_bytes())
+            final = sources.digest(final_cert.read_bytes())
+            role = {'name': 'module', 'kind': 'x509-pk8', 'bits': 4096, 'certificateSha256': final}
+            module = {'apk': 'GmsCompatLib.apk', 'source': sources.SOURCE_KEY, 'certificateSha256': dev}
+            manifest = {'schemaVersion': 1, 'keys': [{**role, 'apkSources': [module]}]}
+            (root / 'signing/alpha-key-manifest.json').write_text(json.dumps(manifest))
+            # Like every enrolled module, its public PEM and descriptor are separate from the base key list.
+            (root / 'pixel10a-release.json').write_text(json.dumps({'signer': {'releaseCertificates': {'module': final}}}))
+            committed = dev_cert.read_bytes()
+            key_pub = b'source public key'
+            final_pub = b'production public key'
+
+            # No real key material. Model DER decoding, the locked git blob, and public-key extraction only.
+            def read_public(args):
+                if args[0] == 'git':
+                    return committed
+                if args[1] == 'pkey':
+                    return key_pub
+                path = args[args.index('-in') + 1]
+                if '-pubkey' in args:
+                    return final_pub if path == final_cert else b'source public key'
+                return path.read_bytes()
+
+            with patch.object(sources, 'HERE', root / 'sandboxed-play'), \
+                    patch.object(subprocess, 'check_output', side_effect=read_public):
+                self.assertEqual(sources.signer(root), dev.encode())
+                self.assertEqual(sources.signer(root, release=True), final.encode())
+                template = b'Pin=' + sources.SIGNER
+                self.assertTrue(sources.matches(b'Pin=' + final.encode(), sources.LIB, sources.digest(template), final.encode()))
+                self.assertFalse(sources.matches(b'Pin=' + dev.encode(), sources.LIB, sources.digest(template), final.encode()))
+                key_pub = b'unrelated key'
+                with self.assertRaisesRegex(ValueError, 'does not match'):
+                    sources.signer(root, release=True)
+                final_pub = b'source public key'
+                with self.assertRaisesRegex(ValueError, 'release keys cannot'):
+                    sources.signer(root, release=True)
+                committed = b'different source'
+                with self.assertRaisesRegex(ValueError, 'pinned project'):
+                    sources.signer(root, release=True)
+                manifest['keys'][0]['bits'] = 2048
+                (root / 'signing/alpha-key-manifest.json').write_text(json.dumps(manifest))
+                with self.assertRaisesRegex(ValueError, 'signing role'):
+                    sources.signer(root, release=True)
+                manifest['keys'][0]['bits'] = 4096
+                (root / 'signing/alpha-key-manifest.json').write_text(json.dumps(manifest))
+                final_cert.write_bytes(b'unapproved')
+                with self.assertRaisesRegex(ValueError, 'enrolled public'):
+                    sources.signer(root, release=True)
+
     def test_platform_port_validates_the_entire_batch_before_writing(self):
         from unittest.mock import patch
         sys.path.insert(0, str(ROOT))

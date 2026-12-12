@@ -20,6 +20,7 @@ import {
   renderNativeSecureCameraOverlay,
   stageDefaultWallpaper,
   stagePixelNativeSuite,
+  verifyPixelNativeApks,
 } from "../src/commands/pixel-native-suite.ts";
 import { pixelReleaseCommand } from "../src/commands/pixel-release.ts";
 import { runCli } from "../src/runner.ts";
@@ -59,6 +60,40 @@ function makeZipApk(targetPath: string, entries: Readonly<Record<string, string>
   execFileSync("zip", ["-q", "-0", "-r", targetPath, "."], { cwd: stage, stdio: ["ignore", "pipe", "pipe"] });
   return createHash("sha256").update(readFileSync(targetPath)).digest("hex");
 }
+
+describe("presigned split apps in Pixel target files", () => {
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+  const core = sha("headless");
+  const admission = [`${core}  ${HEADLESS_CORE_APK_NAME}`];
+  const entries: Record<string, string> = { "PRODUCT/priv-app/AlphaPhone/AlphaPhone.apk": "headless" };
+  for (const { moduleName, signedAsset } of PIXEL_NATIVE_SUITE_ENTRIES) {
+    admission.push(`${sha(moduleName)}  ${signedAsset}`);
+    const dir = ["AlphaOsSettings", "AlphaOverlay"].includes(moduleName) ? "SYSTEM_EXT/priv-app" : "PRODUCT/app";
+    entries[`${dir}/${moduleName}/${moduleName}.apk`] = moduleName;
+  }
+  function verify(files: Record<string, string>, sums = admission.join("\n")) {
+    const archive = path.join(makeTemp("alpha-target-files-"), "target-files.zip");
+    makeZipApk(archive, files);
+    verifyPixelNativeApks(repoRoot, archive, sums, core, { PATH: process.env.PATH });
+  }
+
+  it("checks Headless Core and every presigned app at its installed path", () => {
+    verify({ ...entries, "META/misc_info.txt": "unrelated" });
+    expect(() => verify(entries, admission.slice(0, -1).join("\n"))).toThrow(/Missing or ambiguous/);
+    expect(() => verify(entries, admission.join("\n").replace(core, sha("different")))).toThrow(/Headless Core/);
+  });
+
+  it("rejects a changed, missing, duplicated or misplaced APK even when Core still matches", () => {
+    const name = "PRODUCT/app/AlphaMessages/AlphaMessages.apk";
+    const other = "SYSTEM/app/AlphaMessages/AlphaMessages.apk";
+    const missing = { ...entries };
+    delete missing[name];
+    expect(() => verify(missing)).toThrow(/Missing suite APKs/);
+    expect(() => verify({ ...entries, [name]: "different" })).toThrow(/digest mismatch/);
+    expect(() => verify({ ...entries, [other]: "AlphaMessages" })).toThrow(/misplaced/);
+    expect(() => verify({ ...missing, [other]: "AlphaMessages" })).toThrow(/misplaced/);
+  });
+});
 
 function writeExecutableScript(dir: string, name: string, script: string): string {
   const target = path.join(dir, name);

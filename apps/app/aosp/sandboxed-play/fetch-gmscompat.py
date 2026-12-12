@@ -92,7 +92,7 @@ def check_no_forbidden_binaries(directory: Path, checked_config: Path | None = N
     return problems
 
 
-def verify_tree(pin: dict[str, Any], aosp_root: Path) -> dict[str, Any]:
+def verify_tree(pin: dict[str, Any], aosp_root: Path, *, release: bool = False) -> dict[str, Any]:
     results: list[dict[str, Any]] = []
     failures: list[str] = []
     repos = pin["repositories"]
@@ -156,13 +156,13 @@ def verify_tree(pin: dict[str, Any], aosp_root: Path) -> dict[str, Any]:
     from platform_sources import integrate
     platform_files = 0
     try:
-        platform_files = integrate(aosp_root, repos["frameworksBaseGmsCompat"], verify=True)
+        platform_files = integrate(aosp_root, repos["frameworksBaseGmsCompat"], verify=True, release=release)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         failures.append(f"Platform integration failed verification: {error}")
     return {"ok": not failures, "results": results, "platformFiles": platform_files, "failures": failures}
 
 
-def fetch_into_aosp(pin: dict[str, Any], aosp_root: Path) -> None:
+def fetch_into_aosp(pin: dict[str, Any], aosp_root: Path, *, release: bool = False) -> None:
     repos = pin["repositories"]
     for key in ("GmsCompat", "GmsCompatConfig"):
         entry = repos[key]
@@ -185,7 +185,7 @@ def fetch_into_aosp(pin: dict[str, Any], aosp_root: Path) -> None:
         )
 
     from platform_sources import integrate
-    integrate(aosp_root, repos["frameworksBaseGmsCompat"], verify=False)
+    integrate(aosp_root, repos["frameworksBaseGmsCompat"], verify=False, release=release)
 
 
 def build_plan(pin: dict[str, Any], aosp_root: Path) -> dict[str, Any]:
@@ -219,19 +219,23 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--aosp-root", type=Path, default=Path("/aosp"), help="Target AOSP checkout root")
     parser.add_argument("--dry-run", action="store_true", help="Validate pin and print JSON plan without network")
     parser.add_argument("--verify", action="store_true", help="Verify an existing AOSP tree against pinned SHAs")
+    parser.add_argument("--release", action="store_true", help="Require the Pixel enrollment and embed the final release signer")
     args = parser.parse_args(argv)
 
     pin = load_pin(args.pin)
+    if args.release:
+        from platform_sources import signer
+        signer(args.aosp_root.resolve(), release=True)  # refuse before any fetch or checkout
     if args.dry_run:
         print(json.dumps(build_plan(pin, args.aosp_root), indent=2))
         return 0
     if args.verify:
-        report = verify_tree(pin, args.aosp_root)
+        report = verify_tree(pin, args.aosp_root, release=args.release)
         print(json.dumps(report, indent=2))
         return 0 if report["ok"] else 1
 
-    fetch_into_aosp(pin, args.aosp_root)
-    report = verify_tree(pin, args.aosp_root)
+    fetch_into_aosp(pin, args.aosp_root, release=args.release)
+    report = verify_tree(pin, args.aosp_root, release=args.release)
     print(json.dumps(report, indent=2))
     return 0 if report["ok"] else 1
 

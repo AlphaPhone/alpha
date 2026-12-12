@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -32,10 +33,54 @@ def manifest() -> dict:
     return plan
 
 
-def signer(root: Path) -> bytes:
-    cert = checked(root, "build/make/target/product/security/gmscompat_lib.x509.pem")
-    der = subprocess.check_output(["openssl", "x509", "-in", cert, "-outform", "DER"])
-    return digest(der).encode("ascii")
+SOURCE_KEY = "build/make/target/product/security/gmscompat_lib"
+
+
+def certificate_digest(cert: Path) -> str:
+    return digest(subprocess.check_output(["openssl", "x509", "-in", cert, "-outform", "DER"]))
+
+
+def signer(root: Path, *, release: bool = False) -> bytes:
+    cert = checked(root, SOURCE_KEY + ".x509.pem")
+    if not release:
+        return certificate_digest(cert).encode("ascii")
+
+    # The Pixel signer replaces the public development identity. Pin the final
+    # enrolled certificate in the framework without bringing its key to the builder.
+    aosp = HERE.parent
+    manifest = json.loads(checked(aosp, "signing/alpha-key-manifest.json").read_text())
+    roles = [(key, entry) for key in manifest["keys"] for entry in key.get("apkSources", [])
+             if entry.get("apk") == "GmsCompatLib.apk" or entry["source"] == SOURCE_KEY]
+    if manifest["schemaVersion"] != 1 or len(roles) != 1:
+        raise ValueError("GmsCompatLib needs an enrolled APK signing role and source certificate")
+    role, source = roles[0]
+    name = role["name"]
+    if (role["kind"] != "x509-pk8" or role.get("bits") != 4096 or not re.fullmatch("[a-z][a-z0-9_]*", name)
+            or source.get("apk") != "GmsCompatLib.apk" or source["source"] != SOURCE_KEY):
+        raise ValueError("GmsCompatLib signing role does not bind its module and source certificate")
+    # The module key packet is separate from the original OS fingerprints.json.
+    # As in release.ts enrolledKeys(), no source key can serve as a module release key.
+    source_certs = {entry["certificateSha256"] for key in manifest["keys"] for entry in key.get("apkSources", [])}
+    release_info = json.loads(checked(aosp, "pixel10a-release.json").read_text())
+    expected = release_info["signer"]["releaseCertificates"].get(name)
+    release_cert = checked(aosp, f"signing/public/{name}.x509.pem")
+    if (not expected or expected in source_certs or role.get("certificateSha256") != expected
+            or certificate_digest(release_cert) != expected):
+        raise ValueError("GmsCompatLib needs a matching enrolled public release certificate")
+    if certificate_digest(cert) != source["certificateSha256"]:
+        raise ValueError("GmsCompatLib requires its distinct, approved source certificate")
+    committed = subprocess.check_output(["git", "--no-replace-objects", "-C", root / "build/make", "show",
+                                         "HEAD:target/product/security/gmscompat_lib.x509.pem"])
+    if committed != cert.read_bytes():
+        raise ValueError("GmsCompatLib source certificate is not from the pinned project")
+    source_pub = subprocess.check_output(["openssl", "x509", "-in", cert, "-pubkey", "-noout"])
+    if not source_pub or source_pub == subprocess.check_output(["openssl", "x509", "-in", release_cert, "-pubkey", "-noout"]):
+        raise ValueError("GmsCompatLib release keys cannot be used as source keys")
+    key_pub = subprocess.check_output(["openssl", "pkey", "-inform", "DER", "-in", checked(root, SOURCE_KEY + ".pk8"),
+                                       "-pubout", "-passin", "pass:"])
+    if key_pub != source_pub:
+        raise ValueError("GmsCompatLib source key does not match its approved source certificate")
+    return expected.encode("ascii")
 
 
 def matches(data: bytes, name: str, expected: str, fingerprint: bytes) -> bool:
@@ -59,12 +104,12 @@ def checkout(base: Path, target: Path, paths: list[str], repo: dict) -> None:
     subprocess.run([*git, f"--work-tree={target}", "checkout", sha, "--", *paths], check=True)
 
 
-def integrate(aosp_root: Path, upstream: dict, *, verify: bool) -> int:
+def integrate(aosp_root: Path, upstream: dict, *, verify: bool, release: bool = False) -> int:
     root = aosp_root.resolve()
     plan = manifest()
     if plan["upstream"] != upstream["commit"]:
         raise ValueError("Inconsistent GmsCompat framework pins")
-    fingerprint = signer(root)
+    fingerprint = signer(root, release=release)
     legacy = {item["path"]: item["sha256"] for item in upstream.get("verifiedFiles", [])}
     pending = {}
     count = 0

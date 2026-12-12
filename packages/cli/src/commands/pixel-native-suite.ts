@@ -78,6 +78,7 @@ export interface PixelNativeSuiteStageResult {
   readonly provisionOobePatch: "applied" | "already-applied" | "skipped";
   readonly provisionPrivappPatch: "applied" | "already-applied" | "skipped";
   readonly wallpaperSha256: string;
+  readonly suiteChecksums: string;
   readonly suiteManifestFile: string;
   readonly suiteManifestSha256: string;
 }
@@ -552,6 +553,31 @@ function readThinSuiteApps(repoRoot: string): { readonly active: readonly ThinSu
     active.push({ id, applicationId, permissions });
   }
   return { active, skippedIds };
+}
+
+/** Check each presigned app in place against the independently admitted release checksums. */
+export function verifyPixelNativeApks(repoRoot: string, archive: string, checksums: string, launcher: string, env: NodeJS.ProcessEnv): void {
+  const admitted = parseSuiteChecksums(checksums);
+  if (admitted.get(HEADLESS_CORE_APK_NAME) !== launcher) throw new Error("Suite checksums do not match Headless Core");
+  const expected = new Map<string, string>();
+  function requireApk(moduleName: string, source: string, directory: string) {
+    const name = `${directory}/${moduleName}/${moduleName}.apk`;
+    const digest = admitted.get(source);
+    if (digest === undefined || expected.has(name)) throw new Error(`Missing or ambiguous suite APK ${source}`);
+    expected.set(name, digest);
+  }
+  requireApk("AlphaPhone", HEADLESS_CORE_APK_NAME, "PRODUCT/priv-app");
+  for (const app of PIXEL_NATIVE_SUITE_ENTRIES) {
+    const privileged = app.moduleName === "AlphaOsSettings" || app.moduleName === "AlphaOverlay";
+    requireApk(app.moduleName, app.signedAsset, privileged ? "SYSTEM_EXT/priv-app" : "PRODUCT/app");
+  }
+  for (const app of readThinSuiteApps(repoRoot).active) {
+    const privileged = app.permissions.some((permission) => PRIVILEGED_PERMS.has(permission));
+    requireApk(thinModuleName(app.id), `alpha-thin-${app.id}-release.apk`, privileged ? "PRODUCT/priv-app" : "PRODUCT/app");
+  }
+  execFileSync("python3", [path.join(repoRoot, "apps/app/aosp/native-suite/verify_archived_apks.py"), archive], {
+    env, input: JSON.stringify(Object.fromEntries(expected)), stdio: ["pipe", "ignore", "pipe"],
+  });
 }
 
 function copyTreeClean(sourceDir: string, targetDir: string): void {
@@ -1275,6 +1301,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     provisionOobePatch,
     provisionPrivappPatch,
     wallpaperSha256: wallpaper.sha256,
+    suiteChecksums: readFileSync(path.join(options.suiteApksDir, "SHA256SUMS.txt"), "utf8"),
     suiteManifestFile: manifestFile,
     suiteManifestSha256: sha256File(manifestFile),
   };

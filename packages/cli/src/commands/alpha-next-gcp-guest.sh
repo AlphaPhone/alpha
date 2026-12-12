@@ -100,6 +100,21 @@ fi
 python3 apps/app/aosp/sandboxed-play/fetch-gmscompat.py --aosp-root "$AOSP_ROOT"
 python3 apps/app/aosp/seedvault/fetch-seedvault.py --aosp-root "$AOSP_ROOT"
 cd "$AOSP_ROOT"
+if [[ "$TARGET" = cuttlefish && -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] &&
+    [[ "$(< /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]]; then
+  nsjail="$AOSP_ROOT/prebuilts/build-tools/linux-x86/bin/nsjail"
+  test "$(realpath "$nsjail")" = "$nsjail"
+  test "$(stat -c '%U:%G:%a' "$nsjail")" = root:root:755
+  printf '%s  %s\n' 8882d74d4d7f02a26ec6c429fc7428bc6f00ee9bff61111dd84cb366c810bf12 "$nsjail" | sha256sum -c -
+  apparmor_parser -r <<'PROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+profile alpha-aosp-nsjail /srv/aosp/prebuilts/build-tools/linux-x86/bin/nsjail flags=(unconfined) {
+  userns,
+}
+PROFILE
+  "$nsjail" -Mo -q -R / -- /usr/bin/true
+fi
 export GOGC=100 GOMEMLIMIT
 export DIST_DIR="$AOSP_ROOT/out/dist"
 set +u
