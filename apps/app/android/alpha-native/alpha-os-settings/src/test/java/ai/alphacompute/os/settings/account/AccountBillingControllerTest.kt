@@ -1742,6 +1742,7 @@ class AccountBillingControllerTest {
         var start = hosted
         var startFailure: SettingsBrokerReply? = null
         val starts = mutableListOf<String>()
+        var userUnavailable = false
         var confirmed = completed
         var confirms = 0
         var planReads = 0
@@ -1758,7 +1759,8 @@ class AccountBillingControllerTest {
                 }
                 else -> {
                     if (path == "/api/v1/billing/limits") planReads++
-                    cloud(method, path, query, headers, body)
+                    if (userUnavailable && path == AccountBillingController.PATH_USER) SettingsBrokerReply(errorCode = "sign-in-required")
+                    else cloud(method, path, query, headers, body)
                 }
             }
         }
@@ -1767,6 +1769,7 @@ class AccountBillingControllerTest {
         advanceUntilIdle()
         for (answer in listOf(
             completed, hosted.replace("2000", "1000"), hosted.replace("2000", "2000.5"),
+            hosted.replace("2000", "-1"), hosted.replace("2000", "9007199254740992"),
             hosted.replace("checkout.stripe.com", "billing.stripe.com"),
             hosted.replace("checkout.stripe.com", "checkout.stripe.com.example"),
             hosted.replace("commandId", "id"), hosted.replace("cs_123", "invalid"),
@@ -1795,7 +1798,10 @@ class AccountBillingControllerTest {
             }
         }
         start = hosted
-        for (failure in listOf(SettingsBrokerReply(status = 503), SettingsBrokerReply(status = 429), SettingsBrokerReply(errorCode = "timeout"))) {
+        for (failure in listOf(
+            SettingsBrokerReply(status = 503), SettingsBrokerReply(status = 429),
+            SettingsBrokerReply(errorCode = "timeout"), SettingsBrokerReply(errorCode = "sign-in-required"),
+        )) {
             val previous = starts.toList()
             val before = planReads
             startFailure = failure
@@ -1803,8 +1809,22 @@ class AccountBillingControllerTest {
             advanceUntilIdle()
             assertEquals(before + 1, planReads)
             startFailure = null
+            if (failure.errorCode == "sign-in-required") {
+                userUnavailable = true
+                controller.onActivityResumed()
+                advanceUntilIdle()
+                assertNull(controller.state.value.plan)
+                userUnavailable = false
+                val status = bridge.signInHandler
+                bridge.signInHandler = { _, _ -> """{"signedIn":true}""" }
+                controller.refresh()
+                advanceUntilIdle()
+                assertNull(controller.state.value.plan)
+                bridge.signInHandler = status
+            }
             controller.onActivityResumed()
             advanceUntilIdle()
+            assertNotNull(controller.state.value.plan)
             controller.startPlanCheckout("plus_monthly")
             advanceUntilIdle()
             assertEquals(previous + "pro_monthly", starts)

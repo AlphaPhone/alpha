@@ -343,8 +343,11 @@ class AccountBillingController(
         }
     }
 
-    private suspend fun confirmedAccount(): SignInAccountInfo? {
-        val status = SettingsJson.parseObject(bridge.signInCall("status", PRODUCTION_ENV_JSON)) ?: return null
+    private suspend fun confirmedAccount(): SignInAccountInfo? =
+        confirmedAccount(bridge.signInCall("status", PRODUCTION_ENV_JSON))
+
+    private fun confirmedAccount(raw: String?): SignInAccountInfo? {
+        val status = SettingsJson.parseObject(raw) ?: return null
         if (status.bool("ok") == false || !status.str("error").isNullOrBlank()) return null
         return parseSignInStatus(status).takeIf {
             if (it.signedIn) !it.credentialId.isNullOrBlank() else isSignOutConfirmed(status)
@@ -495,8 +498,7 @@ class AccountBillingController(
         refreshJob = scope.launch {
             val signInRaw = if (observedAccount == null) readSignIn() else null
             val signInInfo = observedAccount ?: parseSignInStatus(signInRaw)
-            if (pendingCheckout != null && !signInInfo.signedIn && observedAccount == null &&
-                !isSignOutConfirmed(SettingsJson.parseObject(signInRaw))) {
+            if (pendingCheckout != null && observedAccount == null && confirmedAccount(signInRaw) == null) {
                 currentCoroutineContext().ensureActive()
                 _state.value = AccountBillingUiState(loaded = true, errorMessage = "Could not verify the account. Refresh to check your plan.")
                 return@launch
@@ -570,6 +572,11 @@ class AccountBillingController(
                         policyNotice = CLOUD_POLICY_NOTICE
                     }
                     userReply.isUnauthorized -> {
+                        if (pendingCheckout != null && userReply.status != 401) {
+                            currentCoroutineContext().ensureActive()
+                            _state.value = AccountBillingUiState(loaded = true, errorMessage = "Could not verify the account. Refresh to check your plan.")
+                            return@launch
+                        }
                         cloudSignedOut = true
                     }
                 }
@@ -1146,7 +1153,7 @@ class AccountBillingController(
             )
             val current = matchesReviewedAccount(reviewed.signIn)
             if (pendingCheckout !== reservation) return@launchAction
-            val refused = reply.isPolicyDenied || reply.isUnauthorized || reply.status in DECLINED ||
+            val refused = reply.isPolicyDenied || reply.status in DECLINED ||
                 reply.errorCode == "disconnected" || reply.errorCode == "body-too-large"
             if (refused) {
                 pendingCheckout = null
@@ -1715,7 +1722,8 @@ class AccountBillingController(
                 "expired", "stale_intent" -> CheckoutAnswer.Expired(command)
                 "open" -> {
                     val session = body.str("sessionId")?.takeIf(SESSION_ID::matches) ?: return null
-                    val expiresAt = (body.entries["expiresAt"] as? SettingsJsonValue.Num)?.raw?.toLongOrNull() ?: return null
+                    val expiresAt = (body.entries["expiresAt"] as? SettingsJsonValue.Num)?.raw?.toLongOrNull()
+                        ?.takeIf { it in 0L..9_007_199_254_740_991L } ?: return null
                     val url = parseStripeBillingUrl(body.str("checkoutUrl")) ?: return null
                     if ("uiMode" in body.entries || !URI(url).host.equals("checkout.stripe.com", ignoreCase = true)) return null
                     CheckoutAnswer.Open(command, session, url, expiresAt)
