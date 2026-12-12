@@ -1890,6 +1890,7 @@ P.registerDomain("comms", {
         emergency: false,
       };
       S.view = "Phone";
+      S.assistantDetent = "Sheet";
     },
     "contact-request": (S) => {
       S.comms.contactRequest = buildSampleContactRequest("ChangeContact");

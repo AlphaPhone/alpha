@@ -110,6 +110,8 @@ const SCENARIOS = [
   ["voice", "Voice Session"],
   ["dictation", "Voice Dictation"],
   ["startup", "Startup Access"],
+  ["assistant-only", "Assistant entry"],
+  ["text-ask", "Ask Alpha from Android"],
   ["startup-failure", "Startup Failure"],
   ["update", "System Update"],
   ["field-updater", "Enable system updates"],

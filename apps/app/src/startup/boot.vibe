@@ -2,7 +2,8 @@
 import * as Startup from "../../gen/app__startup.effect.vibe"
 import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
 import * as Access from "../../gen/app__startup__access.effect.vibe"
-import type * as Recovery from "../../gen/app__startup__recovery.effect.vibe"
+import * as Layers from "../../gen/app__shell__layers.effect.vibe"
+import * as Recovery from "../../gen/app__startup__recovery.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import { ClockRecords } from "../clock/shelf.vibe"
 import { detectHour24 } from "../clock/time.ts"
@@ -152,7 +153,8 @@ function carry(fx: Startup.Effect, proof: Accepted<"app__startup", Startup.Event
     });
     when { tag: "Walk", let phone, let pregrants }: run("startup-walk", map(beginWalkthrough(phone, pregrants), filedIf));
     when { tag: "Raise" }: run("startup-raise", effect {
-      filedIf(Exit.isSuccess(try exit((try Shell.Machine).send({ type: "raise", detent: "Full" }))))
+      const shell = try (try Shell.Machine).get()
+      filedIf(shell.assistant === "Full" && shell.textAsk.tag === "NoTextAsk" && !(try (try Recovery.Machine).get()).assistant.closed)
     });
     when { tag: "CloseSurface" }: run("startup-close-surface", map(closeAssistantSurface(), filedIf));
   }
@@ -177,6 +179,32 @@ const bootMachine = reacting(Startup, {
     return list
   },
 })
+
+// spec/app/startup/index.md, "Story: Be called up as the assistant"; spec/app/startup/call.md, "Story: Listen only when I just asked for it"
+/** A dedicated host reports only a gesture. Show chat at once and spend its call once ready, never granting microphone authority. */
+const assistantEntry = started(effect {
+  const boot = try Startup.Machine
+  const first = try Stream.runHead(Stream.filter(boot.changes, (state) => state.known))
+  if (Option.isNone(first) || !first.value.assistant) return
+  const recovery = try Recovery.Machine
+  const shell = try Shell.Machine
+  const layers = try Layers.Machine
+  const before = try shell.get()
+  if (before.textAsk.tag !== "NoTextAsk" || (try recovery.get()).assistant.closed) return
+  if (!(try contained(boot.send({ type: "summon", origin: "Gesture", trusted: false, locked: true, cold: true, at: untimed, account: 0 }), "noting the assist gesture"))) return
+  const current = try shell.get()
+  if (current.route !== before.route || (try recovery.get()).assistant.closed || !(try boot.get()).call.called) return
+  if (Shell.canRaise(current, "Full")) try ignore(shell.send({ type: "raise", detent: "Full" }))
+  const opened = try shell.get()
+  const ready = try Stream.runHead(Stream.filter(Stream.zipLatest(boot.changes, layers.changes),
+    ([state, over]) => !state.call.called || Startup.canTake(state, Layers.pageInert(over))))
+  if (Option.isNone(ready) || !ready.value[0].call.called || (try recovery.get()).assistant.closed) return
+  const showing = try shell.get()
+  const covered = Layers.pageInert(try layers.get())
+  if (showing.route === opened.route && showing.assistant === "Full" && showing.textAsk.tag === "NoTextAsk" && Startup.canTake(try boot.get(), covered)) {
+    try ignore(boot.send({ type: "take", over: covered, account: 0, now: untimed }))
+  }
+}, "opening a dedicated assistant surface")
 
 // spec/app/startup/index.md, "Coming back to the front reads the facts again"
 const resuming = started(effect {
@@ -282,6 +310,7 @@ const troubling = started(effect {
 export const startupCore = together(
   startupDesk,
   bootMachine,
+  assistantEntry,
   resuming,
   probing,
   autoReconnect,

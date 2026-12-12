@@ -170,6 +170,8 @@ function defaultAssistantState() {
     editingMessageId: null,
     draftText: "",
     attachments: [],
+    attachedPhoto: null,
+    invocation: null,
     stepsExpanded: false,
     turnStatus: "idle", // "idle" | "sending" | "thinking" | "working" | "speaking" | "failed"
     replyFailure: null,
@@ -240,6 +242,40 @@ function activeConv(S) {
   return A.conversations.find((c) => c.id === A.conversationId) || A.conversations[0];
 }
 
+const previewStory = 'spec/app/assistant/attachments.md, "Story: See what I sent"';
+
+function previewButton(file, message = "") {
+  if (file.kind !== "image" || !SAMPLE_PHOTOS.some((photo) => photo.id === file.id)) return "";
+  return ui.iconBtn({
+    icon: "eye",
+    ariaLabel: `Preview ${file.label}`,
+    act: "asst-preview-attached",
+    attrs: { "data-story": previewStory, "data-quint": "preview", "data-photo-id": file.id, "data-msg-id": message },
+  });
+}
+
+function attachedPhoto(S, target) {
+  const conv = activeConv(S);
+  if (!target || target.conversation !== conv?.id) return null;
+  const row = target.message && conv.messages.find((m) => m.id === target.message && m.role === "user");
+  const files = target.message ? (row && row.text !== "[Private information removed]" ? row.attachments : []) : S.assistant.attachments;
+  if (!files?.some((file) => file.kind === "image" && file.id === target.photo)) return null;
+  return SAMPLE_PHOTOS.find((photo) => photo.id === target.photo);
+}
+
+function renderAttachedPhoto(S) {
+  const photo = attachedPhoto(S, S.assistant.attachedPhoto);
+  if (!photo) return "";
+  const close = ui.iconBtn({
+    icon: "x", ariaLabel: "Close", act: "asst-close-attached",
+    attrs: { "data-story": previewStory, "data-quint": "closePreview" },
+  });
+  return `<div class="attach-preview-overlay" data-screen-withheld role="dialog" aria-modal="true" aria-label="${esc(photo.label)}">
+    <div class="attach-preview-head"><strong>${esc(photo.label)}</strong>${close}</div>
+    <div class="attach-preview-stage">${photoThumbSvg(photo)}</div>
+  </div>`;
+}
+
 function renderMessageBubble(S, msg) {
   const A = S.assistant;
   const isUser = msg.role === "user";
@@ -250,8 +286,8 @@ function renderMessageBubble(S, msg) {
     ? `<div class="asst-msg-quote"><span class="asst-msg-quote-author">${esc(msg.quote.author)}</span><span class="truncate">${esc(msg.quote.text)}</span></div>`
     : "";
 
-  const attachHtml = msg.attachments && msg.attachments.length
-    ? `<div class="asst-msg-attachments">${msg.attachments.map((a) => `<span class="asst-attach-tag">${ui.icon(a.kind === "image" ? "photos" : a.kind === "mail" ? "inbox" : a.kind === "page" ? "browser" : "paperclip", "ico-xs")}<span>${esc(a.label)}</span></span>`).join("")}</div>`
+  const attachHtml = msg.text !== "[Private information removed]" && msg.attachments && msg.attachments.length
+    ? `<div class="asst-msg-attachments">${msg.attachments.map((a) => `<span class="asst-attach-tag">${ui.icon(a.kind === "image" ? "photos" : a.kind === "mail" ? "inbox" : a.kind === "page" ? "browser" : "paperclip", "ico-xs")}<span>${esc(a.label)}</span>${previewButton(a, msg.id)}</span>`).join("")}</div>`
     : "";
 
   const stepsHtml = !isUser && msg.steps && msg.steps.length
@@ -277,9 +313,9 @@ function renderMessageBubble(S, msg) {
 
   if (isUser) {
     return `<div class="asst-msg-wrap user" data-proto-id="asst-msg-${esc(msg.id)}">
+      ${attachHtml}
       <button type="button" class="asst-bubble user${isSelected ? " selected" : ""}" data-act="asst-msg-select" data-msg-id="${esc(msg.id)}" data-proto-id="asst-bubble-${esc(msg.id)}">
         ${quoteHtml}
-        ${attachHtml}
         <div class="asst-bubble-text">${esc(msg.text)}</div>
         ${msg.edited ? `<span class="asst-edited-tag">Edited</span>` : ""}
       </button>
@@ -706,7 +742,7 @@ function renderComposerFooter(S) {
           clearAct: "asst-remove-attach",
           clearAttrs: { "data-attach-id": att.id },
           id: `asst-attach-${att.id}`,
-        })).join("")}
+        }) + previewButton(att)).join("")}
       </div>`
     : "";
 
@@ -1094,11 +1130,12 @@ function renderAssistantSlot(S, ctx) {
     ${renderChatActionsSheet(S)}
     ${renderAttachmentSourcesSheet(S)}
     ${renderSearchSheet(S)}
-    ${renderMailShareDialog(S)}`;
+    ${renderMailShareDialog(S)}${renderAttachedPhoto(S)}`;
   }
 
   // 3. Sheet or Full detent
   const isFull = detent === "Full";
+  const entry = isFull && A.invocation?.view === S.view ? A.invocation : null;
   const conv = activeConv(S);
   const contextLabel = A.composerMode === "sensitive" ? "Private" : (S.view === "Home" ? "Home" : S.view);
   const contextIcon = A.composerMode === "sensitive" ? "lock" : (P.VIEWS[S.view] ? P.VIEWS[S.view].icon : "");
@@ -1139,7 +1176,14 @@ function renderAssistantSlot(S, ctx) {
           ${A.commsReturnView ? `<button type="button" class="asst-return-pill" data-act="asst-comms-return" data-proto-id="asst-comms-return">Return to ${esc(A.commsReturnView)}</button>` : ""}
         </div>
         <div class="asst-head-actions">
-          ${ui.iconBtn({
+          ${entry ? ui.iconBtn({
+            icon: "x",
+            ariaLabel: entry.dedicated ? "Close" : "Close Ask Alpha",
+            act: "asst-leave",
+            attrs: entry.dedicated
+              ? { "data-story": 'spec/app/startup/index.md, "Story: Be called up as the assistant"', "data-quint": "leave" }
+              : { "data-story": 'spec/app/shell/index.md, "Story: Open text Ask Alpha from Android"', "data-quint": "closeTextAsk" },
+          }) : ` ${ui.iconBtn({
             icon: isFull ? "minimize" : "maximize",
             ariaLabel: isFull ? "Shrink Ask Alpha" : "Expand Ask Alpha",
             act: "asst-toggle-full",
@@ -1150,7 +1194,7 @@ function renderAssistantSlot(S, ctx) {
             ariaLabel: "Minimize Ask Alpha",
             act: "asst-minimize",
             id: "asst-minimize-btn",
-          })}
+          })}`}
         </div>
       </header>
 
@@ -1186,7 +1230,7 @@ function renderAssistantSlot(S, ctx) {
   ${renderAttachmentSourcesSheet(S)}
   ${renderSearchSheet(S)}
   ${renderRecordingSummarySheet(S)}
-  ${renderMailShareDialog(S)}`;
+  ${renderMailShareDialog(S)}${renderAttachedPhoto(S)}`;
 }
 
 function builtInAssistantReply(S, text, ctx) {
@@ -1292,6 +1336,13 @@ function renderSettingsVoiceSlot(S) {
   });
 }
 
+function openInvocation(S, dedicated) {
+  S.voice = defaultVoiceState();
+  S.dictation = defaultDictationState();
+  S.assistant.invocation = { view: S.view, dedicated };
+  S.assistantDetent = "Full";
+}
+
 P.registerDomain("assistant", {
   state: () => ({
     assistant: defaultAssistantState(),
@@ -1327,7 +1378,14 @@ P.registerDomain("assistant", {
       S.stow = "Resting";
       S.assistantDetent = "Sheet";
     },
+    "asst-leave": (S) => {
+      if (S.assistant.invocation?.view !== S.view || S.assistantDetent !== "Full") return;
+      S.assistant.invocation = null;
+      S.assistantDetent = "Bar";
+      S.stow = "Resting";
+    },
     "asst-minimize": (S) => {
+      S.assistant.invocation = null;
       S.assistantDetent = "Bar";
       S.stow = "Resting";
       S.assistant.chatActionsOpen = false;
@@ -1647,6 +1705,11 @@ P.registerDomain("assistant", {
     "asst-attach-more": (S) => {
       S.assistant.attachmentSheet.truncated = false;
     },
+    "asst-preview-attached": (S, el) => {
+      const target = { conversation: activeConv(S)?.id, message: el.dataset.msgId, photo: el.dataset.photoId };
+      if (attachedPhoto(S, target)) S.assistant.attachedPhoto = target;
+    },
+    "asst-close-attached": (S) => { S.assistant.attachedPhoto = null; },
     "asst-attach-preview": (S, el) => {
       S.assistant.attachmentSheet.previewPhotoId = el.dataset.photoId || null;
     },
@@ -1910,6 +1973,8 @@ P.registerDomain("assistant", {
   },
 
   scenarios: {
+    "assistant-only": (S) => { openInvocation(S, true); },
+    "text-ask": (S) => { openInvocation(S, false); },
     voice: (S) => {
       S.assistant = defaultAssistantState();
       S.dictation = defaultDictationState();
@@ -1967,6 +2032,8 @@ P.registerDomain("assistant", {
     "signed-out": (S) => {
       S.assistant.conversations = [{ id: "local", title: "New conversation", messages: [], updated: "Now" }];
       S.assistant.conversationId = "local";
+      S.assistant.attachments = [];
+      S.assistant.attachedPhoto = null;
       S.assistant.emailDraftReview = null;
     },
     empty: (S) => {
@@ -1991,6 +2058,8 @@ P.registerDomain("assistant", {
   },
 
   onNavigate: (S, nextView) => {
+    S.assistant.invocation = null;
+    S.assistant.attachedPhoto = null;
     if (P.COMMS_VIEWS.has(nextView)) {
       S.assistant.commsReturnView = nextView;
     } else if (nextView === "Home") {
@@ -2007,6 +2076,7 @@ P.registerDomain("assistant", {
       return false;
     }
     const A = S.assistant;
+    if (A.attachedPhoto) { A.attachedPhoto = null; return true; }
     if (A.mailShareDialog) { A.mailShareDialog = null; return true; }
     if (A.recordingSummaryReview && A.recordingSummaryReview.sheetOpen) {
       A.recordingSummaryReview.sheetOpen = false;
@@ -2018,6 +2088,11 @@ P.registerDomain("assistant", {
     if (A.chatActionsOpen) { A.chatActionsOpen = false; return true; }
     if (S.dictation.active) { S.dictation.active = false; return true; }
     if (S.voice.active) { S.voice.active = false; S.voice.phase = "idle"; return true; }
+    if (A.invocation?.view === S.view && S.assistantDetent === "Full") {
+      A.invocation = null;
+      S.assistantDetent = "Bar";
+      return true;
+    }
     return false;
   },
 });

@@ -167,6 +167,7 @@ export function StartupOverlay({
 
   const isAssistantOnly = bootState !== undefined && bootState.known && presentation(bootState) === "AssistantOnly";
   if (isAssistantOnly && bootState) {
+    if (surface?.closed) return null;
     return (
       <>
         {mockBanner}
@@ -176,6 +177,7 @@ export function StartupOverlay({
               variant="secondary"
               size="sm"
               aria-label="Close"
+              data-story='spec/app/startup/index.md, "Story: Be called up as the assistant"' data-quint="leave"
               disabled={!boot.can({ type: "leave" })}
               onClick={() => void boot.send({ type: "leave" })}
             >
