@@ -159,7 +159,14 @@ export function packInputs(flags: GcpAospFlags, ctx: CliContext, plan: GcpAospPl
   assertHeadlessCoreManifest(core, aapt);
   const abi = pixel ? "arm64-v8a" : "x86_64";
   const entries = execFileSync("unzip", ["-Z1", core], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
-  if (!entries.split("\n").includes(`lib/${abi}/libeliza_node.so`)) throw new Error(`Headless Core missing ${abi} agent runtime`);
+  const inventory = readRecord(path.join(ctx.rootDir, "apps/app/aosp/headless-runtime.json"));
+  const names = Object.values(inventory).map((name) => checked(name, /^lib[A-Za-z0-9_.+-]+\.so$/, "Headless Core runtime library"));
+  if (!names.length || new Set(names).size !== names.length) throw new Error("Invalid Headless Core runtime inventory");
+  const files = entries.split("\n");
+  for (const name of names) {
+    const entry = `lib/${abi}/${name}`;
+    if (files.filter((file) => file === entry).length !== 1) throw new Error(`Headless Core requires exactly one ${entry}`);
+  }
   if (pixel) prepareLauncher(flags, ctx, inputs, signer, aapt, apksigner);
 
   const objects = path.join(work, "objects");
