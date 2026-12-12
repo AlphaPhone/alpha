@@ -2566,10 +2566,12 @@ pure def selected(which: bool): Set[Field] = {
     const index = () => readSpecs(root).find((spec) => spec.file === "spec/index.md")!;
     const shown = pending(root, index()).filter((p) => p.cited).map(showPending);
     const line = read("spec/index.md", root).split("\n").indexOf("### No more can be removed than the order holds") + 1;
-    const citedLine = read("test/app.test.vibe", root).split("\n").findIndex((entry) => entry.includes("No more can be removed than the order holds")) + 1;
-    assert.deepEqual(shown, [`spec/index.md:${line}  Story: Change my mind / No more can be removed than the order holds\n      prose changed: update the model to match, or confirm it already does\n      cited by test/app.test.vibe:${citedLine}: read them again against it`]);
+    const journey = read("test/app.test.vibe", root).split("\n");
+    const citedLine = journey.findIndex((entry) => entry.includes("No more can be removed than the order holds")) + 1;
+    const storyLine = journey.findIndex((entry) => entry.includes('"Story: Change my mind"')) + 1;
+    assert.deepEqual(shown, [`spec/index.md:${line}  Story: Change my mind / No more can be removed than the order holds\n      prose changed: update the model to match, or confirm it already does\n      cited by test/app.test.vibe:${citedLine}, test/app.test.vibe:${storyLine}: read them again against it`]);
     fs.writeFileSync(path.join(root, "test/app.test.vibe"), "\n" + read("test/app.test.vibe", root));
-    assert.deepEqual(pending(root, index()).flatMap((p) => p.cited ?? []), [`test/app.test.vibe:${citedLine + 1}`]);
+    assert.deepEqual(pending(root, index()).flatMap((p) => p.cited ?? []), [`test/app.test.vibe:${citedLine + 1}`, `test/app.test.vibe:${storyLine + 1}`]);
   });
 
   test("nested spec paths refuse missing links, escaped targets, duplicate modules, cycles and symlinks", () => {
