@@ -1,4 +1,5 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"
+import { useInitialKeyboard } from "../gen/app__image.ts";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -129,6 +130,8 @@ describe("Native Cuttlefish first boot", () => {
     [`${resource}AutofillService`]: autofill,
     [`${resource}DndAccessPackages`]: `com.android.camera2:${core}`,
     [`${resource}ListenerAccessPackages`]: core,
+    [`${secure}lock_screen_show_notifications`]: "1",
+    [`${secure}lock_screen_allow_private_notifications`]: "0",
     [`${secure}autofill_service`]: autofill,
     [`${secure}enabled_notification_listeners`]: `${core}/.AlphaNotificationListener`,
     [notificationPolicy]: approved,
@@ -163,6 +166,17 @@ describe("Native Cuttlefish first boot", () => {
     expect(() => verify({ "getprop ro.product.device": "stallion" })).toThrow("Cuttlefish");
     expect(() => verify({ "getprop ro.build.type": "user" })).toThrow("Cuttlefish");
     expect(() => verify({ "am get-current-user": "10" })).toThrow("Cuttlefish");
+  });
+
+  it('preserves keyboard choices and checks private previews independently of access (spec/app/image/index.md, "A fresh native installation sets up the keyboard and protects private notifications")', () => {
+    for (let flags = 0; flags < 32; flags++) {
+      const set = (bit: number) => (flags & bit) !== 0;
+      expect(useInitialKeyboard(set(1), set(2), set(4), set(8), set(16))).toBe(flags === 19);
+    }
+    const visible = verify({ [`${secure}lock_screen_allow_private_notifications`]: "1" });
+    expect(visible.failures).toEqual(["privatePreviewsHidden"]);
+    const hidden = verify({ [`${secure}lock_screen_show_notifications`]: "0" });
+    expect(hidden.failures).toEqual(["lockNotifications"]);
   });
 
   it("accepts Android listener approval without binding, resuming or querying a notification", () => {

@@ -1109,6 +1109,8 @@ export function checkNativeFirstBoot(serial: string, shell: (command: string) =>
   const secure = (key: string) => read(`settings --user 0 get secure ${key}`);
   const resource = (key: string) => read(`cmd overlay lookup --user 0 android android:string/config_default${key}`);
   const autofill = `${CORE_PACKAGE}/ai.eliza.plugins.passwords.ElizaPasswordAutofillService`;
+  checks.lockNotifications = secure("lock_screen_show_notifications") === "1";
+  checks.privatePreviewsHidden = secure("lock_screen_allow_private_notifications") === "0";
   checks.assistantDefault = resource("Assistant") === CORE_PACKAGE;
   checks.autofillDefault = resource("AutofillService") === autofill;
   checks.autofillSelected = secure("autofill_service") === autofill;

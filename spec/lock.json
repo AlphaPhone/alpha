@@ -12247,7 +12247,7 @@
     },
     "spec/app/image/index.md": {
       "@document": [
-        "d22d34fbf924"
+        "6c30f23c5e66"
       ],
       "## Story: Stage Alpha into an image": [
         "0f02eed93a99"
@@ -12288,19 +12288,23 @@
       "## Story: Keep the phone and messages on Alpha's phone": [
         "2621d86054c9"
       ],
-      "Story: Keep the phone and messages on Alpha's phone / Every image gives the launcher Home, the assistant, dialer, SMS, Autofill, notification and Do Not Disturb access, and the power-save exemption": [
-        "e5b16d4bd883",
+      "Story: Keep the phone and messages on Alpha's phone / The image assigns Home and communication roles to the installed handlers and gives Core its service defaults": [
+        "d607dd3bba21",
         "fbe4389b1678"
       ],
-      "Story: Keep the phone and messages on Alpha's phone / A suite image with Launcher3 may stage a headless Alpha Core, which keeps every access but Home, and a headless core without Launcher3 is refused": [
-        "23a6078a678b",
+      "Story: Keep the phone and messages on Alpha's phone / Headless Core requires Launcher3 and delegates dialer and SMS to Phone and Messages on the native suite": [
+        "e75abb30d872",
         "294e7480506e",
-        "df48d0c1f9a3"
+        "77e0b8c61538"
+      ],
+      "Story: Keep the phone and messages on Alpha's phone / A fresh native installation sets up the keyboard and protects private notifications": [
+        "80433cd396e2",
+        "af9dc40421a7"
       ],
       "Story: Keep the phone and messages on Alpha's phone / Once setup is done, a built image's Home falls to its Home app alone: Alpha's core, or Launcher3 beside a headless core": [
         "2e6503603011",
         "7f77bd323cb4",
-        "22361a9d2332"
+        "124b0e712f61"
       ],
       "## Story: Let a handed-over phone update its launcher on its own": [
         "4debed8a00a9"

@@ -4,9 +4,10 @@ How Alpha reaches a phone inside its own image: the launcher staged into an
 AOSP product, the Cuttlefish x86_64 phone for validation or the Pixel 10a
 (stallion) for the hardware; what the image grants the launcher; the image
 carried to a Pixel by cable, with a way back; and the licences of what
-ships. Every image gives the launcher, at first boot, every permission, role
-and access it uses, so that a fresh phone asks for nothing; the owner decided
-this on 2026-12-03. The owner can take back each runtime permission, role and
+ships. On first boot the image assigns the system defaults to the apps that
+provide each feature. The launcher image puts those features in Alpha.
+The native suite assigns them across Launcher3, Core and the individual apps.
+The owner chose these first-boot defaults on 2026-12-03. The owner can take back each runtime permission, role and
 access in Android's Settings, but not the three privileged permissions or
 the power-save exemption, which only another image changes. How a release
 is built, signed and published, and the OS image's own update channel, are
@@ -143,7 +144,7 @@ pure def lawSuiteNeedsBothArchives(copies: int, correctPath: bool, matchesUnsign
 > able to take my calls and texts across an image update, without an update
 > taking back a choice I made.
 
-### Every image gives the launcher Home, the assistant, dialer, SMS, Autofill, notification and Do Not Disturb access, and the power-save exemption
+### The image assigns Home and communication roles to the installed handlers and gives Core its service defaults
 
 Every stage of either target writes them, a development stage too, so the
 owner's own build starts as the image they will ship. Home is a
@@ -167,8 +168,8 @@ over other apps. The accessibility service has no image default: Alpha
 switches it on itself once, during the phone's first boot, and never on a
 later boot, so neither cleared storage nor an image update turns it back on
 after the owner turned it off. The one image whose Alpha Core is not its
-Home app is the suite image below, where Launcher3 holds Home and the core
-keeps every other access here.
+Home app is the suite image below. Launcher3 holds Home, and the native
+suite also delegates calls and texts to their own installed handlers.
 
 ```quint
 type Access = HomeHeld | AssistantHeld | DialerHeld | SmsHeld | AutofillHeld | ListenerAccessHeld | DndAccessHeld | PowerSaveHeld | ImageFeatureHeld
@@ -176,7 +177,7 @@ type Access = HomeHeld | AssistantHeld | DialerHeld | SmsHeld | AutofillHeld | L
 pure val launcherAccess: List[Access] = List(HomeHeld, AssistantHeld, DialerHeld, SmsHeld, AutofillHeld, ListenerAccessHeld, DndAccessHeld, PowerSaveHeld, ImageFeatureHeld)
 ```
 
-### A suite image with Launcher3 may stage a headless Alpha Core, which keeps every access but Home, and a headless core without Launcher3 is refused
+### Headless Core requires Launcher3 and delegates dialer and SMS to Phone and Messages on the native suite
 
 `pnpm aosp suite stage --with-launcher3` may stage an Alpha Core with no
 MAIN/HOME/DEFAULT activity. Launcher3 then holds Home, and the core keeps
@@ -189,8 +190,9 @@ and Messages (`ai.alphacompute.native.messages`) apps as Android's default
 dialer and SMS apps instead of the headless core, the core keeps its legacy
 telephony components disabled, and the core holds the assistant, Autofill,
 notification and Do Not Disturb access, the power-save exemption and the image
-feature. A headless core staged without `--with-launcher3` is refused, so no
-image is left without a Home app.
+feature. The native Browser and Notes apps hold their respective roles.
+Staging rejects a headless core without `--with-launcher3` so every image
+has a Home app.
 
 ```quint
 type CoreShape = HomeCore | HeadlessCore
@@ -214,6 +216,33 @@ pure def lawAHeadlessCoreKeepsEveryAccessButHome(access: Access): bool =
 pure def lawANativeSuiteHeadlessCoreHandsDialerAndSmsToNativeApps(access: Access): bool =
   coreAccess(HeadlessCore, true).includes(access)
     iff (launcherAccess.includes(access) and access != HomeHeld and access != DialerHeld and access != SmsHeld)
+```
+
+### A fresh native installation sets up the keyboard and protects private notifications
+
+Before the owner sets up the phone, Android can choose HeliBoard as the
+initial keyboard only for the primary user with both the selected keyboard
+and enabled list empty. The service must be the enabled, non-auxiliary
+system keyboard from the pinned HeliBoard package. Android retains its
+normal fallback when that service is unavailable. LatinIME remains installed.
+An update, a second user or a keyboard switch must preserve existing choices.
+
+On a fresh secure lock screen the phone can show that a notification arrived
+while keeping its private text hidden. Android listener approval alone gives
+no consent to collect or summarize content. The boot check reads the actual
+roles, enabled services and defaults on the device without changing them.
+A staged package or an inactive overlay cannot establish that a setting took effect.
+
+```quint
+pure def useInitialKeyboard(primary: bool, fresh: bool, selected: bool, hasEnabledIme: bool, trusted: bool): bool =
+  primary and fresh and not(selected) and not(hasEnabledIme) and trusted
+
+pure def lawPreserveKeyboardChoices(primary: bool, fresh: bool, selected: bool, hasEnabledIme: bool, trusted: bool): bool =
+  (selected or hasEnabledIme or not(primary) or not(fresh) or not(trusted)) implies
+    not(useInitialKeyboard(primary, fresh, selected, hasEnabledIme, trusted))
+
+pure def lawChooseTheAvailableInitialKeyboard(trusted: bool): bool =
+  useInitialKeyboard(true, true, false, false, trusted) iff trusted
 ```
 
 ### Once setup is done, a built image's Home falls to its Home app alone: Alpha's core, or Launcher3 beside a headless core

@@ -355,7 +355,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
 });
 
 describe("Keep the phone and messages on Alpha's phone (spec/app/image/index.md, \"Story: Keep the phone and messages on Alpha's phone\")", () => {
-  it('names Alpha the default dialer and SMS app of every image (spec/app/image/index.md, "Every image gives the launcher Home, the assistant, dialer, SMS, Autofill, notification and Do Not Disturb access, and the power-save exemption")', () => {
+  it('names Alpha the default dialer and SMS app of every image (spec/app/image/index.md, "The image assigns Home and communication roles to the installed handlers and gives Core its service defaults")', () => {
     const output = scratch();
     writeFileSync(join(output, "product.mk"), "PRODUCT_PACKAGES += AlphaPhone\n");
     const config = writeTelephonyDefaults(output, "ai.alphacompute.alphaphone");
@@ -449,7 +449,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     expect(built.ok ? [] : built.problems).toContain("the built product has not the staged launcher at /product/priv-app/AlphaPhone");
   });
 
-  it.skipIf(sdkTools === undefined)('reads a built product\'s role and access defaults after every overlay, so a product that builds Alpha\'s overlays into its own runtime overlay passes and a device overlay that takes one back is refused (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant"; spec/app/image/index.md, "Every image gives the launcher Home, the assistant, dialer, SMS, Autofill, notification and Do Not Disturb access, and the power-save exemption"; spec/app/image/index.md, "Once setup is done, a built image\'s Home falls to its Home app alone: Alpha\'s core, or Launcher3 beside a headless core")', async () => {
+  it.skipIf(sdkTools === undefined)('reads a built product\'s role and access defaults after every overlay, so a product that builds Alpha\'s overlays into its own runtime overlay passes and a device overlay that takes one back is refused (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant"; spec/app/image/index.md, "The image assigns Home and communication roles to the installed handlers and gives Core its service defaults"; spec/app/image/index.md, "Once setup is done, a built image\'s Home falls to its Home app alone: Alpha\'s core, or Launcher3 beside a headless core")', async () => {
     const tools = sdkTools;
     if (tools === undefined) return;
     const directory = scratch();
@@ -2739,7 +2739,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     return { apksDir, source: frameworksSource(directory) };
   };
 
-  it.skipIf(sdkTools === undefined)('stages the suite around Alpha\'s launcher, staged and checked as `pnpm aosp stage` stages it, with Launcher3 only a way back (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant"; spec/app/image/index.md, "Every image gives the launcher Home, the assistant, dialer, SMS, Autofill, notification and Do Not Disturb access, and the power-save exemption")', async () => {
+  it.skipIf(sdkTools === undefined)('stages the suite around Alpha\'s launcher, staged and checked as `pnpm aosp stage` stages it, with Launcher3 only a way back (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant"; spec/app/image/index.md, "The image assigns Home and communication roles to the installed handlers and gives Core its service defaults")', async () => {
     const tools = sdkTools;
     if (tools === undefined) return;
     const directory = scratch();
@@ -2953,7 +2953,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(result).toMatchObject({ ok: false, problems: [`${entry}: EntryNotElfForAbi`] });
   });
 
-  it('stages a headless core-debug.apk when Launcher3 holds Home, and refuses one without --with-launcher3 (spec/app/image/index.md, "A suite image with Launcher3 may stage a headless Alpha Core, which keeps every access but Home, and a headless core without Launcher3 is refused")', async () => {
+  it('stages a headless core-debug.apk when Launcher3 holds Home, and refuses one without --with-launcher3 (spec/app/image/index.md, "Headless Core requires Launcher3 and delegates dialer and SMS to Phone and Messages on the native suite")', async () => {
     const directory = scratch();
     const { apksDir, source, fakeAapt, fakeApksigner } = headlessFixture(directory, { ...headlessLibraries(), ...headlessLibraries("arm64-v8a") });
 
