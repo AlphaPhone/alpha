@@ -61,6 +61,9 @@ internal fun TelegramUiState.canOfferScreen(): Boolean =
         mutatingMessageId == null && profileTargetChat == null && !pinningMessage && forwardingToChatId == null &&
         editingMessage == null && replyingToMessage == null && pendingMedia == null && !sendingMedia
 
+internal fun TelegramUiState.acceptsDraft(text: String): Boolean =
+    activeChat?.canPost == true && !sendingMessage && canOfferScreen() && !OtpRedactionGuard.containsCredential(text)
+
 internal fun TelegramStore.telegramScreenSurface(
     frame: TelegramScreenFrame,
     confirmFrame: suspend ((TelegramScreenFrame) -> Boolean) -> Boolean?,
@@ -127,6 +130,7 @@ internal fun TelegramStore.telegramScreenSurface(
                 if (active.canPost && !state.sendingMessage && !state.draftingReply) {
                     add(
                         ScreenControl.Field(TELEGRAM_MESSAGE_FIELD_LABEL, multiline = true) { value ->
+                            if (uiState.value !== state || !state.acceptsDraft(value)) return@Field false
                             updateComposer(value)
                             confirm {
                                 it.canOfferScreen() && !it.newChatDialogOpen && it.openedFromChat === state.openedFromChat &&

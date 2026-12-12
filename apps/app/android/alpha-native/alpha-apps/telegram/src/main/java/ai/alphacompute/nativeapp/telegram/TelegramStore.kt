@@ -152,10 +152,16 @@ class TelegramStore(
     internal var chatVisit = 0L
         private set
 
-    private var foreground = initiallyResumed
+    private var foregroundVisit: Any? = if (initiallyResumed) Any() else null
+    private val foreground get() = foregroundVisit != null
+
+    private data class ComposerVisit(val account: Long, val chat: Long, val foreground: Any?, val revision: Long)
+
+    private fun composerVisit(chat: Long = chatVisit) =
+        ComposerVisit(accountRevision, chat, foregroundVisit, composerRevision)
 
     suspend fun setResumed(resumed: Boolean) {
-        foreground = resumed
+        foregroundVisit = if (resumed) foregroundVisit ?: Any() else null
         if (!resumed) {
             if (!_uiState.value.authBusy) statusRequest++
             historyRequest++
@@ -446,29 +452,30 @@ class TelegramStore(
 
     internal suspend fun openListForAgent(search: String?, current: () -> Boolean): Boolean {
         if (!current() || !canNavigateForAgent()) return false
-        val account = accountRevision
-        val nextVisit = chatVisit + 1
+        val target = composerVisit(chatVisit + 1)
         val edit = uiState.value.searchEdit
         closeChat()
-        if (!current() || accountRevision != account || chatVisit != nextVisit || uiState.value.searchEdit !== edit ||
-            !canNavigateForAgent()
-        ) return false
+        if (!current() || target != composerVisit() || uiState.value.searchEdit !== edit || !canNavigateForAgent()) return false
         updateSearchQuery(search.orEmpty())
         if (!search.isNullOrBlank() && !runSearch()) return false
-        return current() && accountRevision == account && chatVisit == nextVisit && canNavigateForAgent() &&
+        return current() && target == composerVisit() && canNavigateForAgent() &&
             uiState.value.activeChatId == null && uiState.value.searchQuery == search.orEmpty()
     }
 
-    internal suspend fun openForAgent(chatId: String, draft: String? = null): Boolean {
-        if (!canNavigateForAgent()) return false
-        val before = uiState.value
-        val account = accountRevision
-        val nextVisit = chatVisit + 1
-        openChat(chatId, prefillDraft = draft, markAsRead = false)
+    internal suspend fun openForAgent(chatId: String, draft: String? = null, current: () -> Boolean = { true }): Boolean {
+        if (!current() || !canNavigateForAgent()) return false
+        val owner = uiState.value.status?.user?.id ?: return false
+        val target = composerVisit(chatVisit + 1)
+        openChat(chatId, markAsRead = false)
         val after = uiState.value
-        return account == accountRevision && chatVisit == nextVisit && after.canOfferScreen() &&
-            after.status?.user?.id == before.status?.user?.id && after.activeChatId == chatId && after.loadedChatId == chatId &&
-            after.composerText == draft?.trim().orEmpty()
+        if (!current() || target != composerVisit() || !canNavigateForAgent() ||
+            after.status?.user?.id != owner || after.activeChatId != chatId || after.loadedChatId != chatId
+        ) return false
+        val text = draft?.trim().orEmpty()
+        if (text.isEmpty()) return after.canOfferScreen()
+        if (!after.acceptsDraft(text)) return false
+        updateComposer(text)
+        return true
     }
 
     suspend fun closeChat() {
@@ -908,17 +915,18 @@ class TelegramStore(
     suspend fun generateAiDraftReply(): Boolean {
         val state = _uiState.value
         val chat = state.activeChat ?: return false
-        if (state.draftingReply || state.sendingMessage) return false
+        if (!foreground || state.draftingReply || state.sendingMessage) return false
         if (state.hasSensitiveConversation(chat)) {
             _uiState.update { it.copy(statusMessage = "AI reply draft is withheld on verification threads.") }
             return false
         }
+        if (!chat.canPost || !state.canOfferScreen()) return false
         _uiState.update { it.copy(draftingReply = true, errorBanner = null, statusMessage = null) }
-        val visit = chatVisit
-        val revision = composerRevision
+        val target = composerVisit()
         val result = api.requestReplyDraft(chat, state.messages)
-        if (visit != chatVisit) return false
-        if (revision != composerRevision) {
+        if (target.chat != chatVisit || target.account != accountRevision) return false
+        val text = if (result is ReplyDraftResult.Drafted) result.draft else ""
+        if (target != composerVisit() || !_uiState.value.acceptsDraft(text)) {
             _uiState.update { it.copy(draftingReply = false) }
             return false
         }
@@ -1384,12 +1392,10 @@ class TelegramStore(
     ): Boolean {
         val cleaned = rawName.trim().removePrefix("@")
         if (cleaned.isEmpty() || (agentVisit != null && (!agentVisit() || !canNavigateForAgent()))) return false
-        val visit = chatVisit
-        val account = accountRevision
-        val edit = composerRevision
+        val target = composerVisit()
         val res = api.resolveUsername(cleaned)
-        if (visit != chatVisit || account != accountRevision ||
-            (agentVisit != null && (!agentVisit() || edit != composerRevision || !canNavigateForAgent()))
+        if (target.chat != chatVisit || target.account != accountRevision ||
+            (agentVisit != null && (!agentVisit() || target != composerVisit() || !canNavigateForAgent()))
         ) return false
         return when (res) {
             is TelegramApiResult.Ok -> {
@@ -1408,7 +1414,7 @@ class TelegramStore(
                         openedFromChat = resolvedChat,
                     )
                 }
-                if (agentVisit != null) return openForAgent(chatId, prefillDraft)
+                if (agentVisit != null) return openForAgent(chatId, prefillDraft, agentVisit)
                 openChat(chatId, prefillDraft = prefillDraft)
                 true
             }
@@ -1701,7 +1707,7 @@ object TelegramAgentOpenHandler {
         }
         val draft = target.queryOrPayload("draft", "text", "body")
         if (!chatId.isNullOrBlank()) {
-            if (!store.openForAgent(chatId, draft) || !current()) return unavailable()
+            if (!store.openForAgent(chatId, draft, current)) return unavailable()
             verified.reply(true, """{"view":"telegram","chat":"${BinderJsonCodec.escape(chatId)}"}""", null)
             return true
         }
