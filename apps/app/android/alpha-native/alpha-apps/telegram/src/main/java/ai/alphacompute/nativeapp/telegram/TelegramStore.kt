@@ -105,13 +105,13 @@ data class TelegramUiState(
         TelegramStore.isChatSensitive(chat, messages) ||
             visibleSearchHits?.let { TelegramStore.isChatSensitive(chat, it) } == true
 
+    internal fun listedChat(id: String): TelegramChat? =
+        chats.firstOrNull { it.chat == id }
+            ?: contactMatches.firstOrNull { it.chat == id }
+            ?: searchResults?.chats?.firstOrNull { it.chat == id }
+
     val activeChat: TelegramChat?
-        get() = activeChatId?.let { id ->
-            chats.firstOrNull { it.chat == id }
-                ?: contactMatches.firstOrNull { it.chat == id }
-                ?: searchResults?.chats?.firstOrNull { it.chat == id }
-                ?: openedFromChat?.takeIf { it.chat == id }
-        }
+        get() = activeChatId?.let { id -> listedChat(id) ?: openedFromChat?.takeIf { it.chat == id } }
 
     val canSendMessage: Boolean
         get() = when {
@@ -441,9 +441,6 @@ class TelegramStore(
     }
 
     suspend fun openChat(chatId: String, prefillDraft: String? = null, markAsRead: Boolean = true) {
-        val existing = _uiState.value.chats.firstOrNull { it.chat == chatId }
-            ?: _uiState.value.contactMatches.firstOrNull { it.chat == chatId }
-            ?: _uiState.value.searchResults?.chats?.firstOrNull { it.chat == chatId }
         val visit = ++chatVisit
         markReadOnRefresh = markAsRead
         _uiState.update { state ->
@@ -454,12 +451,9 @@ class TelegramStore(
                 sendingMedia = false,
                 photoViewerOpen = false,
                 activeChatId = chatId,
-                openedFromChat = (existing ?: state.openedFromChat?.takeIf { it.chat == chatId })?.copy()
-                    ?: if (state.isSignedIn && state.status?.user?.id?.let { it > 0L && chatId == "user:$it" } == true) {
-                        TelegramChat(chat = chatId, title = TELEGRAM_SAVED_LABEL, kind = "DirectMessage", canPost = true)
-                    } else {
-                        TelegramChat(chat = chatId, title = chatId, canPost = false)
-                    },
+                openedFromChat = (state.listedChat(chatId)
+                    ?: state.openedFromChat?.takeIf { it.chat == chatId && !state.isSavedMessages(it) })?.copy()
+                    ?: TelegramChat(chat = chatId, title = chatId, canPost = false),
                 messages = emptyList(),
                 loadingMessages = false,
                 loadedChatId = null,
@@ -508,10 +502,16 @@ class TelegramStore(
             uiState.value.activeChatId == null && uiState.value.searchQuery == search.orEmpty()
     }
 
-    internal suspend fun openSavedMessagesForAgent(draft: String? = null, current: () -> Boolean = { true }): Boolean {
-        if (!current() || !canNavigateForAgent()) return false
-        val ownerId = uiState.value.status?.user?.id?.takeIf { it > 0L } ?: return false
-        return openForAgent("user:$ownerId", draft, current)
+    internal suspend fun openSavedMessagesForAgent(current: () -> Boolean): Boolean {
+        val owner = uiState.value.status?.user?.id?.takeIf { it > 0L } ?: return false
+        val chatId = "user:$owner"
+        val listed = uiState.value.listedChat(chatId)
+        if (!openForAgent(chatId, current = current)) return false
+        val loaded = uiState.value
+        if (!current() || loaded.status?.user?.id != owner || loaded.activeChatId != chatId || loaded.loadedChatId != chatId) return false
+        if (listed != null || loaded.listedChat(chatId) != null) return true
+        val saved = TelegramChat(chat = chatId, title = TELEGRAM_SAVED_LABEL, kind = "DirectMessage", canPost = true)
+        return _uiState.compareAndSet(loaded, loaded.copy(openedFromChat = saved))
     }
 
     internal suspend fun openForAgent(chatId: String, draft: String? = null, current: () -> Boolean = { true }): Boolean {
@@ -1824,9 +1824,14 @@ object TelegramAgentOpenHandler {
         }
         val draft = target.queryOrPayload("draft", "text", "body")
         if (firstLower == "saved" || firstLower == "saved-messages" || firstLower == "saved_messages") {
-            if (!store.openSavedMessagesForAgent(draft, current)) return unavailable()
-            val ownerId = store.uiState.value.status?.user?.id?.takeIf { it > 0L } ?: return unavailable()
-            verified.reply(true, """{"view":"telegram","chat":"user:$ownerId"}""", null)
+            if (verified.uri != "alpha://telegram/$firstLower" || draft != null ||
+                target.queryOrPayload("chat", "chatId", "username", "user", "query", "search", "q") != null
+            ) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return false
+            }
+            if (!store.openSavedMessagesForAgent(current)) return unavailable()
+            verified.reply(true, """{"view":"telegram","target":"saved-messages"}""", null)
             return true
         }
         val chatId = when {

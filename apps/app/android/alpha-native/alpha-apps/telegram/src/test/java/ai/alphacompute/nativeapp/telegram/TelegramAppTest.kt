@@ -1492,8 +1492,20 @@ class TelegramAppTest {
                 replies.add(Triple(switched, resultJson, err))
             },
         )
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.historyGate = gate
+        var current = true
+        val pending = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            store.openSavedMessagesForAgent { current }
+        }
+        assertTrue(store.uiState.value.loadingMessages)
+        assertFalse(requireNotNull(store.uiState.value.activeChat).canPost)
+        current = false
+        gate.complete(Unit)
+        assertFalse(pending.await())
+        assertFalse(requireNotNull(store.uiState.value.activeChat).canPost)
         assertTrue(TelegramAgentOpenHandler.apply(store, savedOpen))
-        assertEquals(Triple(true, """{"view":"telegram","chat":"user:7"}""", null), replies.single())
+        assertEquals(Triple(true, """{"view":"telegram","target":"saved-messages"}""", null), replies.single())
         assertEquals("user:7", store.uiState.value.activeChatId)
         assertEquals("user:7", store.uiState.value.loadedChatId)
         val active = requireNotNull(store.uiState.value.activeChat)
@@ -1502,6 +1514,9 @@ class TelegramAppTest {
         assertTrue(active.canPost)
         assertTrue(probe.readCalls.isEmpty())
 
+        store.openChat("user:7", markAsRead = false)
+        assertFalse(requireNotNull(store.uiState.value.activeChat).canPost)
+        assertTrue(probe.sentPayloads.isEmpty())
         store.updateComposer("Unsent personal note")
         val draftReplies = mutableListOf<Pair<Boolean, String?>>()
         val blockedOpen = VerifiedAgentOpen(

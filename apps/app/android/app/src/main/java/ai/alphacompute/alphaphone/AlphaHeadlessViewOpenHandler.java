@@ -1863,10 +1863,13 @@ public final class AlphaHeadlessViewOpenHandler {
             String text = payload.optString("text", "");
             if (text.isBlank()) return null;
             if (text.startsWith("Earlier in this chat:\n")) {
-                int split = text.lastIndexOf("\n\n");
-                if (split >= 0 && split + 2 < text.length()) {
-                    text = text.substring(split + 2);
+                int split = text.indexOf("\n\n");
+                if (split < "Earlier in this chat:\n".length() || split != text.lastIndexOf("\n\n")) return null;
+                String history = text.substring("Earlier in this chat:\n".length(), split);
+                for (String line : history.split("\n")) {
+                    if (!line.startsWith("User: ") && !line.startsWith("Alpha: ")) return null;
                 }
+                text = text.substring(split + 2);
             }
             String trimmed = text.trim();
             return trimmed.isEmpty() ? null : trimmed;
@@ -3029,47 +3032,32 @@ public final class AlphaHeadlessViewOpenHandler {
         }
     }
 
-    /** Opens Telegram directly to the signed-in owner's Saved Messages thread via {@code alpha://telegram/saved}. */
-    static boolean launchTelegramSavedMessages(
-        AlphaSuitePolicy policy,
-        LaunchExecutor executor,
-        String claimId
-    ) {
-        if (policy == null || executor == null || !executor.isCurrent()) return false;
-        List<AlphaSuitePolicy.AppRule> candidates = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "telegram");
-        if (candidates.isEmpty()) return false;
-        String deepUri = AlphaIpcContract.SCHEME_ALPHA + "://telegram/saved";
-        String payloadJson;
+    private static boolean confirmsSavedMessages(ActionOpenReceipt receipt) {
+        if (receipt == null || !receipt.switched() || receipt.resultJson() == null
+            || (receipt.errorCode() != null && !receipt.errorCode().isEmpty())) return false;
         try {
-            payloadJson = new JSONObject()
-                .put("view", "Telegram")
-                .put("target", "saved-messages")
-                .toString();
-        } catch (JSONException ignored) {
-            payloadJson = "";
+            JSONObject result = new JSONObject(receipt.resultJson());
+            return "telegram".equals(result.opt("view")) && "saved-messages".equals(result.opt("target"));
+        } catch (JSONException invalid) {
+            return false;
         }
-        boolean awaitCallback = claimId != null && !claimId.isEmpty();
-        for (AlphaSuitePolicy.AppRule rule : candidates) {
+    }
+
+    private static boolean launchTelegramSavedMessages(AlphaSuitePolicy policy, LaunchExecutor executor, String claimId) {
+        if (claimId == null || claimId.isBlank() || !executor.isCurrent()) return false;
+        String deepUri = AlphaIpcContract.SCHEME_ALPHA + "://telegram/saved";
+        String payload = "{\"view\":\"Telegram\",\"target\":\"saved-messages\"}";
+        for (AlphaSuitePolicy.AppRule rule : AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "telegram")) {
             String pkg = rule.applicationId();
             if (!executor.isSignedAlphaInstalled(pkg)) continue;
-            CompletableFuture<Boolean> callbackResult = awaitCallback ? new CompletableFuture<>() : null;
-            if (executor.launchAgentOpen(
-                pkg,
-                deepUri,
-                claimId,
-                payloadJson,
-                callbackResult == null ? null : callbackResult::complete
-            )) {
-                if (!executor.isCurrent()) return false;
-                recordLaunchedView("telegram", executor.origin());
-                executor.collapseOverlay();
-                if (!awaitCallback) return true;
-                Boolean confirmed = confirmation(callbackResult, executor, TELEGRAM_SAVED_CALLBACK_TIMEOUT_MS);
-                if (Boolean.TRUE.equals(confirmed)) return true;
-                if (!executor.isCurrent()) return false;
-                clearLastLaunchedView();
-                return false;
-            }
+            CompletableFuture<Boolean> opened = new CompletableFuture<>();
+            if (!executor.launchAgentOpenWithReceipt(pkg, deepUri, claimId, payload,
+                receipt -> opened.complete(confirmsSavedMessages(receipt)))) continue;
+            if (!executor.isCurrent()) return false;
+            executor.collapseOverlay();
+            if (!Boolean.TRUE.equals(confirmation(opened, executor, TELEGRAM_SAVED_CALLBACK_TIMEOUT_MS))) return false;
+            recordLaunchedView("telegram", executor.origin());
+            return true;
         }
         return false;
     }
