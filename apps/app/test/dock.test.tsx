@@ -15,7 +15,7 @@ import type { Tab } from "../gen/app__assistant__attachments.ts";
 import type { Dock as DockState } from "../gen/app__assistant__dock.ts";
 import type { Shell as ShellState } from "../gen/app__shell.ts";
 import assistant from "../src/assistant/index.tsx";
-import { button, closeAll, drawn, fill, only, open, pressOnTop, until, seen } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, only, open, press, pressOnTop, until, seen } from "./alpha.tsx";
 import { closeAllDocks, mountDock } from "./dock-support.tsx";
 import { scene } from "./fakes/scene.ts";
 import tokens from "@repo/design-system/tokens.json" with { type: "json" };
@@ -169,6 +169,14 @@ describe("Ask Alpha dock and shell navigation", () => {
     await expect.poll(() => [named("Attach files") === null, named("Attached")?.textContent?.includes(keptPhoto.name)])
       .toEqual([true, true]);
     await expect.poll(detent).toBe("sheet");
+
+    // spec/app/assistant/attachments.md, "Story: See what I sent"
+    await press(`Preview ${keptPhoto.name}`);
+    const preview = () => document.querySelector<HTMLImageElement>('[role="dialog"][data-screen-withheld] img');
+    await expect.poll(() => preview()?.alt).toBe(keptPhoto.name);
+    await pressOnTop("Close");
+    await expect.poll(preview).toBeNull();
+    expect([detent(), named("Attached")?.textContent?.includes(keptPhoto.name)]).toEqual(["sheet", true]);
 
     await showAttachments();
     await expect.poll(() => button(keptPhoto.name)).toBeDefined();

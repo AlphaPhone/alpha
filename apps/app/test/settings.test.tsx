@@ -521,6 +521,7 @@ describe("Settings", () => {
     });
   });
 
+  // spec/kit/review.md, "Story: Confirm what was shown"
   it('Review notification collection and choose apps (spec/app/notices/collection.md, "Story: Manage collection in Settings")', async () => {
     const { world } = await settingsOpen();
     await press("General");
@@ -528,6 +529,11 @@ describe("Settings", () => {
     await vi.waitFor(() => expect(titled("Other apps")).toBeDefined());
     await tap("Other apps");
     expect(world.settings.mirror.enabled).toBe(false);
+    world.settings.mirror = { ...world.settings.mirror, revision: "changed-while-reviewing" };
+    await press("Turn on");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t update notification collection"));
+    expect(world.settings.mirror).toMatchObject({ enabled: false, revision: "changed-while-reviewing" });
+    await tap("Other apps");
     await press("Turn on");
     await vi.waitFor(() => expect(world.settings.mirror.enabled).toBe(true));
     await vi.waitFor(() => expect(titled("Choose apps")?.hasAttribute("disabled")).toBe(false));
@@ -1200,12 +1206,33 @@ describe("Settings", () => {
   it('Opens Android voicemail settings from Settings -> Phone and falls back to Mobile network when unavailable (spec/app/phone/details.md, "Story: See my SIM, carrier and number on the image")', async () => {
     const unconfigured = { ...scene(), phone: true, image: true };
     unconfigured.telephony.carrier = "unconfigured";
+    unconfigured.telephony.dialer = false;
+    unconfigured.telephony.defaultSms = false;
     await settingsOpen(unconfigured);
     await press("General");
     await press("Phone");
     await vi.waitFor(() => expect(titled("Set up voicemail")).toBeDefined());
     expect(titled("Voicemail settings")).toBeUndefined();
     expect(document.querySelector('section[aria-label="Phone details"]')?.textContent).toContain("Not set up");
+    // spec/app/phone/details.md, "Story: Keep Alpha as my phone and SMS app"
+    const details = () => document.querySelector('section[aria-label="Phone details"]')?.textContent;
+    expect(unconfigured.telephony.roleRequests).toEqual([]);
+    expect(details()).toContain("com.android.dialer");
+    expect(details()).toContain("com.android.messaging");
+    await tap("Set as default phone app");
+    await vi.waitFor(() => {
+      expect(unconfigured.telephony.roleRequests).toEqual(["dialer"]);
+      expect(titled("Set as default phone app")).toBeUndefined();
+      expect(titled("Set as default SMS app")).toBeDefined();
+      expect(details()).toContain("com.android.messaging");
+    });
+    await tap("Set as default SMS app");
+    await vi.waitFor(() => {
+      expect(unconfigured.telephony.roleRequests).toEqual(["dialer", "sms"]);
+      expect(titled("Set as default SMS app")).toBeUndefined();
+      expect(titled("Set up voicemail")).toBeDefined();
+      expect(details()).not.toContain("com.android.");
+    });
     await tap("Set up voicemail");
     await vi.waitFor(() => expect(unconfigured.settings.opened).toEqual(["voicemail"]));
     await tap("Mobile network");

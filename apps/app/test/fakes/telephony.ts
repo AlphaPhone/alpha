@@ -39,6 +39,8 @@ export interface TelephonyScene {
   calls: LoggedCall[];
   /** Whether Alpha holds the phone role; without it a call opens the dial screen. */
   dialer: boolean;
+  defaultSms: boolean;
+  readonly roleRequests: string[];
   placed: string[];
   dialed: string[];
   carrier: "ready" | "unconfigured" | "unsupported";
@@ -143,6 +145,8 @@ export function telephonyScene(): TelephonyScene {
       { id: 2, number: "+14155550111", name: null, date: 1_700_000_200_000, type: "outgoing" },
     ],
     dialer: true,
+    defaultSms: true,
+    roleRequests: [],
     placed: [],
     dialed: [],
     carrier: "ready",
@@ -247,8 +251,9 @@ function telephony(world: TelephonyScene): Faked {
       version: 2, voiceCapable: true, smsCapable: true,
       permissions: { contacts: world.contacts ? "granted" : "prompt", phoneState: "granted", sms: world.sms, sendSms: "granted", callLog: world.callLog },
       sendMode: "direct", mmsSend: true,
-      roles: { dialer: { available: true, held: world.dialer, eligible: true }, sms: { available: true, held: true, eligible: true } },
-      defaultDialer: world.dialer ? "ai.alphacompute.alphaphone" : "com.android.dialer", defaultSms: "ai.alphacompute.alphaphone",
+      roles: { dialer: { available: true, held: world.dialer, eligible: true }, sms: { available: true, held: world.defaultSms, eligible: true } },
+      defaultDialer: world.dialer ? "ai.alphacompute.alphaphone" : "com.android.dialer",
+      defaultSms: world.defaultSms ? "ai.alphacompute.alphaphone" : "com.android.messaging",
       subscriptions: world.subscriptions, defaultSmsSubscriptionId: world.subscriptions.find((line) => line.defaultSms)?.id ?? null,
     });
     const smsGranted = () => {
@@ -295,8 +300,10 @@ function telephony(world: TelephonyScene): Faked {
         if (access === "sms") world.sms = "granted";
         return Promise.resolve(status());
       },
-      requestRole: () => {
-        world.dialer = true;
+      requestRole: ({ role }) => {
+        world.roleRequests.push(role);
+        if (role === "sms") world.defaultSms = true;
+        else world.dialer = true;
         return Promise.resolve(status());
       },
       listRecentCalls: ({ limit, beforeDate, beforeId, number }) => {
@@ -413,7 +420,7 @@ function telephony(world: TelephonyScene): Faked {
       markThreadRead: ({ threadId, throughDate }) => {
         const unread = world.texts.filter((one) => `thread:${one.thread}` === threadId && one.box === "inbox" && !one.read && one.date <= throughDate);
         for (const one of unread) one.read = true;
-        return Promise.resolve({ defaultSmsApp: true, updated: unread.length });
+        return Promise.resolve({ defaultSmsApp: world.defaultSms, updated: unread.length });
       },
       deleteMessage: (asked) => {
         world.deletionAttempts.push(asked.id);
