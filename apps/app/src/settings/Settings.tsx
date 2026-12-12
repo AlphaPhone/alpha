@@ -1,4 +1,4 @@
-// spec/app/settings/index.md, "Story: Find a setting and come back"; spec/app/settings/index.md, "Story: Reach what another area owns"; spec/app/settings/facts.md, "Story: See what the phone says"; spec/app/settings/android.md, "Story: Change what only Android can change"; spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it"
+// spec/app/settings/index.md, "Story: Find a setting and come back"; spec/app/settings/index.md, "Story: Reach what another area owns"; spec/app/settings/facts.md, "Story: See what the phone says"; spec/app/settings/android.md, "Story: Change what only Android can change"; spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it"; spec/app/settings/android.md, "Home and General offer to enable system updates only on a phone with a qualified updater"
 import {
   Banner,
   Button,
@@ -164,7 +164,7 @@ const neighbourNames: Record<Neighbour, SettingsNeighbour> = {
 };
 const neighboursNamed = Object.fromEntries(Object.entries(neighbourNames).map(([neighbour, name]) => [name, neighbour])) as Record<SettingsNeighbour, Neighbour>;
 
-const targetNames: Record<Exclude<AndroidGen.Target, "SystemUpdate">, SettingsAndroidTarget> = {
+const targetNames: Record<Exclude<AndroidGen.Target, "SystemUpdate" | "FieldSystemUpdate">, SettingsAndroidTarget> = {
   AndroidHome: "android-home", AccountsSync: "accounts-sync", WifiNetworks: "wifi-networks", BluetoothDevices: "bluetooth-devices",
   MobileNetworks: "mobile-networks", AirplaneMode: "airplane-mode", ScreenLock: "screen-lock", DefaultApps: "default-apps",
   PasswordAutofill: "password-autofill", DisplaySettings: "display-settings", Brightness: "brightness", SoundSettings: "sound-settings", DoNotDisturb: "do-not-disturb",
@@ -355,21 +355,21 @@ function General({ runtime, alpha, common }: PageProps) {
   const browserAlerts = useBrowserAlerts(runtime).state;
   const prefs = useTimed(runtime, usePrefs).state;
   const updaterShelf = useMemo(() => alpha.runtime.runSync(systemUpdaterShelf), [alpha.runtime]);
-  const systemUpdaterAvailable = useStore(updaterShelf);
+  const updateAction = useStore(updaterShelf);
   const request = { type: "requestHome", at: untimed } as const;
   const erase = { type: "erase", at: untimed, onPhone } as const;
-  const systemUpdate = { type: "handOff", page: "General", target: "SystemUpdate", channel: "", at: untimed } as const;
+  const systemUpdate = { type: "handOff", page: "General", target: updateAction === "EnableSystemUpdates" ? "FieldSystemUpdate" : "SystemUpdate", channel: "", at: untimed } as const;
   const androidBusy = android.state?.starting ?? false;
-  const startingSystemUpdate = androidBusy && android.state?.target === "SystemUpdate";
+  const startingSystemUpdate = androidBusy && android.state?.target === systemUpdate.target;
   const updateSlot = alpha.slot("settings/update");
-  const updates = onPhone && systemUpdaterAvailable ? (
+  const updates = onPhone && updateAction !== "NoSystemUpdate" ? (
     <>
       {updateSlot}
       <ListGroup aria-label="System updates">
         <ListRow
-          title="System update"
+          title={updateAction === "EnableSystemUpdates" ? "Enable system updates" : "System update"}
           leading={<Smartphone aria-hidden />}
-          trailing={startingSystemUpdate ? <Spinner size="sm" label="Opening" /> : <ExternalLink role="img" aria-label="Opens in Android settings" className="size-4" />}
+          trailing={startingSystemUpdate ? <Spinner size="sm" label="Opening" /> : <ExternalLink role="img" aria-label={updateAction === "EnableSystemUpdates" ? "Opens Android's installer" : "Opens in Android settings"} className="size-4" />}
           onClick={() => { if (android.can(systemUpdate)) void android.send(systemUpdate); }}
           disabled={androidBusy || !android.can(systemUpdate)}
         />
@@ -804,7 +804,7 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   const goPermissions = { type: "open", page: "Permissions" } as const;
   const closeAccount = { type: "closeLayer", id: accountLayer } as const;
   const accountPanel = alpha.slot("settings/account");
-  const start = android.state?.starting && android.state.target !== "SystemUpdate"
+  const start = android.state?.starting && android.state.target !== "SystemUpdate" && android.state.target !== "FieldSystemUpdate"
     ? { target: targetNames[android.state.target], channel: android.state.channel || undefined }
     : undefined;
   const refresh = { type: "refresh", at: untimed } as const;
