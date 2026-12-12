@@ -7,7 +7,7 @@ import { sleepMs } from "../lib/sleep.ts";
 import type { CommandResult } from "../runner.ts";
 import { resolveAndroidSdkRoot } from "./alpha-next-validate.ts";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "./pixel-native-suite.ts";
-import { ALPHA_PACKAGE as CORE } from "./qa/device-adb.ts";
+import { ALPHA_PACKAGE as CORE, visibleKeyboardFrame } from "./qa/device-adb.ts";
 
 const SETTINGS = "ai.alphacompute.os.settings";
 const ASSISTANT = "ai.alphacompute.native.assistant";
@@ -112,29 +112,20 @@ function findLaunchers(dump: string, hosts: Set<string>, components: Map<string,
     const component = row.trim();
     const pkg = /^([\w.]+)\/[\w.]+$/.exec(component)?.[1];
     if (!pkg || !(hosts.has(pkg) || pkg === SETTINGS || pkg === ASSISTANT)) continue;
+    const declared = PIXEL_NATIVE_SUITE_ENTRIES.find(app => app.applicationId === pkg)?.launcherActivity;
+    const name = component.slice(pkg.length + 1);
+    if (declared && (name.startsWith(".") ? pkg + name : name) !== declared) continue;
     requireEvidence(!components.has(pkg) || components.get(pkg) === component, "Ambiguous launcher for " + pkg);
     components.set(pkg, component);
   }
 }
 
-export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<CommandResult> {
-  const { serial, avd } = flags;
-  if (!serial || !/^emulator-\d{4,5}$/.test(serial) || !avd || !/^[\w.-]+$/.test(avd)) {
-    return { ok: false, exitCode: 2, message: "Supply the disposable --avd name and exact --serial emulator-PORT" };
-  }
-  if (flags.target !== undefined && flags.target !== "all") {
-    return { ok: false, exitCode: 2, message: "Use --target all or omit --target for Clock and Notes" };
-  }
-  let { clock, hosts } = labHosts(flags.target === "all");
-  const plan = { serial, avd, subcommand: "emulator-e2e", overlayLab: true, hosts: [...hosts] };
-  if (flags.dryRun) return { ok: true, data: { ...plan, stages: STEPS }, lines: STEPS.map(step => "[planned] " + step) };
-
-  const adb = execute ?? ((...args) => execFileSync(path.join(resolveAndroidSdkRoot(), "platform-tools/adb"),
-    ["-s", serial, ...args], { encoding: "utf8", timeout: 20_000, maxBuffer: 4_194_304, stdio: ["ignore", "pipe", "pipe"] }));
+function labDevice(adb: Adb, avd: string) {
   const shell = (...args: string[]) => adb("shell", ...args).trim();
   const key = (code: string) => shell("input", "keyevent", "KEYCODE_" + code);
   const verifyDevice = () => verifyEmulator(adb, shell, avd);
-  const focusedWindow = () => shell("dumpsys", "window", "displays").match(/mCurrentFocus=Window\{\S+ u0 ([^}]+)\}/);
+  const displays = () => shell("dumpsys", "window", "displays");
+  const focusedWindow = (dump = displays()) => dump.match(/mCurrentFocus=Window\{\S+ u0 ([^}]+)\}/);
   const focus = () => focusedWindow()?.[1] ?? "";
   let owner: string | OwnerChanged | undefined;
   const live = () => {
@@ -157,7 +148,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
       }, "Focus timeout", 10_000);
     } catch (error) {
       if (!(error instanceof LabFailure)) throw error;
-      const known = [...hosts, SETTINGS, ASSISTANT, SHEET, "ai.alphacompute.os.overlay"].find(pkg => on(last, pkg));
+      const known = [...components.keys(), SETTINGS, ASSISTANT, SHEET, "ai.alphacompute.os.overlay"].find(pkg => on(last, pkg));
       const observed = known ?? (last.includes("VoiceInteractionSession") ? "system voice session"
         : last.includes("permissioncontroller") ? "permission prompt" : last ? "another window" : "no focused window");
       throw new LabFailure("Focus did not reach " + host + ". Last focused surface was " + observed);
@@ -175,7 +166,12 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
   }
   function tap(host: string, bounds: string, expectedWindow?: string) {
     const [x, y] = center(bounds);
-    const window = focusedWindow();
+    const dump = displays();
+    const window = focusedWindow(dump);
+    const ime = visibleKeyboardFrame(dump);
+    if (ime && x >= ime[0] && x < ime[2] && y >= ime[1] && y < ime[3]) {
+      throw new LabFailure("The keyboard covers the control. No tap was sent");
+    }
     if (!window || !on(window[1], host) || (expectedWindow && window[0] !== expectedWindow)) {
       throw new LabFailure("Window changed before tap");
     }
@@ -186,15 +182,36 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
     const xml = shell('f=$(mktemp /data/local/tmp/alpha-overlay.XXXXXX) || exit 1; trap \'rm -f "$f"\' EXIT; uiautomator dump "$f" >/dev/null && cat "$f"');
     return findControl(xml, host, label);
   }
+  return { shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, tap, control };
+}
+
+export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<CommandResult> {
+  const { serial, avd } = flags;
+  if (!serial || !/^emulator-\d{4,5}$/.test(serial) || !avd || !/^[\w.-]+$/.test(avd)) {
+    return { ok: false, exitCode: 2, message: "Supply the disposable --avd name and exact --serial emulator-PORT" };
+  }
+  if (flags.target !== undefined && flags.target !== "all") {
+    return { ok: false, exitCode: 2, message: "Use --target all or omit --target for Clock and Notes" };
+  }
+  let { clock, hosts } = labHosts(flags.target === "all");
+  const plan = { serial, avd, subcommand: "emulator-e2e", overlayLab: true, hosts: [...hosts] };
+  if (flags.dryRun) return { ok: true, data: { ...plan, stages: STEPS }, lines: STEPS.map(step => "[planned] " + step) };
+
+  const adb = execute ?? ((...args) => execFileSync(path.join(resolveAndroidSdkRoot(), "platform-tools/adb"),
+    ["-s", serial, ...args], { encoding: "utf8", timeout: 20_000, maxBuffer: 4_194_304, stdio: ["ignore", "pipe", "pipe"] }));
+  const { shell, key, verifyDevice, focus, live, on, focused, launcher, components, launch, tap, control } = labDevice(adb, avd);
   let staged: { window: string; revision: string } | undefined;
   async function tapOverlay(key: "attach" | "capture" | "remove" | "stop", host = SHEET) {
     if (key === "capture" || key === "remove") verifyDevice();
     let previous = "";
+    let since = 0;
     const settled = await waitFor(live, state => {
       const bounds = state[key];
-      const ready = previous === bounds && bounds?.startsWith("[") && !bounds.endsWith("[0,0]");
-      previous = bounds;
-      return ready;
+      if (previous !== bounds) {
+        since = Date.now();
+        previous = bounds;
+      }
+      return Date.now() - since >= 650 && bounds?.startsWith("[") && !bounds.endsWith("[0,0]");
     }, "Overlay control did not settle (" + key + ")");
     if (key === "stop") requireEvidence(settled.voiceListening === "true", "Microphone ended before Stop");
     if (key === "capture" || key === "remove") {
@@ -220,7 +237,10 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
     staged = undefined;
   }
   async function open(host: string) {
-    await launch(host);
+    const activity = await launch(host);
+    await sleepMs(1700);
+    requireEvidence(focus() === activity, "The screen changed before asking for its contents");
+    live();
     key("ASSIST");
     await focused(SHEET);
   }
@@ -323,7 +343,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
     requireEvidence(sheet.composerBusy === "false" && sheet.attachments === "0", "Unexpected existing draft");
     if (enabled && sheet.accessibility !== "true") throw new MissingPrerequisite("Enable Core accessibility in the lab");
     if (enabled) {
-      await waitFor(live, state => state.screenCurrent === "true" && state.screenOwned === String(host === NOTES), "Underlying app window did not match the live screen");
+      await waitFor(live, state => state.screenCurrent === "true" && state.screenOwned === String(host === NOTES), "Underlying app window did not match the live screen over " + host);
     } else {
       requireEvidence(sheet.screenReady === "false" && sheet.screenCurrent === "false", "Screen retained after consent was disabled");
     }
