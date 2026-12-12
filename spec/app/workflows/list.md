@@ -215,6 +215,17 @@ returns to the same Workflows list, discards the unapplied choices, and
 restores focus to **Filter workflows**. The press starts no new list read
 and never changes a workflow.
 
+On the native sheet Ask Alpha can pick a visible type, Approvals or Run
+history. It can pick a visible status while filtering routines. The
+description marks selected choices and omits counts. A pick is confirmed
+when the same sheet draws that choice selected. Done applies the picks
+together and confirms when the list toolbar returns. Close filters is
+offered on the native sheet only while its choices are unchanged. A
+temporary cover preserves the picks. Replacing the sheet with another
+destination discards them. The routine count follows the same applied
+filters and search as the list. Looking at Approvals or Run history
+cannot decide an approval or run a workflow.
+
 ```quint
 pure def canOpenFilters(l: Listing): bool = l.place == ListingRows and not(l.sheet)
 

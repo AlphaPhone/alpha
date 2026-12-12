@@ -1,5 +1,8 @@
 package ai.alphacompute.nativeapp.browser
 
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.widget.FrameLayout
 import androidx.compose.foundation.BorderStroke
@@ -56,8 +59,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +75,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.selection.selectable
@@ -166,6 +174,8 @@ private fun splitAddressParts(url: String): AddressParts {
 fun BrowserScreen(
     uiState: BrowserUiState,
     webViewPool: BrowserWebViewPool,
+    onHomeQueryChange: (String, String) -> Unit,
+    onHomePlaced: (String, MountedSearchPill, Boolean) -> Unit,
     onOmniboxChange: (String) -> Unit,
     onOmniboxFocusChange: (Boolean) -> Unit,
     onSubmitOmnibox: () -> Unit,
@@ -207,14 +217,6 @@ fun BrowserScreen(
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     val dockClearance = if (imeVisible) 0.dp else BROWSER_ASK_ALPHA_DOCK_CLEARANCE
-
-    if (uiState.activeSheet == BrowserSheet.TABS) {
-        val coverToken = remember { Any() }
-        DisposableEffect(coverToken) {
-            onCoverChanged(coverToken, true)
-            onDispose { onCoverChanged(coverToken, false) }
-        }
-    }
 
     Box(
         modifier = Modifier
@@ -275,19 +277,24 @@ fun BrowserScreen(
                     .background(palette.background),
             ) {
                 if (activeTab == null || activeTab.isBlank) {
-                    BrowserNewTabContent(
-                        palette = palette,
-                        tabId = uiState.activeTabId,
-                        isPrivate = activeTab?.isPrivate == true,
-                        bookmarks = uiState.bookmarks,
-                        history = uiState.history,
-                        dockClearance = dockClearance,
-                        onSubmitQuery = { query ->
-                            onOmniboxChange(query)
-                            onSubmitOmnibox()
-                        },
-                        onOpenUrl = onOpenUrl,
-                    )
+                    val tabId = activeTab?.id.orEmpty()
+                    key(tabId) {
+                        BrowserNewTabContent(
+                            palette = palette,
+                            isPrivate = activeTab?.isPrivate == true,
+                            query = activeTab?.homeQuery.orEmpty(),
+                            onQueryChange = { onHomeQueryChange(tabId, it) },
+                            onPlaced = { pill, visible -> onHomePlaced(tabId, pill, visible) },
+                            bookmarks = uiState.bookmarks,
+                            history = uiState.history,
+                            dockClearance = dockClearance,
+                            onSubmitQuery = { query ->
+                                onOmniboxChange(query)
+                                onSubmitOmnibox()
+                            },
+                            onOpenUrl = onOpenUrl,
+                        )
+                    }
                 } else {
                     AndroidView(
                         factory = { ctx -> FrameLayout(ctx) },
@@ -456,7 +463,8 @@ private fun BrowserTopBar(
                 .height(42.dp)
                 .clip(CircleShape)
                 .background(palette.secondary)
-                .clickable(onClick = onEditAddress)
+                .semantics { contentDescription = BROWSER_EDIT_ADDRESS }
+                .clickable(role = Role.Button, onClick = onEditAddress)
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -586,7 +594,7 @@ private fun BrowserTopBar(
         ) {
             Icon(
                 imageVector = BrowserOgIcons.Ellipsis,
-                contentDescription = "Menu",
+                contentDescription = BROWSER_MENU,
                 tint = palette.foreground,
                 modifier = Modifier.size(21.dp),
             )
@@ -669,6 +677,7 @@ private fun BrowserAddressEditBar(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics { contentDescription = BROWSER_ADDRESS_FIELD }
                         .focusRequester(focusRequester),
                 )
             }
@@ -679,7 +688,7 @@ private fun BrowserAddressEditBar(
                 ) {
                     Icon(
                         imageVector = BrowserOgIcons.Close,
-                        contentDescription = "Clear address",
+                        contentDescription = BROWSER_CLEAR_ADDRESS,
                         tint = palette.mutedForeground,
                         modifier = Modifier.size(17.dp),
                     )
@@ -696,7 +705,7 @@ private fun BrowserAddressEditBar(
         ) {
             Icon(
                 imageVector = BrowserOgIcons.Close,
-                contentDescription = "Cancel editing",
+                contentDescription = BROWSER_CANCEL_EDITING,
                 tint = palette.foreground,
                 modifier = Modifier.size(20.dp),
             )
@@ -838,7 +847,7 @@ private fun BrowserOverflowMenuOverlay(
                 onClick = onReloadOrStop,
             ),
         )
-        add(BrowserOverflowItem(label = "New tab", icon = BrowserOgIcons.Plus, onClick = onNewTab))
+        add(BrowserOverflowItem(label = BROWSER_NEW_TAB, icon = BrowserOgIcons.Plus, onClick = onNewTab))
         add(BrowserOverflowItem(label = "Private tab", icon = BrowserOgIcons.PrivateMask, onClick = onPrivateTab))
         add(
             BrowserOverflowItem(
@@ -848,8 +857,10 @@ private fun BrowserOverflowMenuOverlay(
                 onClick = onToggleBookmark,
             ),
         )
-        add(BrowserOverflowItem(label = "Library", icon = BrowserOgIcons.Clock, onClick = onOpenLibrary))
-        add(BrowserOverflowItem(label = "Find in page", icon = BrowserOgIcons.Search, onClick = onOpenFindInPage))
+        add(BrowserOverflowItem(label = BROWSER_LIBRARY, icon = BrowserOgIcons.Clock, onClick = onOpenLibrary))
+        if (hasPage) {
+            add(BrowserOverflowItem(label = BROWSER_FIND, icon = BrowserOgIcons.Search, onClick = onOpenFindInPage))
+        }
         add(
             BrowserOverflowItem(
                 label = "Share",
@@ -877,10 +888,11 @@ private fun BrowserOverflowMenuOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .semantics { contentDescription = BROWSER_CLOSE_MENU }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClickLabel = "Close menu",
+                    role = Role.Button,
                     onClick = onDismiss,
                 ),
         )
@@ -915,7 +927,7 @@ private fun BrowserOverflowMenuOverlay(
                             .fillMaxWidth()
                             .height(50.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .clickable(enabled = item.enabled, onClick = item.onClick)
+                            .clickable(enabled = item.enabled, role = Role.Button, onClick = item.onClick)
                             .padding(horizontal = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -981,18 +993,46 @@ private fun SiteInitial(label: String, palette: BrowserOgPalette) {
     )
 }
 
+private class HomeSearchPlacement {
+    var field: LayoutCoordinates? = null
+    var hint: LayoutCoordinates? = null
+    var clear: LayoutCoordinates? = null
+    var text: String? = null
+
+    fun drawing(query: String): SearchPillDrawing? {
+        if (text != query || field?.visible() != true) return null
+        return SearchPillDrawing(
+            text = query,
+            emptyHintVisible = query.isEmpty() && clear?.isAttached != true && hint?.visible() == true,
+            clearVisible = query.isNotEmpty() && clear?.visible() == true,
+        )
+    }
+
+    private fun LayoutCoordinates.visible(): Boolean {
+        if (!isAttached) return false
+        val bounds = boundsInWindow()
+        return !bounds.isEmpty && bounds.width + 1 >= size.width && bounds.height + 1 >= size.height
+    }
+}
+
 @Composable
 private fun BrowserNewTabContent(
     palette: BrowserOgPalette,
-    tabId: String,
     isPrivate: Boolean,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onPlaced: (MountedSearchPill, Boolean) -> Unit,
     bookmarks: List<BookmarkEntry>,
     history: List<HistoryEntry>,
     dockClearance: androidx.compose.ui.unit.Dp,
     onSubmitQuery: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
-    var query by remember(tabId) { mutableStateOf("") }
+    val placement = remember { HomeSearchPlacement() }
+    val currentQuery by rememberUpdatedState(query)
+    val report by rememberUpdatedState(onPlaced)
+    val mount = remember { MountedSearchPill { placement.drawing(currentQuery) } }
+    DisposableEffect(mount) { onDispose { report(mount, false) } }
     val focusManager = LocalFocusManager.current
     val recentSites = remember(isPrivate, bookmarks, history) {
         browserRecentSites(isPrivate, bookmarks, history)
@@ -1041,7 +1081,11 @@ private fun BrowserNewTabContent(
                 ) {
                     if (query.isEmpty()) {
                         Text(
-                            text = "Search Google or type a URL",
+                            text = BROWSER_HOME_SEARCH,
+                            modifier = Modifier.onGloballyPositioned {
+                                placement.hint = it
+                                report(mount, true)
+                            },
                             color = palette.mutedForeground,
                             fontSize = 15.5.sp,
                             maxLines = 1,
@@ -1050,7 +1094,11 @@ private fun BrowserNewTabContent(
                     }
                     BasicTextField(
                         value = query,
-                        onValueChange = { query = it },
+                        onValueChange = onQueryChange,
+                        onTextLayout = {
+                            placement.text = it.layoutInput.text.text
+                            report(mount, true)
+                        },
                         singleLine = true,
                         textStyle = TextStyle(
                             color = palette.foreground,
@@ -1070,17 +1118,24 @@ private fun BrowserNewTabContent(
                                 }
                             },
                         ),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = BROWSER_HOME_SEARCH }
+                            .onGloballyPositioned {
+                                placement.field = it
+                                report(mount, true)
+                            },
                     )
                 }
                 if (query.isNotEmpty()) {
                     IconButton(
-                        onClick = { query = "" },
-                        modifier = Modifier.size(38.dp),
+                        onClick = { onQueryChange("") },
+                        modifier = Modifier.onGloballyPositioned {
+                            placement.clear = it
+                            report(mount, true)
+                        }.size(38.dp),
                     ) {
                         Icon(
                             imageVector = BrowserOgIcons.Close,
-                            contentDescription = "Clear search",
+                            contentDescription = CLEAR_SEARCH_LABEL,
                             tint = palette.mutedForeground,
                             modifier = Modifier.size(16.dp),
                         )
@@ -1266,7 +1321,7 @@ private fun BrowserTabsOverlay(
             ) {
                 Icon(
                     imageVector = BrowserOgIcons.ChevronLeft,
-                    contentDescription = "Back to page",
+                    contentDescription = BROWSER_BACK_TO_PAGE,
                     tint = palette.foreground,
                     modifier = Modifier.size(22.dp),
                 )
@@ -1307,7 +1362,7 @@ private fun BrowserTabsOverlay(
             ) {
                 Icon(
                     imageVector = BrowserOgIcons.Plus,
-                    contentDescription = "New tab",
+                    contentDescription = BROWSER_NEW_TAB,
                     tint = palette.foreground,
                     modifier = Modifier.size(22.dp),
                 )
@@ -1546,7 +1601,7 @@ private fun BrowserLibraryOverlay(
             ) {
                 Icon(
                     imageVector = BrowserOgIcons.ChevronLeft,
-                    contentDescription = "Back to page",
+                    contentDescription = BROWSER_BACK_TO_PAGE,
                     tint = palette.foreground,
                     modifier = Modifier.size(22.dp),
                 )
@@ -1561,13 +1616,13 @@ private fun BrowserLibraryOverlay(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 LibrarySegmentTab(
-                    label = "Bookmarks",
+                    label = BROWSER_BOOKMARKS,
                     selected = !isHistory,
                     palette = palette,
                     onClick = { onSectionChange(BrowserSheet.BOOKMARKS) },
                 )
                 LibrarySegmentTab(
-                    label = "History",
+                    label = BROWSER_HISTORY,
                     selected = isHistory,
                     palette = palette,
                     onClick = { onSectionChange(BrowserSheet.HISTORY) },
@@ -1867,7 +1922,7 @@ private fun FindInPageOverlayBar(
             ) {
                 if (findState.query.isEmpty()) {
                     Text(
-                        text = "Find in page",
+                        text = BROWSER_FIND,
                         color = palette.mutedForeground,
                         fontSize = 15.5.sp,
                     )
@@ -1881,7 +1936,7 @@ private fun FindInPageOverlayBar(
                         fontSize = 15.5.sp,
                     ),
                     cursorBrush = SolidColor(palette.alpha),
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Find in page" },
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = BROWSER_FIND },
                 )
             }
             if (findState.query.isNotBlank() && !findState.searching) {
@@ -1895,7 +1950,7 @@ private fun FindInPageOverlayBar(
             IconButton(onClick = onPrev, enabled = findState.numberOfMatches > 0, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = BrowserOgIcons.ChevronUp,
-                    contentDescription = "Previous match",
+                    contentDescription = BROWSER_PREVIOUS_MATCH,
                     tint = palette.foreground,
                     modifier = Modifier.size(18.dp),
                 )
@@ -1903,7 +1958,7 @@ private fun FindInPageOverlayBar(
             IconButton(onClick = onNext, enabled = findState.numberOfMatches > 0, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = BrowserOgIcons.ChevronDown,
-                    contentDescription = "Next match",
+                    contentDescription = BROWSER_NEXT_MATCH,
                     tint = palette.foreground,
                     modifier = Modifier.size(18.dp),
                 )
@@ -1911,7 +1966,7 @@ private fun FindInPageOverlayBar(
             IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = BrowserOgIcons.Close,
-                    contentDescription = "Close find in page",
+                    contentDescription = BROWSER_CLOSE_FIND,
                     tint = palette.foreground,
                     modifier = Modifier.size(18.dp),
                 )

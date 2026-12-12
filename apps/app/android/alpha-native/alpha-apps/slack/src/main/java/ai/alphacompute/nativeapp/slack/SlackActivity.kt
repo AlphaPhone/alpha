@@ -45,7 +45,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     private var residentStore: SlackStore? = null
     private val store get() = checkNotNull(residentStore)
     private var activeSession by mutableStateOf<ResidentSession?>(null)
-    private val frameCache = SlackScreenFrameCache()
+    private val mounts = SlackMounts { currentScreen() }
     private var renderedState: SlackUiState? = null
     private var isActivityResumed by mutableStateOf(false)
     private var pendingIntent: Intent? = null
@@ -202,6 +202,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 onDispose { avatarLoader.clear() }
             }
             SlackScreen(
+                mounts = mounts,
                 uiState = uiState,
                 avatarLoader = avatarLoader,
                 onRetry = { accountScope.launch { store.refreshAll() } },
@@ -209,6 +210,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 onCancelConnect = store::cancelWorkspaceConnect,
                 onSelectWorkspace = { id -> accountScope.launch { store.selectWorkspace(id) } },
                 onWorkspaceSwitcherChange = store::setWorkspaceSwitcherOpen,
+                onMenuChange = store::setMenuOpen,
                 onToggleChannelsCollapsed = store::toggleChannelsCollapsed,
                 onToggleDirectMessagesCollapsed = store::toggleDirectMessagesCollapsed,
                 onSectionChange = { section -> accountScope.launch { store.setSection(section) } },
@@ -227,6 +229,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 onRequestAiDraft = { accountScope.launch { store.generateAiDraftReply() } },
                 onPickFile = ::launchFilePicker,
                 onClearPendingUpload = store::clearPendingUpload,
+                onMessageActionTargetChange = { if (currentVisit()) store.setMessageActionTarget(it) },
                 onBeginEditMessage = { if (currentVisit()) store.beginEditMessage(it) },
                 onCancelEditMessage = store::cancelEditMessage,
                 onRequestDeleteMessage = { if (currentVisit()) store.requestDeleteMessage(it) },
@@ -253,7 +256,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
             )
 
             SideEffect {
-                if (store === residentStore && activeSession != null && activeSession === agentClient.ownerSession.value) {
+                if (isActivityResumed && store === residentStore && activeSession != null && activeSession === agentClient.ownerSession.value) {
                     renderedState = uiState
                     currentScreen()
                 }
@@ -282,6 +285,9 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     override fun onPause() {
         isActivityResumed = false
         residentStore?.let { previous -> lifecycleScope.launch { previous.setResumed(false) } }
+        renderedState = null
+        mounts.frames.foregroundChanged(false)
+        screenRendered(null)
         contextPublisher.clear()
         super.onPause()
     }
@@ -297,14 +303,20 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
         super.onDestroy()
     }
 
-    override fun currentScreen(): SlackScreenFrame? {
-        val state = if (activeSession != null && activeSession === agentClient.ownerSession.value) {
-            store.uiState.value.takeIf { it === renderedState && !it.checkingIdentity }
-        } else null
-        return frameCache.frame(state).also(::screenRendered)
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        mounts.frames.foregroundChanged(topResumed)
+        currentScreen()
     }
 
-    override fun describeScreen(state: SlackScreenFrame) = store.slackScreenSurface(state)
+    override fun currentScreen(): SlackScreenFrame? {
+        val state = renderedState?.takeIf {
+            isActivityResumed && activeSession != null && activeSession === agentClient.ownerSession.value &&
+                it === residentStore?.uiState?.value && !it.checkingIdentity
+        }
+        return mounts.frame(state).also(::screenRendered)
+    }
+
+    override fun describeScreen(state: SlackScreenFrame) = residentStore?.slackScreenSurface(state, mounts.frames)
 
     private fun launchFilePicker() {
         pendingImportVisit = store.chatVisit

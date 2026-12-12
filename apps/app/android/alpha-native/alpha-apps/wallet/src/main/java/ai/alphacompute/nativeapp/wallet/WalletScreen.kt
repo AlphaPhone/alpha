@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.wallet
 
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -52,10 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -140,6 +140,7 @@ internal val WalletSheetTitleStyle = TextStyle(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun WalletScreen(
+    placements: ScreenPlacements<WalletSheet>,
     uiState: WalletUiState,
     onSelectTab: (WalletSectionTab) -> Unit,
     onRefresh: () -> Unit,
@@ -196,6 +197,7 @@ internal fun WalletScreen(
                 selected = activeTab,
                 palette = palette,
                 onSelect = onSelectTab,
+                placements = placements,
                 modifier = Modifier.weight(1f),
             )
             IconButton(
@@ -258,6 +260,7 @@ internal fun WalletScreen(
         when (activeTab) {
             WalletSectionTab.PASSES -> {
                 WalletPassesDeck(
+                    placements = placements,
                     uiState = uiState,
                     palette = palette,
                     onImportPkpassClick = onImportPkpassClick,
@@ -304,6 +307,7 @@ internal fun WalletScreen(
                     }
                     WalletCustody.READY, WalletCustody.UNAVAILABLE -> {
                         WalletReadyContent(
+                            placements = placements,
                             uiState = uiState,
                             palette = palette,
                             onOpenReceive = onOpenReceive,
@@ -319,9 +323,7 @@ internal fun WalletScreen(
         }
     }
 
-    if (uiState.activeSheet != WalletSheet.NONE && uiState.activeSheet != WalletSheet.ADD_PASS &&
-        uiState.activeSheet != WalletSheet.PASS_DETAIL
-    ) {
+    if (uiState.activeSheet == WalletSheet.REVIEW_TRANSFER) {
         val coverToken = remember { Any() }
         DisposableEffect(coverToken) {
             onCoverChanged(coverToken, true)
@@ -339,6 +341,8 @@ internal fun WalletScreen(
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             ) {
                 ReceiveSheetContent(
+                    placements = placements,
+                    onClose = onCloseSheet,
                     accounts = uiState.accounts,
                     selectedFamily = uiState.selectedReceiveFamily,
                     copiedAddress = uiState.copiedAddress,
@@ -356,6 +360,8 @@ internal fun WalletScreen(
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             ) {
                 SendSheetContent(
+                    placements = placements,
+                    onClose = onCloseSheet,
                     uiState = uiState,
                     palette = palette,
                     onSelectHolding = onSelectSendHolding,
@@ -392,6 +398,7 @@ internal fun WalletScreen(
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             ) {
                 AddPassSheetContent(
+                    placements = placements,
                     initialMode = uiState.addPassMode,
                     editor = uiState.passEditor,
                     onUpdate = onUpdatePassEditor,
@@ -417,6 +424,7 @@ internal fun WalletScreen(
                     shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                 ) {
                     PassDetailSheetContent(
+                        placements = placements,
                         pass = selected,
                         onClose = onCloseSheet,
                         onCoverChanged = onCoverChanged,
@@ -439,6 +447,7 @@ internal fun WalletScreen(
 
 @Composable
 private fun WalletOgSegmentedTabs(
+    placements: ScreenPlacements<WalletSheet>,
     selected: WalletSectionTab,
     palette: WalletOgPalette,
     onSelect: (WalletSectionTab) -> Unit,
@@ -465,7 +474,11 @@ private fun WalletOgSegmentedTabs(
                         .clip(CircleShape)
                         .background(if (active) palette.fg else Color.Transparent)
                         .clickable { onSelect(tab) }
-                        .semantics { role = Role.Tab },
+                        .screenPlacement(placements, WalletSheet.NONE, tab.label)
+                        .semantics {
+                            role = Role.Tab
+                            this.selected = active
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -627,6 +640,7 @@ private fun WalletOgAmount(
 
 @Composable
 private fun WalletReadyContent(
+    placements: ScreenPlacements<WalletSheet>,
     uiState: WalletUiState,
     palette: WalletOgPalette,
     onOpenReceive: () -> Unit,
@@ -742,6 +756,7 @@ private fun WalletReadyContent(
                         color = palette.secondary,
                         modifier = Modifier
                             .weight(1f)
+                            .screenPlacement(placements, WalletSheet.NONE, WALLET_RECEIVE)
                             .height(48.dp),
                     ) {
                         Row(
@@ -756,7 +771,7 @@ private fun WalletReadyContent(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Receive",
+                                text = WALLET_RECEIVE,
                                 color = if (uiState.canReceive) palette.fg else palette.muted,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -1162,7 +1177,31 @@ private fun TransactionGroupRow(
 }
 
 @Composable
+private fun WalletSheetHeading(
+    title: String,
+    sheet: WalletSheet,
+    closeLabel: String,
+    placements: ScreenPlacements<WalletSheet>,
+    palette: WalletOgPalette,
+    onClose: () -> Unit,
+    enabled: Boolean = true,
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = WalletSheetTitleStyle, color = palette.fg, modifier = Modifier.weight(1f))
+        IconButton(
+            enabled = enabled,
+            onClick = onClose,
+            modifier = Modifier.screenPlacement(placements, sheet, closeLabel),
+        ) {
+            Icon(Icons.Rounded.Close, contentDescription = closeLabel, tint = palette.fg)
+        }
+    }
+}
+
+@Composable
 private fun ReceiveSheetContent(
+    placements: ScreenPlacements<WalletSheet>,
+    onClose: () -> Unit,
     accounts: List<WalletAccount>,
     selectedFamily: WalletFamily,
     copiedAddress: String?,
@@ -1181,12 +1220,7 @@ private fun ReceiveSheetContent(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(
-            text = "Receive",
-            style = WalletSheetTitleStyle,
-            color = palette.fg,
-            modifier = Modifier.align(Alignment.Start),
-        )
+        WalletSheetHeading(WALLET_RECEIVE, WalletSheet.RECEIVE, CLOSE_RECEIVE, placements, palette, onClose)
 
         if (accounts.size > 1) {
             Surface(
@@ -1324,6 +1358,8 @@ private fun QrCodeVectorCanvas(
 
 @Composable
 private fun SendSheetContent(
+    placements: ScreenPlacements<WalletSheet>,
+    onClose: () -> Unit,
     uiState: WalletUiState,
     palette: WalletOgPalette,
     onSelectHolding: (WalletHolding) -> Unit,
@@ -1345,11 +1381,7 @@ private fun SendSheetContent(
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = "Send",
-            style = WalletSheetTitleStyle,
-            color = palette.fg,
-        )
+        WalletSheetHeading("Send", WalletSheet.SEND, CLOSE_TRANSFER, placements, palette, onClose, !draft.isSubmitting)
 
         if (draft.error != null) {
             Text(

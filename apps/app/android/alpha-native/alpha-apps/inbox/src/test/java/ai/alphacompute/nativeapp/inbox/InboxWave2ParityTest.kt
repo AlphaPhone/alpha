@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.inbox
 
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 import kotlinx.coroutines.CancellationException
@@ -418,10 +420,20 @@ class InboxWave2ParityTest {
         assertTrue(probe.requests.any { it.path == AlphaCloudBrokerContract.PATH_GMAIL_SEARCH && it.queryParams["query"] == "in:trash" })
 
         assertTrue(store.openMessage("tr-1"))
-        val frames = InboxScreenFrames()
-        val surface = store.inboxScreenSurface(frames.capture(store.uiState.value)!!)
-        assertTrue(surface.controls.any { it.label == "Restore to Inbox" })
-        assertTrue(surface.controls.any { it.label == "Forward" })
+        val caller = Any()
+        val message = InboxScreenFrame(store.uiState.value, setOf("Restore to Inbox", "Forward"))
+        val actions = ScreenActions<Any, InboxScreenFrame> { before ->
+            store.inboxScreenSurface(before, this) { expected, matches ->
+                val compose = InboxScreenFrame(store.uiState.value, setOf(INBOX_CLOSE_COMPOSE), visit = before.visit)
+                true.takeIf { compose.state === expected && matches(compose) }
+            }
+        }
+        val offer = requireNotNull(actions.offer(caller, message))
+        assertTrue(offer.targets.any { it.label == "Restore to Inbox" })
+        val forward = offer.targets.single { it.label == "Forward" }
+        assertEquals(true, actions.perform(caller, message, forward.id, ScreenInput.Press))
+        assertEquals(ComposeMode.FORWARD, store.uiState.value.composeDraft?.mode)
+        store.closeCompose()
 
         assertTrue(store.restoreMessage("tr-1"))
         assertTrue(store.uiState.value.messages.isEmpty())
@@ -600,8 +612,8 @@ class InboxWave2ParityTest {
         assertEquals("unarchive", store.uiState.value.pendingUndo?.undoKind)
         assertEquals("Archived conversation", store.uiState.value.statusNotice)
 
-        val frames = InboxScreenFrames()
-        val surface = store.inboxScreenSurface(frames.capture(store.uiState.value)!!)
+        val list = InboxScreenFrame(store.uiState.value, setOf(INBOX_NEW, "Undo"))
+        val surface = requireNotNull(store.inboxScreenSurface(list, this) { _, _ -> null })
         assertTrue(surface.controls.any { it.label == "Undo" })
 
         assertTrue(store.undoLastAction())

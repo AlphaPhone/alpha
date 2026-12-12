@@ -9,6 +9,7 @@ import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -138,6 +139,8 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: WalletUiState? = null
     private val screenFrames = WalletScreenFrames()
+    private val placements = ScreenPlacements(WalletSheet.NONE) { currentScreen() }
+    private var topResumed = false
     private val pkpassPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         task.acceptPassResult(uri)
     }
@@ -220,6 +223,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
 
             val visit = store.passVisit
             WalletScreen(
+                placements = placements,
                 uiState = uiState,
                 onSelectTab = store::selectTab,
                 onRefresh = {
@@ -301,6 +305,8 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        screenFrames.leave()
+        screenRendered(null)
         setIntent(intent)
         pendingOpen.replace(intent)
         deliverPending()
@@ -327,6 +333,8 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     override fun onPause() {
         isActivityResumed = false
         pendingOpen.cancel()
+        screenFrames.leave()
+        screenRendered(null)
         applyScreenBrightnessBoost(false)
         contextPublisher.clear()
         super.onPause()
@@ -344,14 +352,21 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
         super.onDestroy()
     }
 
-    override fun currentScreen(): WalletScreenFrame? {
-        val state = displayedState?.takeIf {
-            isActivityResumed && activeSession != null && activeSession === transport.ownerSession.value && it === store.uiState.value
-        }
-        return screenFrames.capture(state).also(::screenRendered)
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        this.topResumed = topResumed
+        if (!topResumed) screenFrames.leave()
+        currentScreen()
     }
 
-    override fun describeScreen(state: WalletScreenFrame) = store.walletScreenSurface(state)
+    override fun currentScreen(): WalletScreenFrame? {
+        val state = displayedState?.takeIf {
+            topResumed && isActivityResumed && activeSession != null &&
+                activeSession === transport.ownerSession.value && it === store.uiState.value
+        }
+        return screenFrames.capture(state, state?.let { placements.visible(it.activeSheet) }.orEmpty()).also(::screenRendered)
+    }
+
+    override fun describeScreen(state: WalletScreenFrame) = screenFrames.surface(store, state)
 
     private fun coverChanged(token: Any, mounted: Boolean) {
         screenFrames.coverChanged(token, mounted)
@@ -427,6 +442,8 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     }
 
     private fun closeSession() {
+        screenFrames.leave()
+        screenRendered(null)
         if (::sessionScope.isInitialized) sessionScope.cancel()
         if (activeSession != null) {
             pendingOpen.cancel()

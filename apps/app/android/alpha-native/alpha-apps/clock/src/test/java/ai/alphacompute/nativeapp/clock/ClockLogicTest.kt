@@ -2,11 +2,14 @@ package ai.alphacompute.nativeapp.clock
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -231,6 +234,7 @@ class ClockLogicTest {
         assertTrue(store.uiState.value.worldCities.isEmpty())
     }
 
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
     @Test
     fun intentParserDatabaseSchemaScreenActionsAndAgentOpenAreWired() = runTest {
         assertTrue(ClockDbSchema.CREATE_ALARMS_TABLE_SQL.contains(ClockDbSchema.TABLE_ALARMS))
@@ -261,14 +265,182 @@ class ClockLogicTest {
         assertTrue(ClockIntentParser.parse(ClockIntentParser.ACTION_DISMISS_ALARM) is ParsedClockIntent.DismissAlarm)
         assertTrue(ClockIntentParser.parse(ClockIntentParser.ACTION_SNOOZE_ALARM, snoozeMinutes = 5) is ParsedClockIntent.SnoozeAlarm)
 
-        val store = ClockStore(persistence = InMemoryClockPersistence(), zoneProvider = { ZoneId.of("UTC") })
+        val scheduler = RecordingScheduler()
+        var elapsed = 1_000L
+        val persistence = InMemoryClockPersistence()
+        val store = ClockStore(
+            persistence = persistence, scheduler = scheduler,
+            monotonicClockMs = { elapsed }, zoneProvider = { ZoneId.of("UTC") },
+        )
         val caller = Any()
-        val actions = ScreenActions<Any, ClockUiState> { store.clockScreenSurface(it) }
-        val offer = requireNotNull(actions.offer(caller, store.uiState.value))
-        assertEquals("clock-alarms", offer.layer)
-        val swBtn = offer.targets.single { it.label == ClockTab.STOPWATCH.label }.id
-        assertEquals(true, actions.perform(caller, store.uiState.value, swBtn, ScreenInput.Press))
+        var mounts = emptyMap<String, Any>()
+        val frames = ClockScreenFrames { mounts }
+        val actions = ScreenActions<Any, ClockScreenFrame> { store.clockScreenSurface(it, frames) }
+        val tabs = ClockTab.entries.map { it.label }.toSet()
+        fun rendered(labels: Set<String>) {
+            mounts = labels.associateWith { mounts[it] ?: Any() }
+            frames.rendered(store.uiState.value)
+        }
+        fun offer() = requireNotNull(actions.offer(caller, frames.current(store.uiState.value)))
+        fun request(label: String, input: ScreenInput = ScreenInput.Press) = async(start = CoroutineStart.UNDISPATCHED) {
+            val actionId = offer().targets.single { it.label == label }.id
+            actions.perform(caller, frames.current(store.uiState.value), actionId, input)
+        }
+
+        rendered(tabs + NEW_ALARM_LABEL)
+        assertEquals("clock-alarms", offer().layer)
+        val openAlarm = request(NEW_ALARM_LABEL)
+        rendered(tabs)
+        testScheduler.runCurrent()
+        assertFalse(openAlarm.isCompleted)
+        val alarmControls = setOf(CANCEL_ALARM_LABEL, ALARM_LABEL_FIELD, "Increase hour", "Save alarm")
+        rendered(alarmControls - ALARM_LABEL_FIELD)
+        assertEquals(true, openAlarm.await())
+        assertEquals("clock-new-alarm", offer().layer)
+        assertEquals(setOf(CANCEL_ALARM_LABEL, "Increase hour"), offer().targets.map { it.label }.toSet())
+        rendered(alarmControls)
+        val fillAlarm = request(ALARM_LABEL_FIELD, ScreenInput.Fill("Unsaved alarm"))
+        assertFalse(fillAlarm.isCompleted)
+        rendered(alarmControls)
+        assertEquals(true, fillAlarm.await())
+        val shiftAlarm = request("Increase hour")
+        rendered(alarmControls)
+        assertEquals(true, shiftAlarm.await())
+        assertEquals("Unsaved alarm" to 8, store.uiState.value.alarmDraft?.let { it.label to it.hour })
+        val alarmOptions = alarmControls + setOf("Weekdays", "Vibrate")
+        rendered(alarmOptions + "AM")
+        val period = request("AM")
+        rendered(alarmOptions + "AM")
+        testScheduler.runCurrent()
+        assertFalse(period.isCompleted)
+        rendered(alarmOptions + "PM")
+        assertEquals(true, period.await())
+        assertEquals(20, store.uiState.value.alarmDraft?.hour)
+        val weekdays = request("Weekdays")
+        rendered(alarmOptions + "PM")
+        assertEquals(true, weekdays.await())
+        assertEquals(AlarmScheduleCalculator.MASK_WEEKDAYS, store.uiState.value.alarmDraft?.daysMask)
+        val vibrate = request("Vibrate")
+        rendered(alarmOptions + "PM")
+        assertEquals(true, vibrate.await())
+        assertEquals(false, store.uiState.value.alarmDraft?.vibrate)
+        val oldDiscard = offer().targets.single { it.label == CANCEL_ALARM_LABEL }.id
+        val draft = requireNotNull(store.uiState.value.alarmDraft)
+        store.updateAlarmDraftLabel(draft.visit, "Intervening text")
+        store.updateAlarmDraftLabel(draft.visit, draft.label)
+        rendered(alarmOptions + "PM")
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), oldDiscard, ScreenInput.Press))
+        val closeAlarm = request(CANCEL_ALARM_LABEL)
+        rendered(tabs + NEW_ALARM_LABEL)
+        assertEquals(true, closeAlarm.await())
+        assertTrue(scheduler.scheduledAlarms.isEmpty())
+
+        val saved = AlarmRecord("private-alarm", 9, 45, label = "Private label", enabled = false)
+        persistence.upsertAlarm(saved)
+        store.reloadFromPersistence()
+        val edit = requireNotNull(store.openEditAlarmDraft(saved.id))
+        rendered(alarmOptions + "AM")
+        assertEquals("clock-edit-alarm", offer().layer)
+        val repeatEdit = request("Weekdays")
+        rendered(alarmOptions + "AM")
+        assertEquals(true, repeatEdit.await())
+        val vibrateEdit = request("Vibrate")
+        rendered(alarmOptions + "AM")
+        assertEquals(true, vibrateEdit.await())
+        assertEquals(saved, persistence.loadAlarms().single())
+        val stalePeriod = offer().targets.single { it.label == "AM" }.id
+        persistence.upsertAlarm(saved.copy(hour = 11))
+        store.reloadFromPersistence()
+        rendered(alarmOptions + "AM")
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), stalePeriod, ScreenInput.Press))
+        assertNull(actions.offer(caller, frames.current(store.uiState.value)))
+        assertEquals(9, store.uiState.value.alarmDraft?.hour)
+        assertTrue(store.closeAlarmDraft(edit))
+        rendered(tabs + NEW_ALARM_LABEL)
+        assertTrue(scheduler.scheduledAlarms.isEmpty())
+
+        val stopwatch = request(ClockTab.STOPWATCH.label)
+        rendered(tabs)
+        assertEquals(true, stopwatch.await())
         assertEquals(ClockTab.STOPWATCH, store.uiState.value.selectedTab)
+        rendered(tabs + setOf("Start", "Lap"))
+        assertFalse(offer().targets.any { it.label == "Lap" })
+        val start = request("Start")
+        val running = tabs + setOf("Pause", "Lap")
+        rendered(running)
+        assertEquals(true, start.await())
+        val stillRunning = offer()
+        elapsed += 500
+        store.tick()
+        rendered(running)
+        assertEquals(stillRunning, offer())
+        val lap = request("Lap")
+        rendered(running)
+        testScheduler.runCurrent()
+        assertFalse(lap.isCompleted)
+        rendered(running + "Lap 1")
+        assertEquals(true, lap.await())
+        assertEquals(500L, store.uiState.value.stopwatch.laps.single().totalElapsedMs)
+        val pause = request("Pause")
+        rendered(tabs + setOf("Resume", "Reset"))
+        assertEquals(true, pause.await())
+        assertFalse(offer().targets.any { it.label == "Reset" || it.label == "Lap" })
+        val resume = request("Resume")
+        rendered(running)
+        assertEquals(true, resume.await())
+        val showTimers = request(ClockTab.TIMER.label)
+        rendered(tabs + NEW_TIMER_LABEL)
+        assertEquals(true, showTimers.await())
+        assertFalse(offer().targets.any { it.label == TIMER_LABEL_FIELD })
+        val showTimerDraft = request(NEW_TIMER_LABEL)
+        val timerControls = setOf(TIMER_LABEL_FIELD, BACK_TO_TIMERS_LABEL, "Increase Seconds", START_TIMER_LABEL)
+        rendered(timerControls)
+        assertEquals(true, showTimerDraft.await())
+        assertEquals("clock-new-timer", offer().layer)
+        assertFalse(offer().targets.any { it.label == START_TIMER_LABEL })
+        val fillTimer = request(TIMER_LABEL_FIELD, ScreenInput.Fill("Unsaved timer"))
+        rendered(timerControls)
+        assertEquals(true, fillTimer.await())
+        val oldSeconds = offer().targets.single { it.label == "Increase Seconds" }.id
+        mounts = mounts + ("Increase Seconds" to Any())
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), oldSeconds, ScreenInput.Press))
+        rendered(timerControls)
+        val addSeconds = request("Increase Seconds")
+        rendered(timerControls)
+        assertEquals(true, addSeconds.await())
+        val closeTimer = request(BACK_TO_TIMERS_LABEL)
+        rendered(tabs + NEW_TIMER_LABEL)
+        assertEquals(true, closeTimer.await())
+        assertEquals("Unsaved timer" to 5, store.uiState.value.let { it.timerCreatorLabel to it.timerCreatorSeconds })
+        assertTrue(scheduler.scheduledTimers.isEmpty())
+
+        val showWorld = request(ClockTab.WORLD.label)
+        rendered(tabs + ADD_CITY_LABEL)
+        assertEquals(true, showWorld.await())
+        val openWorldSearch = request(ADD_CITY_LABEL)
+        val cityControls = setOf(SEARCH_CITY_LABEL, CLOSE_CITY_PICKER_LABEL)
+        rendered(cityControls)
+        assertEquals(true, openWorldSearch.await())
+        assertEquals("clock-add-city", offer().layer)
+        val search = request(SEARCH_CITY_LABEL, ScreenInput.Fill("Tokyo"))
+        rendered(cityControls)
+        assertEquals(true, search.await())
+        assertFalse(offer().targets.any { it.label == CLEAR_SEARCH_LABEL })
+        rendered(cityControls + CLEAR_SEARCH_LABEL)
+        val clear = request(CLEAR_SEARCH_LABEL)
+        rendered(cityControls)
+        assertEquals(true, clear.await())
+        assertEquals("", store.uiState.value.citySearchQuery)
+        val staleClose = offer().targets.single { it.label == CLOSE_CITY_PICKER_LABEL }.id
+        frames.clear()
+        assertNull(actions.offer(caller, frames.current(store.uiState.value)))
+        rendered(cityControls)
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), staleClose, ScreenInput.Press))
+        assertTrue(store.uiState.value.showAddCitySheet)
+        val closeCitySearch = request(CLOSE_CITY_PICKER_LABEL)
+        rendered(tabs + ADD_CITY_LABEL)
+        assertEquals(true, closeCitySearch.await())
+        assertEquals(emptyList<WorldCityRecord>(), store.uiState.value.worldCities)
 
         val replies = mutableListOf<Pair<Boolean, String?>>()
         val openTimer = VerifiedAgentOpen(

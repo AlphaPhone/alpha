@@ -74,6 +74,7 @@ data class NoteFolder(
 
 object NoteFolderRules {
     const val MAX_NAME_LENGTH = 40
+    const val MAX_DRAFT_LENGTH = MAX_NAME_LENGTH + 8
     const val MAX_ID_LENGTH = 128
     const val MAX_FOLDERS = 100
 
@@ -150,7 +151,9 @@ data class NoteEntry(
 data class NotesPartitions(
     val pinned: List<NoteEntry>,
     val others: List<NoteEntry>,
-)
+) {
+    val hasVisibleNotes: Boolean get() = pinned.isNotEmpty() || others.isNotEmpty()
+}
 
 internal class NotesEditorVisit(val publishesDetails: Boolean = true)
 
@@ -174,11 +177,26 @@ data class NotesEditor internal constructor(
         if (readyAnalysis == null) this else copy(analysis = NotesAnalysis.Idle)
 }
 
+sealed interface NotesListCover {
+    data object BLOCKED : NotesListCover
+}
+
+sealed interface NotesListMode {
+    data object LIST : NotesListMode
+    data object SEARCH : NotesListMode
+    sealed class Panel(val heading: String) : NotesListMode, NotesListCover
+    data object OPTIONS : Panel("Notes options")
+    data object TRASH : Panel("Recently deleted")
+    class Selecting(val ids: Set<String> = emptySet()) : Panel("Select notes")
+    class NewFolder(val name: String = "") : Panel("New folder")
+}
+
 data class NotesUiState(
     val notes: List<NoteEntry> = emptyList(),
     val trashedNotes: List<TrashedNoteEntry> = emptyList(),
     val searchQuery: String = "",
     val isGridMode: Boolean = false,
+    val listMode: NotesListMode = NotesListMode.LIST,
     val editor: NotesEditor? = null,
     val recentlyDeletedNote: NoteEntry? = null,
     val voiceRecording: VoiceRecordingUiState? = null,
@@ -191,6 +209,8 @@ data class NotesUiState(
     val folders: List<NoteFolder> = emptyList(),
     val selectedFolderId: String? = null,
 ) {
+    val showsSearch: Boolean get() = listMode == NotesListMode.SEARCH
+
     val editingNoteId: String?
         get() = editor?.noteId
 
@@ -466,13 +486,24 @@ class NotesStore(
         while (true) {
             val before = _uiState.value
             if (expected != null && before !== expected) return null
-            val after = if (before.searchQuery == query) before else before.copy(searchQuery = query)
+            val after = if (before.searchQuery == query) before else before.copy(
+                searchQuery = query,
+                listMode = NotesListMode.SEARCH,
+            )
             if (_uiState.compareAndSet(before, after)) return after
         }
     }
 
-    fun toggleLayoutMode() {
-        _uiState.update { it.copy(isGridMode = !it.isGridMode) }
+    internal fun showListMode(mode: NotesListMode, before: NotesUiState = uiState.value): NotesUiState? {
+        if (mode is NotesListMode.NewFolder && mode.name.length > NoteFolderRules.MAX_DRAFT_LENGTH) return null
+        val after = before.copy(listMode = mode, searchQuery = "")
+        return after.takeIf { before.editor == null && uiState.value === before && _uiState.compareAndSet(before, after) }
+    }
+
+    internal fun toggleLayoutMode(before: NotesUiState = uiState.value): NotesUiState? {
+        if (before.listMode != NotesListMode.OPTIONS || before.editor != null || uiState.value !== before) return null
+        val after = before.copy(isGridMode = !before.isGridMode, listMode = NotesListMode.LIST)
+        return after.takeIf { _uiState.compareAndSet(before, after) }
     }
 
     fun selectFolder(folderId: String?) {
@@ -641,7 +672,11 @@ class NotesStore(
 
     private fun openEditor(editor: NotesEditor, expected: NotesUiState? = null): NotesUiState? =
         _uiState.updateAndGet { state ->
-            if (expected == null || state === expected) state.copy(editor = editor, recentlyDeletedNote = null) else state
+            if (expected == null || state === expected) state.copy(
+                editor = editor,
+                listMode = if (state.searchQuery.isEmpty()) NotesListMode.LIST else NotesListMode.SEARCH,
+                recentlyDeletedNote = null,
+            ) else state
         }.takeIf { it.editor === editor }
 
     fun setEditorMenuOpen(open: Boolean) {
@@ -711,6 +746,7 @@ class NotesStore(
             state.copy(
                 notes = listOf(fresh) + state.notes,
                 editor = if (openInEditor) NotesEditor(id) else state.editor?.clearReadyAnalysis(),
+                listMode = if (openInEditor && state.searchQuery.isEmpty()) NotesListMode.LIST else state.listMode,
                 recentlyDeletedNote = null,
             )
         }
@@ -1700,6 +1736,9 @@ class NotesStore(
 object NotesContextBuilder {
     fun fromState(state: NotesUiState): ForegroundContextSnapshot {
         val editing = state.editingNote
+        if (editing == null && state.listMode is NotesListMode.Panel) {
+            return ForegroundContextSnapshot(view = "notes", route = "/notes", screen = "list", summary = state.listMode.heading)
+        }
         if (editing != null && state.editor?.visit?.publishesDetails == false) {
             return ForegroundContextSnapshot(view = "notes", route = "/notes/editor", screen = "editor", summary = "Note editor")
         }

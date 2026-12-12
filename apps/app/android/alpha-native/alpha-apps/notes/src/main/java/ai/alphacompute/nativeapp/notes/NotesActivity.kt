@@ -43,6 +43,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -100,12 +101,15 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private var listViewport: LayoutCoordinates? = null
     private var listSnackbar: LayoutCoordinates? = null
     private val coverPlacements = mutableMapOf<NotesScreenCover, LayoutCoordinates>()
+    private val foregroundVisit = MutableStateFlow<Any?>(null)
     private val screenFrames = NotesScreenFrames { expected, control ->
-        drawnScreen.first { drawn ->
-            (drawn != null && drawn.state === expected && control in drawn.visible) || store.uiState.value !== expected
-        }
-        val drawn = currentScreen()
-        drawn != null && drawn.state === expected && control in drawn.visible
+        val visit = foregroundVisit.value
+        fun confirmed(drawn: NotesScreenFrame?) =
+            drawn != null && drawn.state === expected && control in drawn.visible
+        val observed = combine(foregroundVisit, store.uiState, drawnScreen) { active, live, drawn ->
+            if (active == null || active !== visit || live !== expected) false else true.takeIf { confirmed(drawn) }
+        }.first { it != null }
+        observed == true && foregroundVisit.value === visit && confirmed(currentScreen())
     }
 
     private val recordAudioPermissionLauncher =
@@ -253,7 +257,12 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     screenFrames.searchPills.placed(pill, visible)
                     currentScreen()
                 },
-                onToggleLayoutMode = store::toggleLayoutMode,
+                onListModeChange = { store.showListMode(it) },
+                onListCoverChanged = { cover, mounted ->
+                    screenFrames.listCoverChanged(cover, mounted)
+                    currentScreen()
+                },
+                onToggleLayoutMode = { store.toggleLayoutMode() },
                 onOpenNote = store::openNote,
                 onCreateNote = { store.createNote() },
                 onCreateVoiceNote = {
@@ -376,12 +385,15 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        foregroundVisit.value = if (topResumed) foregroundVisit.value ?: Any() else null
         screenFrames.searchPills.foregroundChanged(topResumed)
+        currentScreen()
     }
 
     override fun currentScreen(): NotesScreenFrame? {
         val state = displayedNotes?.takeIf {
-            it === store.uiState.value && (activeSession == null || activeSession === transport.ownerSession.value)
+            foregroundVisit.value != null && it === store.uiState.value &&
+                 (activeSession == null || activeSession === transport.ownerSession.value)
         }
         placedControls.entries.removeAll { (control, placed) ->
             (control is NotesScreenControl.ChecklistField || control is NotesScreenControl.ChecklistToggle ||
@@ -396,7 +408,11 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         val visible = if (state == null) emptySet() else placedControls.filter { (control, placed) ->
             placed.visit === state.editor?.visit && placed.coordinates.isAttached && when (control) {
                 is NotesScreenControl.SavedCard -> viewport != null && placed.coordinates.drawnInside(viewport, listObstructions)
-                else -> !placed.coordinates.boundsInRoot().isEmpty
+                else -> if (placed.visit == null) {
+                    val bounds = placed.coordinates.visibleWindowBounds()
+                    bounds != null && bounds.width + 1 >= placed.coordinates.size.width &&
+                        bounds.height + 1 >= placed.coordinates.size.height
+                } else !placed.coordinates.boundsInRoot().isEmpty
             }
         }.keys
         val placedCover = coverPlacements.entries.singleOrNull { (_, coordinates) ->

@@ -9,11 +9,19 @@ import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+
+enum class SignalOverlay { NEW_CHAT, CHAT_OPTIONS, DISAPPEARING }
+
+class SignalSearchEdit internal constructor() {
+    private val submitted = AtomicBoolean()
+    internal fun claim() = submitted.compareAndSet(false, true)
+}
 
 data class SignalUiState(
     val status: SignalStatus? = null,
@@ -40,6 +48,8 @@ data class SignalUiState(
     val linkDismissed: Boolean = false,
     val filter: SignalChatFilter = SignalChatFilter.ALL,
     val searchQuery: String = "",
+    val searchEdit: SignalSearchEdit? = null,
+    val filterVisit: Any? = null,
     val chats: List<SignalChat> = emptyList(),
     val chatsById: Map<String, SignalChat> = emptyMap(),
     val requestCount: Int = 0,
@@ -47,12 +57,18 @@ data class SignalUiState(
     val searchResults: List<SignalSearchResult> = emptyList(),
     val activeChatId: String? = null,
     val activeChatSnapshot: SignalChat? = null,
+    val chatVisit: Any? = null,
     val messages: List<SignalMessage> = emptyList(),
     val loadingMessages: Boolean = false,
+    val loadedHistoryChatId: String? = null,
     val inChatSearchOpen: Boolean = false,
     val inChatSearchQuery: String = "",
+    val inChatSearchEdit: SignalSearchEdit? = null,
     val inChatSearchResults: List<SignalSearchResult> = emptyList(),
     val composerText: String = "",
+    val overlay: SignalOverlay? = null,
+    val actionTarget: SignalMessage? = null,
+    val photoViewerOpen: Boolean = false,
     val replyingToMessage: SignalMessage? = null,
     val editingMessage: SignalMessage? = null,
     val pendingDeleteMessage: SignalMessage? = null,
@@ -202,9 +218,6 @@ class SignalStore(
     private var creatingChat = false
     private var proposalRequest = 0L
     private var listRequest = 0L
-    private var searchRevision = 0L
-    private var requestedSearch = -1L
-    private var threadSearchRevision = 0L
     private var historyRequest = 0L
     private var composerRevision = 0L
     private var initialComposerRevision = 0L
@@ -238,7 +251,6 @@ class SignalStore(
 
     private suspend fun clearAccount(): Boolean {
         accountRevision++
-        searchRevision++
         onboardingRequest++
         safetyRequest++
         settingsRequest++
@@ -730,43 +742,53 @@ class SignalStore(
 
     // ---- Chats & Search ----
 
-    suspend fun setFilter(filter: SignalChatFilter) {
-        _uiState.update { it.copy(filter = filter) }
-        refreshChats()
+    suspend fun setFilter(filter: SignalChatFilter): Boolean {
+        _uiState.update { it.copy(filter = filter, filterVisit = Any()) }
+        return refreshChats()
     }
 
     fun updateSearchQuery(query: String) {
-        if (query == _uiState.value.searchQuery) return
-        searchRevision++
-        _uiState.update { it.copy(searchQuery = query, searchResults = emptyList()) }
-    }
-
-    suspend fun runSearch() {
-        if (!isActiveAccount() || requestedSearch == searchRevision) return
-        val revision = searchRevision
-        requestedSearch = revision
-        val query = _uiState.value.searchQuery.trim()
-        if (query.isEmpty()) {
-            refreshChats()
-            return
+        _uiState.update { state ->
+            state.copy(
+                searchQuery = query,
+                searchEdit = SignalSearchEdit(),
+                loadingChats = false,
+                searchResults = emptyList(),
+            )
         }
-        val res = api.searchMessages(query)
-        if (revision != searchRevision) return
-        val rows = res.valueOrReport()
-        if (rows == null) requestedSearch = -1L
-        else _uiState.update { it.copy(searchResults = rows, errorBanner = null) }
     }
 
-    suspend fun refreshChats(isBackgroundPoll: Boolean = false) {
+    suspend fun runSearch(edit: SignalSearchEdit? = uiState.value.searchEdit): Boolean {
         val state = _uiState.value
-        if (!state.isLinked) return
+        if (!isActiveAccount() || edit == null || edit !== state.searchEdit || !edit.claim()) return false
+        val query = state.searchQuery.trim()
+        if (query.isEmpty()) {
+            _uiState.update { it.copy(searchResults = emptyList()) }
+            return refreshChats()
+        }
+        val response = api.searchMessages(query)
+        _uiState.update { current ->
+            if (current.searchEdit !== edit || !current.isLinked || current.status?.aci != state.status?.aci) return@update current
+            when (response) {
+                is SignalApiResult.Ok -> current.copy(searchResults = response.value, errorBanner = null)
+                is SignalApiResult.Error -> current.copy(errorBanner = response.message)
+                is SignalApiResult.Unreachable -> current.copy(unreachable = true, errorBanner = response.message)
+                SignalApiResult.NotOffered -> current.copy(notOffered = true)
+            }
+        }
+        return response is SignalApiResult.Ok && uiState.value.searchEdit === edit
+    }
+
+    suspend fun refreshChats(isBackgroundPoll: Boolean = false): Boolean {
+        val state = _uiState.value
+        if (!state.isLinked) return false
         if (!isBackgroundPoll) {
             _uiState.update { it.copy(loadingChats = true) }
         }
         val request = ++listRequest
         val account = accountRevision
         val res = api.listChats(filter = state.filter)
-        if (request != listRequest || account != accountRevision) return
+        if (request != listRequest || account != accountRevision || state.filterVisit !== _uiState.value.filterVisit) return false
         when (res) {
             is SignalApiResult.Ok -> {
                 val sorted = sortChats(res.value.chats)
@@ -791,6 +813,7 @@ class SignalStore(
             is SignalApiResult.Unreachable -> _uiState.update { it.copy(loadingChats = false, unreachable = true, errorBanner = res.message) }
             SignalApiResult.NotOffered -> _uiState.update { it.copy(loadingChats = false, notOffered = true) }
         }
+        return res is SignalApiResult.Ok
     }
 
     suspend fun createNewChat(recipient: String, title: String? = null): Boolean {
@@ -916,17 +939,23 @@ class SignalStore(
                 draftingReply = false,
                 sendingMessage = false,
                 mutatingMessageId = null,
-                loadingMessages = false,
+                photoViewerOpen = false,
                 activeChatId = chatId,
+                chatVisit = Any(),
+                overlay = null,
                 activeChatSnapshot = existing,
                 chatsById = it.chatsById + (chatId to existing),
                 messages = emptyList(),
+                loadingMessages = false,
+                loadedHistoryChatId = null,
                 inChatSearchOpen = false,
                 inChatSearchQuery = "",
+                inChatSearchEdit = null,
                 inChatSearchResults = emptyList(),
                 composerText = prefillDraft?.trim() ?: "",
                 replyingToMessage = null,
                 editingMessage = null,
+                actionTarget = null,
                 pendingDeleteMessage = null,
                 pendingAttachments = emptyList(),
                 attachmentPayloads = emptyMap(),
@@ -950,16 +979,22 @@ class SignalStore(
                 draftingReply = false,
                 sendingMessage = false,
                 mutatingMessageId = null,
-                loadingMessages = false,
+                photoViewerOpen = false,
                 activeChatId = null,
+                chatVisit = null,
+                overlay = null,
                 activeChatSnapshot = null,
                 messages = emptyList(),
+                loadingMessages = false,
+                loadedHistoryChatId = null,
                 inChatSearchOpen = false,
                 inChatSearchQuery = "",
+                inChatSearchEdit = null,
                 inChatSearchResults = emptyList(),
                 composerText = "",
                 replyingToMessage = null,
                 editingMessage = null,
+                actionTarget = null,
                 pendingDeleteMessage = null,
                 pendingAttachments = emptyList(),
                 attachmentPayloads = emptyMap(),
@@ -983,6 +1018,18 @@ class SignalStore(
             it.id == message.id && it.chatId == message.chatId && !it.isDeleted &&
                 it.isOutbound == message.isOutbound && it.senderId == message.senderId
         }
+    }
+
+    fun setPhotoViewerOpen(open: Boolean) {
+        _uiState.update { it.copy(photoViewerOpen = open) }
+    }
+
+    fun setOverlay(overlay: SignalOverlay?) {
+        _uiState.update { it.copy(overlay = overlay) }
+    }
+
+    fun setActionTarget(message: SignalMessage?) {
+        _uiState.update { it.copy(actionTarget = message?.let(::currentMessage)) }
     }
 
     fun startReply(message: SignalMessage) {
@@ -1607,10 +1654,10 @@ class SignalStore(
     // ---- In-chat search & Proposals ----
 
     fun setInChatSearchOpen(open: Boolean) {
-        threadSearchRevision++
         _uiState.update {
             it.copy(
                 inChatSearchOpen = open,
+                inChatSearchEdit = if (open) it.inChatSearchEdit else null,
                 inChatSearchQuery = if (open) it.inChatSearchQuery else "",
                 inChatSearchResults = if (open) it.inChatSearchResults else emptyList(),
             )
@@ -1618,23 +1665,33 @@ class SignalStore(
     }
 
     fun updateInChatSearchQuery(query: String) {
-        threadSearchRevision++
-        _uiState.update { it.copy(inChatSearchQuery = query, inChatSearchResults = emptyList()) }
+        _uiState.update { it.copy(inChatSearchQuery = query, inChatSearchEdit = SignalSearchEdit(), inChatSearchResults = emptyList()) }
     }
 
-    suspend fun runInChatSearch() {
-        val chatId = _uiState.value.activeChatId ?: return
-        val query = _uiState.value.inChatSearchQuery.trim()
+    suspend fun runInChatSearch(edit: SignalSearchEdit? = uiState.value.inChatSearchEdit): Boolean {
+        val state = _uiState.value
+        val chatId = state.activeChatId ?: return false
+        if (!isActiveAccount() || !state.inChatSearchOpen || edit == null || state.inChatSearchEdit !== edit || !edit.claim()) return false
+        val query = state.inChatSearchQuery.trim()
         if (query.isEmpty()) {
             _uiState.update { it.copy(inChatSearchResults = emptyList()) }
-            return
+            return true
         }
-        val visit = chatVisit
-        val revision = ++threadSearchRevision
-        val res = api.searchMessages(query, chatId = chatId)
-        if (visit != chatVisit || revision != threadSearchRevision) return
-        val rows = res.valueOrReport() ?: return
-        _uiState.update { it.copy(inChatSearchResults = rows.filter { result -> result.chatId == chatId }) }
+        val response = api.searchMessages(query, chatId = chatId)
+        _uiState.update { current ->
+            if (!current.isLinked || current.chatVisit !== state.chatVisit || current.activeChatId != chatId ||
+                !current.inChatSearchOpen || current.inChatSearchEdit !== edit || current.status?.aci != state.status?.aci
+            ) {
+                return@update current
+            }
+            when (response) {
+                is SignalApiResult.Ok -> current.copy(inChatSearchResults = response.value.filter { it.chatId == chatId })
+                is SignalApiResult.Error -> current.copy(errorBanner = response.message)
+                is SignalApiResult.Unreachable -> current.copy(unreachable = true, errorBanner = response.message)
+                SignalApiResult.NotOffered -> current.copy(notOffered = true)
+            }
+        }
+        return response is SignalApiResult.Ok && uiState.value.inChatSearchEdit === edit
     }
 
     suspend fun refreshProposal() {
@@ -1718,7 +1775,8 @@ class SignalStore(
                 state.safetyNumberSheet != null || state.proposalBusy
             ) return false
         } else if (state.reviewingAction) return false
-        return !state.sendingMessage && !state.draftingReply &&
+        return state.overlay == null && !state.photoViewerOpen && state.actionTarget == null &&
+            !state.sendingMessage && !state.draftingReply &&
             state.mutatingMessageId == null && state.editingMessage == null && state.replyingToMessage == null &&
             state.pendingAttachments.isEmpty() && (state.composerText.isBlank() ||
                 (allowUntouchedPrefill && composerRevision == initialComposerRevision))
@@ -1767,7 +1825,9 @@ class SignalStore(
                 _uiState.update { current ->
                     current.copy(
                         messages = messages,
+                        actionTarget = current.actionTarget?.takeIf { it in messages && !it.isDeleted },
                         loadingMessages = false,
+                        loadedHistoryChatId = chatId,
                         errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,
                     )
                 }
@@ -1797,9 +1857,11 @@ class SignalStore(
                     }
                 }
             }
-            is SignalApiResult.Error -> _uiState.update { it.copy(loadingMessages = false, errorBanner = res.message) }
-            is SignalApiResult.Unreachable -> _uiState.update { it.copy(loadingMessages = false, unreachable = true, errorBanner = res.message) }
-            SignalApiResult.NotOffered -> _uiState.update { it.copy(loadingMessages = false, notOffered = true) }
+            is SignalApiResult.Error -> _uiState.update { it.copy(loadingMessages = false, loadedHistoryChatId = null, errorBanner = res.message) }
+            is SignalApiResult.Unreachable -> _uiState.update {
+                it.copy(loadingMessages = false, loadedHistoryChatId = null, unreachable = true, errorBanner = res.message)
+            }
+            SignalApiResult.NotOffered -> _uiState.update { it.copy(loadingMessages = false, loadedHistoryChatId = null, notOffered = true) }
         }
     }
 
@@ -1887,20 +1949,22 @@ object SignalContextBuilder {
                 sensitive = true,
             )
         }
+        if (!state.canOfferScreen()) {
+            return ForegroundContextSnapshot(view = "signal", route = "/signal", screen = "private", sensitive = true)
+        }
         val active = state.activeChat
         if (active != null) {
-            val sensitive = state.containsCredentials
             return ForegroundContextSnapshot(
                 view = "signal",
-                route = if (sensitive) "/signal/chat/redacted" else "/signal/chat/${active.id}",
+                route = "/signal/chat/${active.id}",
                 screen = "conversation",
-                focusedEntityId = if (sensitive) null else active.id,
-                summary = if (sensitive) "Verification thread (redacted)" else active.title,
-                sensitive = sensitive,
+                focusedEntityId = active.id,
+                summary = active.title,
+                sensitive = false,
                 metadata = mapOf(
                     "type" to active.type,
                     "messageCount" to state.messages.size.toString(),
-                    "redacted" to sensitive.toString(),
+                    "redacted" to "false",
                 ),
             )
         }

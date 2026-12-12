@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.wallet
 
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -107,6 +109,7 @@ private fun resolvePassCardColors(pass: WalletPassRecord, palette: WalletOgPalet
 
 @Composable
 internal fun WalletPassesDeck(
+    placements: ScreenPlacements<WalletSheet>,
     uiState: WalletUiState,
     palette: WalletOgPalette,
     onImportPkpassClick: () -> Unit,
@@ -209,7 +212,8 @@ internal fun WalletPassesDeck(
 
                 PassSecondaryActionPill(
                     icon = Icons.Rounded.Add,
-                    label = "Add pass",
+                    label = WALLET_ADD_PASS,
+                    modifier = Modifier.screenPlacement(placements, WalletSheet.NONE, WALLET_ADD_PASS),
                     palette = palette,
                     onClick = { onOpenAddPass(AddPassMode.MANUAL) },
                 )
@@ -301,6 +305,7 @@ internal fun WalletPassesDeck(
                             }
                             Surface(
                                 onClick = { onOpenAddPass(AddPassMode.MANUAL) },
+                                modifier = Modifier.screenPlacement(placements, WalletSheet.NONE, WALLET_ADD_PASS_EMPTY),
                                 shape = CircleShape,
                                 color = palette.bg,
                                 border = BorderStroke(1.dp, palette.border),
@@ -476,6 +481,7 @@ private fun PassSecondaryActionPill(
     icon: ImageVector,
     label: String,
     palette: WalletOgPalette,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -483,7 +489,7 @@ private fun PassSecondaryActionPill(
         shape = CircleShape,
         color = palette.secondary,
         border = BorderStroke(1.dp, palette.border),
-        modifier = Modifier.height(40.dp),
+        modifier = modifier.height(40.dp),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp),
@@ -511,12 +517,14 @@ private fun PassFilterChip(
     label: String,
     selected: Boolean,
     palette: WalletOgPalette,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     Surface(
         onClick = onClick,
         shape = CircleShape,
         color = if (selected) palette.fg else palette.secondary,
+        modifier = modifier,
         border = if (selected) null else BorderStroke(1.dp, palette.border),
     ) {
         Text(
@@ -672,6 +680,7 @@ private fun PassDeckCard(
 
 @Composable
 internal fun AddPassSheetContent(
+    placements: ScreenPlacements<WalletSheet>,
     initialMode: AddPassMode,
     editor: PassEditor,
     isSaving: Boolean,
@@ -716,7 +725,10 @@ internal fun AddPassSheetContent(
                 color = palette.fg,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = onClose) {
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.screenPlacement(placements, WalletSheet.ADD_PASS, "Close add pass"),
+            ) {
                 Icon(Icons.Rounded.Close, contentDescription = "Close add pass", tint = palette.fg)
             }
         }
@@ -820,6 +832,7 @@ internal fun AddPassSheetContent(
                         PassFilterChip(
                             label = candidate.label,
                             selected = draft.kind == candidate,
+                            modifier = Modifier.screenPlacement(placements, WalletSheet.ADD_PASS, candidate.label),
                             palette = palette,
                             onClick = { changeDraft { it.copy(kind = candidate) } },
                         )
@@ -834,7 +847,7 @@ internal fun AddPassSheetContent(
                     singleLine = true,
                     colors = fieldColors,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().screenPlacement(placements, WalletSheet.ADD_PASS, "Pass title"),
                 )
 
                 Row(
@@ -849,7 +862,7 @@ internal fun AddPassSheetContent(
                         singleLine = true,
                         colors = fieldColors,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).screenPlacement(placements, WalletSheet.ADD_PASS, "Issuer"),
                     )
                     OutlinedTextField(
                         value = draft.subtitle,
@@ -859,7 +872,7 @@ internal fun AddPassSheetContent(
                         singleLine = true,
                         colors = fieldColors,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).screenPlacement(placements, WalletSheet.ADD_PASS, "Subtitle"),
                     )
                 }
 
@@ -1072,6 +1085,7 @@ internal fun AddPassSheetContent(
 
 @Composable
 internal fun PassDetailSheetContent(
+    placements: ScreenPlacements<WalletSheet>,
     pass: WalletPassRecord,
     brightnessBoosted: Boolean,
     onClose: () -> Unit,
@@ -1100,7 +1114,10 @@ internal fun PassDetailSheetContent(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Pass details", style = WalletSheetTitleStyle, color = palette.fg, modifier = Modifier.weight(1f))
-            IconButton(onClick = onClose) {
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.screenPlacement(placements, WalletSheet.PASS_DETAIL, "Close pass"),
+            ) {
                 Icon(Icons.Rounded.Close, contentDescription = "Close pass", tint = palette.fg)
             }
         }

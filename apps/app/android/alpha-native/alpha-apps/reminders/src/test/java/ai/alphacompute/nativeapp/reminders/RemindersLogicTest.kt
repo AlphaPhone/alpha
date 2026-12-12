@@ -282,6 +282,13 @@ class RemindersLogicTest {
                         {
                           "tasks": [
                             {
+                              "taskId":"invalid-trigger",
+                              "kind":"personal-assistant.reminder",
+                              "ownerVisible":true,
+                              "promptInstructions":"Out of range",
+                              "trigger":{"kind":"once","atIso":"+1000000000-12-31T23:59:59.999999999Z"}
+                            },
+                            {
                               "taskId":"task-2",
                               "kind":"personal-assistant.reminder",
                               "ownerVisible":true,
@@ -324,33 +331,135 @@ class RemindersLogicTest {
         assertTrue(probe.requests.any { it.method == "POST" && it.path == "/api/alpha/reminders/items/rem-agent-1/snooze" })
     }
 
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
     @Test
     fun screenActionsContextAndAgentOpenWorkEndToEnd() = runTest {
-        val store = newStore()
+        val scheduler = RecordingAlarmScheduler()
+        val persistence = InMemoryRemindersPersistence()
+        val store = newStore(persistence, scheduler = scheduler)
         val assistant = Any()
-        val actions = ScreenActions<Any, RemindersScreenFrame>(store::remindersScreenSurface)
         val frames = RemindersScreenFrames()
-        fun frame() = frames.capture(store.uiState.value)
+        var visibleAfter = setOf(REMINDERS_SEARCH_LABEL, REMINDERS_NEW_LABEL, ReminderSmartView.TODAY.label)
+        var rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter, store.editorToday()))
+        val actions = ScreenActions<Any, RemindersScreenFrame> { frame ->
+            store.remindersScreenSurface(frame) { matches ->
+                rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter, store.editorToday()))
+                if (matches(rendered)) true else null
+            }
+        }
+        fun offer() = requireNotNull(actions.offer(assistant, rendered))
+        suspend fun press(label: String) =
+            actions.perform(assistant, rendered, offer().targets.single { it.role == "button" && it.label == label }.id, ScreenInput.Press)
+        suspend fun fill(label: String, value: String) =
+            actions.perform(assistant, rendered, offer().targets.single { it.role == "field" && it.label == label }.id, ScreenInput.Fill(value))
 
-        val listOffer = requireNotNull(actions.offer(assistant, frame()))
-        val quickField = listOffer.targets.single { it.label == REMINDERS_QUICK_ADD_LABEL }
-        assertTrue(actions.perform(assistant, frame(), quickField.id, ScreenInput.Fill("Buy espresso beans")) == true)
+        assertEquals("reminders-overview", offer().layer)
+        assertFalse(offer().targets.any { it.label == REMINDERS_QUICK_ADD_LABEL || it.label == "Add quick reminder" })
+        visibleAfter = visibleAfter + REMINDERS_CLEAR_SEARCH_LABEL
+        assertEquals(true, fill(REMINDERS_SEARCH_LABEL, "espresso"))
+        assertEquals("reminders-search", offer().layer)
+        assertEquals("espresso", store.uiState.value.searchQuery)
+        assertEquals(true, press(REMINDERS_CLEAR_SEARCH_LABEL))
+
+        val listControls = setOf(REMINDERS_BACK_LABEL, REMINDERS_NEW_LABEL, REMINDERS_FILTERS_LABEL, REMINDERS_QUICK_ADD_LABEL)
+        visibleAfter = listControls
+        assertEquals(true, press(ReminderSmartView.TODAY.label))
+        assertEquals("reminders-list", offer().layer)
+        visibleAfter = setOf(ReminderSortKey.TITLE.label, "High priority", "Clear completed", "Show completed")
+        assertEquals(true, press(REMINDERS_FILTERS_LABEL))
+        assertEquals("reminders-filters", offer().layer)
+        assertEquals(setOf(ReminderSortKey.TITLE.label, "High priority"), offer().targets.map { it.label }.toSet())
+        visibleAfter = listControls
+        assertEquals(true, press(ReminderSortKey.TITLE.label))
+        assertEquals(ReminderSortKey.TITLE, store.uiState.value.sortKey)
+
+        assertEquals(true, fill(REMINDERS_QUICK_ADD_LABEL, "Buy espresso beans"))
         assertEquals("Buy espresso beans", store.uiState.value.quickTitle)
-
-        val afterFill = requireNotNull(actions.offer(assistant, frame()))
-        val addBtn = afterFill.targets.single { it.label == "Add quick reminder" }
-        assertTrue(actions.perform(assistant, frame(), addBtn.id, ScreenInput.Press) == true)
+        assertTrue(store.uiState.value.items.isEmpty())
+        assertFalse(offer().targets.any { it.label == "Add" || it.label == "Add quick reminder" })
+        val seeded = requireNotNull(store.quickCreateFromInput(null))
         assertEquals(1, store.uiState.value.items.size)
+        rendered = requireNotNull(frames.capture(store.uiState.value, listControls, store.editorToday()))
 
-        val openOffer = requireNotNull(actions.offer(assistant, frame()))
-        val newBtn = openOffer.targets.single { it.label == "New reminder" }
-        assertTrue(actions.perform(assistant, frame(), newBtn.id, ScreenInput.Press) == true)
-        assertNotNull(store.uiState.value.editorDraft)
+        val originalAlarms = scheduler.scheduled.toMap()
+        val originalCancellations = scheduler.cancelled.toList()
+        val timingControls = setOf(
+            "Date", "Time", "Today", "Tomorrow", "Next week", "9:00 AM", "12:00 PM", "3:00 PM", "6:00 PM",
+            "Pick date", "Pick time", "Save",
+        )
+        val editorControls = timingControls + setOf(
+            REMINDERS_BACK_LABEL, REMINDERS_TITLE_LABEL, REMINDERS_NOTES_LABEL, ReminderEditorPage.PRIORITY.title,
+        )
+        visibleAfter = editorControls
+        assertEquals(true, press(REMINDERS_NEW_LABEL))
+        val draft = requireNotNull(store.uiState.value.editorDraft)
+        assertEquals("reminders-editor", offer().layer)
+        assertEquals(true, fill(REMINDERS_TITLE_LABEL, "A local draft"))
+        assertFalse(offer().targets.any { it.label in setOf("Pick date", "Pick time", "Save", "Today", "9:00 AM") })
+        val staleTime = offer().targets.single { it.label == "Time" }
+        assertEquals(true, press("Tomorrow"))
+        assertEquals("2026-12-09", store.uiState.value.editorDraft?.dueDate)
+        assertEquals(false, actions.perform(assistant, rendered, staleTime.id, ScreenInput.Press))
+        assertEquals(true, press("Next week"))
+        assertEquals("2026-12-15", store.uiState.value.editorDraft?.dueDate)
+        assertEquals(true, press("Time"))
+        assertEquals(540, store.uiState.value.editorDraft?.dueMinute)
+        assertFalse(offer().targets.any { it.label == "9:00 AM" })
+        assertEquals(true, press("3:00 PM"))
+        assertEquals(900, store.uiState.value.editorDraft?.dueMinute)
+        assertEquals(true, press("Date"))
+        assertNull(store.uiState.value.editorDraft?.dueDate)
+        assertNull(store.uiState.value.editorDraft?.dueMinute)
+        assertNull(store.uiState.value.editorDraft?.alertMinutes)
+        assertFalse(offer().targets.any { it.label == "Next week" || it.label == "6:00 PM" })
+        assertEquals(true, press("Time"))
+        assertEquals("2026-12-08", store.uiState.value.editorDraft?.dueDate)
+        assertEquals(0, store.uiState.value.editorDraft?.alertMinutes)
+        assertEquals(true, press("Time"))
+        assertNull(store.uiState.value.editorDraft?.dueMinute)
+        val oldTitle = offer().targets.single { it.label == REMINDERS_TITLE_LABEL }
+        visibleAfter = setOf(REMINDERS_BACK_LABEL)
+        assertNull(fill(REMINDERS_NOTES_LABEL, "Line one\nLine two"))
+        assertEquals("Line one\nLine two", store.uiState.value.editorDraft?.notes)
+        assertEquals(false, actions.perform(assistant, rendered, oldTitle.id, ScreenInput.Fill("Stale")))
 
-        val ctx = RemindersContextBuilder.fromState(store.uiState.value)
-        assertEquals("reminders", ctx.view)
-        assertEquals("reminders-editor", ctx.screen)
+        rendered = requireNotNull(frames.capture(store.uiState.value, editorControls, store.editorToday()))
+        assertEquals(true, press(ReminderEditorPage.PRIORITY.title))
+        assertEquals("reminders-editor-priority", offer().layer)
+        visibleAfter = editorControls
+        assertEquals(true, press(REMINDERS_BACK_LABEL))
+        assertEquals(draft.visit, store.uiState.value.editorDraft?.visit)
+        assertEquals("A local draft", store.uiState.value.editorDraft?.title)
 
+        visibleAfter = listControls
+        assertEquals(true, press(REMINDERS_BACK_LABEL))
+        assertNull(store.uiState.value.editorDraft)
+        assertEquals(listOf(seeded), store.uiState.value.items)
+
+        assertTrue(store.openEditEditor(seeded.id))
+        visibleAfter = editorControls
+        rendered = requireNotNull(frames.capture(store.uiState.value, editorControls, store.editorToday()))
+        assertEquals("reminders-edit-editor", offer().layer)
+        assertTrue(requireNotNull(store.uiState.value.editorDraft).visit != draft.visit)
+        assertEquals(true, fill(REMINDERS_TITLE_LABEL, "Edited locally"))
+        assertEquals("Edited locally", store.uiState.value.editorDraft?.title)
+        assertEquals("Buy espresso beans", store.uiState.value.items.single().title)
+
+        assertEquals(true, press("Time"))
+        visibleAfter = editorControls - "6:00 PM"
+        assertNull(press("6:00 PM"))
+        assertEquals(1080, store.uiState.value.editorDraft?.dueMinute)
+        assertEquals(true, press("Date"))
+        assertEquals(true, press("Date"))
+        assertEquals("2026-12-08", store.uiState.value.editorDraft?.dueDate)
+        assertEquals(listOf(seeded), persistence.loadItems())
+        assertEquals(originalAlarms, scheduler.scheduled)
+        assertEquals(originalCancellations, scheduler.cancelled)
+
+        val retained = store.uiState.value.editorDraft
+        assertFalse(RemindersAgentOpenHandler.apply(store, VerifiedAgentOpen("alpha://reminders/tab/overdue", "c", 1, null, null)))
+        assertEquals(retained, store.uiState.value.editorDraft)
+        store.closeEditor()
         var replySwitched = false
         val verified = VerifiedAgentOpen(
             uri = "alpha://reminders/tab/overdue",
@@ -367,11 +476,103 @@ class RemindersLogicTest {
     }
 
     @Test
+    fun civilDateLimitsMatchTheReminderModelAndCannotOverflowAlarmsOrRepeat() {
+        val item = ReminderItem(id = "r", title = "Boundary", recurrence = ReminderRecurrence.DAILY)
+        for (date in listOf("+999999999-12-31", "-999999999-01-01", "1969-12-31", "2026-02-29", "+10000-01-01")) {
+            val invalid = item.copy(dueDate = date)
+            assertNull(ReminderTimeMath.parseCivilDate(date))
+            assertNull(ReminderTimeMath.dueEpochMs(invalid, utcZone))
+            assertFalse(ReminderAlarmContract.canFire(invalid, fixedNowMs, utcZone))
+            assertFalse(ReminderTimeMath.isOverdue(invalid, fixedNowMs, utcZone))
+            assertNull(ReminderTimeMath.advanceRecurrenceDate(date, ReminderRecurrence.DAILY))
+        }
+        assertNotNull(ReminderTimeMath.parseCivilDate("1970-01-01"))
+        assertEquals("2028-02-29", ReminderTimeMath.addDays("2028-02-28", 1))
+        assertEquals("2028-02-28", ReminderTimeMath.addDays("2028-02-28", Long.MAX_VALUE))
+        assertEquals("9999-12-31", ReminderTimeMath.addDays("9999-12-31", 1))
+        val last = item.copy(dueDate = "9999-12-31", dueMinute = 1439)
+        assertEquals(Instant.parse("9999-12-31T23:59:00Z").toEpochMilli(), ReminderTimeMath.dueEpochMs(last, utcZone))
+        assertTrue(ReminderAlarmContract.complete(last, fixedNowMs).completed)
+        assertNull(ReminderTimeMath.alertTriggerMs(last.copy(snoozedUntilMs = Long.MAX_VALUE), utcZone))
+        assertNull(ReminderTimeMath.alertTriggerMs(last.copy(dueMinute = -1), utcZone))
+        assertNull(ReminderTimeMath.parseIsoToLocalDateAndMinute(Instant.MAX.toString(), utcZone))
+        assertNull(ReminderTimeMath.parseIsoToLocalDateAndMinute(Instant.MIN.toString(), utcZone))
+        assertNull(ReminderTimeMath.parseIsoToLocalDateAndMinute("9999-12-31T23:59:00Z", ZoneId.of("+01:00")))
+    }
+
+    @Test
+    fun invalidTimingAndQuickAddPreserveDraftAndDatePresetsRespectNoAlert() = runTest {
+        val store = newStore()
+        store.openNewEditor("Check", "2028-02-29", 900)
+        store.updateEditorDraft { it.copy(recurrence = ReminderRecurrence.WEEKLY, alertMinutes = null) }
+        val draft = requireNotNull(store.uiState.value.editorDraft)
+        val today = store.editorToday()
+        val cleared = draft.withDate(false, today)
+        assertNull(cleared.dueDate)
+        assertNull(cleared.dueMinute)
+        assertNull(cleared.alertMinutes)
+        assertEquals(ReminderRecurrence.NONE, cleared.recurrence)
+        assertNull(draft.withTime(false, today).withTime(true, today).alertMinutes)
+        val visible = setOf(REMINDERS_DATE_LABEL, "Due date (YYYY-MM-DD)")
+        val frame = requireNotNull(RemindersScreenFrames().capture(store.uiState.value, visible, today))
+        val surface = requireNotNull(store.remindersScreenSurface(frame) { true })
+        assertEquals(listOf(REMINDERS_DATE_LABEL), surface.controls.map { it.label })
+        store.updateEditorDraft { it.copy(dueDate = "+999999999-12-31") }
+        assertNull(store.saveEditorDraft())
+        assertNotNull(store.uiState.value.editorDraft?.error)
+        store.closeEditor()
+        store.updateQuickTitle("New")
+        assertNull(store.quickCreateFromInput("2026-02-29"))
+        assertEquals("New", store.uiState.value.quickTitle)
+        assertTrue(store.uiState.value.items.isEmpty())
+    }
+
+    @Test
+    fun invalidAgentDatesAndMinutesRefuseOpeningAndTimeUsesCivilHours() {
+        val store = newStore()
+        fun open(query: String) = RemindersAgentOpenHandler.apply(
+            store,
+            VerifiedAgentOpen("alpha://reminders/new?$query", "c", 1, null, null),
+        )
+        assertFalse(open("dueDate=%2B999999999-12-31"))
+        assertFalse(open("dueDate=2026-02-29"))
+        assertFalse(open("dueMinute=1440"))
+        assertFalse(open("time=13pm"))
+        assertNull(store.uiState.value.editorDraft)
+        assertTrue(open("time=9"))
+        assertEquals("2026-12-08", store.uiState.value.editorDraft?.dueDate)
+        assertEquals(540, store.uiState.value.editorDraft?.dueMinute)
+        store.closeEditor()
+        assertTrue(open("dueDate=2028-02-29&dueMinute=9"))
+        assertEquals("2028-02-29", store.uiState.value.editorDraft?.dueDate)
+        assertEquals(9, store.uiState.value.editorDraft?.dueMinute)
+    }
+
+    @Test
+    fun malformedSnapshotTimingNeverBecomesAnUndatedOrMistimedReminder() {
+        fun snapshot(timing: String) = RemindersJsonCodec.parseSnapshot(
+            """{"version":1,"updatedAtMs":1,"lists":[],"items":[{"id":"r","title":"Check",$timing}]}""",
+        )
+        for (timing in listOf(
+            """"dueDate":"+999999999-12-31"""",
+            """"dueDate":20281201""",
+            """"dueDate":"2028-12-01","dueMinute":1440""",
+            """"dueDate":"2028-12-01","dueMinute":3.5""",
+            """"dueDate":null,"dueMinute":0""",
+            """"snoozedUntilMs":9223372036854775807""",
+        )) assertNull(snapshot(timing))
+        assertNotNull(snapshot(""""dueDate":null,"dueMinute":null"""))
+        assertNotNull(snapshot(""""dueDate":"2028-02-29","dueMinute":1439"""))
+    }
+
+    @Test
     fun timeParserAndFormattingHandleClockInputs() {
         assertEquals(14 * 60 + 30, ReminderTimeMath.parseTimeInput("2:30 PM"))
         assertEquals(9 * 60, ReminderTimeMath.parseTimeInput("09:00"))
         assertEquals(0, ReminderTimeMath.parseTimeInput("12:00 am"))
         assertNull(ReminderTimeMath.parseTimeInput("25:99"))
+        assertNull(ReminderTimeMath.parseTimeInput("0:15 PM"))
+        assertNull(ReminderTimeMath.parseTimeInput("13:15 AM"))
         assertEquals("2:30 PM", ReminderTimeMath.formatMinute(14 * 60 + 30))
     }
 
@@ -492,8 +693,9 @@ class RemindersLogicTest {
         store.updateQuickPreset("tomorrow")
         store.openNewEditor()
         store.updateEditorDraft {
-            it.copy(title = "Board", notes = "Gate", subPage = EditorSubPage.PRIORITY, flagged = true)
+            it.copy(title = "Board", notes = "Gate", flagged = true)
         }
+        store.setEditorPage(ReminderEditorPage.PRIORITY)
         val before = store.uiState.value
         store.reloadLocal()
         val next = newStore(disk, owner = owner)
@@ -502,6 +704,7 @@ class RemindersLogicTest {
         assertEquals(before.navView, next.uiState.value.navView)
         assertEquals(before.selectedListId, next.uiState.value.selectedListId)
         assertEquals(before.editorDraft, next.uiState.value.editorDraft)
+        assertEquals(ReminderEditorPage.PRIORITY, next.uiState.value.editorPage)
         assertEquals("Travel", next.uiState.value.searchQuery)
         assertEquals("Pack", next.uiState.value.quickTitle)
         assertEquals("tomorrow", next.uiState.value.quickPreset)

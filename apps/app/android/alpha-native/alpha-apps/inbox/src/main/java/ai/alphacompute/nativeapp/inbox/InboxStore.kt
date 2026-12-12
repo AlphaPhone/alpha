@@ -50,6 +50,13 @@ class InboxStore(
 
     val uiState: StateFlow<InboxUiState> = _uiState.asStateFlow()
 
+    internal fun invalidateListRead() {
+        val state = _uiState.value
+        if (state.activeAccountId == null || !state.isLoadingList) return
+        listRead++
+        _uiState.update { it.copy(isLoadingList = false) }
+    }
+
     fun readSettingsImages(allowed: Boolean) {
         _uiState.update { state ->
             state.copy(
@@ -84,6 +91,15 @@ class InboxStore(
 
     fun consumePendingAuthUrl() {
         _uiState.update { it.copy(pendingAuthUrl = null) }
+    }
+
+    fun setSearchOpen(open: Boolean) {
+        if (!open) updateSearchQuery("")
+        _uiState.update { it.copy(searchOpen = open) }
+    }
+
+    fun setMenuOpen(open: Boolean) {
+        _uiState.update { it.copy(menuOpen = open) }
     }
 
     fun updateSearchQuery(query: String) {
@@ -128,6 +144,7 @@ class InboxStore(
 
     suspend fun refreshAll(): Boolean {
         val request = ++accessRead
+        val list = ++listRead
         _uiState.update { it.copy(isLoadingList = true) }
         val result = cloudClient.fetchAccounts()
         if (request != accessRead) return false
@@ -146,6 +163,7 @@ class InboxStore(
                         switchMailbox(accounts, chosen, InboxConnectionStatus.CONNECTED)
                     } else {
                         _uiState.update { it.copy(accounts = accounts, connectionStatus = InboxConnectionStatus.CONNECTED) }
+                        if (list != listRead) return false
                     }
                     refreshFolderList()
                 }
@@ -176,7 +194,7 @@ class InboxStore(
         refreshFolderList()
     }
 
-    suspend fun selectFolder(folder: MailFolder) {
+    suspend fun selectFolder(folder: MailFolder): Boolean {
         threadRead++
         val accountId = _uiState.value.activeAccountId
         val cached = if (accountId != null) cache.loadFolderMessages(accountId, folder) else emptyList()
@@ -192,9 +210,7 @@ class InboxStore(
                 nextPageToken = null,
             )
         }
-        if (accountId != null) {
-            refreshFolderList()
-        }
+        return refreshFolderList()
     }
 
     suspend fun submitSearch() {
@@ -306,6 +322,7 @@ class InboxStore(
         val account = state.activeAccount ?: return false
         val summary = state.messages.firstOrNull { it.id == messageId } ?: return false
 
+        invalidateListRead()
         val draftId = summary.draftId
         if (!draftId.isNullOrBlank()) {
             return openDraftSummary(account, draftId)
@@ -327,6 +344,7 @@ class InboxStore(
         _uiState.update {
             it.copy(
                 selectedMessageId = messageId,
+                menuOpen = false,
                 threadMessages = initialMessages,
                 shownImageMessageIds = emptySet(),
                 isLoadingThread = true,
@@ -335,7 +353,8 @@ class InboxStore(
 
         val request = ++threadRead
         val res = cloudClient.readThreadOrMessage(account.connectionId, summary.id, summary.threadId)
-        if (request != threadRead || _uiState.value.selectedMessageId != messageId) return false
+        val live = _uiState.value
+        if (request != threadRead || live.activeAccountId != account.connectionId || live.selectedMessageId != messageId) return false
         when (res) {
             is CloudCallResult.Ok -> {
                 res.value.forEach { full ->
@@ -389,14 +408,15 @@ class InboxStore(
         account: GoogleMailAccount,
         draftId: String,
     ): Boolean {
-        if (_uiState.value.isOperating) return false
+        if (_uiState.value.isOperating || _uiState.value.composeDraft != null) return false
         val visit = mailbox
         val request = ++threadRead
         val compose = sendAttempt
         _uiState.update { it.copy(isOperating = true) }
+        val origin = _uiState.value
         return try {
             val res = cloudClient.fetchDraft(account.connectionId, draftId)
-            if (mailbox != visit || threadRead != request || sendAttempt != compose) return false
+            if (mailbox != visit || threadRead != request || sendAttempt != compose || _uiState.value !== origin) return false
             when (res) {
                 is CloudCallResult.Ok -> {
                     val detail = res.value
@@ -611,30 +631,38 @@ class InboxStore(
         }
     }
 
-    suspend fun undoLastAction(): Boolean {
+    suspend fun undoLastAction(active: () -> Boolean = { true }): Boolean {
         val state = _uiState.value
         val pending = state.pendingUndo ?: return false
         val account = state.activeAccount?.takeIf { it.connectionId == pending.accountId } ?: return false
         if (!account.canModify || state.isOperating || state.connectionStatus != InboxConnectionStatus.CONNECTED) return false
         val visit = mailbox
-        _uiState.update { it.copy(pendingUndo = null, isOperating = true) }
+        if (!active()) return false
+        _uiState.update { it.copy(pendingUndo = null, statusNotice = null, isOperating = true) }
+        val origin = _uiState.value
+        fun stillCurrent() = mailbox == visit && active() && _uiState.value === origin
         val res = try {
             when (val current = cloudClient.readThreadOrMessage(account.connectionId, pending.message.id, pending.message.threadId)) {
                 is CloudCallResult.Ok -> {
-                    if (mailbox != visit) return false
+                    if (!stillCurrent()) {
+                        if (mailbox == visit) _uiState.update { it.copy(isOperating = false) }
+                        return false
+                    }
                     val latest = current.value.firstOrNull { it.summary.id == pending.message.id }?.summary
                     val historyId = latest?.historyId
                     if (historyId.isNullOrBlank()) CloudCallResult.Failed("Message changed. Refresh your mailbox.")
-                    else cloudClient.relabelMessage(account.connectionId, pending.undoKind, pending.message.id, historyId) {
-                        mailbox == visit
-                    }
+                    else cloudClient.relabelMessage(account.connectionId, pending.undoKind, pending.message.id, historyId, ::stillCurrent)
                 }
                 else -> current
             }
-        } finally {
+        } catch (failure: Throwable) {
             if (mailbox == visit) _uiState.update { it.copy(isOperating = false) }
+            throw failure
         }
-        if (mailbox != visit) return false
+        if (!stillCurrent()) {
+            if (mailbox == visit) _uiState.update { it.copy(isOperating = false) }
+            return false
+        }
         return when (res) {
             is CloudCallResult.Ok -> {
                 _uiState.update { cur ->
@@ -660,26 +688,31 @@ class InboxStore(
         }
     }
 
-    suspend fun restoreMessage(messageId: String): Boolean {
+    suspend fun restoreMessage(messageId: String, active: () -> Boolean = { true }): Boolean {
         val state = _uiState.value
         val account = state.activeAccount ?: return false
         if (!account.canModify || state.isOperating || state.connectionStatus != InboxConnectionStatus.CONNECTED) return false
         val visit = mailbox
         val target = message(messageId) ?: return false
+        if (!active() || target.historyId.isNullOrBlank()) return false
         val kind = if (state.folder == MailFolder.TRASH || target.labels.contains("TRASH")) {
             "untrash"
         } else {
             "unarchive"
         }
         _uiState.update { it.copy(isOperating = true) }
+        val origin = _uiState.value
+        fun stillCurrent() = mailbox == visit && active() && _uiState.value === origin && message(messageId) == target
         val res = try {
-            cloudClient.relabelMessage(account.connectionId, kind, messageId, target.historyId.orEmpty()) {
-                mailbox == visit && message(messageId) == target
-            }
-        } finally {
+            cloudClient.relabelMessage(account.connectionId, kind, messageId, target.historyId.orEmpty(), ::stillCurrent)
+        } catch (failure: Throwable) {
             if (mailbox == visit) _uiState.update { it.copy(isOperating = false) }
+            throw failure
         }
-        if (mailbox != visit) return false
+        if (!stillCurrent()) {
+            if (mailbox == visit) _uiState.update { it.copy(isOperating = false) }
+            return false
+        }
         return when (res) {
             is CloudCallResult.Ok -> {
                 _uiState.update { cur ->
@@ -845,7 +878,8 @@ class InboxStore(
 
     fun openCompose(initial: ComposeDraft = ComposeDraft()) {
         sendAttempt++
-        _uiState.update { it.copy(composeDraft = initial, isSending = false) }
+        invalidateListRead()
+        _uiState.update { it.copy(composeDraft = initial, menuOpen = false, isSending = false) }
     }
 
     fun openReply(message: MailSummary, replyAll: Boolean = false) {
@@ -999,15 +1033,23 @@ class InboxStore(
     }
 
     suspend fun startGoogleConnect(): String? {
-        return when (val res = cloudClient.initiateGoogleConnect()) {
-            is CloudCallResult.Ok -> {
-                _uiState.update { it.copy(pendingAuthUrl = res.value) }
-                res.value
+        val visit = mailbox
+        _uiState.update { it.copy(pendingConnects = it.pendingConnects + 1) }
+        try {
+            val res = cloudClient.initiateGoogleConnect()
+            if (mailbox != visit) return null
+            return when (res) {
+                is CloudCallResult.Ok -> {
+                    _uiState.update { it.copy(pendingAuthUrl = res.value) }
+                    res.value
+                }
+                else -> {
+                    handleOperationFailure(res)
+                    null
+                }
             }
-            else -> {
-                handleOperationFailure(res)
-                null
-            }
+        } finally {
+            if (mailbox == visit) _uiState.update { it.copy(pendingConnects = it.pendingConnects - 1) }
         }
     }
 

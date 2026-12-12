@@ -188,7 +188,7 @@ class TelegramWave3MediaAndProfileTest {
         store.openChat("user:42")
         val message = store.uiState.value.messages.first { it.id == 11L }
         store.openForwardSheet(message)
-        assertNull(store.telegramScreenSurface(TelegramScreenFrame(store.uiState.value)))
+        assertNull(store.telegramScreenSurface(TelegramScreenFrame(store.uiState.value)) { it(store.uiState.value) })
         assertTrue(TelegramContextBuilder.fromState(store.uiState.value).sensitive)
         val gate = CompletableDeferred<Unit>()
         probe.beforeReply = { path -> if (path.endsWith("/forward") || path.endsWith("/pin")) gate.await() }

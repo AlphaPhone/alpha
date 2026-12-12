@@ -64,8 +64,8 @@ class MapsGuidanceTest {
         )) {
             response = candidate
             preview()
-            val actions = ScreenActions<Any, MapsScreenFrame>(store::mapsScreenSurface)
-            val frame = MapsScreenFrames().capture(state)
+            val actions = ScreenActions<Any, MapsScreenFrame> { store.mapsScreenSurface(it) { _, _ -> null } }
+            val frame = MapsScreenFrames().capture(state, MapTileStyle.LIGHT, null, mapOf(MapsPlacement.Button.CLOSE_DIRECTIONS to Any()))
             assertTrue(actions.offer(Any(), frame)?.targets.orEmpty().none { it.label == "Start navigation" })
             assertFalse(store.startNavigation())
             store.handleParsedIntent(requireNotNull(MapsIntentParser.parseUri("google.navigation:q=0,0.01")))

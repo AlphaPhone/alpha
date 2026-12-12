@@ -549,7 +549,7 @@ function renderProposalCard(proposal, opts = {}) {
       ? "Apply"
       : proposal.kind === "link-device"
         ? "Review"
-        : "Send";
+        : proposal.kind === "screen-draft" ? "Approve" : "Send";
   return `<div class="sig-proposal-card" data-proto-id="${esc(opts.protoId || `signal-proposal-${proposal.id}`)}" style="${compact ? "margin:8px 0 0" : ""}">
     <div class="sig-proposal-eyebrow">
       <span style="display:inline-flex;align-items:center;gap:5px">${icon("sparkles", "ico-sm")} Alpha · ${esc(proposal.title)}</span>
@@ -848,7 +848,7 @@ function renderChatsList(S) {
       </div>` : ""}
     </header>
 
-    ${sig.searchOpen ? `<div class="search-wrap" style="margin:8px 14px 4px"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search chats and messages" value="${esc(sig.searchQuery)}" data-input="sig-search" data-proto-id="signal-search-input" /></div>` : ""}
+    ${sig.searchOpen ? `<div class="search-wrap" style="margin:8px 14px 4px"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search Signal" aria-label="Search Signal" value="${esc(sig.searchQuery)}" data-input="sig-search" data-proto-id="signal-search-input" /></div>` : ""}
 
     <div class="sig-filter-bar" role="tablist" aria-label="Filter Signal chats" data-proto-id="signal-filter-tabs">
       ${filterTabs.map(([k, label, count]) => `<button type="button" class="sig-filter-tab ${sig.filter === k ? "active" : ""}" role="tab" aria-selected="${sig.filter === k}" data-act="sig-filter" data-filter="${k}" data-proto-id="signal-filter-${k}">
@@ -897,6 +897,10 @@ function signalVoiceBar(rec) {
       : `<span class="sig-rec-dot" aria-hidden="true"></span><span>Recording</span>
         <button type="button" class="btn btn-primary" data-act="sig-voice-stop" data-proto-id="signal-voice-stop">Stop</button>`}
   </div>`;
+}
+
+function signalComposerLabel(sig, chat) {
+  return sig.pendingAttachment?.chatId === chat.id ? "Add a caption to send" : "Signal message";
 }
 
 function renderThread(S, chat) {
@@ -1021,7 +1025,7 @@ function renderThread(S, chat) {
     </header>
 
     ${sig.inChatSearchOpen ? `<div class="sig-inchat-search" data-proto-id="signal-inchat-search-bar">
-      <div class="search-wrap" style="flex:1;margin:0"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search in ${esc(chat.title)}" value="${esc(sig.inChatSearchQuery)}" data-input="sig-inchat-search" data-proto-id="signal-inchat-search-input" /></div>
+      <div class="search-wrap" style="flex:1;margin:0"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search messages in chat" aria-label="Search messages in chat" value="${esc(sig.inChatSearchQuery)}" data-input="sig-inchat-search" data-proto-id="signal-inchat-search-input" /></div>
       ${q ? `<span class="tabular" style="font-size:12px;color:var(--muted-foreground);padding:0 4px" data-proto-id="signal-inchat-match-count">${matchIds.length ? `${activeMatchIdx + 1}/${matchIds.length}` : "0"}</span>` : ""}
       <button type="button" class="icon-btn" ${matchIds.length < 2 ? "disabled" : ""} data-act="sig-inchat-prev" aria-label="Previous match" data-proto-id="signal-inchat-prev">${icon("chevronUp", "ico-sm")}</button>
       <button type="button" class="icon-btn" ${matchIds.length < 2 ? "disabled" : ""} data-act="sig-inchat-next" aria-label="Next match" data-proto-id="signal-inchat-next">${icon("chevronDown", "ico-sm")}</button>
@@ -1083,7 +1087,7 @@ function renderThread(S, chat) {
                 <button type="button" class="icon-btn" data-act="sig-clear-compose-ctx" aria-label="Cancel edit">${icon("x", "ico-sm")}</button>
               </div>` : ""}
               ${attaching ? `<div class="sig-composer-strip" data-proto-id="signal-attachment-pending">
-                <span>${esc(pending.media.name)} · Add a caption</span>
+                <span>${esc(pending.media.name)} · Add a caption to send</span>
                 <button class="icon-btn" data-act="sig-discard-media" aria-label="Remove attachment">${icon("x", "ico-sm")}</button>
               </div>` : ""}
               ${sig.voiceRecording
@@ -1095,7 +1099,7 @@ function renderThread(S, chat) {
                         : `${icon("messages", "ico-sm")}<span>Chat</span>`}
                     </button>
                     ${sig.composerMode === "chat" && !attaching && !editTarget && !replyTarget ? `<button type="button" class="icon-btn" data-act="sig-open-sheet" data-sheet="attach" aria-label="Attach media" data-proto-id="signal-composer-attach">${icon("plus")}</button>` : ""}
-                    <input class="sig-composer-input" maxlength="4096" placeholder="${sig.composerMode === "alpha" ? `Ask Alpha about ${chat.title}…` : "Signal message"}" value="${esc(sig.composerText)}" data-input="sig-composer" data-enter="sig-composer-send" data-proto-id="signal-composer-input" />
+                    <input class="sig-composer-input" maxlength="4096" placeholder="${sig.composerMode === "alpha" ? `Ask Alpha about ${chat.title}…` : signalComposerLabel(sig, chat)}" value="${esc(sig.composerText)}" data-input="sig-composer" data-enter="sig-composer-send" data-proto-id="signal-composer-input" />
                     ${sig.composerText.trim()
                       ? `<button type="button" class="icon-btn primary" data-act="sig-composer-send" aria-label="${sig.composerMode === "alpha" ? "Ask Alpha" : "Send"}" data-proto-id="signal-composer-send">${icon("arrowUp")}</button>`
                       : attaching || editTarget || replyTarget || sig.composerMode !== "chat" ? "" : `<button type="button" class="icon-btn" data-act="sig-voice-start" aria-label="Record voice message" data-proto-id="signal-composer-mic">${icon("mic")}</button>`}
@@ -1699,6 +1703,7 @@ function renderSignalAlphaPanel(S) {
       : "Signal · Chats";
 
   const quickChips = [
+    ["Describe screen", "Describe the screen"],
     ["Summarize unread", "Summarize unread Signal messages"],
     ["Draft reply", chat ? `Draft reply to ${chat.title}` : "Draft reply to Maya Chen"],
     ["Search messages", "Search Signal for Studio B"],
@@ -1865,6 +1870,60 @@ function renderSignalToolbarSlot(S) {
 }
 
 // ── Signal Agentic Prompt Helper ─────────────────────────────────────────────
+function signalScreenAvailable(sig, reviewId) {
+  return !isSignalSensitive(sig) && !sig.sheet && !sig.actionMsgId && !sig.deleteConfirm && !sig.signOutConfirm
+    && !sig.voiceRecording && !sig.imagePreview && !sig.replyToMsgId && !sig.editingMsgId
+    && !sig.proposals.some((proposal) => proposal.id !== reviewId && proposal.status === "pending");
+}
+
+function retireSignalScreenReviews(sig) {
+  for (const proposal of sig.proposals) {
+    if (proposal.kind === "screen-draft" && proposal.status === "pending") proposal.status = "declined";
+  }
+}
+
+function signalScreenReply(sig, chat, prompt) {
+  const command = /^(describe the screen|press (.+)|fill (.+?) with ([\s\S]+))$/iu.exec(prompt);
+  if (!command) return null;
+  if (!signalScreenAvailable(sig)) return { text: "I couldn’t see the active Signal screen." };
+  const [, , button, field, value] = command;
+  const conversation = canComposeSignal(sig, chat);
+  const draftLabel = conversation && sig.composerMode === "chat" ? signalComposerLabel(sig, chat) : null;
+  const canGoBack = conversation && !sig.pendingAttachment && !sig.composerText.trim();
+  const labels = conversation
+    ? [...(canGoBack ? ["Back to chats"] : []), "Search in chat", ...(sig.inChatSearchOpen ? ["Search messages in chat"] : []),
+      ...(draftLabel ? [draftLabel] : [])]
+    : chat ? [] : ["Search Signal"];
+  const name = (button ?? field)?.toLowerCase();
+  if (!name) return { text: labels.length ? `Visible controls include ${labels.join(", ")}.` : "I couldn’t see the active Signal screen." };
+  if (button && !chat && name === "search signal") {
+    sig.searchOpen = !sig.searchOpen;
+    if (!sig.searchOpen) sig.searchQuery = "";
+  } else if (button && conversation && name === "search in chat") {
+    sig.inChatSearchOpen = !sig.inChatSearchOpen;
+    if (!sig.inChatSearchOpen) sig.inChatSearchQuery = "";
+  } else if (field && !chat && sig.searchOpen && name === "search signal") {
+    sig.searchQuery = value;
+  } else if (field && conversation && sig.inChatSearchOpen && name === "search messages in chat") {
+    sig.inChatSearchQuery = value;
+  } else if ((field && name === draftLabel?.toLowerCase() && value.length <= 4096) ||
+      (button && canGoBack && name === "back to chats")) {
+    const id = `screen-${sig.alphaMessages.length}`;
+    const back = Boolean(button);
+    sig.proposals.unshift({
+      id, kind: "screen-draft", chatId: chat.id, originalDraft: sig.composerText, back,
+      attachment: sig.pendingAttachment,
+      title: back ? "Return to chats" : `Fill ${draftLabel}`,
+      text: back ? "Going back can discard the current unsent draft." : value,
+      status: "pending",
+    });
+    return { text: "Review this screen action.", proposalId: id };
+  } else {
+    return { text: "I couldn’t find that available control on the current Signal screen." };
+  }
+  return { text: "Done." };
+}
+
 function runSignalAlphaPrompt(S, rawPrompt, ctx) {
   const sig = S.signal;
   const prompt = String(rawPrompt || "").trim();
@@ -1874,6 +1933,12 @@ function runSignalAlphaPrompt(S, rawPrompt, ctx) {
 
   sig.alphaMessages.push({ id: `sau-${Date.now()}`, role: "user", text: prompt });
   sig.alphaDraft = "";
+
+  const screenReply = signalScreenReply(sig, chat, prompt);
+  if (screenReply) {
+    sig.alphaMessages.push({ id: `saa-${sig.alphaMessages.length}`, role: "assistant", ...screenReply });
+    return;
+  }
 
   if (lower.includes("summarize") || lower.includes("unread")) {
     const unread = sig.chats.filter((c) => c.unread > 0 && c.requestState === "accepted");
@@ -2363,6 +2428,7 @@ P.registerDomain("signal", {
       if (sig.pendingAttachment && (sig.pendingAttachment.chatId !== chat.id || sig.composerMode !== "chat" || sig.editingMsgId || sig.replyToMsgId)) return;
       if (sig.composerMode === "alpha") {
         sig.composerText = "";
+        retireSignalScreenReviews(sig);
         sig.alphaPanelOpen = true;
         runSignalAlphaPrompt(S, text, ctx);
         return;
@@ -2599,6 +2665,28 @@ P.registerDomain("signal", {
       if (sig.stage !== "authenticated" || !prop || prop.status !== "pending") return;
       if (prop.kind !== "link-device" && !sig.chats.some(c => c.id === prop.chatId)) return;
       if (prop.kind === "send" && !prop.text?.trim()) return;
+      if (prop.kind === "screen-draft") {
+        const chat = getActiveChat(sig);
+        if (S.view !== "Signal" || !sig.alphaPanelOpen || !signalScreenAvailable(sig, prop.id)
+            || chat?.id !== prop.chatId || !canComposeSignal(sig, chat)
+            || sig.composerMode !== "chat" || sig.composerText !== prop.originalDraft
+            || sig.pendingAttachment !== prop.attachment || (prop.back && (sig.pendingAttachment || sig.composerText.trim()))) {
+          prop.status = "declined";
+          ctx.showToast("The Signal screen changed");
+          return;
+        }
+        if (prop.back) {
+          sig.activeChatId = null;
+          sig.inChatSearchOpen = false;
+          sig.inChatSearchQuery = "";
+          sig.replyToMsgId = null;
+          sig.composerText = "";
+        } else {
+          sig.composerText = prop.text;
+        }
+        prop.status = "approved";
+        return;
+      }
       prop.status = "approved";
       if (sig.stagedDraft?.proposalId === prop.id) sig.stagedDraft = null;
       if (prop.kind === "send") {
@@ -2877,8 +2965,15 @@ P.registerDomain("signal", {
     },
 
     // Integrated Ask Alpha Panel
-    "sig-alpha-open": (S) => { S.signal.alphaPanelOpen = true; S.signal.overflowOpen = false; },
-    "sig-alpha-close": (S) => { S.signal.alphaPanelOpen = false; },
+    "sig-alpha-open": (S) => {
+      retireSignalScreenReviews(S.signal);
+      S.signal.alphaPanelOpen = true;
+      S.signal.overflowOpen = false;
+    },
+    "sig-alpha-close": (S) => {
+      retireSignalScreenReviews(S.signal);
+      S.signal.alphaPanelOpen = false;
+    },
     "sig-alpha-quick": (S, el, ctx) => { runSignalAlphaPrompt(S, el.dataset.prompt, ctx); },
     "sig-alpha-send": (S, _el, ctx) => { runSignalAlphaPrompt(S, S.signal.alphaDraft, ctx); },
   },
@@ -2921,6 +3016,7 @@ P.registerDomain("signal", {
   changes: {
     "jump-signal-flow": (S, el) => {
       const f = el.value;
+      retireSignalScreenReviews(S.signal);
       S.view = "Signal";
       S.signal.sheet = null;
       S.signal.alphaPanelOpen = false;

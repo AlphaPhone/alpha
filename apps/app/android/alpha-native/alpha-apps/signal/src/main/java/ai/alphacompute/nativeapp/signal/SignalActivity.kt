@@ -258,7 +258,9 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     private lateinit var contactPhotoLoader: AlphaContactPhotoLoader
     private lateinit var store: SignalStore
     private var activeSession by mutableStateOf<ResidentSession?>(null)
-    private val frameCache = SignalScreenFrameCache()
+    private val mounts = SignalScreenMounts(::publishScreen)
+    private val frameCache = SignalScreenFrameCache(mounts)
+    private var screenForeground = false
     private var renderedState: SignalUiState? = null
     private var isActivityResumed by mutableStateOf(false)
     private val voiceMedia by lazy { AndroidChatVoiceMedia(application) }
@@ -320,7 +322,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                 contextPublisher.clear()
                 if (binding != null) store = binding.store
                 activeSession = binding?.session
-                currentScreen()
+                publishScreen()
             }
         }
         if (savedInstanceState == null) intent?.let(::acceptIntent)
@@ -373,6 +375,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     sessions.pendingIntent?.let { queued ->
                         sessions.pendingIntent = null
                         handleIntent(queued)
+                        publishScreen()
                     }
                 }
             }
@@ -439,6 +442,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
             androidx.compose.runtime.key(visit) {
                 SignalScreen(
+                    mounts = mounts,
                     uiState = uiState,
                     contactPhotoLoader = contactPhotoLoader,
                     onRetryStatus = { submit { refreshStatusAndData() } },
@@ -474,7 +478,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                             if (query.isBlank()) submit { runSearch() }
                         }
                     },
-                    onRunSearch = { submit { runSearch() } },
+                    onRunSearch = { edit -> submit { runSearch(edit) } },
                     onOpenChat = { chatId, title -> submit { openChat(chatId, fallbackTitle = title) } },
                     onCloseChat = { submit { closeChat() } },
                     onCreateChat = { recipient, title -> submit { createNewChat(recipient, title) } },
@@ -490,6 +494,11 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                         if (store.uiState.value === uiState) submit { sendMessage(userInitiatedTap = true) }
                     },
                     onRequestAiDraft = { submit { generateAiDraftReply() } },
+                    onOverlayChange = { if (sameVisit()) store.setOverlay(it) },
+                    onActionTarget = { if (sameVisit()) store.setActionTarget(it) },
+                    onPhotoViewerChange = {
+                        if (sessions.isCurrent(store) && visit == store.chatVisit) store.setPhotoViewerOpen(it)
+                    },
                     onStartReply = { if (sameVisit()) store.startReply(it) },
                     onCancelReply = { if (sameVisit()) store.cancelReply() },
                     onStartEdit = { if (sameVisit()) store.startEdit(it) },
@@ -523,7 +532,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     },
                     onInChatSearchToggle = store::setInChatSearchOpen,
                     onInChatSearchQueryChange = store::updateInChatSearchQuery,
-                    onRunInChatSearch = { submit { runInChatSearch() } },
+                    onRunInChatSearch = { edit -> submit { runInChatSearch(edit) } },
                     onOpenSafetyNumber = { chatId -> submit { openSafetyNumber(chatId) } },
                     onVerifySafetyNumber = { chatId -> submit { verifySafetyNumber(chatId, displayedNumber) } },
                     onCloseSafetyNumber = store::closeSafetyNumber,
@@ -550,14 +559,17 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
             }
 
             SideEffect {
-                renderedState = uiState
-                currentScreen()
+                if (sessions.isCurrent(store)) {
+                    renderedState = uiState.takeUnless { reviewingVoice }
+                    publishScreen()
+                }
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        screenRendered(frameCache.rendered(null))
         currentVoice?.cancel()
         acceptIntent(intent)
     }
@@ -592,6 +604,8 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        renderedState = null
+        publishScreen()
         currentVoice?.cancel()
         sessions.setResumed(false)
         contextPublisher.clear()
@@ -610,14 +624,24 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
         super.onDestroy()
     }
 
-    override fun currentScreen(): SignalScreenFrame? {
-        val state = if (currentVoice?.stage == null && activeSession != null && activeSession === agentClient.ownerSession.value) {
-            store.uiState.value.takeIf { it === renderedState && !it.checkingIdentity }
-        } else null
-        return frameCache.frame(state).also(::screenRendered)
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        screenForeground = topResumed
+        publishScreen()
     }
 
-    override fun describeScreen(state: SignalScreenFrame) = store.signalScreenSurface(state)
+    private fun publishScreen() {
+        screenRendered(currentScreen())
+    }
+
+    override fun currentScreen(): SignalScreenFrame? {
+        val rendered = renderedState?.takeIf {
+            screenForeground && isActivityResumed && currentVoice?.stage == null && activeSession != null &&
+                activeSession === agentClient.ownerSession.value && sessions.isCurrent(store) && !it.checkingIdentity
+        }
+        return frameCache.rendered(rendered)?.takeIf { it.state === store.uiState.value }
+    }
+
+    override fun describeScreen(state: SignalScreenFrame) = store.signalScreenSurface(state, frameCache)
 
     private fun launchPhotoPicker() {
         if (sessions.pendingImportVisit != null || store.hasPendingExport) return

@@ -552,14 +552,27 @@ Nothing hidden is described: not what is not drawn, what a page or sheet
 covers, the Home screen behind an open view, the content of a frame from
 another origin (a frame of Alpha's own adds only its visible text) or of a
 native surface that provides no app-owned screen description. The signed
-standalone Inbox describes **Sign in to Alpha** while its empty signed-out
-landing is in front. This offer carries no action handles and retires when
-search, Account or another view covers or replaces the landing. The owner
-opens sign-in directly.
+standalone and native Inbox describe **Sign in to Alpha** while the empty
+signed-out landing is in front. Search, Account, authentication, reconnect
+or another view covering that landing withdraws the description. Ordinary
+native Contacts and Camera can name **Contacts off** and **Allow camera
+access** respectively while the app's own notice is fully visible. These
+notices carry only the heading. No control or action handle goes with it.
+The owner signs in and grants permissions directly.
 
 On the native Notes list and editor, the elected Alpha assistant and Notes verify each
-other's app identity and signer. The list offers its search, layout and
-New note controls. Native Notes, Phone Recents and Contacts, and the
+other's app identity and signer. The list offers New note and Search notes
+when drawn. Search notes opens the search field. Close search clears it
+and brings the toolbar back. Notes options offers the drawn menu choices.
+With notes to show, Grid view or List view changes the layout and confirms
+when the list returns. Select opens selection. Ask Alpha can press Done
+while the selection is empty. Recently deleted exposes only the panel
+heading, without counts or contents. New folder opens a local draft while
+there is room for a folder. The owner reviews filling **Folder name** or
+pressing **Cancel** on that same draft. A fill confirms only when the
+dialog draws the requested name. The description omits the name. The
+owner selects notes, creates and manages folders, restores notes and
+deletes them. A covered list offers none of its underlying controls. Native Notes, Phone Recents and Contacts, and the
 native Messages list offer their search field while it is fully visible.
 A fill uses the owner's query handler and confirms when the same field
 draws the exact query on the current list. They offer **Clear search**
@@ -596,8 +609,10 @@ editor to be drawn. Appending the result stays with the owner. The screen
 offer shares no analysis contents, stored note text or field values.
 Leaving the screen, changing the shown view or acting once retires the
 offer. The native Phone app uses the same
-signed foreground offer for its Recents, Contacts, and Keypad navigation
-buttons, and its labeled search field where drawn.
+signed foreground offer for its Recents, Contacts, Keypad and Voicemail
+navigation buttons. The active tab is named, with its labeled search field
+where drawn. Voicemail exposes navigation and search only. Recordings,
+transcripts, playback and deletion stay with the owner.
 Contacts can open New contact. While that draft is in front, it offers
 Name, Phone, Label (optional) and Cancel. Filling any of these single-line
 fields keeps the draft open. Cancel drops the draft without saving. The
@@ -919,9 +934,60 @@ It also offers Find in page, whose search field and Close find in page
 stay bound to that page. When the signed Browser offers both Previous match
 and Next match with action handles, Core can use those two buttons on that
 same Find in page view. The screen offer withholds the query and matches.
+The signed native Browser offers its mounted address editor, menu, tabs,
+library and Find controls through the elected Assistant. On a blank
+normal tab the mounted **Search Google or type a URL** field takes a local
+draft. **Clear search** empties it. The draft stays in memory on that tab alone.
+Changing tabs retires its controls. Only the owner submits a search,
+and the query stays off the offer. A normal page
+must report a current completed secure document and pass the page's
+sensitivity check before its controls are offered. The native offer
+confirms a change against the composed Browser view in that same tab, or
+the new blank tab when explicitly opened.
 Private and sensitive Browser views withhold their offers. Signed-in Telegram
 and Slack can switch their public filters without sharing account values,
 counts, or message contents.
+On a normal Browser page, a question about its contents can use the
+page the owner allowed Browser to share. A URL alone does not permit an
+image or page text. The same tab, revision and page must still be shared
+when Core sends the request or retries it. Opening a menu or visiting a
+private page retires that context. Native controls never fall back to
+reading the underlying window.
+
+In the native apps, the current rendered view decides which of these
+controls are present. The Browser, Calendar and Clock descriptions identify
+the active tab, panel or editor by its public purpose, without the address,
+event or draft values. A Calendar refresh that returns to the same view
+needs a fresh rendering before its controls work again, including when the
+owner has declined calendar access. Maps can edit Search, zoom, change map style,
+open a visible result by position and close results, directions, saved
+places or place details. The offer omits queries, places and coordinates.
+Camera can switch lenses or zoom on the live preview without publishing
+a scan or media path. Photos can search, switch tabs, open a visible
+item by position, navigate the viewer, operate playback and inspect or
+close the information panel without disclosing the media or its details.
+Files can move between categories and the library, use the tools and
+filter panels, and navigate a preview. Private paths, filenames and
+drafts stay off the offer. Wallet exposes section changes and the visible
+Receive button only. It withholds account details, balances and transfers.
+
+In a connected Slack workspace, the agent can search, use filters,
+refresh and find a person. A loaded channel or thread can offer a
+reviewed unsent draft. Changing the account, chat or thread invalidates
+the previous controls. Inbox can search, filter and navigate folders,
+including Drafts and Trash. Forward and Reply open local drafts. The
+owner reviews edits to To, Cc, Subject and the message body in a draft.
+Restore to Inbox requires review of a change to the same open message.
+Undo requires review while the same notice is visible on the list.
+If the notice disappears or changes, that approval expires. Moving a
+message to Trash and sending it stay with the owner.
+Native Workflows can search routines and apply the visible
+[filter choices](../workflows/list.md) together. It can open the add
+menu. The owner reviews changes to Name and Instructions on a new draft.
+Sending chat messages, saving a
+workflow and scheduling it remain with the owner. An interrupted review is
+unavailable. Only a decision on the same visible card counts.
+
 In AlphaCore's floating Ask Alpha sheet, the Android Assistant gesture or
 a tap on the floating Ask Alpha pill or microphone opens the elected
 Assistant's session. It can carry the same Notes list description while See
@@ -933,16 +999,21 @@ view and revision in both the observation and the description. Opening the
 native sheet can start WebView engine preparation asynchronously on an owned
 view. The hidden screen worker opens when a live request needs it after the
 engine is ready. A request retired during startup cannot reach that worker.
-Closing
-the sheet or turning See screen off ends that permission. The complete
-owner request **Hide Ask Alpha** or **Press Hide Ask Alpha** uses the
-visible Hide control of the current floating sheet when it is idle and
-unlocked. It closes that sheet through the same handler as tapping Hide.
-**What controls are on the Ask Alpha sheet?** uses the current sheet's
-drawn header and composer to name their visible controls and the screen
-sharing setting. Typing and submitting **Press See screen** uses that sheet's
-visible sharing toggle and confirms the changed setting when the control can
-be used. Typing and submitting **Press Voice dictation** removes that command
+Closing the sheet or turning See screen off ends that permission.
+**What controls are on the Ask Alpha sheet?** names the controls on the
+current header, open panels and composer after the request clears. It reports
+the See screen setting. The owner changes that preference in Settings.
+**Press Minimize chat**, **Hide Ask Alpha** and **Press Hide Ask Alpha**
+use the same visible minimize control on the unlocked, idle sheet.
+The owner can expand or shrink chat, open and close history, start a new
+chat and open the attachment panel to search chat. Appending **on the Ask
+Alpha sheet** to a named press distinguishes it from the same label in the
+app behind the sheet. **Fill Search messages on the Ask Alpha sheet with**
+and a value updates only the mounted search field.
+The owner can move between matches and close search. The sheet never
+lists message contents, search terms or past conversation titles. Local
+navigation cannot send a message, select a file or start recording.
+Typing and submitting **Press Voice dictation** removes that command
 from the current composer and uses the sheet's visible microphone control,
 with the normal microphone permission and capture status. A recording
 started by the sheet's dictation control keeps going when the sheet collapses
@@ -971,6 +1042,8 @@ composer with the literal value. It confirms only after reading that value
 back from the mounted composer. Turning off See screen, covering or retiring
 the sheet, or starting a review withholds the fill. The value remains a
 draft in the owner's field and the local confirmation does not repeat it.
+A spoken, suggested or attachment-bearing local fill cannot send that value
+as a chat request.
 An ordinary Core sheet can fill its own field even when the app behind it
 cannot supply an Assist description. A retired Assist visit cannot carry a
 fill into a newly opened sheet.

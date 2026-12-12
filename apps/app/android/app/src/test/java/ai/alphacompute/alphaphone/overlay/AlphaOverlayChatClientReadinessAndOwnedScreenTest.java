@@ -188,10 +188,12 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent read the page I have open in Browser"
     @Test
     public void captureUnderlyingScreenWithSeeScreenOffDropsActiveContext() throws Exception {
         Class<?> recordClass = Class.forName(AlphaContextRegistryService.class.getName() + "$ActiveContext");
         String snapshotJson = new JSONObject()
+            .put("screen", "page").put("focusedEntityId", "tab-1")
             .put("summary", "Example Article")
             .put("sensitive", false)
             .put("browserPage", new JSONObject()
@@ -215,7 +217,8 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         );
         Object previous = ReflectionHelpers.getStaticField(AlphaContextRegistryService.class, "currentContext");
         ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", active);
-        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, new RecordingListener())) {
+        RecordingListener listener = new RecordingListener();
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
             AlphaOverlayChatClient.ScreenSnapshot hidden = client.captureUnderlyingScreen(false);
             assertEquals("", hidden.packageName);
             assertEquals("", hidden.summary);
@@ -228,6 +231,31 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             assertEquals("ai.alphacompute.native.browser", shared.packageName);
             assertNotNull(shared.browserPage);
             assertEquals("https://example.com/article", shared.browserPage.url());
+            var requests = new CopyOnWriteArrayList<JSONObject>();
+            client.setPageReaderForTest(source -> AlphaOverlayChatClient.mergeFreshBrowserPage(source,
+                snapshotJson.replace("Private article body", "Fresh article body")));
+            var channel = newTestChannel("Article summary", requests);
+            assertTrue(channel.open(1L, "browser-token", Path.of("/tmp/browser.sock")));
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 3_000L, 30L);
+            var metadata = new JSONObject().put("screen", new JSONObject().put("view", "browser")
+                .put("layer", "browser-page").put("controls", new JSONArray().put(
+                    new JSONObject().put("role", "button").put("label", "Edit address"))));
+            AlphaOverlayChatClient.NotesReader offer = (current, reply) -> reply.accept(
+                new AlphaNativeScreen.Description(metadata, "Browser", current));
+            var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                turn -> turn.end(AlphaCoreScreenTurn.End.FAILED, ""), () -> null);
+            client.sendPrompt("Summarize this page", shared, true, false, offer, access, () -> true, null);
+            assertTrue(listener.settled.await(5, TimeUnit.SECONDS));
+            assertEquals(List.of("Article summary"), listener.replies);
+            assertEquals("Fresh article body", requests.get(0).getJSONObject("metadata").getJSONObject("browserPage").getString("text"));
+
+            ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", null);
+            var stopped = new CountDownLatch(1);
+            listener.nextSettled.set(stopped);
+            client.sendPrompt("Summarize this page", shared, true, false, offer, access, () -> true, null);
+            assertTrue(stopped.await(5, TimeUnit.SECONDS));
+            assertEquals(1, requests.size());
+            assertTrue(listener.errors.isEmpty());
         } finally {
             ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", previous);
         }
@@ -731,10 +759,15 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     }
 
     private static AgentChannel newTestChannel(String replyText) {
+        return newTestChannel(replyText, new ArrayList<>());
+    }
+
+    private static AgentChannel newTestChannel(String replyText, List<JSONObject> requests) {
         ChannelPolicy policy = new ChannelPolicy();
         assertTrue(policy.loadRouteTable(
             ChannelPolicy.CallerKind.RENDERER,
-            "[{\"method\":\"POST\",\"path\":\"/api/conversations\",\"stream\":false},"
+            "[{\"method\":\"GET\",\"path\":\"/api/status\",\"stream\":false},"
+                + "{\"method\":\"POST\",\"path\":\"/api/conversations\",\"stream\":false},"
                 + "{\"method\":\"POST\",\"path\":\"/api/conversations/conv-boot/messages/stream\",\"stream\":true}]"
         ));
         AgentSocketClient socket = new AgentSocketClient(path -> new AgentSocketClient.Link() {
@@ -749,8 +782,8 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                     JSONObject req = new JSONObject(request.toString(StandardCharsets.UTF_8));
                     String id = req.getString("id");
                     String reqPath = req.getJSONObject("payload").getString("path");
-                    if ("/api/conversations".equals(reqPath)) {
-                        String body = "{\"conversation\":{\"id\":\"conv-boot\",\"roomId\":\"room-boot\"}}";
+                    if ("/api/conversations".equals(reqPath) || "/api/status".equals(reqPath)) {
+                        String body = "/api/status".equals(reqPath) ? "{\"serverInstanceId\":\"test-agent\"}" : "{\"conversation\":{\"id\":\"conv-boot\",\"roomId\":\"room-boot\"}}";
                         JSONObject result = new JSONObject()
                             .put("status", 200)
                             .put("bodyBase64", Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8)));
@@ -761,6 +794,8 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                             + "\n";
                         return new ByteArrayInputStream(frame.getBytes(StandardCharsets.UTF_8));
                     }
+                    String body = req.getJSONObject("payload").getString("bodyBase64");
+                    requests.add(new JSONObject(new String(Base64.getDecoder().decode(body), StandardCharsets.UTF_8)));
                     String sse = "data: " + new JSONObject().put("type", "done").put("fullText", replyText) + "\n\n";
                     String frames = new JSONObject().put("id", id).put("stream", "response").put("status", 200) + "\n"
                         + new JSONObject().put("id", id).put("stream", "chunk")

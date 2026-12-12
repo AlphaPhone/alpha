@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.photos
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.test.runTest
@@ -77,6 +78,12 @@ class PhotosLogicTest {
         assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, rejected)
         assertNull(store.uiState.value.activeViewerItem)
         assertFalse(PhotosAgentOpenHandler.apply(store, VerifiedAgentOpen("alpha://photos/invalid", "claim", 2, "n", null)))
+        val beforeTools = store.navigationRevision
+        store.setToolsOpen(true)
+        store.setSearchExpanded(true)
+        val previous = VerifiedAgentOpen("alpha://photos/newest", "claim", 3, "n", null)
+        assertFalse(PhotosAgentOpenHandler.apply(store, previous, beforeTools))
+        assertNull(store.uiState.value.activeViewerItem)
     }
 
     @Test
@@ -263,7 +270,9 @@ class PhotosLogicTest {
         val ctx = PhotosContextBuilder.fromState(store.uiState.value)
         assertEquals("photos", ctx.view)
         assertEquals("viewer", ctx.screen)
-        assertEquals("content://media/external/images/media/1", ctx.focusedEntityId)
+        assertNull(ctx.focusedEntityId)
+        assertFalse(ctx.toString().contains(sampleItems.first().displayName))
+        assertFalse(ctx.toString().contains(sampleItems.first().uriString))
 
         var refusedErr: String? = null
         val badHost = VerifiedAgentOpen(
@@ -278,46 +287,125 @@ class PhotosLogicTest {
         assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, refusedErr)
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun screenActionsSupportGallerySearchTabsAndAskAlphaInViewer() = runTest {
         val store = PhotosStore()
         store.setPermissionState(PhotosPermissionState.FULL)
         store.replaceItems(sampleItems)
-        var askedAlphaItem: PhotoItem? = null
-
-        val actions = ScreenActions<String, PhotosUiState> { state ->
-            store.photosScreenSurface(
-                state = state,
-                onShare = { true },
-                onAskAlpha = { item ->
-                    askedAlphaItem = item
-                    true
-                },
-                onRequestDelete = { true },
-                onOpenCamera = { true },
-                onRequestPermission = { true },
-            )
+        val frames = PhotosScreenFrames()
+        val caller = Any()
+        val mounts = mutableMapOf<PhotoTarget, PhotoMount>()
+        var drawField = true
+        var drawViewer = true
+        var playing = true
+        var completed = false
+        fun draw(): PhotosScreenFrame? {
+            val state = store.uiState.value
+            val targets = mutableListOf<PhotoTarget>()
+            fun button(label: String) { targets.add(PhotoTarget.Button(label)) }
+            when {
+                state.isInfoSheetOpen -> button(PHOTOS_CLOSE_INFO_LABEL)
+                state.activeViewerUri != null -> if (drawViewer) {
+                    button(PHOTOS_CLOSE_VIEWER_LABEL)
+                    button(PHOTOS_INFO_LABEL)
+                    button(PHOTOS_NEXT_LABEL)
+                    button(PHOTOS_PREVIOUS_LABEL)
+                    button(PHOTOS_SHARE_LABEL)
+                    button(PHOTOS_DELETE_LABEL)
+                    if (state.activeViewerItem?.kind == MediaKind.VIDEO) {
+                        val label = if (playing) "Pause" else "Play"
+                        button(label)
+                        mounts.getOrPut(PhotoTarget.Button(label)) {
+                            PhotoMount {
+                                playing = !playing
+                                !completed
+                            }
+                        }
+                    }
+                }
+                state.toolsOpen -> button(if (state.showSearchField) "Hide search" else "Search")
+                else -> {
+                    button(PHOTOS_TOOLS_LABEL)
+                    if (state.selectedAlbumId != null) button(PHOTOS_BACK_ALBUM_LABEL)
+                    else PhotosTab.entries.forEach { button(it.label) }
+                    if (state.showSearchField && (drawField || state.searchQuery.isEmpty())) {
+                        targets.add(PhotoTarget.Field(state.searchQuery))
+                        button(CLEAR_SEARCH_LABEL)
+                    }
+                    if (state.selectedTab == PhotosTab.ALBUMS && state.selectedAlbumId == null) {
+                        targets.add(PhotoTarget.Album(1, "camera"))
+                    } else {
+                        state.visibleItems.firstOrNull()?.let { targets.add(PhotoTarget.Item(1, it.uriString)) }
+                    }
+                }
+            }
+            return frames.capture(state, targets.associateWith { mounts.getOrPut(it) { PhotoMount() } })
         }
+        val actions = ScreenActions<Any, PhotosScreenFrame> { frame ->
+            store.photosScreenSurface(frame, { store.setInfoSheetOpen(true) }) { expected, shown ->
+                val after = draw()
+                true.takeIf { after != null && after.state === expected && shown(after) }
+            }
+        }
+        fun offer() = requireNotNull(actions.offer(caller, draw()))
+        fun target(label: String) = offer().targets.single { it.label == label }.id
+        suspend fun press(label: String) = actions.perform(caller, draw(), target(label), ScreenInput.Press)
 
-        val galleryOffer = actions.offer("caller", store.uiState.value)!!
-        val searchField = galleryOffer.targets.first { it.label == PHOTOS_SEARCH_LABEL }
-        assertEquals(
-            true,
-            actions.perform("caller", store.uiState.value, searchField.id, ScreenInput.Fill("Screenshot")),
-        )
-        assertEquals("Screenshot", store.uiState.value.searchQuery)
-
-        store.updateSearch("")
-        store.openViewer(sampleItems[0].uriString)
-        val viewerOffer = actions.offer("caller", store.uiState.value)!!
-        val askAlphaBtn = viewerOffer.targets.first { it.label == PHOTOS_ASK_ALPHA_LABEL }
-        assertEquals(true, actions.perform("caller", store.uiState.value, askAlphaBtn.id, ScreenInput.Press))
-        assertEquals(1L, askedAlphaItem?.id)
-
-        val closeOffer = actions.offer("caller", store.uiState.value)!!
-        val closeBtn = closeOffer.targets.first { it.label == PHOTOS_CLOSE_VIEWER_LABEL }
-        assertEquals(true, actions.perform("caller", store.uiState.value, closeBtn.id, ScreenInput.Press))
+        assertFalse(offer().targets.any { it.role == "field" })
+        val stale = target("Open item in position 1")
+        mounts.clear()
+        assertEquals(false, actions.perform(caller, draw(), stale, ScreenInput.Press))
         assertNull(store.uiState.value.activeViewerUri)
+        assertEquals(true, press(PHOTOS_TOOLS_LABEL))
+        assertEquals("photos-tools", offer().layer)
+        assertEquals(true, press("Search"))
+        val search = target(PHOTOS_SEARCH_LABEL)
+        drawField = false
+        assertNull(actions.perform(caller, draw(), search, ScreenInput.Fill("Screenshot")))
+        assertEquals("Screenshot", store.uiState.value.searchQuery)
+        drawField = true
+        assertEquals(true, actions.perform(caller, draw(), target(PHOTOS_SEARCH_LABEL), ScreenInput.Fill("IMG")))
+        assertEquals(1L, store.uiState.value.visibleItems.single().id)
+        assertEquals(true, press(CLEAR_SEARCH_LABEL))
+        assertFalse(store.uiState.value.showSearchField)
+        assertEquals(true, press("Videos"))
+        assertEquals(PhotosTab.VIDEOS, store.uiState.value.selectedTab)
+        assertEquals(true, press("Albums"))
+        assertEquals(true, press("Open album in position 1"))
+        assertEquals("camera", store.uiState.value.selectedAlbumId)
+        assertEquals(true, press(PHOTOS_BACK_ALBUM_LABEL))
+        assertEquals(true, press("Library"))
+        assertEquals(true, press("Open item in position 1"))
+        assertEquals(1L, store.uiState.value.activeViewerItem?.id)
+        assertFalse(offer().targets.any {
+            it.label in setOf("Ask Alpha about photo", PHOTOS_SHARE_LABEL, PHOTOS_DELETE_LABEL) ||
+                it.label.contains("IMG") || it.label.contains("content://")
+        })
+        assertEquals(true, press(PHOTOS_INFO_LABEL))
+        assertEquals("photos-info", offer().layer)
+        assertEquals(true, press(PHOTOS_CLOSE_INFO_LABEL))
+        assertEquals(true, press(PHOTOS_NEXT_LABEL))
+        assertEquals(2L, store.uiState.value.activeViewerItem?.id)
+        completed = true
+        assertEquals(false, press("Pause"))
+        completed = false
+        assertEquals(true, press("Play"))
+        assertEquals(true, press("Pause"))
+        assertEquals(true, press(PHOTOS_PREVIOUS_LABEL))
+        assertEquals(1L, store.uiState.value.activeViewerItem?.id)
+        val close = target(PHOTOS_CLOSE_VIEWER_LABEL)
+        drawViewer = false
+        assertEquals(false, actions.perform(caller, draw(), close, ScreenInput.Press))
+        assertNull(actions.offer(caller, draw()))
+        drawViewer = true
+        assertEquals(true, press(PHOTOS_CLOSE_VIEWER_LABEL))
+        assertNull(store.uiState.value.activeViewerUri)
+        store.setPickMode(true)
+        assertNull(actions.offer(caller, draw()))
+        store.setPickMode(false)
+        store.setPermissionState(PhotosPermissionState.DENIED)
+        assertNull(actions.offer(caller, draw()))
     }
 
     @Test

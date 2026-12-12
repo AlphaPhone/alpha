@@ -1535,6 +1535,21 @@ public final class AlphaOgOverlayDockTest {
             View messagesList = ((ViewGroup) messagesScroll).getChildAt(0);
             assertTrue(messagesList.getPaddingBottom() >= statusInsetPx);
 
+            int gutter = sheetCard.getPaddingLeft();
+            int notchHeight = statusInsetPx + 64;
+            WindowInsets cutout = new WindowInsets.Builder(statusInsets)
+                .setInsets(WindowInsets.Type.displayCutout(), Insets.of(48, notchHeight, 12, 0))
+                .build();
+            sheetRoot.dispatchApplyWindowInsets(cutout);
+            drainFrame();
+            assertTrue(headerRow.getTranslationY() >= notchHeight - 1f);
+            assertEquals(gutter + 48, sheetCard.getPaddingLeft());
+            assertEquals(gutter + 12, sheetCard.getPaddingRight());
+            sheetRoot.dispatchApplyWindowInsets(statusInsets);
+            drainFrame();
+            assertEquals(gutter, sheetCard.getPaddingLeft());
+            assertEquals(gutter, sheetCard.getPaddingRight());
+
             controller.collapseToPill();
             drainFrame();
             assertEquals(0f, headerRow.getTranslationY(), 0.5f);

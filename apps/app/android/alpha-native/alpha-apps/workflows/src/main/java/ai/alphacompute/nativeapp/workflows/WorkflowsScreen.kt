@@ -1,5 +1,8 @@
 package ai.alphacompute.nativeapp.workflows
 
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.activity.compose.BackHandler
@@ -80,8 +83,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -149,23 +155,22 @@ private fun rememberOgWorkflowsPalette(): OgWorkflowsPalette {
     }
 }
 
-private enum class OgKindFilter(val label: String) {
-    ALL("All workflows"),
-    WORKFLOWS("Workflows"),
-    PROMPTS("Automations"),
-    SCHEDULES("Schedules"),
-}
-
-private enum class OgStatusFilter(val label: String) {
-    ALL("All"),
-    ACTIVE("Active"),
-    PAUSED("Paused"),
+internal val LocalWorkflowPlacements = staticCompositionLocalOf<ScreenPlacements<WorkflowLayer>> {
+    error("Workflow placements unavailable")
 }
 
 @Composable
+private fun Modifier.workflowControl(layer: WorkflowLayer, label: String, enabled: Boolean = true): Modifier =
+    if (enabled) screenPlacement(LocalWorkflowPlacements.current, layer, label) else this
+
+@Composable
 internal fun WorkflowsScreen(
+    onPanel: (WorkflowsPanel) -> Unit,
+    onSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
     uiState: WorkflowsUiState,
     onSelectTab: (WorkflowsTab) -> Unit,
+    onPickFilters: (WorkflowFilters) -> Unit,
+    onApplyFilters: () -> Unit,
     onSearchChange: (String) -> Unit,
     onRefresh: () -> Unit,
     onOpenRoutine: (String) -> Unit,
@@ -188,10 +193,7 @@ internal fun WorkflowsScreen(
 ) {
     val palette = rememberOgWorkflowsPalette()
     val snackbarHostState = remember { SnackbarHostState() }
-    var showAddPage by remember { mutableStateOf(false) }
-    var showFilterSheet by remember { mutableStateOf(false) }
-    var kindFilter by remember { mutableStateOf(OgKindFilter.ALL) }
-    var statusFilter by remember { mutableStateOf(OgStatusFilter.ALL) }
+    val showAddPage = uiState.panel == WorkflowsPanel.ADD || uiState.panel == WorkflowsPanel.MORE
 
     LaunchedEffect(uiState.statusNotice) {
         val notice = uiState.statusNotice
@@ -209,17 +211,8 @@ internal fun WorkflowsScreen(
         }
     }
 
-    LaunchedEffect(uiState.editorDraft, uiState.selectedRoutineId) {
-        if (uiState.editorDraft != null || uiState.selectedRoutineId != null) {
-            showFilterSheet = false
-        }
-    }
-
-    BackHandler(enabled = showFilterSheet || showAddPage) {
-        when {
-            showFilterSheet -> showFilterSheet = false
-            showAddPage -> showAddPage = false
-        }
+    BackHandler(enabled = uiState.showsFilters || showAddPage) {
+        onPanel(WorkflowsPanel.LIST)
     }
 
     val selected = uiState.selectedRoutine
@@ -227,6 +220,8 @@ internal fun WorkflowsScreen(
     Box(modifier = Modifier.fillMaxSize()) {
         when {
             selected != null -> OgRoutineDetailView(
+                actionsMenuOpen = uiState.panel == WorkflowsPanel.ROUTINE_MENU,
+                onMenu = { onPanel(if (it) WorkflowsPanel.ROUTINE_MENU else WorkflowsPanel.LIST) },
                 routine = selected,
                 logs = uiState.selectedRoutineLogs,
                 approvals = uiState.approvals.filter { it.workflowId == selected.id },
@@ -248,26 +243,20 @@ internal fun WorkflowsScreen(
             )
             showAddPage -> OgAddToWorkflowsView(
                 palette = palette,
-                onBack = { showAddPage = false },
-                onAddAutomation = {
-                    showAddPage = false
-                    onOpenNewTrigger()
-                },
-                onAddDigest = {
-                    showAddPage = false
-                    onOpenDigestEditor()
-                },
+                onBack = { onPanel(WorkflowsPanel.LIST) },
+                showMore = uiState.panel == WorkflowsPanel.MORE,
+                onShowMore = { onPanel(if (it) WorkflowsPanel.MORE else WorkflowsPanel.ADD) },
+                onAddAutomation = onOpenNewTrigger,
+                onAddDigest = onOpenDigestEditor,
                 onOpenAlarms = onOpenClockAlarms,
                 onOpenReminders = onOpenPhoneReminders,
             )
             else -> OgWorkflowsHomeView(
                 uiState = uiState,
-                kindFilter = kindFilter,
-                statusFilter = statusFilter,
                 palette = palette,
                 snackbarHostState = snackbarHostState,
-                onOpenAdd = { showAddPage = true },
-                onOpenFilters = { showFilterSheet = true },
+                onOpenAdd = { onPanel(WorkflowsPanel.ADD) },
+                onOpenFilters = { onPanel(WorkflowsPanel.FILTERS) },
                 onSelectTab = onSelectTab,
                 onOpenRoutine = onOpenRoutine,
                 onStopExecution = onStopExecution,
@@ -275,11 +264,11 @@ internal fun WorkflowsScreen(
             )
         }
 
-        if (showFilterSheet && uiState.editorDraft == null && selected == null) {
+        if (uiState.showsFilters) {
             OgWorkflowsFilterSheetOverlay(
-                activeTab = uiState.activeTab,
-                kindFilter = kindFilter,
-                statusFilter = statusFilter,
+                onSearchPlaced = onSearchPlaced,
+                filters = uiState.filters,
+                picks = uiState.pickedFilters,
                 searchQuery = uiState.searchQuery,
                 approvalsCount = uiState.approvals.size,
                 runLogsCount = uiState.runLogs.size,
@@ -287,13 +276,9 @@ internal fun WorkflowsScreen(
                 palette = palette,
                 onSearchChange = onSearchChange,
                 onRefresh = onRefresh,
-                onApply = { tab, kind, status ->
-                    onSelectTab(tab)
-                    kindFilter = kind
-                    statusFilter = status
-                    showFilterSheet = false
-                },
-                onDismiss = { showFilterSheet = false },
+                onPick = onPickFilters,
+                onApply = onApplyFilters,
+                onDismiss = { onPanel(WorkflowsPanel.LIST) },
             )
         }
 
@@ -383,8 +368,6 @@ internal fun WorkflowsScreen(
 @Composable
 private fun OgWorkflowsHomeView(
     uiState: WorkflowsUiState,
-    kindFilter: OgKindFilter,
-    statusFilter: OgStatusFilter,
     palette: OgWorkflowsPalette,
     snackbarHostState: SnackbarHostState,
     onOpenAdd: () -> Unit,
@@ -394,23 +377,10 @@ private fun OgWorkflowsHomeView(
     onStopExecution: (String, String) -> Unit,
     onReview: (PendingApprovalItem) -> Unit,
 ) {
-    val visibleRoutines = remember(uiState.filteredRoutines, kindFilter, statusFilter) {
+    val kindFilter = uiState.filters.kind
+    val statusFilter = uiState.filters.status
+    val visibleRoutines = remember(uiState.routines, uiState.filters, uiState.searchQuery) {
         uiState.filteredRoutines
-            .filter { routine ->
-                when (kindFilter) {
-                    OgKindFilter.ALL -> true
-                    OgKindFilter.WORKFLOWS -> routine.kind == AutomationKind.WORKFLOW
-                    OgKindFilter.PROMPTS -> routine.kind == AutomationKind.TRIGGER
-                    OgKindFilter.SCHEDULES -> routine.kind == AutomationKind.SCHEDULED_TASK
-                }
-            }
-            .filter { routine ->
-                when (statusFilter) {
-                    OgStatusFilter.ALL -> true
-                    OgStatusFilter.ACTIVE -> routine.enabled
-                    OgStatusFilter.PAUSED -> !routine.enabled
-                }
-            }
             .sortedWith(compareByDescending<RoutineItem> { it.enabled }.thenBy { it.name.lowercase() })
     }
 
@@ -468,6 +438,7 @@ private fun OgWorkflowsHomeView(
                         .weight(1f, fill = false)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onOpenFilters)
+                        .workflowControl(WorkflowLayer.LIST, "Filter workflows")
                         .padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -498,7 +469,7 @@ private fun OgWorkflowsHomeView(
 
                 IconButton(
                     onClick = onOpenAdd,
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.workflowControl(WorkflowLayer.LIST, "Add to Workflows").size(44.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
@@ -753,6 +724,8 @@ private fun OgWorkflowListRow(
 
 @Composable
 private fun OgRoutineDetailView(
+    actionsMenuOpen: Boolean,
+    onMenu: (Boolean) -> Unit,
     routine: RoutineItem,
     logs: List<WorkflowExecutionLog>,
     approvals: List<PendingApprovalItem>,
@@ -771,7 +744,6 @@ private fun OgRoutineDetailView(
 ) {
     val isBusy = routine.id in busyIds || isLoadingDetail || unavailable
     val isRoutineSteps = routine.kind == AutomationKind.WORKFLOW
-    var actionsMenuOpen by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = palette.background,
@@ -806,7 +778,7 @@ private fun OgRoutineDetailView(
                     .padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+                IconButton(onClick = onBack, modifier = Modifier.workflowControl(WorkflowLayer.DETAIL, "Back").size(44.dp)) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                         contentDescription = "Back",
@@ -984,7 +956,7 @@ private fun OgRoutineDetailView(
 
                             Box {
                                 Surface(
-                                    onClick = { actionsMenuOpen = true },
+                                    onClick = { onMenu(true) },
                                     enabled = !isBusy,
                                     shape = CircleShape,
                                     color = palette.secondary,
@@ -1001,7 +973,7 @@ private fun OgRoutineDetailView(
                                 }
                                 DropdownMenu(
                                     expanded = actionsMenuOpen,
-                                    onDismissRequest = { actionsMenuOpen = false },
+                                    onDismissRequest = { onMenu(false) },
                                     containerColor = palette.popover,
                                 ) {
                                     DropdownMenuItem(
@@ -1017,7 +989,7 @@ private fun OgRoutineDetailView(
                                             )
                                         },
                                         onClick = {
-                                            actionsMenuOpen = false
+                                            onMenu(false)
                                             onToggleEnabled()
                                         },
                                     )
@@ -1033,7 +1005,7 @@ private fun OgRoutineDetailView(
                                                 )
                                             },
                                             onClick = {
-                                                actionsMenuOpen = false
+                                                onMenu(false)
                                                 onEditTrigger()
                                             },
                                         )
@@ -1048,7 +1020,7 @@ private fun OgRoutineDetailView(
                                                 )
                                             },
                                             onClick = {
-                                                actionsMenuOpen = false
+                                                onMenu(false)
                                                 onDeleteTrigger()
                                             },
                                         )
@@ -1098,6 +1070,8 @@ private fun OgRoutineDetailView(
 
 @Composable
 private fun OgAddToWorkflowsView(
+    showMore: Boolean,
+    onShowMore: (Boolean) -> Unit,
     palette: OgWorkflowsPalette,
     onBack: () -> Unit,
     onAddAutomation: () -> Unit,
@@ -1105,7 +1079,6 @@ private fun OgAddToWorkflowsView(
     onOpenAlarms: () -> Unit,
     onOpenReminders: () -> Unit,
 ) {
-    var showMore by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = palette.background,
@@ -1126,7 +1099,7 @@ private fun OgAddToWorkflowsView(
                     .padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+                IconButton(onClick = onBack, modifier = Modifier.workflowControl(WorkflowLayer.ADD, "Back").size(44.dp)) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                         contentDescription = "Back",
@@ -1184,7 +1157,8 @@ private fun OgAddToWorkflowsView(
                     color = palette.mutedForeground,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { showMore = !showMore }
+                        .clickable { onShowMore(!showMore) }
+                        .workflowControl(WorkflowLayer.ADD, if (showMore) "Fewer options" else "More options")
                         .padding(vertical = 10.dp, horizontal = 2.dp),
                 )
 
@@ -1214,7 +1188,8 @@ private fun OgWorkflowChoiceTile(
         color = palette.secondary,
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 64.dp),
+            .heightIn(min = 64.dp)
+            .workflowControl(WorkflowLayer.ADD, label),
     ) {
         Row(
             modifier = Modifier
@@ -1393,9 +1368,9 @@ private fun OgExecutionLogRow(
 
 @Composable
 private fun OgWorkflowsFilterSheetOverlay(
-    activeTab: WorkflowsTab,
-    kindFilter: OgKindFilter,
-    statusFilter: OgStatusFilter,
+    onSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
+    filters: WorkflowFilters,
+    picks: WorkflowFilters,
     searchQuery: String,
     approvalsCount: Int,
     runLogsCount: Int,
@@ -1403,13 +1378,10 @@ private fun OgWorkflowsFilterSheetOverlay(
     palette: OgWorkflowsPalette,
     onSearchChange: (String) -> Unit,
     onRefresh: () -> Unit,
-    onApply: (WorkflowsTab, OgKindFilter, OgStatusFilter) -> Unit,
+    onPick: (WorkflowFilters) -> Unit,
+    onApply: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var pickedTab by remember(activeTab) { mutableStateOf(activeTab) }
-    var pickedKind by remember(kindFilter) { mutableStateOf(kindFilter) }
-    var pickedStatus by remember(statusFilter) { mutableStateOf(statusFilter) }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1454,7 +1426,14 @@ private fun OgWorkflowsFilterSheetOverlay(
                         color = palette.foreground,
                         modifier = Modifier.weight(1f),
                     )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.workflowControl(
+                            WorkflowLayer.FILTERS,
+                            "Close filters",
+                            picks == filters,
+                        ).size(40.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Close filters",
@@ -1468,6 +1447,7 @@ private fun OgWorkflowsFilterSheetOverlay(
                     query = searchQuery,
                     onQueryChange = onSearchChange,
                     placeholder = WORKFLOWS_SEARCH_LABEL,
+                    onPlaced = onSearchPlaced,
                 )
 
                 Text(
@@ -1478,25 +1458,27 @@ private fun OgWorkflowsFilterSheetOverlay(
                 )
 
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    for (kind in OgKindFilter.entries) {
-                        val selected = pickedTab == WorkflowsTab.ROUTINES && pickedKind == kind
+                    for (choice in picks.types) {
+                        val count = when (choice.filters.tab) {
+                            WorkflowsTab.ROUTINES -> 0
+                            WorkflowsTab.APPROVALS -> approvalsCount
+                            WorkflowsTab.RUN_LOGS -> runLogsCount
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .workflowControl(WorkflowLayer.FILTERS, choice.label)
                                 .height(46.dp)
-                                .clickable {
-                                    pickedTab = WorkflowsTab.ROUTINES
-                                    pickedKind = kind
-                                },
+                                .clickable { onPick(choice.filters) },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = kind.label,
+                                text = if (count > 0) "${choice.label} ($count)" else choice.label,
                                 fontSize = 15.sp,
                                 color = palette.foreground,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (selected) {
+                            if (choice.filters == picks) {
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = null,
@@ -1506,57 +1488,10 @@ private fun OgWorkflowsFilterSheetOverlay(
                             }
                         }
                     }
-
-                    val approvalsSelected = pickedTab == WorkflowsTab.APPROVALS
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp)
-                            .clickable { pickedTab = WorkflowsTab.APPROVALS },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (approvalsCount > 0) "Approvals ($approvalsCount)" else "Approvals",
-                            fontSize = 15.sp,
-                            color = palette.foreground,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (approvalsSelected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = palette.foreground,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-
-                    val logsSelected = pickedTab == WorkflowsTab.RUN_LOGS
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp)
-                            .clickable { pickedTab = WorkflowsTab.RUN_LOGS },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (runLogsCount > 0) "Run history ($runLogsCount)" else "Run history",
-                            fontSize = 15.sp,
-                            color = palette.foreground,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (logsSelected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = palette.foreground,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
                 }
 
-                if (pickedTab == WorkflowsTab.ROUTINES) {
+                val statuses = picks.statuses
+                if (statuses.isNotEmpty()) {
                     Text(
                         text = "Status",
                         fontSize = 12.sp,
@@ -1574,19 +1509,20 @@ private fun OgWorkflowsFilterSheetOverlay(
                                 .padding(3.dp),
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            for (status in OgStatusFilter.entries) {
-                                val selected = pickedStatus == status
+                            for (choice in statuses) {
+                                val selected = picks == choice.filters
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
+                                        .workflowControl(WorkflowLayer.FILTERS, choice.label)
                                         .height(40.dp)
                                         .clip(RoundedCornerShape(9.dp))
                                         .background(if (selected) palette.background else Color.Transparent)
-                                        .clickable { pickedStatus = status },
+                                        .clickable { onPick(choice.filters) },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        text = status.label,
+                                        text = choice.label,
                                         fontSize = 13.sp,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                         color = palette.foreground,
@@ -1611,14 +1547,14 @@ private fun OgWorkflowsFilterSheetOverlay(
                         )
                     }
                     Button(
-                        onClick = { onApply(pickedTab, pickedKind, pickedStatus) },
+                        onClick = onApply,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = palette.foreground,
                             contentColor = palette.background,
                         ),
                         contentPadding = PaddingValues(horizontal = 28.dp, vertical = 0.dp),
-                        modifier = Modifier.height(46.dp),
+                        modifier = Modifier.workflowControl(WorkflowLayer.FILTERS, "Done").height(46.dp),
                     ) {
                         Text("Done", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
@@ -1710,7 +1646,10 @@ private fun OgScheduledWorkflowEditorOverlay(
                             color = palette.foreground,
                             modifier = Modifier.weight(1f),
                         )
-                        IconButton(onClick = onCancel, modifier = Modifier.size(40.dp)) {
+                        IconButton(
+                            onClick = onCancel,
+                            modifier = Modifier.workflowControl(WorkflowLayer.EDITOR, "Close editor").size(40.dp),
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "Close editor",
@@ -1817,10 +1756,11 @@ private fun OgScheduledWorkflowEditorOverlay(
                             color = palette.foreground,
                         )
                     }
+                    val canReview = !saving && timingError == null &&
+                        draft.displayName.isNotBlank() && draft.instructions.isNotBlank()
                     Button(
                         onClick = onSave,
-                        enabled = !saving && timingError == null &&
-                            draft.displayName.isNotBlank() && draft.instructions.isNotBlank(),
+                        enabled = canReview,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = AlphaElectricBlue,
@@ -1829,6 +1769,7 @@ private fun OgScheduledWorkflowEditorOverlay(
                             disabledContentColor = palette.mutedForeground,
                         ),
                         modifier = Modifier
+                            .workflowControl(WorkflowLayer.EDITOR, "Review workflow", canReview)
                             .weight(1f)
                             .height(50.dp),
                     ) {
@@ -1884,7 +1825,9 @@ private fun OgWorkflowTextField(
                     fontFamily = MaterialTheme.typography.bodyLarge.fontFamily,
                 ),
                 cursorBrush = SolidColor(palette.foreground),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth()
+                    .semantics { contentDescription = placeholder }
+                    .workflowControl(WorkflowLayer.EDITOR, placeholder),
             )
         }
     }

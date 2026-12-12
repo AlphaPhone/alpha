@@ -155,9 +155,10 @@ class CalendarMutationTest {
         assertFalse(store.adjustDraftStartTime(visit, 15))
         assertFalse(store.adjustDraftDuration(visit, 15))
         assertEquals(pending, store.uiState.value.draft)
-        val actions = ScreenActions<Any, CalendarUiState> { store.calendarScreenSurface(it) }
-        val offer = requireNotNull(actions.offer(Any(), store.uiState.value))
-        assertEquals(CLOSE_CALENDAR_APPROVAL_LABEL, offer.targets.single().label)
+        assertFalse(store.stepDraftTime(visit, CalendarTimeStep.LONGER))
+        val actions = ScreenActions<Any, CalendarScreenFrame> { store.calendarScreenSurface(it) { null } }
+        val frame = CalendarScreenFrame(store.uiState.value, pending.startDate, CalendarTimeStep.entries.toSet())
+        assertNull(actions.offer(Any(), frame))
         assertEquals("approval_pending", CalendarContextBuilder.fromState(store.uiState.value).screen)
         assertNull(store.saveDraft(visit))
         assertEquals(1, requests)

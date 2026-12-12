@@ -57,6 +57,7 @@ class TelegramAppTest {
         var proposalReceipt = "Delivered"
         var proposalApproved = false
         var proposalDeclined = false
+        var onHistory: () -> Unit = {}
 
         override val isConnected: Boolean = true
 
@@ -182,6 +183,7 @@ class TelegramAppTest {
                     """.trimIndent(),
                 )
                 "/api/telegram/account/history" -> {
+                    onHistory()
                     val chat = frame.path.substringAfter("chat=").substringBefore('&')
                     val json = if (chat == "user%3A777000" || chat == "user:777000") {
                         """{"messages":[{"id":99,"chat":"user:777000","date":1700000300,"text":"Login code: 55119","out":false}]}"""
@@ -494,6 +496,7 @@ class TelegramAppTest {
         assertTrue(store.uiState.value.chats.isEmpty())
     }
 
+    // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
     @Test
     fun screenActionsContextRedactionProposalsAndAgentOpenRespectSafety() = runTest {
         val probe = FakeTelegramProbe().apply {
@@ -511,7 +514,9 @@ class TelegramAppTest {
         assertNull(store.uiState.value.pendingProposal)
 
         val frameCache = TelegramScreenFrameCache()
-        val actions = ScreenActions<Any, TelegramScreenFrame> { store.telegramScreenSurface(it) }
+        val actions = ScreenActions<Any, TelegramScreenFrame> { frame ->
+            store.telegramScreenSurface(frame) { matches -> matches(store.uiState.value) }
+        }
         val assistant = Any()
         val listFrame = requireNotNull(frameCache.frame(store.uiState.value))
         val listOffer = requireNotNull(actions.offer(assistant, listFrame))
@@ -519,11 +524,23 @@ class TelegramAppTest {
         val searchId = listOffer.targets.single { it.label == TELEGRAM_SEARCH_LABEL }.id
         assertTrue(actions.perform(assistant, frameCache.frame(store.uiState.value), searchId, ScreenInput.Fill("Dinner")) == true)
         assertEquals("Dinner", store.uiState.value.searchQuery)
+        suspend fun act(label: String, input: ScreenInput = ScreenInput.Press) {
+            val frame = frameCache.frame(store.uiState.value)
+            val target = requireNotNull(actions.offer(assistant, frame)).targets.single { it.label == label }
+            assertEquals(true, actions.perform(assistant, frame, target.id, input))
+        }
+        act(TELEGRAM_NEW_CHAT_LABEL)
+        act(TELEGRAM_USERNAME_LABEL, ScreenInput.Fill("@synthetic"))
+        assertEquals("@synthetic", store.uiState.value.newChatUsername)
+        assertNull(store.uiState.value.activeChatId)
+        act("Cancel")
+        assertFalse(store.uiState.value.newChatDialogOpen)
 
         store.openChat("user:777000")
         assertNull(actions.offer(assistant, frameCache.frame(store.uiState.value)))
         val otpSnapshot = TelegramContextBuilder.fromState(store.uiState.value)
         assertTrue(otpSnapshot.sensitive)
+        assertNull(otpSnapshot.focusedEntityId)
         assertFalse(otpSnapshot.toBoundedSnapshotJson().contains("55119"))
         assertFalse(store.generateAiDraftReply())
 
@@ -536,9 +553,54 @@ class TelegramAppTest {
             payload = null,
             replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
         )
+        var withheldDuringLoad = false
+        probe.onHistory = {
+            val context = TelegramContextBuilder.fromState(store.uiState.value)
+            withheldDuringLoad = context.sensitive && context.focusedEntityId == null &&
+                !context.toBoundedSnapshotJson().contains("Alex Rivera")
+        }
         assertTrue(TelegramAgentOpenHandler.apply(store, verified))
+        assertTrue(withheldDuringLoad)
+        assertFalse(TelegramContextBuilder.fromState(store.uiState.value).sensitive)
         assertEquals("user:2", store.uiState.value.activeChatId)
         assertEquals("On my way", store.uiState.value.composerText)
+        act(TELEGRAM_CHAT_SEARCH_LABEL)
+        act(TELEGRAM_CHAT_QUERY_LABEL, ScreenInput.Fill("Dinner"))
+        val outgoing = store.uiState.value.messages.first { it.out }
+        val staleDraft = requireNotNull(actions.offer(assistant, frameCache.frame(store.uiState.value))).targets
+            .single { it.label == TELEGRAM_MESSAGE_FIELD_LABEL }
+        fun assertPrivate() {
+            assertNull(actions.offer(assistant, frameCache.frame(store.uiState.value)))
+            assertTrue(TelegramContextBuilder.fromState(store.uiState.value).sensitive)
+        }
+        store.setActionTarget(outgoing)
+        assertEquals(false, actions.perform(assistant, frameCache.frame(store.uiState.value), staleDraft.id, ScreenInput.Fill("Stale")))
+        assertPrivate()
+        store.setActionTarget(null)
+        store.setPhotoViewerOpen(true)
+        assertPrivate()
+        store.setPhotoViewerOpen(false)
+        store.openForwardSheet(outgoing)
+        assertPrivate()
+        store.closeForwardSheet()
+        store.requestDeleteMessage(outgoing)
+        assertPrivate()
+        store.dismissDeleteMessage()
+        store.startReply(outgoing)
+        assertPrivate()
+        store.cancelReply()
+        store.startEdit(outgoing)
+        assertNull(store.uiState.value.editingMessage)
+        assertEquals("On my way", store.uiState.value.composerText)
+        store.updateComposer("")
+        store.startEdit(outgoing)
+        assertPrivate()
+        assertEquals(outgoing.text, store.uiState.value.composerText)
+        store.cancelEdit()
+        act(TELEGRAM_MESSAGE_FIELD_LABEL, ScreenInput.Fill("Keep it unsent"))
+        assertEquals("Keep it unsent", store.uiState.value.composerText)
+        act(TELEGRAM_BACK_LABEL)
+        assertNull(store.uiState.value.activeChatId)
         assertTrue(probe.sentPayloads.isEmpty())
         assertEquals(true to null, replies.single())
     }

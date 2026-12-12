@@ -30,15 +30,20 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     protected open fun screenDescription(state: State): Bundle? = null
     protected open fun onAppBarForegroundChanged(topResumed: Boolean) = Unit
 
+    private fun retireScreenOffer() {
+        val caller = screenActions.invalidate() ?: return
+        if (!caller.isDestroyed) runCatching { caller.notifyDirectActionsChanged() }
+    }
+
     protected fun screenRendered(state: State?) {
-        if (rendered !== state) screenActions.invalidate()
+        if (rendered !== state) retireScreenOffer()
         rendered = state
     }
 
     final override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
         super.onTopResumedActivityChanged(isTopResumedActivity)
         topResumed = isTopResumedActivity
-        if (!isTopResumedActivity) screenActions.invalidate()
+        if (!isTopResumedActivity) retireScreenOffer()
         onAppBarForegroundChanged(topResumed)
     }
 
@@ -49,7 +54,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
 
     override fun onStop() {
         topResumed = false
-        screenActions.invalidate()
+        retireScreenOffer()
         onAppBarForegroundChanged(false)
         super.onStop()
     }

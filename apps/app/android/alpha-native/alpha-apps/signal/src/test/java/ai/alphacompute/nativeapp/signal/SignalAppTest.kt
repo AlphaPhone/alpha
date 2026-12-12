@@ -10,12 +10,17 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import java.util.Base64
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -67,6 +72,7 @@ class SignalAppTest {
         var approvalCount = 0
         var messageOutcome: String? = null
         var proposalApproved = false
+        var onSignOut: () -> Unit = {}
         var signedOut = false
         val readCalls = mutableListOf<Pair<String, Long>>()
         val searchCalls = mutableListOf<String>()
@@ -137,6 +143,7 @@ class SignalAppTest {
                     )
                 }
                 "/api/signal/account/sign-out" -> {
+                    onSignOut()
                     state = "disconnected"
                     provisioningUri = null
                     signedOut = true
@@ -368,7 +375,7 @@ class SignalAppTest {
         assertTrue(store.openSafetyNumber(chat))
         val first = requireNotNull(store.uiState.value.safetyNumberSheet)
         assertEquals(12, first.digitGroups.size)
-        assertNull(store.signalScreenSurface(SignalScreenFrame(store.uiState.value)))
+        assertNull(SignalScreenFrameCache(SignalScreenMounts {}).rendered(store.uiState.value, setOf(SIGNAL_MESSAGE_FIELD_LABEL)))
         fingerprint = Base64.getEncoder().encodeToString(
             Base64.getDecoder().decode(scannable).also { it[72] = (it[72].toInt() xor 1).toByte() },
         )
@@ -657,7 +664,7 @@ class SignalAppTest {
         store.refreshStatusAndData()
         val old = requireNotNull(store.uiState.value.pendingProposal)
         assertTrue(SignalContextBuilder.fromState(store.uiState.value).sensitive)
-        assertNull(store.signalScreenSurface(SignalScreenFrame(store.uiState.value)))
+        assertNull(SignalScreenFrameCache(SignalScreenMounts {}).rendered(store.uiState.value, setOf(SIGNAL_MESSAGE_FIELD_LABEL)))
         probe.proposalRevision++
         store.refreshProposal()
         assertFalse(store.decideProposal(old, approve = true))
@@ -1023,6 +1030,7 @@ class SignalAppTest {
         assertTrue(fake.sentMessages.isEmpty())
     }
 
+    // spec/app/signal/index.md, "The signed Signal activity offers the labels of its current ordinary view and keeps message changes behind review"
     @Test
     fun screenActionsProposalsDeepLinksAndAgentOpenRespectSafety() = runTest {
         val probe = FakeSignalProbe().apply {
@@ -1034,21 +1042,66 @@ class SignalAppTest {
         val store = SignalStore(SignalApiClient(client))
         store.refreshStatusAndData()
 
+        val mounts = SignalScreenMounts {}
+        val frameCache = SignalScreenFrameCache(mounts)
+        val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it, frameCache) }
+        val assistant = Any()
+        var visible = setOf(SIGNAL_REFRESH_LABEL, "All", "Unread", "Groups")
+        var clearDrawn = true
+        fun drawing(text: String) = SearchPillDrawing(text, clearVisible = clearDrawn && text.isNotEmpty(), emptyHintVisible = text.isEmpty())
+        val listPill = MountedSearchPill { drawing(store.uiState.value.searchQuery) }
+        mounts.listPlaced(listPill, true)
+        mounts.chatPlaced(MountedSearchPill { drawing(store.uiState.value.inChatSearchQuery) }, true)
+        fun frame(state: SignalUiState = store.uiState.value) = frameCache.rendered(
+            state,
+            if (state.activeChatId == null) visible else setOf(SIGNAL_BACK_LABEL, SIGNAL_CHAT_SEARCH_BUTTON, SIGNAL_MESSAGE_FIELD_LABEL),
+        )
+        fun offer() = requireNotNull(actions.offer(assistant, frame()))
+        var autoDraw = true
+        backgroundScope.launch { store.uiState.collect { if (autoDraw) frame(it) } }
         assertNotNull(store.uiState.value.pendingProposal)
+        assertNull(actions.offer(assistant, frame()))
         assertTrue(store.decideProposal(store.uiState.value.pendingProposal, approve = true))
         assertTrue(probe.proposalApproved)
         assertNull(store.uiState.value.pendingProposal)
 
-        val frameCache = SignalScreenFrameCache()
-        val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it) }
-        val assistant = Any()
-        val listFrame = requireNotNull(frameCache.frame(store.uiState.value))
-        val listOffer = requireNotNull(actions.offer(assistant, listFrame))
+        val listOffer = offer()
         assertEquals("signal-chats", listOffer.layer)
-        val searchId = listOffer.targets.single { it.label == SIGNAL_SEARCH_LABEL }.id
-        assertTrue(actions.perform(assistant, frameCache.frame(store.uiState.value), searchId, ScreenInput.Fill("Maya")) == true)
+        assertEquals(setOf(SIGNAL_REFRESH_LABEL, SIGNAL_SEARCH_LABEL, "Unread", "Groups"), listOffer.targets.map { it.label }.toSet())
+        val clipped = listOffer.targets.single { it.label == "Groups" }
+        visible = visible - "Groups"
+        assertEquals(false, actions.perform(assistant, frame(), clipped.id, ScreenInput.Press))
+        assertEquals(SignalChatFilter.ALL, store.uiState.value.filter)
+        val unread = offer().targets.single { it.label == "Unread" }
+        assertEquals(true, actions.perform(assistant, frame(), unread.id, ScreenInput.Press))
+        assertEquals(SignalChatFilter.UNREAD, store.uiState.value.filter)
+        assertFalse(offer().targets.any { it.label == "Unread" })
+        val all = offer().targets.single { it.label == "All" }
+        assertEquals(true, actions.perform(assistant, frame(), all.id, ScreenInput.Press))
+        val searchId = offer().targets.single { it.label == SIGNAL_SEARCH_LABEL }.id
+        assertTrue(actions.perform(assistant, frame(), searchId, ScreenInput.Fill("Maya")) == true)
         assertEquals("Maya", store.uiState.value.searchQuery)
-        assertTrue(probe.searchCalls.isNotEmpty())
+        val submitted = store.uiState.value.searchEdit
+        store.runSearch(submitted)
+        assertEquals(1, probe.searchCalls.size)
+        val staleClear = offer().targets.single { it.label == CLEAR_SEARCH_LABEL }
+        clearDrawn = false
+        assertEquals(false, actions.perform(assistant, frame(), staleClear.id, ScreenInput.Press))
+        assertEquals("Maya", store.uiState.value.searchQuery)
+        clearDrawn = true
+        val clear = offer().targets.single { it.label == CLEAR_SEARCH_LABEL }
+        assertEquals(true, actions.perform(assistant, frame(), clear.id, ScreenInput.Press))
+        assertEquals("", store.uiState.value.searchQuery)
+        assertTrue(store.uiState.value.searchResults.isEmpty())
+        store.runSearch(submitted)
+        assertEquals(1, probe.searchCalls.size)
+        mounts.listPlaced(listPill, false)
+        assertFalse(offer().targets.any { it.label == SIGNAL_SEARCH_LABEL || it.label == CLEAR_SEARCH_LABEL })
+        mounts.listPlaced(listPill, true)
+        store.setOverlay(SignalOverlay.NEW_CHAT)
+        assertNull(actions.offer(assistant, frame()))
+        assertTrue(SignalContextBuilder.fromState(store.uiState.value).sensitive)
+        store.setOverlay(null)
 
         // Non-digit username deep link must NEVER falsely match a phone-numbered chat.
         val nonMatchDeepLink = requireNotNull(SignalIntentParser.parse("android.intent.action.VIEW", "sgnl://chat?u=unknownperson&text=Hello"))
@@ -1064,7 +1117,84 @@ class SignalAppTest {
         assertEquals("Hi Maya", store.uiState.value.composerText)
         assertTrue(probe.sentMessages.isEmpty())
 
+        val conversation = offer()
+        assertEquals("signal-conversation", conversation.layer)
+        assertEquals(setOf(SIGNAL_BACK_LABEL, SIGNAL_CHAT_SEARCH_BUTTON, SIGNAL_MESSAGE_FIELD_LABEL),
+            conversation.targets.map { it.label }.toSet())
+        val searchChat = conversation.targets.single { it.label == SIGNAL_CHAT_SEARCH_BUTTON }
+        assertEquals(true, actions.perform(assistant, frame(), searchChat.id, ScreenInput.Press))
+        val searchField = offer().targets.single { it.label == SIGNAL_CHAT_SEARCH_FIELD }
+        assertEquals(true, actions.perform(assistant, frame(), searchField.id, ScreenInput.Fill("studio")))
+        assertEquals(1, store.uiState.value.inChatSearchResults.size)
+        store.runInChatSearch(store.uiState.value.inChatSearchEdit)
+        assertEquals(2, probe.searchCalls.size)
+        val clearChat = offer().targets.single { it.label == CLEAR_SEARCH_LABEL }
+        assertEquals(true, actions.perform(assistant, frame(), clearChat.id, ScreenInput.Press))
+        assertEquals("", store.uiState.value.inChatSearchQuery)
+        assertTrue(store.uiState.value.inChatSearchResults.isEmpty())
+        assertFalse(offer().targets.any { it.label == CLEAR_SEARCH_LABEL })
+        val outgoing = store.uiState.value.messages.first { it.isOutbound }
+        val staleDraft = requireNotNull(actions.offer(assistant, frame())).targets
+            .single { it.label == SIGNAL_MESSAGE_FIELD_LABEL }
+        fun assertPrivate() {
+            assertNull(actions.offer(assistant, frame()))
+            assertTrue(SignalContextBuilder.fromState(store.uiState.value).sensitive)
+        }
+        for (overlay in listOf(SignalOverlay.CHAT_OPTIONS, SignalOverlay.DISAPPEARING)) {
+            store.setOverlay(overlay)
+            assertPrivate()
+        }
+        store.setOverlay(null)
+        store.setActionTarget(outgoing)
+        assertEquals(false, actions.perform(assistant, frame(), staleDraft.id, ScreenInput.Fill("Stale")))
+        assertPrivate()
+        store.setActionTarget(null)
+        store.setPhotoViewerOpen(true)
+        assertPrivate()
+        store.setPhotoViewerOpen(false)
+        store.requestDeleteMessage(outgoing)
+        assertPrivate()
+        store.dismissDeleteMessage()
+        store.startReply(outgoing)
+        assertPrivate()
+        store.cancelReply()
+        store.startEdit(outgoing)
+        assertNull(store.uiState.value.editingMessage)
+        assertEquals("Hi Maya", store.uiState.value.composerText)
+        store.updateComposer("")
+        store.startEdit(outgoing)
+        assertPrivate()
+        assertEquals(outgoing.text, store.uiState.value.composerText)
+        store.cancelEdit()
+        autoDraw = false
+        fun fillDraft(value: String) = async(start = CoroutineStart.UNDISPATCHED) {
+            val draftField = offer().targets.single { it.label == SIGNAL_MESSAGE_FIELD_LABEL }
+            actions.perform(assistant, frame(), draftField.id, ScreenInput.Fill(value))
+        }
+        val interrupted = fillDraft("Interrupted")
+        assertFalse(interrupted.isCompleted)
+        frameCache.rendered(null)
+        frame()
+        assertNull(interrupted.await())
+        val filled = fillDraft("Still a draft")
+        assertFalse(filled.isCompleted)
+        frame()
+        assertEquals(true, filled.await())
+        autoDraw = true
+        assertEquals("Still a draft", store.uiState.value.composerText)
+        assertFalse(offer().targets.any { it.label == SIGNAL_BACK_LABEL })
+        store.updateComposer("")
+        val back = offer().targets.single { it.label == SIGNAL_BACK_LABEL }
+        assertEquals(true, actions.perform(assistant, frame(), back.id, ScreenInput.Press))
+        assertNull(store.uiState.value.activeChatId)
+        assertTrue(probe.sentMessages.isEmpty())
+
         val replies = mutableListOf<Pair<Boolean, String?>>()
+        probe.intercept = { frame ->
+            if (frame.path.startsWith("/api/signal/account/history?chat=grp%3Aalpha")) {
+                BrokerResponseFrame(frame.callId, 200, """{"chatId":"grp:alpha","messages":[]}""")
+            } else null
+        }
         val verified = VerifiedAgentOpen(
             uri = "alpha://signal/chat/grp:alpha?draft=Status+update",
             claimId = "sig-1",
@@ -1078,6 +1208,19 @@ class SignalAppTest {
         assertEquals("Status update", store.uiState.value.composerText)
         assertTrue(probe.sentMessages.isEmpty())
         assertEquals(true to null, replies.single())
+
+        val staleMessage = offer().targets.single { it.label == SIGNAL_MESSAGE_FIELD_LABEL }
+        store.setUnlinkConfirmOpen(true)
+        assertNull(actions.offer(assistant, frame()))
+        var withheldWhileUnlinking = false
+        probe.onSignOut = {
+            withheldWhileUnlinking = actions.offer(assistant, frame()) == null && SignalContextBuilder.fromState(store.uiState.value).sensitive
+        }
+        assertTrue(store.unlinkDevice())
+        assertTrue(withheldWhileUnlinking)
+        assertNull(actions.offer(assistant, frame()))
+        assertEquals(false, actions.perform(assistant, frame(), staleMessage.id, ScreenInput.Fill("stale")))
+        assertTrue(store.uiState.value.composerText.isEmpty())
     }
 
     @Test
@@ -1142,7 +1285,7 @@ class SignalAppTest {
         store.refreshStatusAndData()
         val list = store.uiState.value
         assertTrue(SignalContextBuilder.fromState(list).sensitive)
-        assertNull(store.signalScreenSurface(SignalScreenFrame(list)))
+        assertNull(SignalScreenFrameCache(SignalScreenMounts {}).rendered(list, setOf(SIGNAL_REFRESH_LABEL)))
         store.openChat("aci:auth")
 
         val ctx = SignalContextBuilder.fromState(store.uiState.value)
@@ -1150,8 +1293,10 @@ class SignalAppTest {
         assertNull(ctx.focusedEntityId)
         assertFalse(ctx.toBoundedSnapshotJson().contains("884210"))
 
-        val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it) }
-        assertNull(actions.offer(Any(), SignalScreenFrameCache().frame(store.uiState.value)))
+        val mounts = SignalScreenMounts {}
+        val frameCache = SignalScreenFrameCache(mounts)
+        val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it, frameCache) }
+        assertNull(actions.offer(Any(), frameCache.rendered(store.uiState.value, setOf(SIGNAL_BACK_LABEL, SIGNAL_MESSAGE_FIELD_LABEL))))
         assertFalse(store.generateAiDraftReply())
     }
 
@@ -1189,14 +1334,15 @@ class SignalAppTest {
         assertFalse(state.containsCredentials)
 
         val assistant = Any()
-        val frame = SignalScreenFrame(state)
-        val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it) }
+        val frameCache = SignalScreenFrameCache(SignalScreenMounts {})
+        val frame = requireNotNull(frameCache.rendered(state, setOf(SIGNAL_MESSAGE_FIELD_LABEL)))
+        val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it, frameCache) }
         val offer = requireNotNull(actions.offer(assistant, frame))
         val fillId = offer.targets.single { it.label == SIGNAL_MESSAGE_FIELD_LABEL }.id
         store.updateComposer(secret)
         assertEquals(false, actions.perform(assistant, frame, fillId, ScreenInput.Fill("New")))
         assertEquals(secret, store.uiState.value.composerText)
-        assertNull(store.signalScreenSurface(SignalScreenFrame(store.uiState.value)))
+        assertNull(SignalScreenFrameCache(SignalScreenMounts {}).rendered(store.uiState.value, setOf(SIGNAL_MESSAGE_FIELD_LABEL)))
         assertFalse(store.generateAiDraftReply())
         assertTrue(probe.recordedTimeouts.none { it.first.endsWith("/reply-draft") })
     }

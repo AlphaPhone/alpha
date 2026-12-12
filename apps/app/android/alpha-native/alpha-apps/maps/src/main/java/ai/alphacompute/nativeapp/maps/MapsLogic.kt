@@ -34,6 +34,7 @@ data class MapsUiState(
     val cameraFromFix: Boolean = false,
     val routeFromFix: Boolean = false,
     val beyondTurn: Boolean = false,
+    val mapStyle: MapTileStyle? = null,
     val isFollowingUser: Boolean = false,
     val isLocatingUser: Boolean = false,
     val locationPermissionGranted: Boolean = false,
@@ -111,24 +112,41 @@ class MapsStore(
     }
 
     fun updateSearchQuery(query: String) {
-        if (_uiState.value.searchQuery == query) return
-        clearSearch()
-        _uiState.update { it.copy(searchQuery = query) }
+        if (query != _uiState.value.searchQuery) retireRequest()
+        _uiState.update { it.searchedText(query) }
     }
 
     fun clearSearch() {
         retireRequest()
-        _uiState.update {
-            it.copy(
-                searchQuery = "",
-                searchResults = emptyList(),
-                searchSource = null,
-                searchAttribution = "",
-                activeSheet = if (it.activeSheet == MapsSheet.SEARCH_RESULTS) MapsSheet.NONE else it.activeSheet,
-                statusMessage = null,
-            )
-        }
+        _uiState.update { it.clearedSearch() }
     }
+
+    internal fun replaceSearchOnScreen(before: MapsUiState, query: String): MapsUiState? =
+        replaceScreenState(before, before.searchedText(query))
+
+    internal fun clearSearchOnScreen(before: MapsUiState): MapsUiState? =
+        replaceScreenState(before, before.clearedSearch())
+
+    private fun replaceScreenState(before: MapsUiState, updated: MapsUiState): MapsUiState? {
+        if (_uiState.value !== before) return null
+        val after = if (updated == before) before else updated
+        if (!_uiState.compareAndSet(before, after)) return null
+        if (before !== after) requestId++
+        return after
+    }
+
+    private fun MapsUiState.searchedText(query: String) =
+        if (query == searchQuery) copy(statusMessage = null) else clearedSearch().copy(searchQuery = query)
+
+    private fun MapsUiState.clearedSearch() = copy(
+        isSearching = false,
+        searchQuery = "",
+        searchResults = emptyList(),
+        searchSource = null,
+        searchAttribution = "",
+        activeSheet = if (activeSheet == MapsSheet.SEARCH_RESULTS) MapsSheet.NONE else activeSheet,
+        statusMessage = null,
+    )
 
     suspend fun submitSearch(explicitQuery: String = _uiState.value.searchQuery): List<MapPlace> =
         search(explicitQuery, retireRequest())
@@ -152,7 +170,7 @@ class MapsStore(
         }
 
         _uiState.update {
-            it.copy(
+            it.clearedSearch().copy(
                 searchQuery = trimmed,
                 isSearching = true,
                 statusMessage = null,
@@ -774,6 +792,10 @@ class MapsStore(
         }
     }
 
+    fun setMapStyle(style: MapTileStyle) {
+        _uiState.update { it.copy(mapStyle = style) }
+    }
+
     fun focusCamera(point: GeoPoint, zoom: Double? = null) {
         _uiState.update { state ->
             state.copy(
@@ -846,44 +868,14 @@ object MapsPlaceContactUtils {
 
 object MapsContextBuilder {
     fun fromState(state: MapsUiState): ForegroundContextSnapshot {
-        val selected = state.selectedPlace
-        val route = state.activeRoute
-        val screen = when {
-            state.isNavigating -> "navigation"
-            route != null -> "directions"
-            selected != null -> "place-detail"
-            state.activeSheet == MapsSheet.SAVED_PLACES -> "saved-places"
-            state.activeSheet == MapsSheet.SEARCH_RESULTS -> "search-results"
-            else -> "map"
+        val screen = if (state.isNavigating) "navigation" else when (state.activeSheet) {
+            MapsSheet.NONE -> "map"
+            MapsSheet.SEARCH_RESULTS -> "search-results"
+            MapsSheet.SAVED_PLACES -> "saved-places"
+            MapsSheet.PLACE_DETAIL -> "place-detail"
+            MapsSheet.DIRECTIONS -> "directions"
         }
-        val summary = when {
-            state.isNavigating && selected != null -> "Navigating to ${selected.name}"
-            route != null && selected != null -> "Directions to ${selected.name} (${MapsProjection.formatDuration(route.durationSeconds)})"
-            selected != null -> selected.name
-            state.searchQuery.isNotBlank() -> "Map search: ${state.searchQuery}"
-            state.cameraFromFix -> "Map centered on your location"
-            else -> "Map at ${MapsProjection.formatCoordinates(state.cameraCenter)}"
-        }
-        return ForegroundContextSnapshot(
-            view = "maps",
-            route = "/maps/$screen",
-            screen = screen,
-            focusedEntityId = selected?.id,
-            summary = summary,
-            sensitive = state.cameraFromFix || state.routeFromFix,
-            metadata = buildMap {
-                put("zoom", String.format(Locale.US, "%.1f", state.zoom))
-                put("savedCount", state.savedPlaces.size.toString())
-                put("navigating", state.isNavigating.toString())
-                if (selected != null) {
-                    put("placeName", selected.name)
-                }
-                if (route != null) {
-                    put("travelMode", route.mode.wireName)
-                    put("distance", MapsProjection.formatDistance(route.distanceMeters))
-                }
-            },
-        )
+        return ForegroundContextSnapshot(view = "maps", route = "/maps/$screen", screen = screen, summary = "Maps")
     }
 }
 

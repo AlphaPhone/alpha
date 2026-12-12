@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
@@ -27,7 +28,6 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +39,9 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -50,7 +53,7 @@ internal class ContactsTask(application: Application) : AndroidViewModel(applica
     var opened = false
 }
 
-class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
+class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
     private val task by viewModels<ContactsTask>()
     private val systemProvider get() = task.systemProvider
     private lateinit var contactPhotoLoader: AlphaContactPhotoLoader
@@ -70,6 +73,11 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
             }
         }
     }
+    private var topResumed = false
+    private var displayedState: ContactsUiState? = null
+    private val searchPills = SearchPillFrames<ContactsUiState> { it.searchQuery }
+    private val placements = ContactsPlacements { currentScreen() }
+    private val mounted = MutableStateFlow<ContactsScreenFrame?>(null)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -116,6 +124,15 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
 
                     ContactsScreen(
                         uiState = uiState,
+                        placements = placements,
+                        onSearchPillPlaced = { pill, visible ->
+                            searchPills.placed(pill, visible)
+                            currentScreen()
+                        },
+                        onScreenRendered = { clear ->
+                            displayedState = uiState.takeIf { clear }
+                            currentScreen()
+                        },
                         onFilterChange = store::selectFilter,
                         onSearchChange = store::updateSearch,
                         onSelectContact = { contact ->
@@ -163,7 +180,6 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
                     )
 
                     if (writing) Dialog(onDismissRequest = {}) { CircularProgressIndicator() }
-                    SideEffect { screenRendered(uiState.takeUnless { writing }) }
                 }
             }
         }
@@ -173,6 +189,7 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
         super.onNewIntent(intent)
         setIntent(intent)
         pendingIntent = intent
+        currentScreen()
         requestRefresh()
     }
 
@@ -194,6 +211,7 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
                 pendingIntent = null
                 task.opened = true
                 handleIntent(launch)
+                currentScreen()
             }
         }
     }
@@ -210,6 +228,7 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
     private suspend fun performWrite(state: ContactsUiState, action: () -> Boolean): Boolean {
         if (!isActivityResumed || writing || pendingIntent != null) return false
         task.writing = true
+        currentScreen()
         return try {
             withContext(task.providerDispatcher) { store.uiState.value === state && action() }
         } finally {
@@ -221,6 +240,7 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
 
     override fun onPause() {
         isActivityResumed = false
+        currentScreen()
         refreshJob?.cancel()
         refreshJob = null
         if (observing) contentResolver.unregisterContentObserver(observer)
@@ -240,10 +260,42 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
         super.onDestroy()
     }
 
-    override fun currentScreen(): ContactsUiState? = store.uiState.value.takeUnless { writing || pendingIntent != null }
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        this.topResumed = topResumed
+        searchPills.foregroundChanged(topResumed)
+        currentScreen()
+    }
 
-    override fun describeScreen(state: ContactsUiState) = store.contactsScreenSurface(state) { id ->
-        performWrite(state) { store.toggleFavorite(id) }
+    override fun currentScreen(): ContactsScreenFrame? {
+        val plainLaunch = intent?.data == null && (intent?.action == null || intent?.action == Intent.ACTION_MAIN)
+        val state = displayedState?.takeIf {
+            topResumed && isActivityResumed && !writing && pendingIntent == null && it === store.uiState.value &&
+                (it.canOfferControls() || (plainLaunch && it.showsPermissionNotice()))
+        }
+        val search = searchPills.capture(state?.takeIf { it.canOfferControls() && it.draft == null && it.selectedContactId == null })
+        val frame = state?.let {
+            val targets = placements.visibleTargets()
+            mounted.value?.takeIf { prior -> prior.state === state && prior.search === search && prior.targets == targets }
+                ?: ContactsScreenFrame(state, search, targets)
+        }
+        screenRendered(frame)
+        mounted.value = frame
+        return frame
+    }
+
+    override fun describeScreen(state: ContactsScreenFrame) =
+        store.contactsScreenSurface(state, ::confirmMountedScreen)
+
+    private suspend fun confirmMountedScreen(
+        expected: ContactsUiState,
+        matches: (ContactsScreenFrame) -> Boolean,
+    ): Boolean? {
+        fun confirmed(live: ContactsUiState, rendered: ContactsScreenFrame?): Boolean? =
+            if (live !== expected) false
+            else true.takeIf { rendered != null && rendered.state === expected && matches(rendered) }
+
+        val result = combine(store.uiState, mounted, ::confirmed).first { it != null }
+        return true.takeIf { result == true && confirmed(store.uiState.value, currentScreen()) == true }
     }
 
     private fun handleIntent(intent: Intent?) {

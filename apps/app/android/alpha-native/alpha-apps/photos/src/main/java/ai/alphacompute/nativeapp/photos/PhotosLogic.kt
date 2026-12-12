@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 enum class PhotosTab(val label: String, val wireId: String) {
-    ALL("All", "all"),
+    ALL("Library", "all"),
     ALBUMS("Albums", "albums"),
     VIDEOS("Videos", "videos"),
 }
@@ -95,6 +95,8 @@ data class PhotosUiState(
     val selectedTab: PhotosTab = PhotosTab.ALL,
     val selectedAlbumId: String? = null,
     val searchQuery: String = "",
+    val toolsOpen: Boolean = false,
+    val searchExpanded: Boolean = false,
     val activeViewerUri: String? = null,
     val externalViewItem: PhotoItem? = null,
     val isPickMode: Boolean = false,
@@ -107,6 +109,8 @@ data class PhotosUiState(
     val permissionPermanentlyDenied: Boolean = false,
     val statusMessage: String? = null,
 ) {
+    val showSearchField: Boolean get() = searchExpanded || searchQuery.isNotEmpty()
+
     val visibleItems: List<PhotoItem>
         get() = PhotosOrganizer.visibleItems(
             items = items,
@@ -378,6 +382,16 @@ class PhotosStore(
         _uiState.update { it.copy(selectedAlbumId = null) }
     }
 
+    fun setToolsOpen(open: Boolean) {
+        navigationRevision++
+        _uiState.update { it.copy(toolsOpen = open) }
+    }
+
+    fun setSearchExpanded(expanded: Boolean) {
+        navigationRevision++
+        _uiState.update { it.copy(toolsOpen = false, searchExpanded = expanded, searchQuery = if (expanded) it.searchQuery else "") }
+    }
+
     fun updateSearch(query: String) {
         navigationRevision++
         _uiState.update { it.copy(searchQuery = query) }
@@ -390,6 +404,7 @@ class PhotosStore(
             it.copy(
                 externalViewItem = null,
                 activeViewerUri = uriString,
+                toolsOpen = false,
                 isInfoSheetOpen = false,
                 isLoadingExif = false,
                 activeExif = null,
@@ -511,51 +526,21 @@ class PhotosStore(
 
 object PhotosContextBuilder {
     fun fromState(state: PhotosUiState): ForegroundContextSnapshot {
-        val viewer = state.activeViewerItem
-        if (viewer != null) {
-            return ForegroundContextSnapshot(
-                view = "photos",
-                route = "/photos/item/${viewer.id}",
-                screen = "viewer",
-                focusedEntityId = viewer.uriString,
-                summary = "${viewer.displayName} (${viewer.bucketName})",
-                sensitive = false,
-                metadata = mapOf(
-                    "kind" to viewer.kind.wireId,
-                    "mimeType" to viewer.mimeType,
-                    "album" to viewer.bucketName,
-                    "infoOpen" to state.isInfoSheetOpen.toString(),
-                ),
-            )
-        }
-        val albumName = state.selectedAlbumName
-        if (albumName != null) {
-            return ForegroundContextSnapshot(
-                view = "photos",
-                route = "/photos/album/${state.selectedAlbumId}",
-                screen = "album",
-                focusedEntityId = state.selectedAlbumId,
-                summary = "$albumName (${state.visibleItems.size} items)",
-                sensitive = false,
-                metadata = mapOf(
-                    "album" to albumName,
-                    "itemCount" to state.visibleItems.size.toString(),
-                ),
-            )
+        val screen = when {
+            state.isPickMode || state.externalViewItem != null -> "private"
+            state.permissionState == PhotosPermissionState.DENIED -> "permission"
+            state.isInfoSheetOpen -> "info"
+            state.activeViewerUri != null -> "viewer"
+            state.toolsOpen -> "tools"
+            state.selectedAlbumId != null -> "album"
+            else -> state.selectedTab.wireId
         }
         return ForegroundContextSnapshot(
             view = "photos",
-            route = "/photos/${state.selectedTab.wireId}",
-            screen = state.selectedTab.wireId,
-            summary = "${state.visibleItems.size} items in ${state.selectedTab.label}",
-            sensitive = false,
-            metadata = mapOf(
-                "tab" to state.selectedTab.wireId,
-                "totalCount" to state.items.size.toString(),
-                "albumCount" to state.albums.size.toString(),
-                "searchActive" to state.searchQuery.isNotBlank().toString(),
-                "pickMode" to state.isPickMode.toString(),
-            ),
+            route = "/photos/$screen",
+            screen = screen,
+            summary = "Photos",
+            sensitive = screen == "private",
         )
     }
 }

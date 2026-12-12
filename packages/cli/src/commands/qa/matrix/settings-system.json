@@ -824,6 +824,7 @@
   },
   {
     "id": "settings-system.see-access-review",
+    "replySource": "phone",
     "prompt": "What do you see on screen?",
     "startView": "Settings",
     "after": "settings-system.review-access-setup",

@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -91,8 +93,10 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private val account get() = task.account.value?.takeIf { it.session === transport.ownerSession.value }
     private var isActivityResumed by mutableStateOf(false)
+    private var topResumed by mutableStateOf(false)
     private var displayedState: WorkflowsUiState? = null
     private val screenFrames = WorkflowsScreenFrames()
+    private val placements = ScreenPlacements(WorkflowLayer.LIST) { currentScreen() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -102,6 +106,8 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
         if (savedInstanceState == null) task.pendingIntent = intent
         lifecycleScope.launch {
             task.account.collect { current ->
+                screenFrames.leave()
+                screenFrames.pills.foregroundChanged(isActivityResumed && topResumed)
                 displayedState = null
                 currentScreen()
                 contextPublisher.clear()
@@ -138,8 +144,8 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
                 store.expireApprovals()
             }
 
-            LaunchedEffect(isActivityResumed, contextSnapshot) {
-                if (isActivityResumed && account?.store === store) {
+            LaunchedEffect(isActivityResumed, topResumed, contextSnapshot) {
+                if (isActivityResumed && topResumed && account?.store === store) {
                     contextPublisher.publish(contextSnapshot)
                 }
             }
@@ -152,46 +158,50 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
                 }
             }
 
-            WorkflowsScreen(
-                uiState = uiState,
-                onSelectTab = store::selectTab,
-                onSearchChange = store::updateSearch,
-                onRefresh = { sessionScope.launch { store.refreshAll() } },
-                onOpenRoutine = { id -> sessionScope.launch { store.openRoutineDetail(id) } },
-                onCloseRoutine = store::closeRoutineDetail,
-                onReviewRoutine = { action ->
-                    if (isActivityResumed && account?.store === store) store.reviewRoutine(uiState, action)
-                },
-                onConfirmRoutine = { review ->
-                    if (isActivityResumed && account?.store === store) {
-                        sessionScope.launch { store.confirmRoutine(review) }
-                    }
-                },
-                onChangeTask = {
-                    if (isActivityResumed && account?.store === store) sessionScope.launch { store.changeTask(uiState) }
-                },
-                onStopExecution = { runId, wfId -> sessionScope.launch { store.stopExecution(runId, wfId) } },
-                onReview = { if (isActivityResumed && account?.store === store) store.openReview(it) },
-                onDismissReview = store::dismissReview,
-                onDecideApproval = { review, approve ->
-                    if (isActivityResumed && account?.store === store) {
-                        sessionScope.launch { store.decideApproval(review, approve) }
-                    }
-                },
-                onOpenNewTrigger = { store.openNewTriggerEditor() },
-                onOpenDigestEditor = {
-                    store.openNewTriggerEditor(
-                        initialName = "Daily digest",
-                        initialInstructions = "Summarize my schedule and important messages.",
-                    )
-                },
-                onOpenClockAlarms = ::launchClockAlarms,
-                onOpenPhoneReminders = ::launchPhoneReminders,
-                onOpenEditTrigger = { id -> store.openEditTriggerEditor(id) },
-                onUpdateDraft = store::updateEditorDraft,
-                onCloseEditor = store::closeEditor,
-                onClearNotice = store::clearStatusNotice,
-            )
+            CompositionLocalProvider(LocalWorkflowPlacements provides placements) {
+                WorkflowsScreen(
+                    onPanel = store::showPanel,
+                    onSearchPlaced = { pill, mounted ->
+                        screenFrames.pills.placed(pill, mounted)
+                        currentScreen()
+                    },
+                    onPickFilters = { store.pickFilters(uiState, it) },
+                    onApplyFilters = { store.applyFilters(uiState) },
+                    uiState = uiState,
+                    onSelectTab = store::selectTab,
+                    onSearchChange = store::updateSearch,
+                    onRefresh = { sessionScope.launch { store.refreshAll() } },
+                    onOpenRoutine = { id -> sessionScope.launch { store.openRoutineDetail(id) } },
+                    onCloseRoutine = store::closeRoutineDetail,
+                    onReviewRoutine = { action ->
+                        if (isActivityResumed && account?.store === store) store.reviewRoutine(uiState, action)
+                    },
+                    onConfirmRoutine = { review ->
+                        if (isActivityResumed && account?.store === store) {
+                            sessionScope.launch { store.confirmRoutine(review) }
+                        }
+                    },
+                    onChangeTask = {
+                        if (isActivityResumed && account?.store === store) sessionScope.launch { store.changeTask(uiState) }
+                    },
+                    onStopExecution = { runId, wfId -> sessionScope.launch { store.stopExecution(runId, wfId) } },
+                    onReview = { if (isActivityResumed && account?.store === store) store.openReview(it) },
+                    onDismissReview = store::dismissReview,
+                    onDecideApproval = { review, approve ->
+                        if (isActivityResumed && account?.store === store) {
+                            sessionScope.launch { store.decideApproval(review, approve) }
+                        }
+                    },
+                    onOpenNewTrigger = { store.openNewTriggerEditor() },
+                    onOpenDigestEditor = store::openDigestEditor,
+                    onOpenClockAlarms = ::launchClockAlarms,
+                    onOpenPhoneReminders = ::launchPhoneReminders,
+                    onOpenEditTrigger = { id -> store.openEditTriggerEditor(id) },
+                    onUpdateDraft = store::updateEditorDraft,
+                    onCloseEditor = store::closeEditor,
+                    onClearNotice = store::clearStatusNotice,
+                )
+            }
 
             SideEffect {
                 displayedState = uiState
@@ -202,6 +212,9 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        screenFrames.leave()
+        screenFrames.pills.foregroundChanged(isActivityResumed && topResumed)
+        screenRendered(null)
         setIntent(intent)
         account?.store?.dismissReview()
         task.pendingIntent = intent
@@ -217,6 +230,7 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        screenFrames.pills.foregroundChanged(topResumed)
         refreshSession()
     }
 
@@ -238,8 +252,8 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     override fun onPause() {
         isActivityResumed = false
         account?.store?.dismissReview()
-        displayedState = null
-        currentScreen()
+        screenFrames.leave()
+        screenRendered(null)
         contextPublisher.clear()
         super.onPause()
     }
@@ -254,15 +268,26 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
         super.onDestroy()
     }
 
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        this.topResumed = topResumed
+        if (topResumed) screenFrames.pills.foregroundChanged(isActivityResumed) else {
+            screenFrames.leave()
+            if (::contextPublisher.isInitialized) contextPublisher.clear()
+        }
+        currentScreen()
+    }
+
     override fun currentScreen(): WorkflowsScreenFrame? {
         val state = displayedState?.takeIf {
-            isActivityResumed && it.review == null && it.routineReview == null && it === account?.store?.uiState?.value
+            topResumed && isActivityResumed && it === account?.store?.uiState?.value
         }
-        return screenFrames.capture(state).also(::screenRendered)
+        val visible = state?.layer()?.let(placements::visible).orEmpty()
+        return screenFrames.capture(state, visible).also(::screenRendered)
     }
 
     override fun describeScreen(state: WorkflowsScreenFrame) =
-        account?.store?.takeIf { it.uiState.value === state.state && isActivityResumed }?.workflowsScreenSurface(state)
+        account?.store?.takeIf { topResumed && isActivityResumed && it.uiState.value === state.state }
+            ?.workflowsScreenSurface(state, screenFrames)
 
     private fun launchClockAlarms() {
         val alarmIntent = Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {

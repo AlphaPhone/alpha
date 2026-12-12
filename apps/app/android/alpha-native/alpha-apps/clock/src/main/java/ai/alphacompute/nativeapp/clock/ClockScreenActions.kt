@@ -1,141 +1,250 @@
 package ai.alphacompute.nativeapp.clock
 
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 
 internal const val NEW_ALARM_LABEL = "New alarm"
 internal const val CANCEL_ALARM_LABEL = "Cancel"
 internal const val ALARM_LABEL_FIELD = "Alarm label"
 internal const val DISMISS_ALERT_LABEL = "Dismiss"
 internal const val SNOOZE_ALERT_LABEL = "Snooze"
+internal const val NEW_TIMER_LABEL = "New timer"
+internal const val BACK_TO_TIMERS_LABEL = "Back to timers"
 internal const val START_TIMER_LABEL = "Start timer"
 internal const val TIMER_LABEL_FIELD = "Timer label"
+internal const val RESUME_STOPWATCH_LABEL = "Resume"
+internal const val VIBRATE_LABEL = "Vibrate"
 internal const val START_STOPWATCH_LABEL = "Start"
 internal const val PAUSE_STOPWATCH_LABEL = "Pause"
 internal const val LAP_STOPWATCH_LABEL = "Lap"
 internal const val RESET_STOPWATCH_LABEL = "Reset"
 internal const val ADD_CITY_LABEL = "Add city"
+internal const val CLOSE_CITY_PICKER_LABEL = "Close add city"
 internal const val SEARCH_CITY_LABEL = "Search cities"
 
-internal fun ClockStore.clockScreenSurface(state: ClockUiState): ScreenSurface {
-    state.ringingAlert?.let {
-        val controls = buildList {
-            add(
-                ScreenControl.Button(DISMISS_ALERT_LABEL) {
-                    dismissRingingAlert()
-                    uiState.value.ringingAlert == null
-                },
-            )
-            add(
-                ScreenControl.Button(SNOOZE_ALERT_LABEL) {
-                    snoozeRingingAlert()
-                    true
-                },
-            )
+internal val RepeatPresets: List<Pair<String, Int>> = listOf(
+    "Weekdays" to AlarmScheduleCalculator.MASK_WEEKDAYS,
+    "Weekends" to AlarmScheduleCalculator.MASK_WEEKENDS,
+    "Every day" to AlarmScheduleCalculator.MASK_EVERY_DAY,
+    "One-time" to 0,
+)
+
+internal val StopwatchState.toggleLabel: String
+    get() = when {
+        isRunning -> PAUSE_STOPWATCH_LABEL
+        currentElapsedMs > 0L -> RESUME_STOPWATCH_LABEL
+        else -> START_STOPWATCH_LABEL
+    }
+
+internal val StopwatchState.canLap: Boolean
+    get() = isRunning && laps.size < ClockJsonCodec.MAX_STOPWATCH_LAPS
+
+internal val StopwatchLap.rowLabel: String get() = "Lap $number"
+
+internal enum class TimerDraftUnit(val label: String, val limit: Int, val step: Int = 1) {
+    HOURS("Hours", 24),
+    MINUTES("Minutes", 60),
+    SECONDS("Seconds", 60, 5);
+
+    fun controlLabel(increase: Boolean): String = if (increase) "Increase $label" else "Decrease $label"
+
+    fun adjusted(value: Int, increase: Boolean): Int = (value + if (increase) step else -step).mod(limit)
+
+    fun value(draft: ClockScreenPage.TimerDraft): Int = when (this) {
+        HOURS -> draft.hours
+        MINUTES -> draft.minutes
+        SECONDS -> draft.seconds
+    }
+}
+
+internal enum class AlarmDraftUnit(val label: String) {
+    HOUR("hour"),
+    MINUTE("minute");
+
+    fun controlLabel(increase: Boolean): String = if (increase) "Increase $label" else "Decrease $label"
+
+    fun adjust(draft: AlarmDraft, increase: Boolean): Pair<Int, Int> {
+        val step = if (increase) 1 else -1
+        return when (this) {
+            HOUR -> (draft.hour + step).mod(24) to draft.minute
+            MINUTE -> draft.hour to (draft.minute + step).mod(60)
         }
-        return ScreenSurface("clock", "clock-ringing", controls)
+    }
+}
+
+internal sealed interface ClockScreenPage {
+    val layer: String
+
+    data class Overview(val tab: ClockTab, val stopwatch: StopwatchState?) : ClockScreenPage {
+        override val layer: String = "clock-${tab.name.lowercase()}"
     }
 
-    state.alarmDraft?.let { draft ->
-        return ScreenSurface(
-            view = "clock",
-            layer = if (draft.isEditing) "clock-edit-alarm" else "clock-new-alarm",
-            controls = listOf(
-                ScreenControl.Field(ALARM_LABEL_FIELD) { value ->
-                    updateAlarmDraftLabel(draft.visit, value)
-                },
-                ScreenControl.Button(CANCEL_ALARM_LABEL) {
-                    closeAlarmDraft(draft.visit)
-                },
-            ),
-        )
+    data class Alarm(val draft: AlarmDraft) : ClockScreenPage {
+        override val layer: String = if (draft.isEditing) "clock-edit-alarm" else "clock-new-alarm"
     }
 
-    if (state.showAddCitySheet) {
-        return ScreenSurface(
-            view = "clock",
-            layer = "clock-add-city",
-            controls = listOf(
-                ScreenControl.Field(SEARCH_CITY_LABEL) { value ->
-                    updateCitySearch(value)
-                    uiState.value.citySearchQuery == value
-                },
-                ScreenControl.Button(CANCEL_ALARM_LABEL) {
-                    closeAddCitySheet()
-                    !uiState.value.showAddCitySheet
-                },
-            ),
-        )
+    data class TimerDraft(val visit: Long, val hours: Int, val minutes: Int, val seconds: Int, val label: String) : ClockScreenPage {
+        override val layer: String = "clock-new-timer"
     }
 
-    val controls = buildList {
-        for (tab in ClockTab.entries) {
-            add(
-                ScreenControl.Button(tab.label) {
-                    selectTab(tab)
-                    uiState.value.selectedTab == tab
-                },
-            )
+    data class CityPicker(val visit: Long, val query: String, val pinnedIds: List<String>) : ClockScreenPage {
+        override val layer: String = "clock-add-city"
+    }
+}
+
+internal fun ClockUiState.screenPage(): ClockScreenPage? = when {
+    ringingAlert != null -> null
+    alarmDraft != null -> if (alarmDraft.isEditing && alarms.none { it == alarmDraft.original }) null
+        else ClockScreenPage.Alarm(alarmDraft)
+    cityPickerVisit != null -> ClockScreenPage.CityPicker(cityPickerVisit, citySearchQuery, worldCities.map { it.id })
+    selectedTab == ClockTab.TIMER && timerCreatorVisit != null -> ClockScreenPage.TimerDraft(
+        timerCreatorVisit, timerCreatorHours, timerCreatorMinutes, timerCreatorSeconds, timerCreatorLabel,
+    )
+    else -> ClockScreenPage.Overview(selectedTab, stopwatch.takeIf { selectedTab == ClockTab.STOPWATCH }?.let {
+        if (it.isRunning) it.copy(currentElapsedMs = 0) else it
+    })
+}
+
+@ConsistentCopyVisibility
+data class ClockScreenFrame internal constructor(
+    internal val page: ClockScreenPage,
+    internal val revision: Long,
+    internal val mounts: Map<String, Any>,
+    internal val foreground: Any,
+)
+
+internal class ClockScreenFrames(private val visible: (ClockScreenPage) -> Map<String, Any>) {
+    private val drawn = MutableStateFlow<ClockScreenFrame?>(null)
+    private var foreground = Any()
+
+    fun rendered(state: ClockUiState) {
+        drawn.value = state.screenPage()?.let { ClockScreenFrame(it, state.screenRevision, visible(it), foreground) }
+    }
+
+    fun clear() {
+        foreground = Any()
+        drawn.value = null
+    }
+
+    fun current(state: ClockUiState): ClockScreenFrame? = drawn.value?.takeIf {
+        it.revision == state.screenRevision && it.page == state.screenPage() && it.mounts == visible(it.page)
+    }
+
+    suspend fun confirm(before: ClockScreenFrame, expected: ClockUiState, label: String, latest: () -> ClockUiState): Boolean? {
+        if (expected.screenRevision != before.revision + 1) return null
+        val page = expected.screenPage() ?: return null
+        val settled = drawn.first { next ->
+            next == null || next.foreground !== before.foreground ||
+                (next.revision != before.revision && next.revision != expected.screenRevision) ||
+                (next.page != before.page && next.page != page) ||
+                (next.revision == expected.screenRevision && next.page == page && label in next.mounts)
         }
-        when (state.selectedTab) {
-            ClockTab.ALARMS -> {
-                add(
-                    ScreenControl.Button(NEW_ALARM_LABEL) {
-                        openNewAlarmDraft()
-                        uiState.value.alarmDraft != null
-                    },
-                )
+        return true.takeIf {
+            settled != null && settled.foreground === before.foreground && settled.revision == expected.screenRevision &&
+                settled.page == page && label in settled.mounts && current(latest()) === settled
+        }
+    }
+}
+
+// spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: ClockScreenFrames): ScreenSurface? {
+    suspend fun changeAndConfirm(receiptLabel: String, change: () -> Unit): Boolean? {
+        if (frames.current(uiState.value) !== frame) return false
+        change()
+        return frames.confirm(frame, uiState.value, receiptLabel) { uiState.value }
+    }
+
+    fun button(label: String, action: suspend () -> Boolean?): ScreenControl.Button? =
+        ScreenControl.Button(label, action).takeIf { label in frame.mounts }
+
+    fun field(label: String, action: suspend (String) -> Boolean?): ScreenControl.Field? =
+        ScreenControl.Field(label, fill = action).takeIf { label in frame.mounts }
+
+    val controls = when (val page = frame.page) {
+        is ClockScreenPage.Alarm -> buildList {
+            val draft = page.draft
+            field(ALARM_LABEL_FIELD) { value ->
+                changeAndConfirm(ALARM_LABEL_FIELD) { updateAlarmDraftLabel(draft.visit, value) }
+            }?.let(::add)
+            button(CANCEL_ALARM_LABEL) {
+                changeAndConfirm(uiState.value.selectedTab.label) { closeAlarmDraft(draft.visit) }
+            }?.let(::add)
+            for ((label, days) in RepeatPresets) {
+                button(label) { changeAndConfirm(label) { setAlarmDraftDaysMask(draft.visit, days) } }?.let(::add)
             }
-            ClockTab.TIMER -> {
-                add(
-                    ScreenControl.Field(TIMER_LABEL_FIELD) { value ->
-                        updateTimerCreator(label = value)
-                        uiState.value.timerCreatorLabel == value
-                    },
-                )
-                add(
-                    ScreenControl.Button(START_TIMER_LABEL) {
-                        startTimerFromCreator() != null
-                    },
-                )
-            }
-            ClockTab.STOPWATCH -> {
-                val toggleLabel = if (state.stopwatch.isRunning) PAUSE_STOPWATCH_LABEL else START_STOPWATCH_LABEL
-                add(
-                    ScreenControl.Button(toggleLabel) {
-                        toggleStopwatch()
-                        true
-                    },
-                )
-                if (state.stopwatch.isRunning) {
-                    add(
-                        ScreenControl.Button(LAP_STOPWATCH_LABEL) {
-                            recordStopwatchLap() != null
-                        },
-                    )
-                } else if (state.stopwatch.currentElapsedMs > 0L) {
-                    add(
-                        ScreenControl.Button(RESET_STOPWATCH_LABEL) {
-                            resetStopwatch()
-                            uiState.value.stopwatch.currentElapsedMs == 0L
-                        },
-                    )
+            button(VIBRATE_LABEL) {
+                changeAndConfirm(VIBRATE_LABEL) { updateAlarmDraftVibrate(draft.visit, !draft.vibrate) }
+            }?.let(::add)
+            val period = AlarmScheduleCalculator.formatAlarmTimeParts(draft.hour, draft.minute).second
+            button(period) {
+                changeAndConfirm(if (period == "AM") "PM" else "AM") {
+                    updateAlarmDraftTime(draft.visit, (draft.hour + 12) % 24, draft.minute)
+                }
+            }?.let(::add)
+            for (increase in listOf(true, false)) {
+                for (unit in AlarmDraftUnit.entries) {
+                    val label = unit.controlLabel(increase)
+                    button(label) {
+                        val (hour, minute) = unit.adjust(draft, increase)
+                        changeAndConfirm(label) { updateAlarmDraftTime(draft.visit, hour, minute) }
+                    }?.let(::add)
                 }
             }
-            ClockTab.WORLD -> {
-                add(
-                    ScreenControl.Button(ADD_CITY_LABEL) {
-                        openAddCitySheet()
-                        uiState.value.showAddCitySheet
-                    },
-                )
+        }
+        is ClockScreenPage.TimerDraft -> buildList {
+            field(TIMER_LABEL_FIELD) { value -> changeAndConfirm(TIMER_LABEL_FIELD) { updateTimerCreator(label = value) } }?.let(::add)
+            button(BACK_TO_TIMERS_LABEL) { changeAndConfirm(ClockTab.TIMER.label) { closeTimerCreator() } }?.let(::add)
+            for (unit in TimerDraftUnit.entries) {
+                for (increase in listOf(true, false)) {
+                    val label = unit.controlLabel(increase)
+                    button(label) {
+                        val adjusted = unit.adjusted(unit.value(page), increase)
+                        changeAndConfirm(label) {
+                            when (unit) {
+                                TimerDraftUnit.HOURS -> updateTimerCreator(hours = adjusted)
+                                TimerDraftUnit.MINUTES -> updateTimerCreator(minutes = adjusted)
+                                TimerDraftUnit.SECONDS -> updateTimerCreator(seconds = adjusted)
+                            }
+                        }
+                    }?.let(::add)
+                }
             }
         }
+        is ClockScreenPage.CityPicker -> listOfNotNull(
+            field(SEARCH_CITY_LABEL) { value -> changeAndConfirm(SEARCH_CITY_LABEL) { updateCitySearch(value) } },
+            button(CLEAR_SEARCH_LABEL) { changeAndConfirm(SEARCH_CITY_LABEL) { updateCitySearch("") } }?.takeIf { page.query.isNotEmpty() },
+            button(CLOSE_CITY_PICKER_LABEL) { changeAndConfirm(uiState.value.selectedTab.label) { closeAddCitySheet() } },
+        )
+        is ClockScreenPage.Overview -> buildList {
+            for (tab in ClockTab.entries) {
+                button(tab.label) { changeAndConfirm(tab.label) { selectTab(tab) } }?.let(::add)
+            }
+            val entry = when (page.tab) {
+                ClockTab.ALARMS -> button(NEW_ALARM_LABEL) { changeAndConfirm(CANCEL_ALARM_LABEL) { openNewAlarmDraft() } }
+                ClockTab.TIMER -> button(NEW_TIMER_LABEL) { changeAndConfirm(BACK_TO_TIMERS_LABEL) { openTimerCreator() } }
+                ClockTab.WORLD -> button(ADD_CITY_LABEL) { changeAndConfirm(CLOSE_CITY_PICKER_LABEL) { openAddCitySheet() } }
+                ClockTab.STOPWATCH -> page.stopwatch?.let { stopwatch ->
+                    if (stopwatch.canLap) {
+                        button(LAP_STOPWATCH_LABEL) {
+                            if (frames.current(uiState.value) !== frame) return@button false
+                            val lap = recordStopwatchLap() ?: return@button false
+                            frames.confirm(frame, uiState.value, lap.rowLabel) { uiState.value }
+                        }?.let(::add)
+                    }
+                    button(stopwatch.toggleLabel) {
+                        if (frames.current(uiState.value) !== frame) return@button false
+                        toggleStopwatch()
+                        val expected = uiState.value
+                        if (expected.stopwatch.isRunning == stopwatch.isRunning) return@button false
+                        frames.confirm(frame, expected, expected.stopwatch.toggleLabel) { uiState.value }
+                    }
+                }
+            }
+            entry?.let(::add)
+        }
     }
-
-    return ScreenSurface(
-        view = "clock",
-        layer = "clock-${state.selectedTab.name.lowercase()}",
-        controls = controls,
-    )
+    return ScreenSurface("clock", frame.page.layer, controls).takeIf { controls.isNotEmpty() }
 }

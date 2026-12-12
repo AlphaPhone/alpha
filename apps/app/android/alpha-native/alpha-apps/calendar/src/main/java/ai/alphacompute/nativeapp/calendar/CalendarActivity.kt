@@ -23,7 +23,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,11 +30,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.lifecycle.lifecycleScope
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -51,6 +55,8 @@ internal class CalendarTask(application: Application) : AndroidViewModel(applica
     private var owner: ResidentSession? = null
     var cloudProbe: AndroidCloudBrokerProbe? = null
         private set
+
+    fun isCurrent(): Boolean = owner === agentProbe.ownerSession.value
 
     fun setSession(session: ResidentSession?) {
         if (owner === session) return
@@ -73,7 +79,7 @@ internal class CalendarTask(application: Application) : AndroidViewModel(applica
     }
 }
 
-class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
+class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     private val task by viewModels<CalendarTask>()
     private val store get() = task.store
     private val cloudProbe get() = task.cloudProbe
@@ -81,6 +87,12 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
     private var isActivityResumed by mutableStateOf(false)
     private var feedRead: Job? = null
     private var agentOpen: Job? = null
+    private var savingDraft = false
+    private var displayedCalendar: Pair<CalendarUiState, LocalDate>? = null
+    private val renderedCalendar = MutableStateFlow<CalendarScreenFrame?>(null)
+    private val foregroundVisit = MutableStateFlow<Any?>(null)
+    private val placedDraftControls = mutableMapOf<CalendarDraftControl, Pair<Long, LayoutCoordinates>>()
+    private var draftViewport: Pair<Long, LayoutCoordinates>? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -104,13 +116,24 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
             }
         }
         store.refreshLocalCalendar()
-        if (savedInstanceState == null) handleIntent(intent)
+        if (savedInstanceState == null) {
+            handleIntent(intent)
+        } else if (store.uiState.value.panel == CalendarPanel.Closed) {
+            when (savedInstanceState.getString(CALENDAR_PANEL_STATE)) {
+                "month" -> store.openMonthPicker()
+                "search" -> store.openCalendarSearch()
+            }
+        }
 
         setContent {
             val activeTheme = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
             AlphaAppTheme(themeMode = activeTheme) {
                 val uiState = store.uiState.collectAsState().value
-                val contextSnapshot = remember(uiState) { CalendarContextBuilder.fromState(uiState) }
+                val today = store.today()
+                val contextSnapshot = remember(uiState) {
+                    uiState.takeUnless { it.pendingDeletion != null || it.draft?.approvalPending == true }
+                        ?.let { CalendarContextBuilder.fromState(it) }
+                }
 
                 LaunchedEffect(uiState.visibleMonth, isActivityResumed) {
                     if (isActivityResumed) refreshRemote()
@@ -118,7 +141,7 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
 
                 LaunchedEffect(isActivityResumed, contextSnapshot) {
                     if (isActivityResumed) {
-                        contextPublisher.publish(contextSnapshot)
+                        if (contextSnapshot == null || !task.isCurrent()) contextPublisher.clear() else contextPublisher.publish(contextSnapshot)
                     }
                 }
 
@@ -131,10 +154,16 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
 
                 CalendarScreen(
                     uiState = uiState,
+                    today = today,
                     onSelectViewMode = store::selectViewMode,
                     onSelectDate = store::selectDate,
                     onJumpToToday = store::jumpToToday,
-                    onNavigatePeriod = store::navigatePeriod,
+                    onOpenMonthPicker = store::openMonthPicker,
+                    onClosePanel = store::closeCalendarPanel,
+                    onOpenSearch = store::openCalendarSearch,
+                    onEditSearch = store::updateCalendarSearch,
+                    onChooseMonthDay = store::chooseMonthDay,
+                    onShiftMonth = store::shiftMonthPicker,
                     onSyncNow = {
                         store.refreshLocalCalendar()
                         refreshRemote()
@@ -151,8 +180,7 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
                     onDraftFieldChange = store::updateDraftField,
                     onDraftAllDayChange = store::setDraftAllDay,
                     onDraftShiftDate = store::shiftDraftStartDate,
-                    onDraftAdjustStartTime = store::adjustDraftStartTime,
-                    onDraftAdjustDuration = store::adjustDraftDuration,
+                    onDraftTimeStep = store::stepDraftTime,
                     onDraftSelectCalendar = store::selectDraftCalendar,
                     onCloseDraft = { store.closeDraft(it) },
                     onSaveDraft = { visit ->
@@ -160,7 +188,7 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
                         if (isActivityResumed && draft?.visit == visit && draft === store.uiState.value.draft &&
                             (!draft.requiresProviderWrite || hasCalendarAccess())
                         ) {
-                            lifecycleScope.launch { store.saveDraft(visit) }
+                            saveDraft(visit)
                         }
                     },
                     onRequestDelete = { id ->
@@ -186,11 +214,19 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
                             openMeetingUrl(url)
                         }
                     },
+                    onDraftControlPlaced = { control, coordinates ->
+                        uiState.draft?.let { placedDraftControls[control] = it.visit to coordinates }
+                        currentScreen()
+                    },
+                    onDraftViewportPlaced = { coordinates ->
+                        draftViewport = uiState.draft?.let { it.visit to coordinates }
+                        currentScreen()
+                    },
+                    onScreenRendered = { settled ->
+                        displayedCalendar = if (settled) uiState to today else null
+                        currentScreen()
+                    },
                 )
-
-                SideEffect {
-                    screenRendered(currentScreen())
-                }
             }
         }
     }
@@ -200,6 +236,17 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
         setIntent(intent)
         store.refreshLocalCalendar()
         handleIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        when (store.uiState.value.panel) {
+            CalendarPanel.Month -> outState.putString(CALENDAR_PANEL_STATE, "month")
+            is CalendarPanel.Search -> {
+                outState.putString(CALENDAR_PANEL_STATE, "search")
+            }
+            CalendarPanel.Closed -> Unit
+        }
+        super.onSaveInstanceState(outState)
     }
 
     override fun onStart() {
@@ -228,6 +275,7 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
 
     override fun onPause() {
         isActivityResumed = false
+        currentScreen()
         agentOpen?.cancel()
         agentOpen = null
         feedRead?.cancel()
@@ -248,9 +296,58 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
         super.onDestroy()
     }
 
-    override fun currentScreen(): CalendarUiState = store.uiState.value
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        foregroundVisit.value = if (topResumed) foregroundVisit.value ?: Any() else null
+        currentScreen()
+    }
 
-    override fun describeScreen(state: CalendarUiState) = store.calendarScreenSurface(state)
+    override fun currentScreen(): CalendarScreenFrame? {
+        val frame = displayedCalendar?.takeIf {
+            isActivityResumed && foregroundVisit.value != null && task.isCurrent() && !savingDraft &&
+                it.first === store.uiState.value && it.first.pendingDeletion == null && it.first.draft?.approvalPending != true
+        }?.let { (state, today) ->
+            val viewport = draftViewport?.takeIf { (visit, coordinates) ->
+                state.draft?.visit == visit && coordinates.isAttached
+            }?.second?.boundsInWindow()
+            val visible = placedDraftControls.filterValues { (visit, coordinates) ->
+                if (viewport == null || state.draft?.visit != visit || !coordinates.isAttached) return@filterValues false
+                val bounds = coordinates.boundsInWindow()
+                !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width && bounds.height + 1 >= coordinates.size.height &&
+                    bounds.left >= viewport.left && bounds.top >= viewport.top &&
+                    bounds.right <= viewport.right && bounds.bottom <= viewport.bottom
+            }.keys
+            val last = renderedCalendar.value
+            if (last != null && last.state === state && last.today == today && last.visibleDraftControls == visible) last
+            else CalendarScreenFrame(state, today, visible)
+        }
+        screenRendered(frame)
+        renderedCalendar.value = frame
+        return frame
+    }
+
+    override fun describeScreen(state: CalendarScreenFrame) = store.calendarScreenSurface(state) { matches ->
+        val visit = foregroundVisit.value
+        val expected = store.uiState.value
+        fun confirmed(frame: CalendarScreenFrame?) = frame != null && frame.state === expected && matches(frame)
+        val observed = combine(foregroundVisit, store.uiState, renderedCalendar) { active, live, frame ->
+            if (active == null || active !== visit || live !== expected) false else true.takeIf { confirmed(frame) }
+        }.first { it != null }
+        true.takeIf { observed == true && foregroundVisit.value === visit && confirmed(currentScreen()) }
+    }
+
+    private fun saveDraft(visit: Long) {
+        if (savingDraft) return
+        savingDraft = true
+        currentScreen()
+        lifecycleScope.launch {
+            try {
+                store.saveDraft(visit)
+            } finally {
+                savingDraft = false
+                currentScreen()
+            }
+        }
+    }
 
     private fun canChangeEvent(rendered: CalendarUiState, eventId: String): Boolean {
         val event = rendered.selectedEvent ?: return false
@@ -347,5 +444,9 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
             }
             ParsedCalendarIntent.Mode.INSERT_EVENT -> store.openInsertDraft(parsed)
         }
+    }
+
+    private companion object {
+        const val CALENDAR_PANEL_STATE = "calendar_panel"
     }
 }

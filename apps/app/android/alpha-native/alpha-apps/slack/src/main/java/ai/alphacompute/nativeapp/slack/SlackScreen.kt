@@ -14,6 +14,7 @@ import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -86,10 +87,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -106,6 +104,7 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun SlackScreen(
+    mounts: SlackMounts,
     uiState: SlackUiState,
     avatarLoader: SlackAvatarLoader<ImageBitmap>? = null,
     onRetry: () -> Unit,
@@ -113,6 +112,7 @@ internal fun SlackScreen(
     onCancelConnect: () -> Unit,
     onSelectWorkspace: (String) -> Unit,
     onWorkspaceSwitcherChange: (Boolean) -> Unit,
+    onMenuChange: (Boolean) -> Unit,
     onToggleChannelsCollapsed: () -> Unit,
     onToggleDirectMessagesCollapsed: () -> Unit,
     onSectionChange: (SlackSection) -> Unit,
@@ -127,6 +127,7 @@ internal fun SlackScreen(
     onRequestAiDraft: () -> Unit,
     onPickFile: () -> Unit = {},
     onClearPendingUpload: () -> Unit = {},
+    onMessageActionTargetChange: (SlackMessage?) -> Unit,
     onBeginEditMessage: (SlackMessage) -> Unit = {},
     onCancelEditMessage: () -> Unit = {},
     onRequestDeleteMessage: (SlackMessage) -> Unit = {},
@@ -215,6 +216,7 @@ internal fun SlackScreen(
                 onRequestAiDraft = onRequestAiDraft,
                 onPickFile = onPickFile,
                 onClearPendingUpload = onClearPendingUpload,
+                onMessageActionTargetChange = onMessageActionTargetChange,
                 onBeginEditMessage = onBeginEditMessage,
                 onCancelEditMessage = onCancelEditMessage,
                 onRequestDeleteMessage = onRequestDeleteMessage,
@@ -225,10 +227,12 @@ internal fun SlackScreen(
         }
         else -> {
             SlackChannelsListScreen(
+                mounts = mounts,
                 uiState = uiState,
                 avatarLoader = avatarLoader,
                 onSelectWorkspace = onSelectWorkspace,
                 onWorkspaceSwitcherChange = onWorkspaceSwitcherChange,
+                onMenuChange = onMenuChange,
                 onToggleChannelsCollapsed = onToggleChannelsCollapsed,
                 onToggleDirectMessagesCollapsed = onToggleDirectMessagesCollapsed,
                 onConnectAnother = onConnectWorkspace,
@@ -257,9 +261,9 @@ internal fun SlackScreen(
                     OutlinedTextField(
                         value = uiState.newDmQuery,
                         onValueChange = onNewDmQueryChange,
-                        label = { Text("Find a person") },
+                        label = { Text(SLACK_PERSON_LABEL) },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().screenPlacement(mounts.controls, SlackPanel.DM, SLACK_PERSON_LABEL),
                     )
                     if (uiState.newDmUsers.isEmpty()) {
                         Text(
@@ -289,7 +293,7 @@ internal fun SlackScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { onNewDmDialogChange(false) }) {
+                TextButton(onClick = { onNewDmDialogChange(false) }, modifier = Modifier.screenPlacement(mounts.controls, SlackPanel.DM, "Close")) {
                     Text("Close")
                 }
             },
@@ -499,10 +503,12 @@ private fun SlackOnboardingScreen(
 
 @Composable
 private fun SlackChannelsListScreen(
+    mounts: SlackMounts,
     uiState: SlackUiState,
     avatarLoader: SlackAvatarLoader<ImageBitmap>?,
     onSelectWorkspace: (String) -> Unit,
     onWorkspaceSwitcherChange: (Boolean) -> Unit,
+    onMenuChange: (Boolean) -> Unit,
     onToggleChannelsCollapsed: () -> Unit,
     onToggleDirectMessagesCollapsed: () -> Unit,
     onConnectAnother: () -> Unit,
@@ -529,7 +535,6 @@ private fun SlackChannelsListScreen(
         )
     }
     val showWorkspaceRail = uiState.workspaceSwitcherOpen || uiState.accounts.size > 1
-    var overflowOpen by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -590,7 +595,7 @@ private fun SlackChannelsListScreen(
                             modifier = Modifier.size(18.dp),
                         )
                     }
-                    IconButton(onClick = onNewDmClick) {
+                    IconButton(onClick = onNewDmClick, modifier = Modifier.screenPlacement(mounts.controls, SlackPanel.CHANNELS, SLACK_NEW_DM_LABEL)) {
                         Icon(
                             Icons.Outlined.Edit,
                             contentDescription = SLACK_NEW_DM_LABEL,
@@ -598,36 +603,37 @@ private fun SlackChannelsListScreen(
                         )
                     }
                     Box {
-                        IconButton(onClick = { overflowOpen = true }) {
+                        IconButton(onClick = { onMenuChange(true) }, modifier = Modifier.screenPlacement(mounts.controls, SlackPanel.CHANNELS, SLACK_MENU_LABEL)) {
                             Icon(
                                 Icons.Rounded.MoreHoriz,
-                                contentDescription = "More Slack options",
+                                contentDescription = SLACK_MENU_LABEL,
                                 tint = MaterialTheme.colorScheme.onBackground,
                             )
                         }
                         DropdownMenu(
-                            expanded = overflowOpen,
-                            onDismissRequest = { overflowOpen = false },
+                            expanded = uiState.menuOpen,
+                            onDismissRequest = { onMenuChange(false) },
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Refresh") },
+                                text = { Text(SLACK_REFRESH_LABEL) },
+                                modifier = Modifier.screenPlacement(mounts.controls, SlackPanel.MENU, SLACK_REFRESH_LABEL),
                                 onClick = {
-                                    overflowOpen = false
+                                    onMenuChange(false)
                                     onRefresh()
                                 },
                             )
                             DropdownMenuItem(
                                 text = { Text("Add workspace") },
                                 onClick = {
-                                    overflowOpen = false
+                                    onMenuChange(false)
                                     onConnectAnother()
                                 },
                             )
                             DropdownMenuItem(
                                 text = { Text("Sign out") },
                                 onClick = {
-                                    overflowOpen = false
+                                    onMenuChange(false)
                                     onSignOutClick()
                                 },
                             )
@@ -652,6 +658,7 @@ private fun SlackChannelsListScreen(
                             onRunSearch()
                         },
                         placeholder = SLACK_SEARCH_LABEL,
+                        onPlaced = mounts::placeSearch,
                     )
                 }
 
@@ -660,6 +667,7 @@ private fun SlackChannelsListScreen(
                     selected = uiState.section,
                     labelOf = { it.label },
                     onSelect = onSectionChange,
+                    itemModifier = { Modifier.screenPlacement(mounts.controls, SlackPanel.CHANNELS, it.label) },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
@@ -1132,6 +1140,7 @@ private fun SlackConversationScreen(
     onRequestAiDraft: () -> Unit,
     onPickFile: () -> Unit,
     onClearPendingUpload: () -> Unit,
+    onMessageActionTargetChange: (SlackMessage?) -> Unit,
     onBeginEditMessage: (SlackMessage) -> Unit,
     onCancelEditMessage: () -> Unit,
     onRequestDeleteMessage: (SlackMessage) -> Unit,
@@ -1140,7 +1149,6 @@ private fun SlackConversationScreen(
     onDismissBanner: () -> Unit,
 ) {
     val context = LocalContext.current
-    var actionTarget by remember(avatarLoader, conversation.id, uiState.activeThreadTs) { mutableStateOf<SlackMessage?>(null) }
     val isThread = uiState.activeThreadTs != null
     val conversationTitle = SlackTextFormatter.formatTitle(conversation, uiState.directory, uiState.activeAccount)
     val threadPresentation = remember(uiState.activeThreadTs, uiState.messages, uiState.threadReplies) {
@@ -1418,7 +1426,7 @@ private fun SlackConversationScreen(
                             groupedWithPrev = false,
                             isThread = true,
                             onOpenThread = null,
-                            onLongPress = { actionTarget = threadPresentation.parent },
+                            onLongPress = { onMessageActionTargetChange(threadPresentation.parent) },
                             onToggleReaction = onToggleReaction,
                         )
                     }
@@ -1469,18 +1477,18 @@ private fun SlackConversationScreen(
                     groupedWithPrev = groupedPrev,
                     isThread = isThread,
                     onOpenThread = if (!isThread) ({ onOpenThread(msg.ts) }) else null,
-                    onLongPress = { actionTarget = msg },
+                    onLongPress = { onMessageActionTargetChange(msg) },
                     onToggleReaction = onToggleReaction,
                 )
             }
         }
     }
 
-    actionTarget?.let { target ->
+    uiState.messageActionTarget?.let { target ->
         val formatted = SlackTextFormatter.formatMessageText(target.text, uiState.directory)
         val quickReactions = listOf("+1", "heart", "tada", "eyes", "fire", "rocket")
         ModalBottomSheet(
-            onDismissRequest = { actionTarget = null },
+            onDismissRequest = { onMessageActionTargetChange(null) },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Column(
@@ -1503,7 +1511,7 @@ private fun SlackConversationScreen(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .clickable {
-                                    actionTarget = null
+                                    onMessageActionTargetChange(null)
                                     onToggleReaction(target.ts, reactionName, mine)
                                 },
                         ) {
@@ -1521,7 +1529,7 @@ private fun SlackConversationScreen(
                         leadingContent = { Icon(Icons.AutoMirrored.Outlined.Reply, contentDescription = null) },
                         headlineContent = { Text("Reply in thread") },
                         modifier = Modifier.clickable {
-                            actionTarget = null
+                            onMessageActionTargetChange(null)
                             onOpenThread(target.ts)
                         },
                     )
@@ -1532,7 +1540,7 @@ private fun SlackConversationScreen(
                         headlineContent = { Text("Copy text") },
                         modifier = Modifier.clickable {
                             ChatClipboardHelper.copyText(context, "Slack message", formatted)
-                            actionTarget = null
+                            onMessageActionTargetChange(null)
                         },
                     )
                 }
@@ -1541,7 +1549,7 @@ private fun SlackConversationScreen(
                         leadingContent = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                         headlineContent = { Text("Edit message") },
                         modifier = Modifier.clickable {
-                            actionTarget = null
+                            onMessageActionTargetChange(null)
                             onBeginEditMessage(target)
                         },
                     )
@@ -1557,7 +1565,7 @@ private fun SlackConversationScreen(
                             Text("Delete message", color = MaterialTheme.colorScheme.error)
                         },
                         modifier = Modifier.clickable {
-                            actionTarget = null
+                            onMessageActionTargetChange(null)
                             onRequestDeleteMessage(target)
                         },
                     )

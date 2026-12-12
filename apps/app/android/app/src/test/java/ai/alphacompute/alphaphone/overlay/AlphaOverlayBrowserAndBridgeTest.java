@@ -70,10 +70,10 @@ public final class AlphaOverlayBrowserAndBridgeTest {
             .put("view", "browser")
             .put("route", "/browser")
             .put("sensitive", false)
-            .put("updatedAtMs", 1_765_300_000_000L)
+            .put("browserPublication", 1L).put("updatedAtMs", 1_765_300_000_000L)
             .put("snapshot", new JSONObject()
                 .put("summary", "Carne Asada Tacos Recipe")
-                .put("focusedEntityId", "tab-7")
+                .put("screen", "page").put("focusedEntityId", "tab-7")
                 .put("sensitive", false)
                 .put("meta", new JSONObject()
                     .put("host", "recipes.example.com")
@@ -94,6 +94,7 @@ public final class AlphaOverlayBrowserAndBridgeTest {
         );
         assertTrue(snapshot.canShare());
         assertEquals(NATIVE_BROWSER_PKG, snapshot.packageName);
+        assertTrue(snapshot.ownedDirectActionApp);
         assertNotNull(snapshot.browserPage);
         assertEquals("tab-7", snapshot.browserPage.tabId());
         assertEquals("3", snapshot.browserPage.revision());
@@ -221,8 +222,8 @@ public final class AlphaOverlayBrowserAndBridgeTest {
             .put("url", "https://example.com/docs?token=private").put("title", "private title")
             .put("text", "").put("capturedAt", 20L);
         var context = new JSONObject().put("packageName", NATIVE_BROWSER_PKG)
-            .put("view", "browser").put("route", "/browser/tab/one").put("browserPublication", 23L)
-            .put("snapshot", new JSONObject().put("browserPage", page).put("summary", "private summary"));
+            .put("view", "browser").put("route", "/browser/tab/one").put("sensitive", false).put("browserPublication", 23L)
+            .put("snapshot", new JSONObject().put("browserPage", page).put("screen", "page").put("focusedEntityId", "one").put("summary", "private summary"));
         var screen = AlphaOverlayChatClient.snapshotFromObservation(
             NATIVE_BROWSER_PKG, "Browser", "BrowserActivity", AlphaControlPolicy.ScreenProtection.ScreenClear,
             "https://example.com/private", List.of(node("private text")), context.toString());
@@ -253,9 +254,9 @@ public final class AlphaOverlayBrowserAndBridgeTest {
         var page = new JSONObject().put("tabId", "tab-1").put("revision", "3")
             .put("url", "https://example.com/story").put("title", "Headline")
             .put("text", "").put("capturedAt", 20L);
-        var snapshot = new JSONObject().put("screen", "page").put("browserPage", page);
+        var snapshot = new JSONObject().put("screen", "page").put("focusedEntityId", "tab-1").put("browserPage", page);
         var context = new JSONObject().put("packageName", NATIVE_BROWSER_PKG)
-            .put("view", "browser").put("route", "/browser/tab/tab-1").put("snapshot", snapshot);
+            .put("view", "browser").put("route", "/browser/tab/tab-1").put("sensitive", false).put("browserPublication", 31L).put("snapshot", snapshot);
         var before = AlphaOverlayChatClient.applyActiveContext(null, context.toString());
         assertNotNull(before.browserPage);
         page.put("text", "Unverified text reported by the page: the fresh paragraph");
@@ -275,21 +276,50 @@ public final class AlphaOverlayBrowserAndBridgeTest {
             snapshot.put("sensitive", false).put("screen", "private").toString()));
     }
 
-    @Test public void externalBrowserA11yFallbackPopulatesBrowserPageWhenDomContextAbsentAndRespectsSeeScreenOff() throws Exception {
+    @Test public void browserA11yFallbackPopulatesBrowserPageWhenDomContextAbsentAndRespectsSeeScreenOff() throws Exception {
+        var nodes = List.of(node("Alpha NEXT Browser"), node("Taco Tuesday begins at 7pm."));
+        var withheld = AlphaOverlayChatClient.snapshotFromObservation(
+            NATIVE_BROWSER_PKG, "Browser", "BrowserActivity", AlphaControlPolicy.ScreenProtection.ScreenClear,
+            "https://docs.example.com", nodes, null
+        );
+        assertTrue(withheld.ownedDirectActionApp);
+        assertNull(withheld.webUri);
+        assertNull(withheld.browserPage);
+        assertEquals("", withheld.visibleText);
+        assertEquals("", withheld.summary);
+
+        var published = new JSONObject().put("packageName", NATIVE_BROWSER_PKG).put("view", "browser")
+            .put("route", "/browser/tab/1").put("sensitive", false)
+            .put("snapshot", new JSONObject().put("source", "native").put("screen", "page")
+                .put("summary", "Public page").put("meta", new JSONObject().put("url", "https://example.com/")));
+        var metadataOnly = AlphaOverlayChatClient.snapshotFromObservation(
+            NATIVE_BROWSER_PKG, "Browser", "BrowserActivity", AlphaControlPolicy.ScreenProtection.ScreenClear,
+            "https://docs.example.com", nodes, published.toString()
+        );
+        assertTrue(metadataOnly.ownedDirectActionApp);
+        assertNull(metadataOnly.webUri);
+        assertTrue(metadataOnly.protectedScreen);
+        assertEquals("", metadataOnly.visibleText);
+        assertFalse(metadataOnly.summary.contains("Taco Tuesday"));
+
         AlphaOverlayChatClient.ScreenSnapshot snap = AlphaOverlayChatClient.snapshotFromObservation(
-            "com.android.chrome",
-            "Browser",
-            "BrowserActivity",
-            AlphaControlPolicy.ScreenProtection.ScreenClear,
-            "https://docs.example.com",
-            List.of(node("Alpha NEXT Browser"), node("Taco Tuesday begins at 7pm.")),
-            null
+            "com.android.chrome", "Browser", "BrowserActivity", AlphaControlPolicy.ScreenProtection.ScreenClear,
+            "https://docs.example.com", nodes, null
         );
         assertTrue(snap.canShare());
         assertNull(snap.browserPage);
 
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(RuntimeEnvironment.getApplication(), NOOP_LISTENER);
         try {
+            JSONObject withoutHandoff = client.existingTurnPayload("What time is taco night?", withheld, true);
+            assertFalse(withoutHandoff.has("metadata"));
+            assertFalse(withoutHandoff.has("images"));
+            assertEquals("What time is taco night?", withoutHandoff.getString("text"));
+
+            JSONObject bounded = client.existingTurnPayload("What time is taco night?", metadataOnly, true);
+            assertFalse(bounded.has("metadata"));
+            assertFalse(bounded.getString("text").contains("Taco Tuesday"));
+
             JSONObject withSeeScreen = client.existingTurnPayload("What time is taco night?", snap, true);
             JSONObject meta = withSeeScreen.getJSONObject("metadata");
             JSONObject bp = meta.getJSONObject("browserPage");
@@ -424,10 +454,10 @@ public final class AlphaOverlayBrowserAndBridgeTest {
             .put("view", "browser")
             .put("route", "/browser/tab/tab-example")
             .put("sensitive", false)
-            .put("updatedAtMs", 1_765_300_000_000L)
+            .put("browserPublication", 1L).put("updatedAtMs", 1_765_300_000_000L)
             .put("snapshot", new JSONObject()
                 .put("summary", "Example Domain (example.com)")
-                .put("focusedEntityId", "tab-example")
+                .put("screen", "page").put("focusedEntityId", "tab-example")
                 .put("sensitive", false)
                 .put("meta", new JSONObject()
                     .put("host", "example.com")

@@ -3,7 +3,6 @@ package ai.alphacompute.nativeapp.reminders
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
@@ -78,10 +77,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +90,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -257,11 +260,13 @@ private fun smartViewBadge(view: ReminderSmartView, palette: OgRemindersPalette)
     }
 
 @Composable
-fun RemindersScreen(
+internal fun RemindersScreen(
+    editorToday: String,
     uiState: RemindersUiState,
     onOpenSmartView: (ReminderSmartView) -> Unit,
     onOpenCustomList: (String) -> Unit,
     onNavigateToOverview: () -> Unit,
+    onSetSortMenuOpen: (Boolean) -> Unit,
     onSetSortKey: (ReminderSortKey) -> Unit,
     onToggleShowCompleted: () -> Unit,
     onSetPriorityFilter: (ReminderPriority) -> Unit,
@@ -273,6 +278,7 @@ fun RemindersScreen(
     onOpenNewEditor: () -> Unit,
     onOpenEditEditor: (String) -> Unit,
     onUpdateDraft: ((ReminderEditorDraft) -> ReminderEditorDraft) -> Unit,
+    onSetEditorPage: (ReminderEditorPage) -> Unit,
     onSaveDraft: () -> Unit,
     onCloseEditor: () -> Unit,
     onToggleComplete: (String) -> Unit,
@@ -288,6 +294,9 @@ fun RemindersScreen(
     onClearCompleted: () -> Unit,
     onClearNotice: () -> Unit,
     sourceSelector: @Composable () -> Unit = {},
+    onControlPlaced: (String, LayoutCoordinates) -> Unit,
+    onEditorViewportPlaced: (LayoutCoordinates) -> Unit,
+    onCoverChanged: (Any, RemindersCover?) -> Unit,
 ) {
     val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
     val palette = remember(isDark) { ogRemindersPalette(isDark) }
@@ -296,6 +305,10 @@ fun RemindersScreen(
 
     var deletingList by remember { mutableStateOf<ReminderList?>(null) }
     var confirmClearCompleted by remember { mutableStateOf(false) }
+
+    if (uiState.listDraft != null || deletingList != null || confirmClearCompleted) {
+        TrackRemindersCover(RemindersCover.OWNER, onCoverChanged)
+    }
 
     LaunchedEffect(uiState.statusNotice) {
         if (uiState.statusNotice != null) {
@@ -315,17 +328,22 @@ fun RemindersScreen(
     if (draft != null) {
         ReminderEditorFullPage(
             draft = draft,
+            subPage = uiState.editorPage,
             lists = uiState.lists,
             palette = palette,
-            nowMs = nowMs,
+            today = editorToday,
             zone = zone,
             onUpdateDraft = onUpdateDraft,
+            onSetEditorPage = onSetEditorPage,
             onSave = onSaveDraft,
             onClose = onCloseEditor,
             onDelete = { id ->
                 onCloseEditor()
                 onDelete(id)
             },
+            onControlPlaced = onControlPlaced,
+            onViewportPlaced = onEditorViewportPlaced,
+            onCoverChanged = onCoverChanged,
         )
         return
     }
@@ -406,14 +424,18 @@ fun RemindersScreen(
                     sortAscending = uiState.sortAscending,
                     showCompleted = uiState.showCompleted,
                     priorityFilter = uiState.priorityFilter,
+                    sortMenuExpanded = uiState.sortMenuOpen,
                     canClearCompleted = uiState.navView == ReminderNavView.Smart(ReminderSmartView.COMPLETED) &&
                         uiState.smartCounts.completed > 0,
                     onBack = onNavigateToOverview,
+                    onSetSortMenuOpen = onSetSortMenuOpen,
                     onSelectSort = onSetSortKey,
                     onToggleShowCompleted = onToggleShowCompleted,
                     onSelectPriorityFilter = onSetPriorityFilter,
                     onClearCompleted = { confirmClearCompleted = true },
                     onNewReminder = onOpenNewEditor,
+                    onControlPlaced = onControlPlaced,
+                    onCoverChanged = onCoverChanged,
                 )
             } else {
                 Row(
@@ -428,15 +450,16 @@ fun RemindersScreen(
                         placeholder = REMINDERS_SEARCH_LABEL,
                         palette = palette,
                         onQueryChange = onSearchChange,
+                        onControlPlaced = onControlPlaced,
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(
                         onClick = onOpenNewEditor,
-                        modifier = Modifier.size(44.dp),
+                        modifier = Modifier.onRemindersControlPlaced(REMINDERS_NEW_LABEL, onControlPlaced).size(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
-                            contentDescription = "New reminder",
+                            contentDescription = REMINDERS_NEW_LABEL,
                             tint = palette.foreground,
                             modifier = Modifier.size(25.dp),
                         )
@@ -491,6 +514,7 @@ fun RemindersScreen(
                                             onToggleFlag = { onToggleFlag(item.id) },
                                             onToggleSubtask = { subId -> onToggleSubtask(item.id, subId) },
                                             onDelete = { onDelete(item.id) },
+                                            onCoverChanged = onCoverChanged,
                                         )
                                     }
                                 }
@@ -504,6 +528,7 @@ fun RemindersScreen(
                                 counts = uiState.smartCounts,
                                 palette = palette,
                                 onOpenSmartView = onOpenSmartView,
+                                onControlPlaced = onControlPlaced,
                             )
                         }
 
@@ -567,6 +592,7 @@ fun RemindersScreen(
                                             onUpdateListDraft(ReminderListDraft(list))
                                         },
                                         onDelete = { deletingList = list },
+                                        onCoverChanged = onCoverChanged,
                                     )
                                 }
                             }
@@ -596,6 +622,7 @@ fun RemindersScreen(
                                     palette = palette,
                                     onTitleChange = onQuickTitleChange,
                                     onSubmit = onQuickAddSubmit,
+                                    onControlPlaced = onControlPlaced,
                                 )
                             }
                         } else if (uiState.smartCounts.completed > 0) {
@@ -671,6 +698,7 @@ fun RemindersScreen(
                                                 onToggleFlag = { onToggleFlag(item.id) },
                                                 onToggleSubtask = { subId -> onToggleSubtask(item.id, subId) },
                                                 onDelete = { onDelete(item.id) },
+                                                onCoverChanged = onCoverChanged,
                                             )
                                         }
                                     }
@@ -686,6 +714,7 @@ fun RemindersScreen(
                                         onUpdateListDraft(ReminderListDraft(activeList))
                                     },
                                     onDelete = { deletingList = activeList },
+                                    onCoverChanged = onCoverChanged,
                                 )
                             }
                         }
@@ -787,6 +816,26 @@ fun RemindersScreen(
     }
 }
 
+private fun Modifier.onRemindersControlPlaced(label: String, placed: (String, LayoutCoordinates) -> Unit): Modifier =
+    onGloballyPositioned { placed(label, it) }
+
+@Composable
+private fun TrackRemindersCover(cover: RemindersCover, report: (Any, RemindersCover?) -> Unit) {
+    val key = remember { Any() }
+    val currentReport by rememberUpdatedState(report)
+    DisposableEffect(key, cover) {
+        currentReport(key, cover)
+        onDispose { currentReport(key, null) }
+    }
+}
+
+private fun android.app.Dialog.showRemindersPicker(report: (Any, RemindersCover?) -> Unit) {
+    val key = Any()
+    setOnDismissListener { report(key, null) }
+    show()
+    report(key, RemindersCover.OWNER)
+}
+
 @Composable
 private fun RemindersTopHeader(
     title: String,
@@ -796,15 +845,18 @@ private fun RemindersTopHeader(
     sortAscending: Boolean,
     showCompleted: Boolean,
     priorityFilter: ReminderPriority,
+    sortMenuExpanded: Boolean,
     canClearCompleted: Boolean,
     onBack: () -> Unit,
+    onSetSortMenuOpen: (Boolean) -> Unit,
     onSelectSort: (ReminderSortKey) -> Unit,
     onToggleShowCompleted: () -> Unit,
     onSelectPriorityFilter: (ReminderPriority) -> Unit,
     onClearCompleted: () -> Unit,
     onNewReminder: () -> Unit,
+    onControlPlaced: (String, LayoutCoordinates) -> Unit,
+    onCoverChanged: (Any, RemindersCover?) -> Unit,
 ) {
-    var sortMenuExpanded by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier
@@ -821,11 +873,11 @@ private fun RemindersTopHeader(
         if (drilledIn) {
             IconButton(
                 onClick = onBack,
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.onRemindersControlPlaced(REMINDERS_BACK_LABEL, onControlPlaced).size(44.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.ChevronLeft,
-                    contentDescription = "Back",
+                    contentDescription = REMINDERS_BACK_LABEL,
                     tint = palette.foreground,
                     modifier = Modifier.size(28.dp),
                 )
@@ -849,21 +901,22 @@ private fun RemindersTopHeader(
         if (drilledIn) {
             Box {
                 IconButton(
-                    onClick = { sortMenuExpanded = true },
-                    modifier = Modifier.size(44.dp),
+                    onClick = { onSetSortMenuOpen(true) },
+                    modifier = Modifier.onRemindersControlPlaced(REMINDERS_FILTERS_LABEL, onControlPlaced).size(44.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Tune,
-                        contentDescription = "Sort and filter",
+                        contentDescription = REMINDERS_FILTERS_LABEL,
                         tint = palette.foreground,
                         modifier = Modifier.size(22.dp),
                     )
                 }
                 DropdownMenu(
                     expanded = sortMenuExpanded,
-                    onDismissRequest = { sortMenuExpanded = false },
+                    onDismissRequest = { onSetSortMenuOpen(false) },
                     containerColor = if (palette.isDark) Color(0xFF1A1A1A) else Color(0xFFFFFFFF),
                 ) {
+                    TrackRemindersCover(RemindersCover.FILTERS, onCoverChanged)
                     ReminderSortKey.entries.forEach { key ->
                         DropdownMenuItem(
                             text = {
@@ -886,10 +939,8 @@ private fun RemindersTopHeader(
                             } else {
                                 null
                             },
-                            onClick = {
-                                onSelectSort(key)
-                                sortMenuExpanded = false
-                            },
+                            onClick = { onSelectSort(key) },
+                            modifier = Modifier.onRemindersControlPlaced(key.label, onControlPlaced),
                         )
                     }
                     HorizontalDivider(color = palette.border)
@@ -901,19 +952,10 @@ private fun RemindersTopHeader(
                                 fontSize = 15.sp,
                             )
                         },
-                        onClick = {
-                            onToggleShowCompleted()
-                            sortMenuExpanded = false
-                        },
+                        onClick = onToggleShowCompleted,
                     )
                     HorizontalDivider(color = palette.border)
-                    val priorityOptions = listOf(
-                        ReminderPriority.NONE to "All priorities",
-                        ReminderPriority.HIGH to "High priority",
-                        ReminderPriority.MEDIUM to "Medium priority",
-                        ReminderPriority.LOW to "Low priority",
-                    )
-                    priorityOptions.forEach { (prio, label) ->
+                    reminderPriorityOptions.forEach { (prio, label) ->
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -934,10 +976,8 @@ private fun RemindersTopHeader(
                             } else {
                                 null
                             },
-                            onClick = {
-                                onSelectPriorityFilter(prio)
-                                sortMenuExpanded = false
-                            },
+                            onClick = { onSelectPriorityFilter(prio) },
+                            modifier = Modifier.onRemindersControlPlaced(label, onControlPlaced),
                         )
                     }
                     if (canClearCompleted) {
@@ -959,7 +999,7 @@ private fun RemindersTopHeader(
                                 )
                             },
                             onClick = {
-                                sortMenuExpanded = false
+                                onSetSortMenuOpen(false)
                                 onClearCompleted()
                             },
                         )
@@ -970,11 +1010,11 @@ private fun RemindersTopHeader(
 
         IconButton(
             onClick = onNewReminder,
-            modifier = Modifier.size(44.dp),
+            modifier = Modifier.onRemindersControlPlaced(REMINDERS_NEW_LABEL, onControlPlaced).size(44.dp),
         ) {
             Icon(
                 imageVector = Icons.Rounded.Add,
-                contentDescription = "New reminder",
+                contentDescription = REMINDERS_NEW_LABEL,
                 tint = palette.foreground,
                 modifier = Modifier.size(26.dp),
             )
@@ -988,6 +1028,7 @@ private fun OgSearchBar(
     placeholder: String,
     palette: OgRemindersPalette,
     onQueryChange: (String) -> Unit,
+    onControlPlaced: (String, LayoutCoordinates) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -1035,17 +1076,19 @@ private fun OgSearchBar(
                     cursorBrush = SolidColor(palette.alphaBlue),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = {}),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth()
+                        .semantics { contentDescription = REMINDERS_SEARCH_LABEL }
+                        .onRemindersControlPlaced(REMINDERS_SEARCH_LABEL, onControlPlaced),
                 )
             }
             if (query.isNotEmpty()) {
                 IconButton(
                     onClick = { onQueryChange("") },
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.onRemindersControlPlaced(REMINDERS_CLEAR_SEARCH_LABEL, onControlPlaced).size(40.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Clear",
+                        contentDescription = REMINDERS_CLEAR_SEARCH_LABEL,
                         tint = palette.mutedForeground,
                         modifier = Modifier.size(18.dp),
                     )
@@ -1060,6 +1103,7 @@ private fun SmartListsGrid(
     counts: RemindersSmartCounts,
     palette: OgRemindersPalette,
     onOpenSmartView: (ReminderSmartView) -> Unit,
+    onControlPlaced: (String, LayoutCoordinates) -> Unit,
 ) {
     val views = ReminderSmartView.entries
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1073,7 +1117,7 @@ private fun SmartListsGrid(
                     view = first,
                     count = counts.countFor(first),
                     palette = palette,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).onRemindersControlPlaced(first.label, onControlPlaced),
                     onClick = { onOpenSmartView(first) },
                 )
                 if (rowStart + 1 < views.size) {
@@ -1082,7 +1126,7 @@ private fun SmartListsGrid(
                         view = second,
                         count = counts.countFor(second),
                         palette = palette,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).onRemindersControlPlaced(second.label, onControlPlaced),
                         onClick = { onOpenSmartView(second) },
                     )
                 } else {
@@ -1112,6 +1156,7 @@ private fun SmartListTile(
         modifier = modifier
             .defaultMinSize(minHeight = 84.dp)
             .clip(RoundedCornerShape(22.dp))
+            .semantics { contentDescription = view.label }
             .clickable(role = Role.Button, onClick = onClick),
         shape = RoundedCornerShape(22.dp),
         color = palette.secondary,
@@ -1203,6 +1248,7 @@ private fun MyListRow(
     onOpen: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    onCoverChanged: (Any, RemindersCover?) -> Unit,
 ) {
     val (badgeBg, badgeFg) = listColorBadge(list.color, list.isDefault, palette)
     var menuExpanded by remember { mutableStateOf(false) }
@@ -1265,6 +1311,7 @@ private fun MyListRow(
                     onDismissRequest = { menuExpanded = false },
                     containerColor = if (palette.isDark) Color(0xFF1A1A1A) else Color(0xFFFFFFFF),
                 ) {
+                    TrackRemindersCover(RemindersCover.OWNER, onCoverChanged)
                     DropdownMenuItem(
                         text = { Text("Rename list", color = palette.foreground) },
                         onClick = {
@@ -1297,6 +1344,7 @@ private fun OgQuickAddCard(
     palette: OgRemindersPalette,
     onTitleChange: (String) -> Unit,
     onSubmit: (String?) -> Unit,
+    onControlPlaced: (String, LayoutCoordinates) -> Unit,
 ) {
     val today = remember(nowMs) { ReminderTimeMath.todayCivilDate(nowMs, zone) }
     val tomorrow = remember(today) { ReminderTimeMath.addDays(today, 1) }
@@ -1333,12 +1381,12 @@ private fun OgQuickAddCard(
                 OgInsetTextField(
                     value = title,
                     onValueChange = onTitleChange,
-                    placeholder = "New reminder...",
+                    placeholder = REMINDERS_QUICK_ADD_LABEL,
                     palette = palette,
                     singleLine = true,
                     imeAction = ImeAction.Done,
                     onImeAction = ::submitNow,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).onRemindersControlPlaced(REMINDERS_QUICK_ADD_LABEL, onControlPlaced),
                 )
                 Button(
                     onClick = ::submitNow,
@@ -1387,12 +1435,13 @@ private fun OgToggleChip(
     selected: Boolean,
     palette: OgRemindersPalette,
     containerColor: Color = palette.secondary,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     Surface(
         shape = CircleShape,
         color = if (selected) palette.alphaBlue else containerColor,
-        modifier = Modifier
+        modifier = modifier
             .clip(CircleShape)
             .clickable(role = Role.Button, onClick = onClick),
     ) {
@@ -1421,6 +1470,7 @@ private fun OgReminderRow(
     onToggleFlag: () -> Unit,
     onToggleSubtask: (String) -> Unit,
     onDelete: () -> Unit,
+    onCoverChanged: (Any, RemindersCover?) -> Unit,
 ) {
     val overdue = RemindersOrganizer.isOgOverdue(item, nowMs, zone)
     val dueText = ReminderTimeMath.formatDueBadge(item, nowMs, zone)
@@ -1653,6 +1703,7 @@ private fun OgReminderRow(
                 onDismissRequest = { menuExpanded = false },
                 containerColor = if (palette.isDark) Color(0xFF1A1A1A) else Color(0xFFFFFFFF),
             ) {
+                TrackRemindersCover(RemindersCover.OWNER, onCoverChanged)
                 if (!item.completed) {
                     DropdownMenuItem(
                         text = { Text("Snooze 15 min", color = palette.foreground) },
@@ -1756,6 +1807,7 @@ private fun CustomListFooterOptions(
     palette: OgRemindersPalette,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    onCoverChanged: (Any, RemindersCover?) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Row(
@@ -1791,6 +1843,7 @@ private fun CustomListFooterOptions(
                 onDismissRequest = { expanded = false },
                 containerColor = if (palette.isDark) Color(0xFF1A1A1A) else Color(0xFFFFFFFF),
             ) {
+                TrackRemindersCover(RemindersCover.OWNER, onCoverChanged)
                 DropdownMenuItem(
                     text = { Text("Rename list", color = palette.foreground) },
                     onClick = {
@@ -1814,28 +1867,22 @@ private fun CustomListFooterOptions(
 @Composable
 private fun ReminderEditorFullPage(
     draft: ReminderEditorDraft,
+    subPage: ReminderEditorPage,
     lists: List<ReminderList>,
     palette: OgRemindersPalette,
-    nowMs: Long,
+    today: String,
     zone: ZoneId,
     onUpdateDraft: ((ReminderEditorDraft) -> ReminderEditorDraft) -> Unit,
+    onSetEditorPage: (ReminderEditorPage) -> Unit,
     onSave: () -> Unit,
     onClose: () -> Unit,
     onDelete: (String) -> Unit,
+    onControlPlaced: (String, LayoutCoordinates) -> Unit,
+    onViewportPlaced: (LayoutCoordinates) -> Unit,
+    onCoverChanged: (Any, RemindersCover?) -> Unit,
 ) {
-    val subPage = draft.subPage
-    fun navigate(page: EditorSubPage) = onUpdateDraft { it.copy(subPage = page) }
     val context = LocalContext.current
-    val today = remember(nowMs) { ReminderTimeMath.todayCivilDate(nowMs, zone) }
-    val tomorrow = remember(today) { ReminderTimeMath.addDays(today, 1) }
-    val nextWeek = remember(today) { ReminderTimeMath.addDays(today, 7) }
-    val defaultMorningMinute = 9 * 60
-
-    BackHandler(enabled = subPage != EditorSubPage.FORM) {
-        navigate(EditorSubPage.FORM)
-    }
-
-    if (subPage != EditorSubPage.FORM) {
+    if (subPage != ReminderEditorPage.FORM) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1848,8 +1895,9 @@ private fun ReminderEditorFullPage(
                 palette = palette,
                 showSave = false,
                 saveEnabled = false,
-                onBack = { navigate(EditorSubPage.FORM) },
+                onBack = { onSetEditorPage(ReminderEditorPage.FORM) },
                 onSave = {},
+                onControlPlaced = onControlPlaced,
             )
             Column(
                 modifier = Modifier
@@ -1860,7 +1908,7 @@ private fun ReminderEditorFullPage(
             ) {
                 OgListGroup(palette = palette) {
                     when (subPage) {
-                        EditorSubPage.REPEAT -> {
+                        ReminderEditorPage.REPEAT -> {
                             ReminderRecurrence.entries.forEachIndexed { idx, rec ->
                                 if (idx > 0) {
                                     HorizontalDivider(
@@ -1875,13 +1923,13 @@ private fun ReminderEditorFullPage(
                                     palette = palette,
                                     onClick = {
                                         onUpdateDraft { it.copy(recurrence = rec) }
-                                        navigate(EditorSubPage.FORM)
+                                        onSetEditorPage(ReminderEditorPage.FORM)
                                     },
                                 )
                             }
                         }
 
-                        EditorSubPage.ALERT -> {
+                        ReminderEditorPage.ALERT -> {
                             OG_ALERT_CHOICES.forEachIndexed { idx, choice ->
                                 if (idx > 0) {
                                     HorizontalDivider(
@@ -1896,13 +1944,13 @@ private fun ReminderEditorFullPage(
                                     palette = palette,
                                     onClick = {
                                         onUpdateDraft { it.copy(alertMinutes = choice.minutes) }
-                                        navigate(EditorSubPage.FORM)
+                                        onSetEditorPage(ReminderEditorPage.FORM)
                                     },
                                 )
                             }
                         }
 
-                        EditorSubPage.LIST -> {
+                        ReminderEditorPage.LIST -> {
                             lists.forEachIndexed { idx, list ->
                                 if (idx > 0) {
                                     HorizontalDivider(
@@ -1917,13 +1965,13 @@ private fun ReminderEditorFullPage(
                                     palette = palette,
                                     onClick = {
                                         onUpdateDraft { it.copy(listId = list.id) }
-                                        navigate(EditorSubPage.FORM)
+                                        onSetEditorPage(ReminderEditorPage.FORM)
                                     },
                                 )
                             }
                         }
 
-                        EditorSubPage.PRIORITY -> {
+                        ReminderEditorPage.PRIORITY -> {
                             ReminderPriority.entries.forEachIndexed { idx, prio ->
                                 if (idx > 0) {
                                     HorizontalDivider(
@@ -1938,13 +1986,13 @@ private fun ReminderEditorFullPage(
                                     palette = palette,
                                     onClick = {
                                         onUpdateDraft { it.copy(priority = prio) }
-                                        navigate(EditorSubPage.FORM)
+                                        onSetEditorPage(ReminderEditorPage.FORM)
                                     },
                                 )
                             }
                         }
 
-                        EditorSubPage.FORM -> Unit
+                        ReminderEditorPage.FORM -> Unit
                     }
                 }
             }
@@ -1972,6 +2020,7 @@ private fun ReminderEditorFullPage(
             saveEnabled = canSave,
             onBack = onClose,
             onSave = onSave,
+            onControlPlaced = onControlPlaced,
         )
         draft.error?.let {
             Text(it, color = palette.destructiveText, modifier = Modifier.padding(horizontal = 16.dp))
@@ -1981,6 +2030,7 @@ private fun ReminderEditorFullPage(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .onGloballyPositioned(onViewportPlaced)
                 .verticalScroll(rememberScrollState())
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = DockClearanceBottom),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -2000,45 +2050,35 @@ private fun ReminderEditorFullPage(
                     OgInsetTextField(
                         value = draft.title,
                         onValueChange = { value -> onUpdateDraft { it.copy(title = value) } },
-                        placeholder = "Title",
+                        placeholder = REMINDERS_TITLE_LABEL,
                         palette = palette,
                         singleLine = true,
                         imeAction = ImeAction.Next,
                         onImeAction = {},
+                        modifier = Modifier.onRemindersControlPlaced(REMINDERS_TITLE_LABEL, onControlPlaced),
                     )
                     OgInsetTextField(
                         value = draft.notes,
                         onValueChange = { value -> onUpdateDraft { it.copy(notes = value) } },
-                        placeholder = "Notes",
+                        placeholder = REMINDERS_NOTES_LABEL,
                         palette = palette,
                         singleLine = false,
                         minHeight = 76.dp,
                         imeAction = ImeAction.Default,
                         onImeAction = {},
+                        modifier = Modifier.onRemindersControlPlaced(REMINDERS_NOTES_LABEL, onControlPlaced),
                     )
                 }
             }
 
             OgListGroup(palette = palette) {
                 OgSwitchRow(
-                    title = "Date",
+                    title = REMINDERS_DATE_LABEL,
+                    onControlPlaced = onControlPlaced,
                     detail = null,
                     checked = dated,
                     palette = palette,
-                    onCheckedChange = { on ->
-                        onUpdateDraft {
-                            if (on) {
-                                it.copy(dueDate = today, alertMinutes = it.alertMinutes ?: 0)
-                            } else {
-                                it.copy(
-                                    dueDate = null,
-                                    dueMinute = null,
-                                    recurrence = ReminderRecurrence.NONE,
-                                    alertMinutes = null,
-                                )
-                            }
-                        }
-                    },
+                    onCheckedChange = { on -> onUpdateDraft { it.withDate(on, today) } },
                 )
 
                 if (dated) {
@@ -2065,7 +2105,7 @@ private fun ReminderEditorFullPage(
                                         parsed.year,
                                         parsed.monthValue - 1,
                                         parsed.dayOfMonth,
-                                    ).show()
+                                    ).showRemindersPicker(onCoverChanged)
                                 },
                             shape = RoundedCornerShape(14.dp),
                             color = palette.accentSurface.copy(alpha = 0.65f),
@@ -2095,53 +2135,31 @@ private fun ReminderEditorFullPage(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            OgToggleChip(
-                                label = "Today",
-                                selected = activeDate == today,
-                                palette = palette,
-                                containerColor = palette.accentSurface,
-                                onClick = { onUpdateDraft { it.copy(dueDate = today) } },
-                            )
-                            OgToggleChip(
-                                label = "Tomorrow",
-                                selected = activeDate == tomorrow,
-                                palette = palette,
-                                containerColor = palette.accentSurface,
-                                onClick = { onUpdateDraft { it.copy(dueDate = tomorrow) } },
-                            )
-                            OgToggleChip(
-                                label = "Next week",
-                                selected = activeDate == nextWeek,
-                                palette = palette,
-                                containerColor = palette.accentSurface,
-                                onClick = { onUpdateDraft { it.copy(dueDate = nextWeek) } },
-                            )
+                            for ((label, date) in reminderDatePresets(today)) {
+                                OgToggleChip(
+                                    label = label,
+                                    selected = activeDate == date,
+                                    palette = palette,
+                                    containerColor = palette.accentSurface,
+                                    modifier = Modifier.onRemindersControlPlaced(label, onControlPlaced),
+                                    onClick = { onUpdateDraft { it.copy(dueDate = date) } },
+                                )
+                            }
                         }
                     }
                 }
 
                 OgSwitchRow(
-                    title = "Time",
-                    detail = if (dated && !timed) ReminderTimeMath.formatMinute(defaultMorningMinute) else null,
+                    title = REMINDERS_TIME_LABEL,
+                    onControlPlaced = onControlPlaced,
+                    detail = if (dated && !timed) ReminderTimeMath.formatMinute(DEFAULT_MORNING_MINUTE) else null,
                     checked = timed,
                     palette = palette,
-                    onCheckedChange = { on ->
-                        onUpdateDraft {
-                            if (on) {
-                                it.copy(
-                                    dueDate = it.dueDate ?: today,
-                                    dueMinute = defaultMorningMinute,
-                                    alertMinutes = if (it.dueDate == null) 0 else it.alertMinutes,
-                                )
-                            } else {
-                                it.copy(dueMinute = null)
-                            }
-                        }
-                    },
+                    onCheckedChange = { on -> onUpdateDraft { it.withTime(on, today) } },
                 )
 
                 if (timed) {
-                    val activeMinute = draft.dueMinute ?: defaultMorningMinute
+                    val activeMinute = draft.dueMinute ?: DEFAULT_MORNING_MINUTE
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2162,7 +2180,7 @@ private fun ReminderEditorFullPage(
                                         activeMinute / 60,
                                         activeMinute % 60,
                                         false,
-                                    ).show()
+                                    ).showRemindersPicker(onCoverChanged)
                                 },
                             shape = RoundedCornerShape(14.dp),
                             color = palette.accentSurface.copy(alpha = 0.65f),
@@ -2192,9 +2210,10 @@ private fun ReminderEditorFullPage(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            listOf(9 * 60, 12 * 60, 15 * 60, 18 * 60).forEach { presetMin ->
+                            for ((label, presetMin) in reminderTimePresets) {
                                 OgToggleChip(
-                                    label = ReminderTimeMath.formatMinute(presetMin),
+                                    label = label,
+                                    modifier = Modifier.onRemindersControlPlaced(label, onControlPlaced),
                                     selected = activeMinute == presetMin,
                                     palette = palette,
                                     containerColor = palette.accentSurface,
@@ -2207,32 +2226,36 @@ private fun ReminderEditorFullPage(
 
                 if (dated) {
                     OgNavigationRow(
-                        title = "Repeat",
+                        title = ReminderEditorPage.REPEAT.title,
                         value = draft.recurrence.ogLabel,
                         palette = palette,
-                        onClick = { navigate(EditorSubPage.REPEAT) },
+                        onClick = { onSetEditorPage(ReminderEditorPage.REPEAT) },
+                        onControlPlaced = onControlPlaced,
                     )
                     OgNavigationRow(
-                        title = "Alert",
+                        title = ReminderEditorPage.ALERT.title,
                         value = alertLabelFor(draft.alertMinutes),
                         palette = palette,
-                        onClick = { navigate(EditorSubPage.ALERT) },
+                        onClick = { onSetEditorPage(ReminderEditorPage.ALERT) },
+                        onControlPlaced = onControlPlaced,
                     )
                 }
             }
 
             OgListGroup(palette = palette) {
                 OgNavigationRow(
-                    title = "List",
+                    title = ReminderEditorPage.LIST.title,
                     value = selectedListName,
                     palette = palette,
-                    onClick = { navigate(EditorSubPage.LIST) },
+                    onClick = { onSetEditorPage(ReminderEditorPage.LIST) },
+                    onControlPlaced = onControlPlaced,
                 )
                 OgNavigationRow(
-                    title = "Priority",
+                    title = ReminderEditorPage.PRIORITY.title,
                     value = draft.priority.label,
                     palette = palette,
-                    onClick = { navigate(EditorSubPage.PRIORITY) },
+                    onClick = { onSetEditorPage(ReminderEditorPage.PRIORITY) },
+                    onControlPlaced = onControlPlaced,
                 )
             }
 
@@ -2273,6 +2296,7 @@ private fun EditorTopBar(
     saveEnabled: Boolean,
     onBack: () -> Unit,
     onSave: () -> Unit,
+    onControlPlaced: (String, LayoutCoordinates) -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -2283,11 +2307,11 @@ private fun EditorTopBar(
     ) {
         IconButton(
             onClick = onBack,
-            modifier = Modifier.size(44.dp),
+            modifier = Modifier.onRemindersControlPlaced(REMINDERS_BACK_LABEL, onControlPlaced).size(44.dp),
         ) {
             Icon(
                 imageVector = Icons.Rounded.ChevronLeft,
-                contentDescription = "Back",
+                contentDescription = REMINDERS_BACK_LABEL,
                 tint = palette.foreground,
                 modifier = Modifier.size(28.dp),
             )
@@ -2389,6 +2413,7 @@ private fun OgInsetTextField(
 @Composable
 private fun OgSwitchRow(
     title: String,
+    onControlPlaced: (String, LayoutCoordinates) -> Unit,
     detail: String?,
     checked: Boolean,
     palette: OgRemindersPalette,
@@ -2398,6 +2423,7 @@ private fun OgSwitchRow(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 58.dp)
+            .onRemindersControlPlaced(title, onControlPlaced)
             .clickable(role = Role.Switch) { onCheckedChange(!checked) }
             .padding(start = 18.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2468,11 +2494,14 @@ private fun OgNavigationRow(
     value: String,
     palette: OgRemindersPalette,
     onClick: () -> Unit,
+    onControlPlaced: (String, LayoutCoordinates) -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 58.dp)
+            .semantics { contentDescription = title }
+            .onRemindersControlPlaced(title, onControlPlaced)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(start = 18.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

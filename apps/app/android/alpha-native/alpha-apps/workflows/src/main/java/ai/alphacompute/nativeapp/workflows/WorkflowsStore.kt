@@ -52,8 +52,32 @@ class WorkflowsStore(
         _uiState.update { it.copy(agentLive = live) }
     }
 
+    private fun WorkflowsUiState.atList() = copy(panel = WorkflowsPanel.LIST, filterDraft = null)
+
+    fun showPanel(panel: WorkflowsPanel) {
+        _uiState.update { if (panel == WorkflowsPanel.LIST) it.atList() else it.copy(panel = panel) }
+    }
+
+    internal fun pickFilters(before: WorkflowsUiState, picks: WorkflowFilters): WorkflowsUiState? {
+        if (before.pickedFilters == picks) return null
+        return changeFilters(before, before.copy(filterDraft = picks.takeUnless { it == before.filters }))
+    }
+
+    internal fun applyFilters(before: WorkflowsUiState): WorkflowsUiState? =
+        changeFilters(before, before.copy(panel = WorkflowsPanel.LIST, filters = before.pickedFilters, filterDraft = null))
+
+    private fun changeFilters(before: WorkflowsUiState, after: WorkflowsUiState): WorkflowsUiState? {
+        if (_uiState.value !== before || !before.showsFilters) return null
+        return after.takeIf { _uiState.compareAndSet(before, after) }
+    }
+
+    fun openDigestEditor() = openNewTriggerEditor(
+        initialName = "Daily digest",
+        initialInstructions = "Summarize my schedule and important messages.",
+    )
+
     fun selectTab(tab: WorkflowsTab) {
-        _uiState.update { it.copy(activeTab = tab) }
+        _uiState.update { it.copy(filters = it.filters.copy(tab = tab)) }
     }
 
     fun updateSearch(query: String) {
@@ -124,7 +148,7 @@ class WorkflowsStore(
         val request = ++detailRequest
         val existingLogs = _uiState.value.runLogs.filter { it.automationId == routineId }
         _uiState.update {
-            it.copy(
+            it.atList().copy(
                 selectedRoutineId = routineId,
                 selectedRoutineLogs = existingLogs,
                 review = null,
@@ -197,7 +221,7 @@ class WorkflowsStore(
     fun closeRoutineDetail() {
         ++detailRequest
         _uiState.update {
-            it.copy(
+            it.atList().copy(
                 selectedRoutineId = null,
                 review = null,
                 routineReview = null,
@@ -386,7 +410,7 @@ class WorkflowsStore(
 
     fun openNewTriggerEditor(initialName: String = "", initialInstructions: String = "") {
         _uiState.update {
-            it.copy(
+            it.atList().copy(
                 routineReview = null,
                 editorDraft = ScheduledWorkflowDraft(
                     editingTriggerId = null,
@@ -410,7 +434,7 @@ class WorkflowsStore(
             }
             return false
         }
-        _uiState.update { it.copy(editorDraft = draft, routineReview = null) }
+        _uiState.update { it.atList().copy(editorDraft = draft, routineReview = null) }
         return true
     }
 
@@ -508,6 +532,15 @@ class WorkflowsStore(
 
 object WorkflowsContextBuilder {
     fun fromState(state: WorkflowsUiState): ForegroundContextSnapshot {
+        if (state.review != null || state.routineReview != null) {
+            return ForegroundContextSnapshot(
+                view = "workflows",
+                route = "/workflows",
+                screen = "workflows-review",
+                summary = "",
+                sensitive = true,
+            )
+        }
         val draft = state.editorDraft
         if (draft != null) {
             return ForegroundContextSnapshot(
@@ -515,9 +548,7 @@ object WorkflowsContextBuilder {
                 route = if (draft.editingTriggerId == null) "/workflows/new" else "/workflows/edit/${draft.editingTriggerId}",
                 screen = "workflows-editor",
                 focusedEntityId = draft.editingTriggerId,
-                summary = AlphaContextContract.sanitizeSummary(
-                    "Editing scheduled workflow: ${draft.displayName.ifBlank { "Untitled" }}",
-                ),
+                summary = "Editing scheduled workflow",
             )
         }
         val selected = state.selectedRoutine
@@ -537,16 +568,25 @@ object WorkflowsContextBuilder {
                 ),
             )
         }
+        if (state.showsFilters) {
+            return ForegroundContextSnapshot(
+                view = "workflows",
+                route = "/workflows/filters",
+                screen = "workflows-filters",
+                summary = "Workflow filters",
+            )
+        }
+        val count = state.filteredRoutines.size
         return ForegroundContextSnapshot(
             view = "workflows",
             route = "/workflows/${state.activeTab.name.lowercase()}",
             screen = "workflows-list",
             summary = AlphaContextContract.sanitizeSummary(
-                "Workflows (${state.activeTab.label}): ${state.filteredRoutines.size} routines, ${state.approvals.size} pending approvals",
+                "Workflows (${state.activeTab.label}): $count routines, ${state.approvals.size} pending approvals",
             ),
             metadata = mapOf(
                 "tab" to state.activeTab.name.lowercase(),
-                "routinesCount" to state.filteredRoutines.size.toString(),
+                "routinesCount" to count.toString(),
                 "approvalsCount" to state.approvals.size.toString(),
                 "runLogsCount" to state.runLogs.size.toString(),
             ),
@@ -561,7 +601,18 @@ object WorkflowsAgentOpenHandler {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }
-        when (target.firstSegment()?.lowercase()) {
+        val state = store.uiState.value
+        if (state.review != null || state.routineReview != null || state.savingEditor || state.editorDraft != null) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            return false
+        }
+        val segment = target.firstSegment()?.lowercase()
+        val detail = segment == "routine" || segment == "workflow"
+        if (target.pathSegments.size > (if (detail) 2 else 1)) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        when (segment) {
             "approvals" -> {
                 store.closeEditor()
                 store.closeRoutineDetail()
@@ -593,12 +644,16 @@ object WorkflowsAgentOpenHandler {
                 verified.reply(true, """{"routineId":"${BinderJsonCodec.escape(id)}"}""")
                 return true
             }
-            else -> {
+            null, "list", "routines", "overview" -> {
                 store.closeEditor()
                 store.closeRoutineDetail()
                 store.selectTab(WorkflowsTab.ROUTINES)
                 verified.reply(true, """{"screen":"workflows-list"}""")
                 return true
+            }
+            else -> {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return false
             }
         }
     }

@@ -6,6 +6,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
@@ -31,16 +32,15 @@ class FilesLogicTest {
         assertTrue(gate.entries.isEmpty())
         assertTrue(cleared)
         assertTrue(FilesContextBuilder.fromState(gate).sensitive)
-        val actions = ScreenActions<String, FilesUiState> { state ->
-            store.filesScreenSurface(
-                state = state, onOpenSafPicker = { true }, onOpenExternal = { true },
-                onShare = { true }, onPreview = { true }, onPdfPageStep = { true },
-                onSelectSection = { store.selectSection(it); true }, onNavigateUp = { false },
-            )
+        val actions = ScreenActions<Any, FilesScreenFrame> { frame ->
+            store.filesScreenSurface(frame, store.screenHandlers()) { null }
         }
-        val offer = requireNotNull(actions.offer("caller", gate))
-        assertEquals(listOf("Images", "Videos", FILES_OPEN_SAF_LABEL), offer.targets.map { it.label })
-        assertEquals(true, actions.perform("caller", gate, offer.targets.first().id, ScreenInput.Press))
+        val visible = setOf("Images", "Videos", FILES_OPEN_SAF_LABEL)
+        assertNull(actions.offer(Any(), FilesScreenFrame(gate, visible)))
+        store.selectSection(FilesSection.IMAGES)
+        val selected = store.uiState.value
+        assertTrue(FilesContextBuilder.fromState(selected).sensitive)
+        assertNull(actions.offer(Any(), FilesScreenFrame(selected, visible)))
         assertFalse(store.uiState.value.needsPermissionGate)
         store.replaceEntries(sampleEntries)
         assertTrue(store.setPermissions(false, media, reselected = true))
@@ -262,56 +262,105 @@ class FilesLogicTest {
         assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, refusedErr)
     }
 
+    private fun FilesStore.screenHandlers(scan: () -> Boolean = { false }) = FilesScreenHandlers(
+        selectSection = ::selectSection,
+        openAll = { navigateToDirectory(uiState.value.rootPath) },
+        navigateBack = { if (!navigateUp()) returnToHome() },
+        refresh = { replaceEntries(sampleEntries) },
+        openPreview = { setPreviewState(QuickPreviewState.Pdf(it, pageIndex = 0, pageCount = 5)) },
+        closePreview = ::closePreview,
+        stepPage = { delta ->
+            val current = uiState.value.previewState as QuickPreviewState.Pdf
+            setPreviewState(current.copy(pageIndex = current.pageIndex + delta))
+            true
+        },
+        scanDocument = scan,
+        newFolder = ::openNewFolderFromHome,
+    )
+
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
     @Test
     fun screenActionsControlSearchSectionsPreviewAndPdfPaging() = runTest {
-        val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
-        store.replaceEntries(sampleEntries)
-        var pagedDelta = 0
-
-        val actions = ScreenActions<String, FilesUiState> { state ->
-            store.filesScreenSurface(
-                state = state,
-                onOpenSafPicker = { true },
-                onOpenExternal = { true },
-                onShare = { true },
-                onPreview = { true },
-                onPdfPageStep = { delta ->
-                    pagedDelta = delta
-                    true
-                },
-                onSelectSection = { section ->
-                    store.selectSection(section)
-                    true
-                },
-                onNavigateUp = { store.navigateUp() },
-            )
+        val store = FilesStore()
+        val handlers = store.screenHandlers()
+        val labels = setOf(
+            FILES_SEARCH_LABEL, FILES_CLOSE_FILTER_LABEL, FILES_CLEAR_FILTER_LABEL, FILES_OPTIONS_LABEL,
+            FILES_FILTER_LABEL, FILES_PREVIEW_LABEL, FILES_CLOSE_PREVIEW_LABEL, FILES_PREV_PAGE_LABEL,
+            FILES_NEXT_PAGE_LABEL, FILES_PREVIEW_MENU_LABEL, FILES_DETAILS_LABEL, FILES_CLOSE_INFO_LABEL,
+            FILES_DELETE_LABEL, FilesSection.DOCUMENTS.label, FILES_UP_FOLDER_LABEL, FILES_REFRESH_LABEL,
+        )
+        var ready = true
+        val visit = MutableStateFlow<FilesVisit?>(FilesVisit())
+        fun frame(visible: Set<String> = labels) =
+            FilesScreenFrame(store.uiState.value, visible, ready, requireNotNull(visit.value))
+        var beforeDraw: () -> Unit = {}
+        val actions = ScreenActions<Any, FilesScreenFrame> { before ->
+            store.filesScreenSurface(before, handlers) { matches ->
+                val expected = store.uiState.value
+                beforeDraw()
+                store.confirmFilesFrame(before.visit, visit, expected, MutableStateFlow(frame()), { frame() }, matches)
+            }
+        }
+        val caller = Any()
+        suspend fun act(label: String, input: ScreenInput = ScreenInput.Press): Boolean? {
+            val current = frame()
+            val target = requireNotNull(actions.offer(caller, current)).targets.single { it.label == label }
+            return actions.perform(caller, current, target.id, input)
         }
 
-        val listOffer = actions.offer("caller", store.uiState.value)!!
-        val searchField = listOffer.targets.first { it.label == FILES_SEARCH_LABEL }
-        assertEquals(
-            true,
-            actions.perform("caller", store.uiState.value, searchField.id, ScreenInput.Fill("readme")),
-        )
+        assertNull(actions.offer(caller, frame()))
+        store.setPermissions(true, emptySet(), reselected = false)
+        store.replaceEntries(sampleEntries)
+        val home = frame(setOf(FILES_SEARCH_LABEL))
+        val stale = requireNotNull(actions.offer(caller, home)).targets.single()
+        assertEquals(false, actions.perform(caller, frame(emptySet()), stale.id, ScreenInput.Press))
+        assertEquals(false, act(FILES_SEARCH_LABEL, ScreenInput.Fill("hidden")))
+        assertTrue(store.uiState.value.searchQuery.isEmpty())
+        assertEquals(true, act(FilesSection.DOCUMENTS.label))
+        assertEquals(true, act(FILES_OPTIONS_LABEL))
+        assertEquals(true, act(FILES_FILTER_LABEL))
+        beforeDraw = { visit.value = FilesVisit() }
+        assertNull(act(FILES_SEARCH_LABEL, ScreenInput.Fill("invoice")))
+        beforeDraw = {
+            store.updateSearch("unrelated")
+            store.updateSearch("document")
+        }
+        assertNull(act(FILES_SEARCH_LABEL, ScreenInput.Fill("document")))
+        beforeDraw = {}
+        assertEquals(true, act(FILES_SEARCH_LABEL, ScreenInput.Fill("readme")))
         assertEquals("readme", store.uiState.value.searchQuery)
         assertEquals(1, store.uiState.value.visibleEntries.size)
+        assertEquals(true, act(FILES_CLEAR_FILTER_LABEL))
+        assertEquals(true, act(FILES_CLOSE_FILTER_LABEL))
 
-        store.setPreviewState(
-            QuickPreviewState.Pdf(
-                entry = sampleEntries[1],
-                pageIndex = 0,
-                pageCount = 5,
-            ),
-        )
-        val previewOffer = actions.offer("caller", store.uiState.value)!!
-        val nextBtn = previewOffer.targets.first { it.label == FILES_NEXT_PAGE_LABEL }
-        assertEquals(true, actions.perform("caller", store.uiState.value, nextBtn.id, ScreenInput.Press))
-        assertEquals(1, pagedDelta)
-
-        val closeOffer = actions.offer("caller", store.uiState.value)!!
-        val closeBtn = closeOffer.targets.first { it.label == FILES_CLOSE_PREVIEW_LABEL }
-        assertEquals(true, actions.perform("caller", store.uiState.value, closeBtn.id, ScreenInput.Press))
+        store.selectSection(FilesSection.TRASH)
+        beforeDraw = {
+            store.setLoading(true)
+            store.replaceEntries(sampleEntries)
+        }
+        assertNull(act(FILES_REFRESH_LABEL))
+        beforeDraw = {}
+        assertEquals(true, act(FILES_REFRESH_LABEL))
+        store.openInfo(sampleEntries[1])
+        assertEquals(true, act(FILES_PREVIEW_LABEL))
+        ready = false
+        assertNull(actions.offer(caller, frame(setOf(FILES_NEXT_PAGE_LABEL))))
+        ready = true
+        assertEquals(true, act(FILES_NEXT_PAGE_LABEL))
+        assertEquals(1, (store.uiState.value.previewState as QuickPreviewState.Pdf).pageIndex)
+        assertEquals(true, act(FILES_PREVIEW_MENU_LABEL))
+        assertEquals(true, act(FILES_DETAILS_LABEL))
+        assertEquals(sampleEntries[1], store.uiState.value.selectedInfoEntry)
+        assertEquals(true, act(FILES_CLOSE_INFO_LABEL))
+        assertEquals(true, act(FILES_CLOSE_PREVIEW_LABEL))
         assertNull(store.uiState.value.previewState)
+        store.openInfo(sampleEntries[1])
+        assertEquals(true, act(FILES_DELETE_LABEL))
+        assertNull(actions.offer(caller, frame()))
+        assertEquals(sampleEntries, store.uiState.value.entries)
+        store.closeDeleteDialog()
+        store.setOpenDocumentMode(true)
+        assertNull(actions.offer(caller, frame()))
     }
 
     @Test
@@ -350,25 +399,33 @@ class FilesLogicTest {
         assertEquals("ai.alphacompute.action.SCAN_DOCUMENT", FilesScanContract.ACTION_SCAN_DOCUMENT)
         assertEquals("ai.alphacompute.native.camera", FilesScanContract.NATIVE_CAMERA_PACKAGE)
 
-        val actions = ScreenActions<String, FilesUiState> { state ->
-            store.filesScreenSurface(
-                state = state,
-                onScanDocument = {
-                    scanLaunchedCount++
-                    true
-                },
-                onOpenSafPicker = { true },
-                onOpenExternal = { true },
-                onShare = { true },
-                onPreview = { true },
-                onPdfPageStep = { true },
-                onSelectSection = { true },
-                onNavigateUp = { false },
-            )
+        var cameraAvailable = true
+        val handlers = store.screenHandlers {
+            if (cameraAvailable) scanLaunchedCount++
+            cameraAvailable
         }
-        val offer = actions.offer("caller", store.uiState.value)!!
-        val scanBtn = offer.targets.first { it.label == FILES_SCAN_DOCUMENT_LABEL }
-        assertEquals(true, actions.perform("caller", store.uiState.value, scanBtn.id, ScreenInput.Press))
+        val actions = ScreenActions<String, FilesScreenFrame> { frame ->
+            store.filesScreenSurface(frame, handlers) { null }
+        }
+        fun frame() = FilesScreenFrame(store.uiState.value, setOf(FILES_SCAN_DOCUMENT_LABEL))
+        assertNull(actions.offer("caller", frame()))
+        store.setMenu(FilesMenu.LIBRARY)
+        val tools = frame()
+        val scanBtn = requireNotNull(actions.offer("caller", tools)).targets.single()
+        assertEquals(true, actions.perform("caller", tools, scanBtn.id, ScreenInput.Press))
+        assertEquals(false, actions.perform("caller", tools, scanBtn.id, ScreenInput.Press))
+        assertEquals(2, scanLaunchedCount)
+        cameraAvailable = false
+        store.setMenu(FilesMenu.LIBRARY)
+        val unavailable = frame()
+        val blocked = requireNotNull(actions.offer("caller", unavailable)).targets.single()
+        assertEquals(false, actions.perform("caller", unavailable, blocked.id, ScreenInput.Press))
+        var scanError: String? = null
+        val retry = VerifiedAgentOpen("alpha://files/scan", "scan-retry", 2, "n2", null) { _, _, _, error ->
+            scanError = error
+        }
+        assertFalse(FilesAgentOpenHandler.apply(store, retry, onLaunchDocumentScan = handlers.scanDocument))
+        assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, scanError)
         assertEquals(2, scanLaunchedCount)
     }
 
@@ -450,16 +507,41 @@ class FilesLogicTest {
         assertTrue(FilesOrganizer.formatFreeSpace(summary).contains("free of"))
     }
 
+    // spec/app/files/index.md, "Story: Browse my storage"
     @Test
-    fun filesContextPublishesVisibleItemNamesAndAgentRoutesSupportOpenAndMkdir() {
+    fun filesContextWithholdsNamesAndAgentRoutesSupportOpenAndMkdir() {
         val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
         store.setRootPath("/storage/emulated/0")
         store.selectSection(FilesSection.DOCUMENTS)
         store.replaceEntries(sampleEntries)
 
         val ctx = FilesContextBuilder.fromState(store.uiState.value)
-        assertTrue(ctx.summary.contains("readme.md"))
-        assertTrue(ctx.metadata["visibleItems"].orEmpty().contains("readme.md"))
+        assertFalse(ctx.summary.contains("readme.md"))
+        assertFalse("visibleItems" in ctx.metadata)
+        assertEquals(sampleEntries.size.toString(), ctx.metadata["itemCount"])
+        val entry = sampleEntries[2]
+        val state = store.uiState.value
+        for (privateView in listOf(
+            state.copy(selectedInfoEntry = entry),
+            state.copy(previewState = QuickPreviewState.Text(entry, "private body", false)),
+            state.copy(section = FilesSection.BROWSE, currentDirectoryPath = "/storage/emulated/0/Private"),
+        )) {
+            val snapshot = FilesContextBuilder.fromState(privateView)
+            assertNull(snapshot.focusedEntityId)
+            assertFalse(snapshot.toString().contains(entry.name))
+            assertFalse(snapshot.toString().contains("Private"))
+            assertFalse(snapshot.toString().contains("private body"))
+        }
+        for (blocked in listOf(
+            state.copy(isOpenDocumentMode = true),
+            state.copy(hasAllFilesAccess = false),
+            state.copy(deleteTarget = entry),
+        )) {
+            val snapshot = FilesContextBuilder.fromState(blocked)
+            assertTrue(snapshot.sensitive)
+            assertTrue(snapshot.metadata.isEmpty())
+            assertNull(snapshot.focusedEntityId)
+        }
 
         var openedEntry: FileEntry? = null
         val openVerified = VerifiedAgentOpen(

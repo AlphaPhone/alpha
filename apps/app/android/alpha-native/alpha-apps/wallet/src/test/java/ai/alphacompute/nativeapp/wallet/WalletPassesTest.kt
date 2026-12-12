@@ -25,6 +25,7 @@ import java.util.zip.ZipOutputStream
 import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -945,15 +946,23 @@ class WalletPassesTest {
     fun directActionsProtectPassDataAndOnlyModifyBlankManualFields() = runTest {
         val store = newStore()
         val frames = WalletScreenFrames()
-        val actions = ScreenActions<Any, WalletScreenFrame>(store::walletScreenSurface)
+        val actions = ScreenActions<Any, WalletScreenFrame> { frames.surface(store, it) }
         val caller = Any()
-        fun offer() = actions.offer(caller, frames.capture(store.uiState.value))
+        val visible = setOf("Crypto", "Passes & Cards", "Add pass", "Close pass", "Close add pass", "Event ticket", "Pass title", "Issuer", "Subtitle")
+        fun current() = frames.capture(store.uiState.value, visible)
+        fun offer() = actions.offer(caller, current())
         suspend fun act(label: String, input: ScreenInput = ScreenInput.Press): Boolean? {
             val target = requireNotNull(offer()).targets.single { it.label == label }
-            return actions.perform(caller, frames.capture(store.uiState.value), target.id, input)
+            return actions.perform(caller, current(), target.id, input)
         }
-        store.openAddPassSheet()
+        store.selectTab(WalletSectionTab.PASSES)
+        val tabs = setOf("Crypto", "Passes & Cards")
+        val clipped = requireNotNull(actions.offer(caller, frames.capture(store.uiState.value, tabs)))
+        assertEquals("Crypto", clipped.targets.single().label)
+        val opening = async(start = CoroutineStart.UNDISPATCHED) { act("Add pass") }
+        assertFalse(opening.isCompleted)
         assertTrue(requireNotNull(offer()).targets.any { it.label == "Close add pass" })
+        assertEquals(true, opening.await())
         assertEquals(true, act("Event ticket"))
         assertFalse(requireNotNull(offer()).targets.any { it.label == "Close add pass" })
         assertEquals(false, act("Pass title", ScreenInput.Fill("CVV 122")))
@@ -968,7 +977,7 @@ class WalletPassesTest {
         assertEquals("Close pass", close.label)
         store.closeSheet()
         store.selectPass(pass.id)
-        assertEquals(false, actions.perform(caller, frames.capture(store.uiState.value), close.id, ScreenInput.Press))
+        assertEquals(false, actions.perform(caller, current(), close.id, ScreenInput.Press))
         assertEquals(true, act("Close pass"))
         assertFalse(store.uiState.value.passBrightnessBoosted)
         assertEquals(WalletSheet.NONE, store.uiState.value.activeSheet)

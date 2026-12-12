@@ -18,6 +18,7 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.TorchState
 import androidx.camera.core.ZoomState
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -189,9 +190,6 @@ class CameraXController(
                 }
             }
             activeCamera = boundCamera
-            if (mode == CameraMode.VIDEO && boundCamera.cameraInfo.hasFlashUnit()) {
-                boundCamera.cameraControl.enableTorch(flashMode == FlashMode.ON)
-            }
             val zoom = boundCamera.cameraInfo.zoomState.value
             onCapabilities(
                 hasBack,
@@ -204,7 +202,7 @@ class CameraXController(
             )
             val zoomLiveData = boundCamera.cameraInfo.zoomState
             val observer = Observer<ZoomState> { state ->
-                if (activeCamera === boundCamera) {
+                if (activeCamera === boundCamera && activePreviewView === previewView) {
                     onCapabilities(
                         hasBack,
                         hasFront,
@@ -226,26 +224,43 @@ class CameraXController(
         }
     }
 
-    fun applyFlash(mode: CameraMode, flashMode: FlashMode) {
-        if (mode == CameraMode.PHOTO || mode == CameraMode.SCAN) {
-            imageCapture?.flashMode = toCameraXFlash(flashMode)
-            if (activeCamera?.cameraInfo?.hasFlashUnit() == true) {
-                activeCamera?.cameraControl?.enableTorch(false)
+    suspend fun applyFlash(mode: CameraMode, flashMode: FlashMode): Boolean {
+        val camera = activeCamera ?: return false
+        return try {
+            val torch = mode == CameraMode.VIDEO && flashMode == FlashMode.ON
+            if (camera.cameraInfo.hasFlashUnit()) {
+                camera.cameraControl.enableTorch(torch).await()
+                if (camera.cameraInfo.torchState.value != if (torch) TorchState.ON else TorchState.OFF) return false
             }
-        } else if (activeCamera?.cameraInfo?.hasFlashUnit() == true) {
-            activeCamera?.cameraControl?.enableTorch(flashMode == FlashMode.ON)
+            if (activeCamera !== camera) return false
+            if (mode == CameraMode.VIDEO) return camera.cameraInfo.hasFlashUnit()
+            val capture = imageCapture ?: return false
+            val desired = toCameraXFlash(flashMode)
+            capture.flashMode = desired
+            capture.flashMode == desired
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
         }
     }
 
-    fun applyZoom(ratio: Float) {
-        val camera = activeCamera ?: return
+    suspend fun applyZoom(ratio: Float): Boolean {
+        val camera = activeCamera ?: return false
         val zoom = camera.cameraInfo.zoomState.value
         val clamped = if (zoom != null) {
             ratio.coerceIn(zoom.minZoomRatio, zoom.maxZoomRatio)
         } else {
             ratio.coerceAtLeast(1.0f)
         }
-        camera.cameraControl.setZoomRatio(clamped)
+        return try {
+            camera.cameraControl.setZoomRatio(clamped).await()
+            activeCamera === camera && camera.cameraInfo.zoomState.value?.zoomRatio == ratio
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun focusAt(xPx: Float, yPx: Float) {

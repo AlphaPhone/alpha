@@ -335,7 +335,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         var back = nativeAction("browser", "browser-library", "button", "Back to page");
         var command = AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse("Press Retry"));
         assertNotNull(command);
-        assertEquals("browser-library", command.layer());
+        assertTrue(command.availableOn("browser-library"));
+        assertFalse(command.availableOn("browser-page"));
         assertNotNull(AlphaNativeScreen.Offer.parse(app, List.of(retry, history, bookmarks, back), 1));
         assertNull(AlphaNativeScreen.Offer.parse(app, List.of(retry), 1));
         assertNull(AlphaNativeScreen.Offer.parse(app, List.of(retry, history, bookmarks), 1));
@@ -352,7 +353,7 @@ public final class AlphaOverlayChatClientVoiceTest {
     @Test
     public void browserRequiresAnExplicitNamedPressOrFillAndKeepsTheQueryOutOfTheReply() {
         for (String label : List.of("Menu", "Close menu", "Library", "History", "Bookmarks", "Back to page",
-            "Find in page", "Close find in page")) {
+            "Find in page", "Close find in page", "New tab", "Next match", "Previous match")) {
             var command = AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse("Press " + label));
             assertNotNull(label, command);
             assertNull(command.value());
@@ -361,10 +362,11 @@ public final class AlphaOverlayChatClientVoiceTest {
             AlphaOverlayChatClient.namedPhoneUse("Fill Find in page with Exact  words"));
         assertNotNull(fill);
         assertEquals("Exact  words", fill.value());
-        assertEquals("browser-find", fill.layer());
+        assertTrue(fill.availableOn("browser-find"));
+        assertFalse(fill.availableOn("browser-menu"));
         assertEquals("Fill Find in page", fill.summary());
         for (String request : List.of("Tell me about Menu", "Find in page", "Press Delete", "Click History and open the first one",
-            "Fill Library with title", "Press Ask Alpha", "Press New tab", "Press Next match", "Press Clear history")) {
+            "Fill Library with title", "Press Ask Alpha", "Press Reload", "Press Clear history")) {
             assertNull(request, AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse(request)));
         }
     }
@@ -495,7 +497,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         var approval = new ArrayList<Boolean>();
         turn.review("Fill Album name", "A synthetic title", null, approval::add);
         assertFalse(shown.get());
-        assertEquals(List.of(false), approval);
+        assertEquals(java.util.Collections.singletonList(null), approval);
     }
 
     // spec/app/clock/alarms.md, "Story: Manage my alarms"
@@ -600,7 +602,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertFalse(turn.consumeActionReview(untick));
         assertTrue(turn.consumeActionReview(tick));
         assertFalse(turn.consumeActionReview(tick));
-        assertEquals(List.of(false, true, true, true, true, true), results);
+        assertEquals(java.util.Arrays.asList(null, true, true, true, true, true), results);
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

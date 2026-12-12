@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.calendar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -74,12 +75,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,6 +88,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -227,10 +230,16 @@ internal fun shouldCalendarHomeConsumeBack(searchOpen: Boolean): Boolean = searc
 @Composable
 fun CalendarScreen(
     uiState: CalendarUiState,
+    today: LocalDate,
     onSelectViewMode: (CalendarViewMode) -> Unit,
     onSelectDate: (LocalDate) -> Unit,
     onJumpToToday: () -> Unit,
-    onNavigatePeriod: (Int) -> Unit,
+    onOpenMonthPicker: () -> Unit,
+    onClosePanel: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onEditSearch: (String) -> Unit,
+    onChooseMonthDay: (LocalDate) -> Unit,
+    onShiftMonth: (Int) -> Unit,
     onSyncNow: () -> Unit,
     onOpenEvent: (String) -> Unit,
     onCloseEventDetail: () -> Unit,
@@ -240,8 +249,7 @@ fun CalendarScreen(
     onDraftFieldChange: (Long, CalendarDraftField, String) -> Unit,
     onDraftAllDayChange: (Long, Boolean) -> Unit,
     onDraftShiftDate: (Long, Long) -> Unit,
-    onDraftAdjustStartTime: (Long, Int) -> Unit,
-    onDraftAdjustDuration: (Long, Int) -> Unit,
+    onDraftTimeStep: (Long, CalendarTimeStep) -> Unit,
     onDraftSelectCalendar: (Long, CalendarAccount) -> Unit,
     onCloseDraft: (Long) -> Unit,
     onSaveDraft: (Long) -> Unit,
@@ -250,16 +258,19 @@ fun CalendarScreen(
     onConfirmDelete: (CalendarDeletionReview, CalendarDeleteScope) -> Unit,
     onRequestPermissions: () -> Unit,
     onDismissStatusBanner: () -> Unit,
+    onDraftControlPlaced: (CalendarDraftControl, LayoutCoordinates) -> Unit,
+    onDraftViewportPlaced: (LayoutCoordinates) -> Unit,
+    onScreenRendered: (Boolean) -> Unit,
     onJoinMeeting: (String) -> Unit = {},
 ) {
     val palette = rememberOgCalendarPalette()
     val zone = ZoneId.systemDefault()
-    val today = LocalDate.now(zone)
     val draft = uiState.draft
     val selectedEvent = uiState.selectedEvent
     val pendingDelete = uiState.pendingDeletion?.takeIf { it.event == selectedEvent }
 
     if (draft?.approvalPending == true) {
+        SideEffect { onScreenRendered(false) }
         val done = { onCloseDraft(draft.visit) }
         Box(modifier = Modifier.fillMaxSize().background(palette.canvas)) {
             AlertDialog(
@@ -288,12 +299,14 @@ fun CalendarScreen(
                 val delta = ChronoUnit.DAYS.between(draft.startDate, target)
                 if (delta != 0L) onDraftShiftDate(draft.visit, delta)
             },
-            onAdjustStartTime = { onDraftAdjustStartTime(draft.visit, it) },
-            onAdjustDuration = { onDraftAdjustDuration(draft.visit, it) },
+            onTimeStep = { onDraftTimeStep(draft.visit, it) },
             onSelectCalendar = { onDraftSelectCalendar(draft.visit, it) },
             onClose = { onCloseDraft(draft.visit) },
             onSave = { onSaveDraft(draft.visit) },
+            onControlPlaced = onDraftControlPlaced,
+            onViewportPlaced = onDraftViewportPlaced,
         )
+        SideEffect { onScreenRendered(true) }
         return
     }
 
@@ -317,23 +330,20 @@ fun CalendarScreen(
                 onConfirm = { onConfirmDelete(pendingDelete, it) },
             )
         }
+        SideEffect { onScreenRendered(true) }
         return
     }
 
-    var monthPanelOpen by rememberSaveable { mutableStateOf(uiState.viewMode == CalendarViewMode.MONTH) }
-    var searchOpen by rememberSaveable { mutableStateOf(false) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-
-    BackHandler(enabled = shouldCalendarHomeConsumeBack(searchOpen)) {
-        searchQuery = ""
-        searchOpen = false
-    }
-
-    LaunchedEffect(uiState.viewMode) {
-        if (uiState.viewMode == CalendarViewMode.MONTH) {
-            monthPanelOpen = true
-        }
-    }
+    val monthPanelOpen = uiState.panel == CalendarPanel.Month
+    val search = uiState.panel as? CalendarPanel.Search
+    val searchOpen = search != null
+    val searchQuery = search?.query.orEmpty()
+    val monthVisibility = remember { MutableTransitionState(monthPanelOpen) }
+    val searchVisibility = remember { MutableTransitionState(searchOpen) }
+    monthVisibility.targetState = monthPanelOpen
+    searchVisibility.targetState = searchOpen
+    val panelsSettled = monthVisibility.isIdle && searchVisibility.isIdle
+    BackHandler(enabled = shouldCalendarHomeConsumeBack(searchOpen) || monthPanelOpen, onBack = onClosePanel)
 
     val activeView = if (uiState.viewMode == CalendarViewMode.AGENDA) {
         CalendarViewMode.AGENDA
@@ -377,37 +387,26 @@ fun CalendarScreen(
                 selectedDate = uiState.selectedDate,
                 today = today,
                 monthPanelOpen = monthPanelOpen,
-                onToggleMonthPanel = {
-                    val opening = !monthPanelOpen
-                    monthPanelOpen = opening
-                    if (opening) {
-                        searchOpen = false
-                    } else if (uiState.viewMode == CalendarViewMode.MONTH) {
-                        onSelectViewMode(CalendarViewMode.DAY)
-                    }
-                },
+                onToggleMonthPanel = if (monthPanelOpen) onClosePanel else onOpenMonthPicker,
                 onJumpToToday = onJumpToToday,
                 onNewEvent = onNewEvent,
             )
 
             AnimatedVisibility(
-                visible = searchOpen,
+                visibleState = searchVisibility,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut(),
             ) {
                 OgSearchBar(
                     palette = palette,
                     query = searchQuery,
-                    onQueryChange = { searchQuery = it },
-                    onClose = {
-                        searchQuery = ""
-                        searchOpen = false
-                    },
+                    onQueryChange = onEditSearch,
+                    onClose = onClosePanel,
                 )
             }
 
             AnimatedVisibility(
-                visible = monthPanelOpen && !searchOpen,
+                visibleState = monthVisibility,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut(),
             ) {
@@ -419,35 +418,13 @@ fun CalendarScreen(
                     activeView = activeView,
                     eventDates = eventDatesInMonth,
                     isSyncing = uiState.syncStatus.isSyncing,
-                    onSelectView = { mode ->
-                        onSelectViewMode(mode)
-                        monthPanelOpen = false
-                    },
-                    onJumpToToday = {
-                        onJumpToToday()
-                        if (uiState.viewMode == CalendarViewMode.MONTH) {
-                            onSelectViewMode(CalendarViewMode.DAY)
-                        }
-                        monthPanelOpen = false
-                    },
-                    onOpenSearch = {
-                        monthPanelOpen = false
-                        searchOpen = true
-                    },
+                    onSelectView = onSelectViewMode,
+                    onJumpToToday = onJumpToToday,
+                    onOpenSearch = onOpenSearch,
                     onSyncNow = onSyncNow,
-                    onPrevMonth = {
-                        onSelectDate(uiState.selectedDate.minusMonths(1))
-                    },
-                    onNextMonth = {
-                        onSelectDate(uiState.selectedDate.plusMonths(1))
-                    },
-                    onSelectDate = { date ->
-                        onSelectDate(date)
-                        if (uiState.viewMode == CalendarViewMode.MONTH) {
-                            onSelectViewMode(CalendarViewMode.DAY)
-                        }
-                        monthPanelOpen = false
-                    },
+                    onPrevMonth = { onShiftMonth(-1) },
+                    onNextMonth = { onShiftMonth(1) },
+                    onSelectDate = onChooseMonthDay,
                 )
             }
 
@@ -536,6 +513,7 @@ fun CalendarScreen(
             }
         }
     }
+    SideEffect { onScreenRendered(panelsSettled) }
 }
 
 @Composable
@@ -581,7 +559,7 @@ private fun OgCalendarHeader(
             Spacer(Modifier.width(4.dp))
             Icon(
                 imageVector = if (monthPanelOpen) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
-                contentDescription = if (monthPanelOpen) "Close month picker" else "Open month picker",
+                contentDescription = if (monthPanelOpen) CLOSE_MONTH_PICKER_LABEL else OPEN_MONTH_PICKER_LABEL,
                 tint = palette.secondary,
                 modifier = Modifier
                     .size(22.dp)
@@ -671,7 +649,7 @@ private fun OgSearchBar(
         Box(modifier = Modifier.weight(1f)) {
             if (query.isEmpty()) {
                 Text(
-                    text = "Search events",
+                    text = SEARCH_EVENTS_LABEL,
                     fontSize = 15.sp,
                     color = palette.muted,
                 )
@@ -686,7 +664,7 @@ private fun OgSearchBar(
                     fontSize = 15.sp,
                     fontFamily = FontFamily.SansSerif,
                 ),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = SEARCH_EVENTS_LABEL },
             )
         }
         IconButton(
@@ -695,7 +673,7 @@ private fun OgSearchBar(
         ) {
             Icon(
                 imageVector = Icons.Outlined.Close,
-                contentDescription = "Close search",
+                contentDescription = CLOSE_SEARCH_LABEL,
                 tint = palette.muted,
                 modifier = Modifier.size(18.dp),
             )
@@ -827,13 +805,13 @@ private fun OgCalendarMonthPanel(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OgCalendarPill(
                     palette = palette,
-                    label = "Day",
+                    label = CalendarViewMode.DAY.label,
                     selected = activeView == CalendarViewMode.DAY,
                     onClick = { onSelectView(CalendarViewMode.DAY) },
                 )
                 OgCalendarPill(
                     palette = palette,
-                    label = "Schedule",
+                    label = CalendarViewMode.AGENDA.label,
                     selected = activeView == CalendarViewMode.AGENDA,
                     onClick = { onSelectView(CalendarViewMode.AGENDA) },
                 )
@@ -865,7 +843,7 @@ private fun OgCalendarMonthPanel(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Search,
-                        contentDescription = "Search events",
+                        contentDescription = SEARCH_EVENTS_LABEL,
                         tint = palette.secondary,
                         modifier = Modifier.size(19.dp),
                     )
@@ -1850,11 +1828,12 @@ private fun CalendarFormPage(
     onFieldChange: (CalendarDraftField, String) -> Unit,
     onAllDayChange: (Boolean) -> Unit,
     onSelectDate: (LocalDate) -> Unit,
-    onAdjustStartTime: (Int) -> Unit,
-    onAdjustDuration: (Int) -> Unit,
+    onTimeStep: (CalendarTimeStep) -> Unit,
     onSelectCalendar: (CalendarAccount) -> Unit,
     onClose: () -> Unit,
     onSave: () -> Unit,
+    onControlPlaced: (CalendarDraftControl, LayoutCoordinates) -> Unit,
+    onViewportPlaced: (LayoutCoordinates) -> Unit,
 ) {
     val destination = draft.destination(writableCalendars)
     val canSave = draft.canSave && destination != null
@@ -1918,6 +1897,7 @@ private fun CalendarFormPage(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .onGloballyPositioned(onViewportPlaced)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE),
@@ -1930,7 +1910,7 @@ private fun CalendarFormPage(
                 ) {
                     if (draft.title.isEmpty()) {
                         Text(
-                            text = "Title",
+                            text = CalendarDraftField.TITLE.label,
                             fontFamily = FontFamily.Default,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 22.sp,
@@ -1950,7 +1930,9 @@ private fun CalendarFormPage(
                             letterSpacing = (-0.2).sp,
                             color = palette.foreground,
                         ),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth()
+                            .semantics { contentDescription = CalendarDraftField.TITLE.label }
+                            .onGloballyPositioned { onControlPlaced(CalendarDraftField.TITLE, it) },
                     )
                 }
 
@@ -2088,14 +2070,18 @@ private fun CalendarFormPage(
                                 OgCircleStepperButton(
                                     palette = palette,
                                     icon = Icons.Outlined.Remove,
-                                    contentDescription = "Earlier start",
-                                    onClick = { onAdjustStartTime(-15) },
+                                    step = CalendarTimeStep.EARLIER,
+                                    draft = draft,
+                                    onPlaced = onControlPlaced,
+                                    onClick = onTimeStep,
                                 )
                                 OgCircleStepperButton(
                                     palette = palette,
                                     icon = Icons.Outlined.Add,
-                                    contentDescription = "Later start",
-                                    onClick = { onAdjustStartTime(15) },
+                                    step = CalendarTimeStep.LATER,
+                                    draft = draft,
+                                    onPlaced = onControlPlaced,
+                                    onClick = onTimeStep,
                                 )
                             }
                         }
@@ -2123,14 +2109,18 @@ private fun CalendarFormPage(
                                 OgCircleStepperButton(
                                     palette = palette,
                                     icon = Icons.Outlined.Remove,
-                                    contentDescription = "Shorter duration",
-                                    onClick = { onAdjustDuration(-15) },
+                                    step = CalendarTimeStep.SHORTER,
+                                    draft = draft,
+                                    onPlaced = onControlPlaced,
+                                    onClick = onTimeStep,
                                 )
                                 OgCircleStepperButton(
                                     palette = palette,
                                     icon = Icons.Outlined.Add,
-                                    contentDescription = "Longer duration",
-                                    onClick = { onAdjustDuration(15) },
+                                    step = CalendarTimeStep.LONGER,
+                                    draft = draft,
+                                    onPlaced = onControlPlaced,
+                                    onClick = onTimeStep,
                                 )
                             }
                         }
@@ -2166,9 +2156,10 @@ private fun CalendarFormPage(
                     palette = palette,
                     icon = Icons.Outlined.LocationOn,
                     value = draft.location,
-                    placeholder = "Location",
+                    field = CalendarDraftField.LOCATION,
                     singleLine = true,
                     onValueChange = { onFieldChange(CalendarDraftField.LOCATION, it) },
+                    onPlaced = onControlPlaced,
                 )
 
                 Row(
@@ -2209,9 +2200,10 @@ private fun CalendarFormPage(
                     palette = palette,
                     icon = Icons.AutoMirrored.Outlined.Notes,
                     value = draft.description,
-                    placeholder = "Notes",
+                    field = CalendarDraftField.NOTES,
                     singleLine = false,
                     onValueChange = { onFieldChange(CalendarDraftField.NOTES, it) },
+                    onPlaced = onControlPlaced,
                 )
             }
         }
@@ -2222,20 +2214,23 @@ private fun CalendarFormPage(
 private fun OgCircleStepperButton(
     palette: OgCalendarPalette,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit,
+    step: CalendarTimeStep,
+    draft: CalendarDraft,
+    onPlaced: (CalendarDraftControl, LayoutCoordinates) -> Unit,
+    onClick: (CalendarTimeStep) -> Unit,
 ) {
     Box(
         modifier = Modifier
+            .onGloballyPositioned { onPlaced(step, it) }
             .size(44.dp)
             .clip(CircleShape)
             .background(palette.surfaceElevated)
-            .clickable(onClick = onClick),
+            .clickable(enabled = step.available(draft)) { onClick(step) },
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = contentDescription,
+            contentDescription = step.label,
             tint = palette.foreground,
             modifier = Modifier.size(20.dp),
         )
@@ -2247,9 +2242,10 @@ private fun OgFormSurfaceField(
     palette: OgCalendarPalette,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     value: String,
-    placeholder: String,
+    field: CalendarDraftField,
     singleLine: Boolean,
     onValueChange: (String) -> Unit,
+    onPlaced: (CalendarDraftField, LayoutCoordinates) -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -2271,7 +2267,7 @@ private fun OgFormSurfaceField(
         Box(modifier = Modifier.weight(1f)) {
             if (value.isEmpty()) {
                 Text(
-                    text = placeholder,
+                    text = field.label,
                     fontSize = 15.sp,
                     color = palette.muted,
                 )
@@ -2286,7 +2282,9 @@ private fun OgFormSurfaceField(
                     fontSize = 15.sp,
                     fontFamily = FontFamily.SansSerif,
                 ),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth()
+                    .semantics { contentDescription = field.label }
+                    .onGloballyPositioned { onPlaced(field, it) },
             )
         }
     }

@@ -59,6 +59,7 @@ data class BrowserTab(
     val pageTextCapturedAtMs: Long = 0L,
     val pageTextRevision: Long = 0L,
     val pageTextSensitive: Boolean = false,
+    val homeQuery: String = "",
     val committed: Boolean = false,
     val navigationGeneration: Long = 0L,
 ) {
@@ -133,6 +134,7 @@ data class FindInPageState(
     val activeMatchOrdinal: Int = 0,
     val numberOfMatches: Int = 0,
     val searching: Boolean = false,
+    val resultSequence: Long? = null,
 )
 
 data class BrowserUiState(
@@ -233,6 +235,28 @@ class BrowserStore(
         uiState = _uiState.asStateFlow()
     }
 
+    internal fun updateHomeQuery(tabId: String, query: String) {
+        replaceHomeQuery(tabId, query)
+    }
+
+    internal fun replaceHomeQueryOnScreen(before: BrowserUiState, query: String): BrowserUiState? =
+        replaceHomeQuery(before.activeTabId, query, before)
+
+    private fun replaceHomeQuery(tabId: String, query: String, expected: BrowserUiState? = null): BrowserUiState? {
+        while (true) {
+            val before = _uiState.value
+            val tab = before.activeTab ?: return null
+            if (tab.id != tabId || !tab.isBlank) return null
+            if (expected != null && (before !== expected || tab.isPrivate || before.activeSheet != BrowserSheet.NONE ||
+                    before.isEditingOmnibox || before.findState.active || before.clearing ||
+                    BrowserPageTextSanitizer.sensitiveDraft(query))
+            ) return null
+            if (tab.homeQuery == query) return before
+            val after = before.copy(tabs = before.tabs.map { if (it === tab) it.copy(homeQuery = query) else it })
+            if (_uiState.compareAndSet(before, after)) return after
+        }
+    }
+
     fun updateOmniboxText(text: String) {
         _uiState.update { it.copy(omniboxText = text, statusBanner = null) }
     }
@@ -276,6 +300,7 @@ class BrowserStore(
                     if (tab.id == activeId) {
                         tab.issue(cmd).copy(
                             url = safeUrl,
+                            homeQuery = "",
                             title = BrowserUrlEngine.displayHost(safeUrl),
                             updatedEpochMs = stamp,
                         )
@@ -301,7 +326,7 @@ class BrowserStore(
         return tabId
     }
 
-    fun openNewTab(isPrivate: Boolean = false): String? {
+    fun openNewTab(isPrivate: Boolean = false, editAddress: Boolean = false): String? {
         if (!isPrivate && _uiState.value.clearing) return null
         if (_uiState.value.tabs.size >= MAX_BROWSER_TABS) {
             _uiState.update { it.copy(statusBanner = "Close a tab before opening another. You can have up to eight tabs.") }
@@ -317,7 +342,7 @@ class BrowserStore(
                 tabs = state.tabs + tab,
                 activeTabId = tab.id,
                 omniboxText = "",
-                isEditingOmnibox = false,
+                isEditingOmnibox = editAddress,
                 activeSheet = BrowserSheet.NONE,
                 tabSwitcherPrivateFilter = isPrivate,
                 findState = FindInPageState(),
@@ -448,6 +473,7 @@ class BrowserStore(
             val updated = state.tabs.map { tab ->
                 if (tab.id == tabId) {
                     tab.copy(
+                        homeQuery = "",
                         url = safeUrl,
                         isLoading = true,
                         committed = false,
@@ -955,7 +981,9 @@ class BrowserStore(
             val find = state.findState
             val tab = state.activeTab ?: return@update state
             val command = tab.lastCommand ?: return@update state
-            if (tab.id != tabId || !tab.shareable || !find.active || command.seq != commandSeq) return@update state
+            if (tab.id != tabId || !tab.shareable || !find.active || command.seq != commandSeq ||
+                find.resultSequence == commandSeq
+            ) return@update state
             when (command.action) {
                 BrowserNavAction.FindInPage -> if (!find.searching) return@update state
                 is BrowserNavAction.FindNext -> if (totalMatches != find.numberOfMatches || totalMatches == 0) return@update state
@@ -966,6 +994,7 @@ class BrowserStore(
                     activeMatchOrdinal = activeOrdinal,
                     numberOfMatches = totalMatches,
                     searching = false,
+                    resultSequence = commandSeq,
                 ),
             )
         }

@@ -1,16 +1,16 @@
 package ai.alphacompute.nativeapp.reminders
 
-import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
-import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
-import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
-import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlertAddress
 import ai.alphacompute.nativeapp.common.ipc.AlertSession
 import ai.alphacompute.nativeapp.common.ipc.AlertSourceSelector
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.DeviceAlertProbe
+import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.openScopedAlert
-import ai.alphacompute.nativeapp.common.ipc.DeviceAlertProbe
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
@@ -35,6 +35,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
@@ -44,6 +48,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -106,8 +112,14 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private var openJob: Job? = null
     private var isActivityResumed by mutableStateOf(false)
+    private var displayedToday = ""
     private var displayedState: RemindersUiState? = null
     private val screenFrames = RemindersScreenFrames()
+    private val foreground = MutableStateFlow<Any?>(null)
+    private val renderedReminders = MutableStateFlow<RemindersScreenFrame?>(null)
+    private val placedControls = mutableMapOf<String, Pair<Long?, LayoutCoordinates>>()
+    private val covers = mutableMapOf<Any, RemindersCover>()
+    private var editorViewport: Pair<Long, LayoutCoordinates>? = null
 
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) store.retryDueAlerts()
@@ -122,6 +134,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
         lifecycleScope.launch {
             task.storage.collect {
                 displayedState = null
+                renderedReminders.value = null
                 contextPublisher.clear()
                 screenRendered(null)
             }
@@ -172,17 +185,25 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
 
             BackHandler(
                 enabled = uiState.editorDraft != null ||
+                    uiState.sortMenuOpen ||
                     uiState.searchQuery.isNotBlank() ||
                     uiState.navView != ReminderNavView.Overview,
             ) {
                 when {
+                    uiState.editorDraft != null && uiState.editorPage != ReminderEditorPage.FORM ->
+                        store.setEditorPage(ReminderEditorPage.FORM)
                     uiState.editorDraft != null -> store.closeEditor()
+                    uiState.sortMenuOpen -> store.setSortMenuOpen(false)
                     uiState.searchQuery.isNotBlank() -> store.updateSearch("")
                     uiState.navView != ReminderNavView.Overview -> store.navigateToOverview()
                 }
             }
 
+            val today = store.editorToday()
             RemindersScreen(
+                editorToday = today,
+                onSetSortMenuOpen = store::setSortMenuOpen,
+                onSetEditorPage = store::setEditorPage,
                 uiState = uiState,
                 sourceSelector = {
                     AlertSourceSelector(source, available) { selected ->
@@ -217,9 +238,22 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 onDeleteList = { id, mode -> sessionScope.launch { store.deleteList(id, mode) } },
                 onClearCompleted = { sessionScope.launch { store.clearCompleted() } },
                 onClearNotice = store::clearStatusNotice,
+                onControlPlaced = { label, coordinates ->
+                    placedControls[label] = uiState.editorDraft?.visit to coordinates
+                    currentScreen()
+                },
+                onEditorViewportPlaced = { coordinates ->
+                    editorViewport = uiState.editorDraft?.let { it.visit to coordinates }
+                    currentScreen()
+                },
+                onCoverChanged = { key, cover ->
+                    if (cover == null) covers.remove(key) else covers[key] = cover
+                    currentScreen()
+                },
             )
 
             SideEffect {
+                displayedToday = today
                 displayedState = uiState
                 currentScreen()
             }
@@ -263,15 +297,49 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
         super.onDestroy()
     }
 
-    override fun currentScreen(): RemindersScreenFrame? {
-        val state = displayedState?.takeIf {
-            isActivityResumed && store.sourceCurrent() && it === store.uiState.value &&
-                it.listDraft == null && (it.editorDraft == null || it.editorDraft.subPage == EditorSubPage.FORM)
-        }
-        return screenFrames.capture(state).also(::screenRendered)
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        foreground.value = if (topResumed) foreground.value ?: Any() else null
+        currentScreen()
     }
 
-    override fun describeScreen(state: RemindersScreenFrame) = store.remindersScreenSurface(state)
+    override fun currentScreen(): RemindersScreenFrame? {
+        val state = displayedState?.takeIf {
+            isActivityResumed && foreground.value != null && store.sourceCurrent() && it === store.uiState.value &&
+                it.listDraft == null && RemindersCover.OWNER !in covers.values &&
+                it.sortMenuOpen == (RemindersCover.FILTERS in covers.values)
+        }
+        val visit = state?.editorDraft?.visit
+        val viewport = editorViewport?.takeIf { (owner, coordinates) ->
+            visit == owner && coordinates.isAttached
+        }?.second?.boundsInWindow()
+        val ime = ViewCompat.getRootWindowInsets(window.decorView)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+        val availableBottom = window.decorView.height - ime
+        val visible = if (state == null) emptySet() else placedControls.filter { (label, placement) ->
+            val (owner, coordinates) = placement
+            if (owner != visit || !coordinates.isAttached) return@filter false
+            val bounds = coordinates.boundsInWindow()
+            val inWindow = !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width &&
+                bounds.height + 1 >= coordinates.size.height && bounds.bottom <= availableBottom
+            inWindow && (visit == null || label == REMINDERS_BACK_LABEL || (viewport != null &&
+                bounds.left >= viewport.left && bounds.top >= viewport.top &&
+                bounds.right <= viewport.right && bounds.bottom <= viewport.bottom))
+        }.keys
+        return screenFrames.capture(state, visible, displayedToday).also { frame ->
+            screenRendered(frame)
+            renderedReminders.value = frame
+        }
+    }
+
+    override fun describeScreen(state: RemindersScreenFrame) = store.remindersScreenSurface(state) { matches ->
+        val owner = store
+        val visit = foreground.value
+        val expected = owner.uiState.value
+        fun confirmed(frame: RemindersScreenFrame?) = frame != null && frame.state === expected && matches(frame)
+        val observed = combine(foreground, owner.uiState, renderedReminders) { active, live, frame ->
+            if (active == null || active !== visit || live !== expected || owner !== store || !owner.sourceCurrent()) false else true.takeIf { confirmed(frame) }
+        }.first { it != null }
+        true.takeIf { observed == true && foreground.value === visit && owner === store && confirmed(currentScreen()) }
+    }
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return

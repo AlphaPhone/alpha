@@ -8,7 +8,10 @@ import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -47,6 +51,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -100,7 +106,6 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private var pendingIntent: Intent? = null
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: InboxUiState? = null
-    private val screenFrames = InboxScreenFrames()
     private var activeEmailReview by mutableStateOf<InboxEmailReview?>(null)
     private var noticeReceipt: String? = null
     private var openingNotice: Job? = null
@@ -108,6 +113,11 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private var imagesReady by mutableStateOf(false)
     private var noticeQuestion: InboxNotice? = null
     private var noticeSettings by mutableStateOf<GoogleMailAccount?>(null)
+    private var screenForeground = false
+    private val visit = MutableStateFlow<InboxVisit?>(null)
+    private val placements = ScreenPlacements(InboxGroup.MAIN) { currentScreen() }
+    private val mounted = MutableStateFlow<InboxScreenFrame?>(null)
+    private val searchPills = SearchPillFrames<InboxUiState> { it.searchQuery }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -179,66 +189,74 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                 }
             }
 
-            InboxScreen(
-                uiState = if (imagesReady) uiState else uiState.copy(loadRemoteImages = false, shownImageMessageIds = emptySet()),
-                remoteImageLoader = remoteImageLoader,
-                avatarLoader = avatarLoader,
-                onSearchChange = store::updateSearchQuery,
-                onSearchSubmit = { sessionScope.launch { store.submitSearch() } },
-                onSelectAccount = { id -> sessionScope.launch { store.selectAccount(id) } },
-                onSelectFolder = { folder -> sessionScope.launch { store.selectFolder(folder) } },
-                onToggleUnreadOnly = {
-                    store.toggleUnreadOnly()
-                    sessionScope.launch { store.refreshFolderList() }
-                },
-                onShowImages = { id ->
-                    if (imagesReady && isActivityResumed && activeSession === session &&
-                        session === agentTransport.ownerSession.value && uiState === store.uiState.value
-                    ) store.showImages(id)
-                },
-                onRefresh = { sessionScope.launch { store.refreshAll() } },
-                onLoadMore = { sessionScope.launch { store.refreshFolderList(loadMore = true) } },
-                onOpenMessage = { id -> sessionScope.launch { store.openMessage(id) } },
-                onCloseMessage = store::closeMessage,
-                onToggleStar = { id -> sessionScope.launch { store.toggleStar(id) } },
-                onArchive = { id -> sessionScope.launch { store.archiveMessage(id) } },
-                onTrash = { id -> sessionScope.launch { store.trashMessage(id) } },
-                onRestore = { id -> sessionScope.launch { store.restoreMessage(id) } },
-                onUndoAction = { sessionScope.launch { store.undoLastAction() } },
-                onClearPendingUndo = store::clearPendingUndo,
-                onMarkUnread = { id -> sessionScope.launch { store.markReadState(id, unread = true) } },
-                onDownloadAttachment = { msgId, att ->
-                    sessionScope.launch { store.downloadAttachment(msgId, att) }
-                },
-                onOpenCompose = { store.openCompose() },
-                onOpenReply = { summary, all -> store.openReply(summary, replyAll = all) },
-                onOpenForward = { summary -> store.openForward(summary) },
-                onUpdateDraft = store::updateComposeDraft,
-                onSendDraft = { sessionScope.launch { store.sendCurrentDraft() } },
-                onCloseCompose = store::closeCompose,
-                onConnectGoogle = {
-                    lifecycleScope.launch {
-                        if (!isActivityResumed || session !== agentTransport.ownerSession.value) return@launch
-                        val url = store.startGoogleConnect()
-                        if (url == null && isActivityResumed && session === agentTransport.ownerSession.value) {
-                            openAlphaSettings()
+            CompositionLocalProvider(LocalInboxPlacements provides placements) {
+                InboxScreen(
+                    uiState = if (imagesReady) uiState else uiState.copy(loadRemoteImages = false, shownImageMessageIds = emptySet()),
+                    remoteImageLoader = remoteImageLoader,
+                    avatarLoader = avatarLoader,
+                    onSearchOpen = store::setSearchOpen,
+                    onMenuOpen = store::setMenuOpen,
+                    onSearchPlaced = { pill, visible ->
+                        searchPills.placed(pill, visible)
+                        currentScreen()
+                    },
+                    onSearchChange = store::updateSearchQuery,
+                    onSearchSubmit = { sessionScope.launch { store.submitSearch() } },
+                    onSelectAccount = { id -> sessionScope.launch { store.selectAccount(id) } },
+                    onSelectFolder = { folder -> sessionScope.launch { store.selectFolder(folder) } },
+                    onToggleUnreadOnly = {
+                        store.toggleUnreadOnly()
+                        sessionScope.launch { store.refreshFolderList() }
+                    },
+                    onShowImages = { id ->
+                        if (imagesReady && isActivityResumed && activeSession === session &&
+                            session === agentTransport.ownerSession.value && uiState === store.uiState.value
+                        ) store.showImages(id)
+                    },
+                    onRefresh = { sessionScope.launch { store.refreshAll() } },
+                    onLoadMore = { sessionScope.launch { store.refreshFolderList(loadMore = true) } },
+                    onOpenMessage = { id -> sessionScope.launch { store.openMessage(id) } },
+                    onCloseMessage = store::closeMessage,
+                    onToggleStar = { id -> sessionScope.launch { store.toggleStar(id) } },
+                    onArchive = { id -> sessionScope.launch { store.archiveMessage(id) } },
+                    onTrash = { id -> sessionScope.launch { store.trashMessage(id) } },
+                    onRestore = { id -> sessionScope.launch { store.restoreMessage(id) } },
+                    onUndoAction = { sessionScope.launch { store.undoLastAction() } },
+                    onClearPendingUndo = store::clearPendingUndo,
+                    onMarkUnread = { id -> sessionScope.launch { store.markReadState(id, unread = true) } },
+                    onDownloadAttachment = { msgId, att ->
+                        sessionScope.launch { store.downloadAttachment(msgId, att) }
+                    },
+                    onOpenCompose = { store.openCompose() },
+                    onOpenReply = { summary, all -> store.openReply(summary, replyAll = all) },
+                    onOpenForward = { summary -> store.openForward(summary) },
+                    onUpdateDraft = store::updateComposeDraft,
+                    onSendDraft = { sessionScope.launch { store.sendCurrentDraft() } },
+                    onCloseCompose = store::closeCompose,
+                    onConnectGoogle = {
+                        lifecycleScope.launch {
+                            if (!isActivityResumed || session !== agentTransport.ownerSession.value) return@launch
+                            val url = store.startGoogleConnect()
+                            if (url == null && isActivityResumed && session === agentTransport.ownerSession.value) {
+                                openAlphaSettings()
+                            }
                         }
-                    }
-                },
-                onOpenSettings = ::openAlphaSettings,
-                onNoticeSettings = {
-                    if (isActivityResumed && activeSession === session && session === agentTransport.ownerSession.value &&
-                        uiState === store.uiState.value
-                    ) noticeSettings = uiState.activeAccount
-                },
-                onOpenLink = ::openMailLink,
-                onAskAlphaAboutMessage = { summary ->
-                    if (activeSession === session && session === agentTransport.ownerSession.value &&
-                        uiState === store.uiState.value && isActivityResumed
-                    ) activeEmailReview = store.reviewMessage(summary)
-                },
-                onClearNotice = store::clearStatusNotice,
-            )
+                    },
+                    onOpenSettings = ::openAlphaSettings,
+                    onNoticeSettings = {
+                        if (isActivityResumed && activeSession === session && session === agentTransport.ownerSession.value &&
+                            uiState === store.uiState.value
+                        ) noticeSettings = uiState.activeAccount
+                    },
+                    onOpenLink = ::openMailLink,
+                    onAskAlphaAboutMessage = { summary ->
+                        if (activeSession === session && session === agentTransport.ownerSession.value &&
+                            uiState === store.uiState.value && isActivityResumed
+                        ) activeEmailReview = store.reviewMessage(summary)
+                    },
+                    onClearNotice = store::clearStatusNotice,
+                )
+            }
 
             val account = noticeSettings
             if (account != null && account == uiState.activeAccount && isActivityResumed && uiState.selectedMessageId == null &&
@@ -280,7 +298,9 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                 SideEffect { if (activeEmailReview === review) dismissReview() }
             }
             SideEffect {
-                displayedState = uiState
+                displayedState = uiState.takeIf {
+                    isActivityResumed && session === activeSession && session === agentTransport.ownerSession.value
+                }
                 currentScreen()
             }
         }
@@ -288,6 +308,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        retireScreenVisit()
         retireNotice()
         setIntent(intent)
         if (activeSession == null || activeSession !== agentTransport.ownerSession.value) pendingIntent = intent
@@ -346,6 +367,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         remoteImageLoader.retireRequests()
         retireNotice()
         isActivityResumed = false
+        displayedState = null
         contextPublisher.clear()
         super.onPause()
     }
@@ -375,15 +397,64 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         super.onDestroy()
     }
 
-    override fun currentScreen(): InboxScreenFrame? {
-        val state = displayedState?.takeIf {
-            noticeSettings == null && activeEmailReview == null && activeSession != null && activeSession === agentTransport.ownerSession.value &&
-                it === store.uiState.value
-        }
-        return screenFrames.capture(state).also(::screenRendered)
+    private fun retireScreenVisit() {
+        visit.value?.active = false
+        visit.value = null
+        screenRendered(null)
+        mounted.value = null
+        searchPills.foregroundChanged(false)
+        if (activeSession != null) store.invalidateListRead()
     }
 
-    override fun describeScreen(state: InboxScreenFrame) = store.inboxScreenSurface(state)
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        screenForeground = topResumed
+        if (!topResumed) retireScreenVisit() else currentScreen()
+    }
+
+    override fun currentScreen(): InboxScreenFrame? {
+        if (!screenForeground || !isActivityResumed || activeSession == null ||
+            activeSession !== agentTransport.ownerSession.value || noticeSettings != null ||
+            activeEmailReview != null || noticeReceipt != null
+        ) {
+            if (visit.value != null) retireScreenVisit()
+            return null
+        }
+        if (visit.value == null) visit.value = InboxVisit()
+        searchPills.foregroundChanged(true)
+        val active = visit.value
+        val state = displayedState?.takeIf { it === store.uiState.value }
+        val search = searchPills.capture(state?.takeIf {
+            it.showsSearch && !it.menuOpen && it.composeDraft == null && it.selectedMessageId == null
+        })
+        val frame = if (state == null || active == null) null else {
+            val group = if (state.menuOpen) InboxGroup.MENU else InboxGroup.MAIN
+            val visible = placements.visible(group).toMutableSet()
+            val pending = state.pendingUndo
+            if (pending != null && visible.remove("Undo-${pending.id}")) visible.add("Undo")
+            if (search != null && INBOX_CLOSE_SEARCH in visible) {
+                visible.add(INBOX_SEARCH_LABEL)
+                if (search.clearVisible) visible.add(CLEAR_SEARCH_LABEL)
+            }
+            mounted.value?.takeIf { it.visit === active && it.state === state && it.visible == visible && it.search === search }
+                ?: InboxScreenFrame(state, visible, search, active)
+        }
+        screenRendered(frame)
+        mounted.value = frame
+        return frame
+    }
+
+    override fun describeScreen(state: InboxScreenFrame): ai.alphacompute.nativeapp.common.screen.ScreenSurface? {
+        if (!state.visit.active || visit.value !== state.visit || activeSession !== agentTransport.ownerSession.value) return null
+        val mailbox = store
+        return mailbox.inboxScreenSurface(state, sessionScope) { expected, matches ->
+            fun confirmed(frame: InboxScreenFrame?) =
+                frame != null && frame.visit === state.visit && frame.state === expected && matches(frame)
+            val result = combine(visit, mailbox.uiState, mounted) { active, live, rendered ->
+                if (active !== state.visit || live !== expected) false else true.takeIf { confirmed(rendered) }
+            }.first { it != null }
+            true.takeIf { result == true && confirmed(currentScreen()) }
+        }
+    }
 
     private fun dismissReview() {
         activeEmailReview = null
@@ -434,7 +505,10 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                     mailbox.noticeUnavailable()
                 }
             } finally {
-                if (noticeReceipt == receipt) noticeReceipt = null
+                if (noticeReceipt == receipt) {
+                    noticeReceipt = null
+                    currentScreen()
+                }
             }
         }
         return true

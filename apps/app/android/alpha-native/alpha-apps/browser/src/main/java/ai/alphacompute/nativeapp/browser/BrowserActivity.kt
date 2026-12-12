@@ -139,6 +139,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 BrowserScreen(
                     uiState = uiState,
                     webViewPool = webViewPool,
+                    onHomeQueryChange = store::updateHomeQuery,
+                    onHomePlaced = { tab, pill, visible ->
+                        screenFrames.homePlaced(tab, pill, visible)
+                        currentScreen()
+                    },
                     onOmniboxChange = store::updateOmniboxText,
                     onOmniboxFocusChange = store::setEditingOmnibox,
                     onSubmitOmnibox = { store.submitOmnibox() },
@@ -224,6 +229,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        screenRendered(screenFrames.capture(null))
         pendingAsk?.cancel()
         store.cancelLibraryRead()
         dismissLibraryReview()
@@ -240,6 +246,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
         topVisit.foreground(topResumed)
         if (!topResumed) privateReview?.dismiss()
+        currentScreen()
     }
 
     private fun openPageVisit() {
@@ -250,10 +257,14 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             clientTokenProvider = { source },
         ).also { it.connect() }
         pageSharing.resume()
+        screenFrames.foregroundChanged(true)
+        currentScreen()
     }
 
     private fun closePageVisit() {
         pageSource = null
+        screenFrames.foregroundChanged(false)
+        screenRendered(null)
         pageSharing.pause()
         contextPublisher?.close()
         contextPublisher = null
@@ -303,8 +314,12 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     }
 
     override fun currentScreen(): BrowserScreenFrame? {
+        if (displayedState !== store.uiState.value) {
+            screenRendered(null)
+            return null
+        }
         val state = displayedState?.takeIf {
-            topVisit.active && libraryDialog == null && it === store.uiState.value && it.activeTab?.let { tab ->
+            topVisit.active && libraryDialog == null && it.activeTab?.let { tab ->
                 tab.isBlank || pageSharing.permits(tab)
             } == true
         }
@@ -312,7 +327,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     }
 
     override fun describeScreen(state: BrowserScreenFrame) =
-        store.browserScreenSurface(state) { triggerAskAlphaAboutPage(state.state.activeTab) }
+        store.browserScreenSurface(state, screenFrames)
 
     private fun coverChanged(token: Any, mounted: Boolean) {
         screenFrames.coverChanged(token, mounted)
