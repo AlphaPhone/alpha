@@ -447,7 +447,7 @@ public class SignalServiceProtoFieldsTest {
         UUID memberA = UUID.fromString("11111111-2222-4333-8444-555555555555");
         UUID memberB = UUID.fromString("66666666-7777-4888-9999-aaaaaaaaaaaa");
 
-        byte[] groupOneId = new byte[16];
+        byte[] groupOneId = new byte[32];
         Arrays.fill(groupOneId, (byte) 0x1a);
         byte[] groupTwoId = new byte[16];
         Arrays.fill(groupTwoId, (byte) 0x2b);
@@ -599,7 +599,7 @@ public class SignalServiceProtoFieldsTest {
             SignalClientEngine.LibSignalClientEngine engine = new SignalClientEngine.LibSignalClientEngine(store, mockCdn);
             try {
                 int imported = engine.ingestSyncedGroupsBlob(acct, decoded.syncGroups().blob());
-                assertEquals(2, imported);
+                assertEquals(1, imported);
 
                 String g1ChatId = "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(groupOneId);
                 String g2ChatId = "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(groupTwoId);
@@ -613,11 +613,7 @@ public class SignalServiceProtoFieldsTest {
                 assertEquals(3_600, g1Chat.disappearingSeconds());
                 assertEquals(1, g1Chat.inboxPosition());
 
-                SignalEncryptedStore.ChatRecord g2Chat = store.findChat(g2ChatId);
-                assertNotNull(g2Chat);
-                assertEquals("Archived Crew", g2Chat.title());
-                assertTrue(g2Chat.blocked());
-                assertTrue(g2Chat.archived());
+                assertNull(store.findChat(g2ChatId));
 
                 assertNull(store.findChat(g3ChatId));
 

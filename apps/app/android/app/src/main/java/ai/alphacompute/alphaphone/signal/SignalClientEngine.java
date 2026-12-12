@@ -1718,15 +1718,16 @@ public final class SignalClientEngine {
             if (raw.isBlank()) {
                 throw new BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Invalid Signal group identifier");
             }
+            byte[] decoded;
             try {
-                byte[] decoded = Base64.getUrlDecoder().decode(raw);
-                if (decoded.length == 0) {
-                    throw new BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Invalid Signal group identifier");
-                }
-                return decoded;
+                decoded = Base64.getUrlDecoder().decode(raw);
             } catch (IllegalArgumentException badBase64) {
-                return raw.getBytes(StandardCharsets.UTF_8);
+                decoded = new byte[0];
             }
+            if (decoded.length != SignalEncryptedStore.GROUP_MASTER_KEY_BYTES) {
+                throw new BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Invalid Signal group identifier");
+            }
+            return decoded;
         }
 
         /**

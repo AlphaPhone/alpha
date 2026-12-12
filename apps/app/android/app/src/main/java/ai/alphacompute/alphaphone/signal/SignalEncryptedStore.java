@@ -58,6 +58,7 @@ import org.signal.libsignal.protocol.state.SignedPreKeyRecord;
  * linked account credentials, and synchronized chat/message history.
  */
 public final class SignalEncryptedStore implements SignalProtocolStore {
+    static final int GROUP_MASTER_KEY_BYTES = 32;
     private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
     private static final String KEY_ALIAS = "alpha_signal_store_v1";
     private static final String CIPHER_TRANSFORMATION = "AES/GCM/NoPadding";
@@ -1208,7 +1209,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             int applied = 0;
             for (SignalProtoWire.GroupDetails group : groups) {
                 if (applied >= maxGroups) break;
-                if (group == null || group.id() == null || group.id().length == 0) continue;
+                if (group == null || group.id() == null || group.id().length != GROUP_MASTER_KEY_BYTES) continue;
                 String chatId = "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(group.id());
                 ChatRecord prior = chats.get(chatId);
                 if (!group.active() && prior == null) {
