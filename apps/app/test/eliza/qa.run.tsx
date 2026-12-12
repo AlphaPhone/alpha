@@ -33,6 +33,7 @@ interface Planned {
   readonly id: string;
   readonly prompt: string;
   readonly startView: string;
+  readonly draft?: { readonly selector: string; readonly label: string; readonly expected: string };
   readonly replySource?: "phone" | "withheld";
   readonly fixture: string;
   readonly setup: Readonly<Record<string, unknown>>;
@@ -99,17 +100,25 @@ function messagingDrafts() {
 }
 
 /** What the screen shows of where the owner is: the tabs and options chosen, the headings, the controls that are on, and why Ask Alpha takes no message where it takes none. */
-function screen(prompt: string) {
+function screen({ prompt, draft, startView }: Planned, front: string) {
   const names = (selector: string) => [...document.querySelectorAll(selector)].filter(shown).map((element) => named(element).trim()).filter((name) => name !== "");
   const unavailable = composerUnavailable();
-  const cities = [...document.querySelectorAll<HTMLInputElement>('[data-alpha-thin-layer="clock-add-city"][data-state="open"] input[type="search"][aria-label="Search cities"]:enabled')].filter(shown);
+  const enabled = (control: HTMLInputElement | HTMLButtonElement) => shown(control) && !control.disabled
+    && !control.closest('fieldset[disabled], [aria-disabled="true"]');
+  const inputs = draft && front === startView && unavailable !== "sensitive"
+    ? [...document.querySelectorAll<HTMLInputElement>(draft.selector)].filter(shown) : [];
+  const input = inputs.length === 1 ? inputs[0] : undefined;
+  const matched = draft && input && enabled(input) && !input.readOnly && (input.type === "text" || input.type === "search")
+    && !input.closest('[data-screen-withheld], section[aria-label="Ask Alpha"]') && input.value === draft.expected;
+  const cities = [...document.querySelectorAll<HTMLInputElement>('[data-alpha-thin-layer="clock-add-city"][data-state="open"] input[type="search"][aria-label="Search cities"]')].filter(enabled);
   const city = cities.length === 1 ? cities[0] : undefined;
   const picker = city?.closest('[data-alpha-thin-layer="clock-add-city"]');
-  const result = picker?.querySelector('[data-screen-label="Add city in result position 1"]:enabled');
+  const result = picker?.querySelector<HTMLButtonElement>('button[data-screen-label="Add city in result position 1"]');
   const title = picker?.querySelector("h2");
   const citySearch = city && title && shown(title) && named(title) === "Add city" && (city.value === "" ? picker?.querySelector("[data-alpha-clock-city-catalog]")
-    : prompt.includes(city.value) && result && shown(result) && [...result.querySelectorAll("span")].some((part) => shown(part) && part.textContent === city.value)) ? city.value : undefined;
+    : prompt.includes(city.value) && result && enabled(result) && [...result.querySelectorAll("span")].some((part) => shown(part) && part.textContent === city.value)) ? city.value : undefined;
   return {
+    ...(matched ? { matchedDraft: draft.label, draftFocused: document.activeElement === input } : {}),
     ...(unavailable === undefined ? {} : { unavailable }),
     ...(citySearch === undefined ? {} : { citySearch }),
     tabs: names("[role=tab][aria-selected=true], [aria-current=page], [aria-current=true]"),
@@ -440,11 +449,11 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   await drawn(() => undefined);
   const shell = await alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
   const board = await chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot()));
-  const drawnNow = screen(one.prompt);
+  const front = shell.trail.at(-1) ?? "Home";
+  const drawnNow = screen(one, front);
   const exchanges = heard.slice(mark);
   const proposed = proposalOperationTypes(exchanges, repliedDeviceActions(turn?.actions ?? []));
   const after = { phone: phoneOf(world), agent: await agentOf(agent) };
-  const front = shell.trail.at(-1) ?? "Home";
   const browserState = front === "Browser" && one.id.startsWith("browser.") ? await browserOf(page) : undefined;
   const reply = [turn?.reply ?? phoneReply, ...readReplies(exchanges)].filter((said) => said !== "").join("\n");
   const observed = {

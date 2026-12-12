@@ -18,6 +18,7 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Prefs } from "../gen/app__settings__preferences.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { MessagingBridge, boundedMessagingContext } from "../src/messaging/bridge.vibe";
 import { From } from "../src/runtime/index.vibe";
 import { SignalDesk } from "../src/signal/desk.vibe";
@@ -1404,6 +1405,11 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await vi.waitFor(() => expect(document.querySelector("[data-signal-agent-controls]")).not.toBeNull());
     expect(shownText()).not.toMatch(SLOP_PATTERN);
     expect(shownText()).not.toContain("Undo window");
+    const settings = screenShown("signal", 1, false, true, false);
+    const visit = screenVisit(settings, "Press Auto-reply");
+    expect(screenRunNow({ type: "screen_press", label: "Close Signal settings" }, false, visit)).toBe("ControlRunsNow");
+    expect(screenRunNow({ type: "screen_press", label: "Auto-reply" }, true, visit)).toBe("ControlNotRun");
+    expect(JSON.stringify(settings?.description)).not.toContain("Auto-reply");
     await selectTab("Auto-reply");
     await vi.waitFor(() => expect(state.policy.mode).toBe("AutoReplyAllowlist"));
     await vi.waitFor(() => expect(shownText()).toContain("Undo window"));
@@ -1518,6 +1524,10 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await vi.waitFor(() => expect(shownText()).toContain("Read receipts"));
     expect(shownText()).not.toMatch(SLOP_PATTERN);
 
+    const privacy = screenVisit(screenShown("signal", 1, false, true, false), "Press Read receipts");
+    for (const label of ["Read receipts", "Typing indicators", "Link previews", "Sealed sender", "Nobody"]) {
+      expect(screenRunNow({ type: "screen_press", label }, false, privacy)).toBe("ControlNeedsReview");
+    }
     await press("Read receipts");
     await vi.waitFor(() => expect(state.privacy.readReceipts).toBe(false));
     await press("Typing indicators");

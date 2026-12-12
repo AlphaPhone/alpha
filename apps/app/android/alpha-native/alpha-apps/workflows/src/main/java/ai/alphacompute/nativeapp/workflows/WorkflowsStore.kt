@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.time.ZoneId
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -294,8 +295,6 @@ class WorkflowsStore(
                     displayName = initialName,
                     instructions = initialInstructions,
                     preset = SchedulePreset.DAILY,
-                    hour = 9,
-                    minute = 0,
                     timezone = zoneProvider().id,
                     enabled = true,
                 ),
@@ -316,8 +315,7 @@ class WorkflowsStore(
                     displayName = existing.name,
                     instructions = existing.instructions,
                     preset = parsed?.first ?: if (existing.scheduledAtIso != null) SchedulePreset.ONCE else SchedulePreset.DAILY,
-                    hour = parsed?.second ?: 9,
-                    minute = parsed?.third ?: 0,
+                    timeInput = "%02d:%02d".format(Locale.ROOT, parsed?.second ?: 9, parsed?.third ?: 0),
                     onceDate = existing.scheduledAtIso?.take(10).orEmpty(),
                     timezone = existing.timezone.ifBlank { zoneProvider().id },
                     enabled = existing.enabled,
@@ -344,6 +342,7 @@ class WorkflowsStore(
             _uiState.update { it.copy(statusNotice = "Name and instructions are required") }
             return false
         }
+        if (!draft.validTiming) return false
         val saved = try {
             if (draft.editingTriggerId == null) {
                 agentClient.createTrigger(draft)

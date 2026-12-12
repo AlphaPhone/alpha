@@ -46,7 +46,7 @@ const MAX_ASKED_PER_SYSTEM = 200;
 const CATALOG_CREATED_AT = 1_790_000_000;
 
 interface Message { readonly role: string; readonly content?: unknown }
-interface Tool { readonly type: string; readonly function: { readonly name: string; readonly strict?: boolean; readonly description?: string } }
+interface Tool { readonly type: string; readonly function: { readonly name: string; readonly strict?: boolean; readonly description?: string; readonly parameters?: unknown } }
 
 interface CallTiming {
   readonly kind: "model";
@@ -58,6 +58,7 @@ interface CallTiming {
   readonly complete: boolean;
   readonly messages: number;
   readonly tools: number;
+  readonly required: boolean;
   readonly called: string[];
   readonly answered: string[];
   readonly said: string;
@@ -86,6 +87,33 @@ const repeated = (said: string) => `[answer] You said: ${ownerWords(said)}`;
 
 const uniformTools = (tools: readonly Tool[]): Tool[] =>
   tools.every((tool) => tool.function.strict === true) ? [...tools] : tools.map(({ function: { strict: _strict, ...declared }, ...tool }) => ({ ...tool, function: declared }));
+
+/** llama.cpp b9000's grammar parser rejects a repetition that expands to this many rules. */
+const LLAMA_REPETITION_THRESHOLD = 2_000;
+
+function loopbackSchema(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(loopbackSchema);
+  if (schema === null || typeof schema !== "object") return schema;
+  const result: Record<string, unknown> = { ...schema };
+  for (const [key, value] of Object.entries(result)) {
+    if (["properties", "patternProperties", "$defs", "definitions"].includes(key) && value !== null && typeof value === "object" && !Array.isArray(value)) {
+      result[key] = Object.fromEntries(Object.entries(value).map(([name, child]) => [name, loopbackSchema(child)]));
+    } else if (["items", "prefixItems", "additionalProperties", "allOf", "oneOf", "anyOf"].includes(key)) {
+      result[key] = loopbackSchema(value);
+    }
+  }
+  const { maxLength, description } = result;
+  if (typeof maxLength === "number" && maxLength >= LLAMA_REPETITION_THRESHOLD) {
+    delete result.maxLength;
+    result.description = `${typeof description === "string" && description ? `${description} ` : ""}Maximum length: ${String(maxLength)} characters.`;
+  }
+  return result;
+}
+
+function loopbackTool(tool: Tool): Tool {
+  const { parameters } = tool.function;
+  return parameters === undefined ? tool : { ...tool, function: { ...tool.function, parameters: loopbackSchema(parameters) } };
+}
 
 function isLoopbackHost(hostname: string): boolean {
   return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1" || hostname === "[::1]";
@@ -140,7 +168,7 @@ function noted(log: string, input: Record<string, unknown>, startedAt: number, u
     else read(pending);
     const messages = Array.isArray(input.messages) ? input.messages.length : 0;
     const tools = Array.isArray(input.tools) ? input.tools.length : 0;
-    const row: CallTiming = { kind: "model", startedAt, headersMs, firstMs, ms: Date.now() - startedAt, status: answer?.statusCode, complete: answer?.complete ?? false, messages, tools, called: [...called], answered: answeredBefore(input.messages), said: said.slice(0, 600), args: [...args.values()], usage };
+    const row: CallTiming = { kind: "model", startedAt, headersMs, firstMs, ms: Date.now() - startedAt, status: answer?.statusCode, complete: answer?.complete ?? false, messages, tools, required: input.tool_choice === "required", called: [...called], answered: answeredBefore(input.messages), said: said.slice(0, 600), args: [...args.values()], usage };
     fs.appendFileSync(log, `${JSON.stringify(row)}\n`);
   };
   upstream.on("close", () => {
@@ -190,7 +218,8 @@ function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: Se
     outgoing.writeHead(502, { "content-type": "application/json" }).end(JSON.stringify({ error: { type: "upstream_unreachable", message: cause.message } }));
   });
   outgoing.on("close", () => upstream.destroy());
-  upstream.end(JSON.stringify({ ...input, model: real.model, ...(tools === undefined ? {} : { tools: uniformTools(tools) }) }));
+  const declared = tools === undefined ? undefined : uniformTools(tools);
+  upstream.end(JSON.stringify({ ...input, model: real.model, tools: local && real.key === null ? declared?.map(loopbackTool) : declared }));
 }
 
 function stripeProduct(plan: (typeof plans)[keyof typeof plans]) {

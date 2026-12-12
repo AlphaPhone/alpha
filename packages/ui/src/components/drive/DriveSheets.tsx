@@ -286,6 +286,7 @@ export function DriveSortSheet({ open, sortBy, sortAsc, onClose, onSelectSort }:
           <button
             key={key}
             type="button"
+            data-alpha-drive-navigation=""
             onClick={() => onSelectSort(key)}
             className={cn(sheetRow, active && "bg-drive-active-pill/45 font-semibold text-drive-accent")}
           >
@@ -341,6 +342,7 @@ export function DriveAccountSwitcherSheet({
         <button
           type="button"
           onClick={onClose}
+          data-alpha-drive-navigation=""
           aria-label="Close accounts"
           className={cn(focusRing, "inline-flex size-11 items-center justify-center rounded-full text-drive-fg hover:bg-drive-fg/8")}
         >

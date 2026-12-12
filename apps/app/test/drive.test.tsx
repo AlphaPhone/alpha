@@ -17,6 +17,7 @@ import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Prefs } from "../gen/app__settings__preferences.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { inFlight } from "../gen/kit__attempt.ts";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { openDriveTarget, proposeDriveAgentAction } from "../src/drive/agent-shell.vibe";
 import driveArea from "../src/drive/index.tsx";
 import { canonicalDriveApprovalDigest, frameUntrustedDriveData } from "../src/drive/mapping.ts";
@@ -32,6 +33,7 @@ import { type Scene, scene } from "./fakes/scene.ts";
 underAct();
 afterEach(closeAll);
 
+const driveScreen = () => screenShown("drive", 1, false, true, false);
 const driveMounts = only("home", "view:Drive", "view:Settings");
 
 const fullDriveAccount = (email = "owner@alpha.test", connectionId = "grant-drive-1"): FakeDriveAccount => ({
@@ -180,8 +182,15 @@ describe("Alpha Phone Google Drive app", () => {
     // spec/app/drive/index.md, "Story: Browse my Google Drive"
     await press("Open navigation drawer", "openDrawer");
     await waitState("drawerOpen", getD, (d) => d.drawerOpen);
+    const drawer = driveScreen();
+    const drawerVisit = screenVisit(drawer, "Press Storage");
+    const storage = { type: "screen_press", label: "Storage" } as const;
+    expect(screenRunNow(storage, false, drawerVisit)).toBe("ControlRunsNow");
+    expect(screenRunNow({ type: "screen_press", label: "Search in Drive" }, false, drawerVisit)).toBe("ControlNotRun");
+    expect(JSON.stringify(drawer?.description)).not.toContain("GB");
     await clickByText("Storage");
     await waitState("StorageView", getD, (d) => d.drawerView === "StorageView" && d.listing.status === "Loaded");
+    expect(screenRunNow(storage, false, drawerVisit)).toBe("ControlNotRun");
     await afterDraw(() => expect(document.body.textContent).toContain("of 15 GB"));
 
     await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "selectDrawerView", view: "SettingsView" }, From.owner)));
@@ -280,8 +289,36 @@ describe("Alpha Phone Google Drive app", () => {
     const { alpha, rt } = await openDriveWorld();
     const store = rt.runSync(DriveStore);
 
+    const browse = driveScreen();
+    expect(browse?.description.tab).toBe("Home · Suggested");
+    expect(browse?.description.controls.some(({ label }) => label === "Home" || label === "Suggested")).toBe(false);
+    const openSearch = { type: "screen_press", label: "Search in Drive" } as const;
+    const browseVisit = screenVisit(browse, "Press Search in Drive");
+    expect(screenRunNow(openSearch, false, browseVisit)).toBe("ControlRunsNow");
+    expect(JSON.stringify(browse?.description)).not.toContain("Q4 Strategy Plan");
     await press("Search in Drive", "openSearch");
     await until(alpha, rt, Drive, (d) => d.searching);
+    const search = driveScreen();
+    const searchVisit = screenVisit(search, "Press Back");
+    const back = { type: "screen_press", label: "Back" } as const;
+    expect(screenRunNow(back, false, searchVisit)).toBe("ControlRunsNow");
+    expect(screenRunNow(openSearch, false, browseVisit)).toBe("ControlNotRun");
+    expect(screenRunNow({ type: "screen_fill", label: openSearch.label, value: "Budget" }, true, searchVisit)).toBe("ControlNotRun");
+    expect(search?.description.controls.some((control) => control.label === "Files")).toBe(false);
+    expect(search?.description.tab).toBeUndefined();
+    for (const name of ["Type", "People", "Modified"]) {
+      const open = { type: "screen_press", label: name } as const;
+      expect(screenRunNow(open, false, screenVisit(driveScreen(), "Press " + name))).toBe("ControlRunsNow");
+      await clickByText(name);
+      const sheet = driveScreen();
+      const close = { type: "screen_press", label: `Close ${name} filter` } as const;
+      const visit = screenVisit(sheet, "Press " + close.label);
+      expect(sheet?.description.controls.map(({ label }) => label)).toEqual([close.label]);
+      expect(screenRunNow(close, false, visit)).toBe("ControlRunsNow");
+      expect(screenRunNow(back, false, searchVisit)).toBe("ControlNotRun");
+      await clickDialogButton(close.label);
+      expect(screenRunNow(close, false, visit)).toBe("ControlNotRun");
+    }
 
     await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({
       type: "updateSearch",
@@ -296,8 +333,12 @@ describe("Alpha Phone Google Drive app", () => {
       expect(store.snapshot().files.every((f) => f.name.includes("Budget"))).toBe(true);
     });
 
-    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "closeSearch" }, From.owner)));
+    expect(JSON.stringify(driveScreen()?.description)).not.toContain("Budget");
+    await clickByText(back.label);
     await until(alpha, rt, Drive, (d) => !d.searching);
+    expect(screenRunNow(back, false, searchVisit)).toBe("ControlNotRun");
+    expect(screenRunNow(openSearch, false, browseVisit)).toBe("ControlNotRun");
+    expect(screenRunNow(openSearch, false, screenVisit(driveScreen(), "Press Search in Drive"))).toBe("ControlRunsNow");
   });
 
   it(`Runs multipart <=5 MiB and resumable >5 MiB uploads, >10 MiB export LRO fallback, and abuse-warning download confirmation (spec/app/drive/index.md, "Story: Create, organize, upload, download and trash files safely")`, async () => {
@@ -327,6 +368,7 @@ describe("Alpha Phone Google Drive app", () => {
     await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "startDownload", itemId: docNum, kind: "GoogleDoc", format: "ExportPdf", sizeBytes: 12_000_000 }, From.owner)));
     await until(alpha, rt, Drive, (d) => d.transferStatus === "ExportLimitHit");
     await afterDraw(() => expect(document.body.textContent).toContain("Export exceeds 10 MiB limit"));
+    expect(driveScreen()).toBeUndefined();
     await clickDialogButton("Use long download");
     await until(alpha, rt, Drive, (d) => d.transferStatus === "TransferDone");
     expect(world.drive.recordedRequests.some((r) => r.method === "POST" && r.path === "/files/doc-q4/download")).toBe(true);
@@ -335,6 +377,7 @@ describe("Alpha Phone Google Drive app", () => {
     await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "startDownload", itemId: flaggedNum, kind: "BinaryFile", format: "ExportNative", sizeBytes: 4096 }, From.owner)));
     await until(alpha, rt, Drive, (d) => d.transferStatus === "AbusePrompt");
     await afterDraw(() => expect(document.body.textContent).toContain("Download flagged file?"));
+    expect(driveScreen()).toBeUndefined();
     await clickDialogButton("Download anyway");
     await until(alpha, rt, Drive, (d) => d.transferStatus === "TransferDone");
     expect(world.drive.recordedRequests.some((r) => r.method === "GET" && r.path.includes("/files/bin-flagged/content") && r.path.includes("acknowledgeAbuse=true"))).toBe(true);
@@ -529,6 +572,7 @@ describe("Alpha Phone Google Drive app", () => {
     }, From.owner)));
     await until(alpha, rt, Sharing, (s) => s.pending === "ConfirmExternalShare" && s.confirmReview.showing);
     expect(world.drive.permissions.get("doc-q4")?.some((p) => p.emailAddress === "guest@external.org")).toBe(false);
+    expect(driveScreen()).toBeUndefined();
     await clickDialogButton("Share externally");
     await until(alpha, rt, Sharing, (s) => s.pending === "NoDanger" && s.inFlightKind === "NoInFlight");
     expect(world.drive.permissions.get("doc-q4")?.some((p) => p.emailAddress === "guest@external.org")).toBe(true);
@@ -555,6 +599,7 @@ describe("Alpha Phone Google Drive app", () => {
     await rt.runPromise(store.setStagedShare({ proposalId: "prop-1" }));
     await rt.runPromise(Effect.flatMap(Sharing, (m) => m.send({ type: "stageAcceptProposal", proposalId: propNum, role: "RoleCommenter" }, From.owner)));
     await until(alpha, rt, Sharing, (s) => s.pending === "ConfirmAcceptProposal" && s.confirmReview.showing);
+    expect(driveScreen()).toBeUndefined();
     await clickDialogButton("Approve");
     await until(alpha, rt, Sharing, (s) => s.pending === "NoDanger" && s.inFlightKind === "NoInFlight");
     expect(world.drive.recordedRequests.some((r) => r.method === "POST" && r.path.includes("/access-proposals/prop-1/resolve"))).toBe(true);
@@ -603,6 +648,7 @@ describe("Alpha Phone Google Drive app", () => {
     }));
     expect(readOk).toBe(true);
     await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentAwaitingApproval");
+    expect(driveScreen()).toBeUndefined();
     await clickDialogButton("Approve");
     await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentIdle" && a.outcome === "OutcomeDone");
     const framed = store.snapshot().agentLastFramed ?? "";
@@ -664,6 +710,7 @@ describe("Alpha Phone Google Drive app", () => {
     await afterDraw(() => {
       expect(driveRoot()?.getAttribute("data-alpha-sensitive")).toBe("true");
       expect(driveRoot()?.hasAttribute("data-screen-withheld-view")).toBe(true);
+      expect(driveScreen()).toBeUndefined();
     });
 
     await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "enterEdit" }, From.owner)));

@@ -204,7 +204,8 @@ function observedOf(qa: QaCase, seen: { readonly state: PageState; readonly turn
     ...(turn === undefined || turn.failureKind === "" ? {} : { failureKind: turn.failureKind }),
     unapproved: qa.outward ? applied.map((operation) => `${operation.type} was applied on the phone, and the lever approves nothing`) : [],
     state: {
-      viewAtAsk: turn?.viewAtAsk ?? "", screen: { view: state.view, citySearch: state.citySearch, unavailable: state.withheld ? "sensitive" : undefined,
+      viewAtAsk: turn?.viewAtAsk ?? "", screen: { view: state.view, citySearch: state.citySearch,
+        matchedDraft: state.matchedDraft, draftFocused: state.draftFocused, unavailable: state.withheld ? "sensitive" : undefined,
         shown: state.shown, tabs: state.tabs.filter((tab) => tab.selected).map((tab) => tab.label), chips: state.chips },
       shownReplies: shown, cards: seen.cards, steps: turn?.steps ?? [], operations: turn?.operations ?? [],
     },
@@ -220,7 +221,7 @@ function observedOf(qa: QaCase, seen: { readonly state: PageState; readonly turn
  * left to a person, as `state` is with no pattern.
  */
 function stateOnDevice(qa: QaCase, seen: Observed): readonly Check[] {
-  const written = qa.device.expect.stateMatches;
+  const written = qa.device.expect.stateMatches ?? (qa.draft ? qa.expect.stateMatches : undefined);
   if (written !== undefined) return [stateMatched(written, seen)];
   const local = qa.expect.stateMatches;
   const matched = local === undefined ? undefined : stateMatched(local, seen);
@@ -339,7 +340,7 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
   const since = (await phoneNow(adb)) - 5000;
   const typedWith = await typePrompt(adb, page, idle, qa.prompt);
   if (typedWith === undefined) return unfinished(qa, "The prompt could not be typed into Ask Alpha's field; nothing was sent.", started);
-  const look = () => page.look(qa.prompt, known);
+  const look = () => page.look(qa.prompt, known, qa.draft);
   const taken = (now: PageState) => now.turn !== undefined || now.busy || now.field?.value === "";
   for (let attempt = 0; !withholding && attempt < 3; attempt += 1) {
     state = await steady(look, (now) => now.submit?.at ?? now.field?.at);
@@ -359,7 +360,7 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
   for (;;) {
     state = await look();
     const now = performance.now();
-    const next = JSON.stringify([state.view, state.shown, state.citySearch, state.turn, state.cards.map((card) => [card.kind, card.label, card.text]), state.busy]);
+    const next = JSON.stringify([state.view, state.shown, state.citySearch, state.matchedDraft, state.draftFocused, state.turn, state.cards.map((card) => [card.kind, card.label, card.text]), state.busy]);
     if (next !== signature) {
       signature = next;
       quietSince = now;

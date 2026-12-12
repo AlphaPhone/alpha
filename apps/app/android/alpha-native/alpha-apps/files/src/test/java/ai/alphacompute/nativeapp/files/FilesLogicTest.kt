@@ -195,6 +195,7 @@ class FilesLogicTest {
     private fun FilesStore.screenHandlers(scan: () -> Boolean = { false }) = FilesScreenHandlers(
         selectSection = ::selectSection,
         openAll = { navigateToDirectory(uiState.value.rootPath) },
+        openFolder = { navigateToDirectory(requireNotNull(it.path)) },
         navigateBack = { if (!navigateUp()) returnToHome() },
         refresh = { replaceEntries(sampleEntries) },
         openPreview = { setPreviewState(QuickPreviewState.Pdf(it, pageIndex = 0, pageCount = 5)) },
@@ -205,7 +206,7 @@ class FilesLogicTest {
             true
         },
         scanDocument = scan,
-        newFolder = ::openNewFolderFromHome,
+        newFolder = { if (uiState.value.atHome) openNewFolderFromHome() else setNewFolderDialogOpen(true) },
     )
 
     // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
@@ -214,7 +215,9 @@ class FilesLogicTest {
         val store = FilesStore()
         store.replaceEntries(sampleEntries)
         val handlers = store.screenHandlers()
+        val firstFolder = "Open folder in position 1"
         val labels = setOf(
+            firstFolder, FILES_NEW_FOLDER_LABEL, FILES_FOLDER_NAME_LABEL, FILES_CANCEL_LABEL,
             FILES_SEARCH_LABEL, FILES_CLOSE_FILTER_LABEL, FILES_CLEAR_FILTER_LABEL, FILES_OPTIONS_LABEL,
             FILES_FILTER_LABEL, FILES_PREVIEW_LABEL, FILES_CLOSE_PREVIEW_LABEL, FILES_PREV_PAGE_LABEL,
             FILES_NEXT_PAGE_LABEL, FILES_PREVIEW_MENU_LABEL, FILES_DETAILS_LABEL, FILES_CLOSE_INFO_LABEL,
@@ -262,6 +265,51 @@ class FilesLogicTest {
         assertEquals(1, store.uiState.value.visibleEntries.size)
         assertEquals(true, act(FILES_CLEAR_FILTER_LABEL))
         assertEquals(true, act(FILES_CLOSE_FILTER_LABEL))
+
+        val projects = requireNotNull(sampleEntries.first().path)
+        val documents = projects.substringBeforeLast('/')
+        store.navigateToDirectory(documents)
+        assertNull(actions.offer(caller, frame(setOf("Open folder in position 2"))))
+        val folder = requireNotNull(actions.offer(caller, frame(setOf(firstFolder)))).targets.single()
+        store.updateSearch("readme")
+        assertEquals(false, actions.perform(caller, frame(), folder.id, ScreenInput.Press))
+        assertEquals(documents, store.uiState.value.currentDirectoryPath)
+        assertNull(actions.offer(caller, frame(setOf(firstFolder))))
+        store.toggleLayoutMode()
+        assertEquals(true, act(FILES_SEARCH_LABEL, ScreenInput.Fill("Projects")))
+        assertEquals(true, act(firstFolder))
+        assertEquals(projects, store.uiState.value.currentDirectoryPath)
+        assertFalse(store.uiState.value.showsFilter)
+        assertEquals(true, act(FILES_UP_FOLDER_LABEL))
+        assertEquals(true, act(FILES_OPTIONS_LABEL))
+        assertEquals(true, act(FILES_NEW_FOLDER_LABEL))
+        assertNull(actions.offer(caller, frame(setOf(FILES_NEW_FOLDER_LABEL))))
+        val draft = requireNotNull(actions.offer(caller, frame()))
+        assertEquals(setOf(FILES_FOLDER_NAME_LABEL, FILES_CANCEL_LABEL), draft.targets.map { it.label }.toSet())
+        assertEquals(false, act(FILES_FOLDER_NAME_LABEL, ScreenInput.Fill("../outside")))
+        assertEquals("", store.uiState.value.newFolderDraft?.name)
+        assertEquals(true, act(FILES_FOLDER_NAME_LABEL, ScreenInput.Fill("Receipts")))
+        assertEquals("Receipts", store.uiState.value.newFolderDraft?.name)
+        val context = FilesContextBuilder.fromState(store.uiState.value)
+        assertTrue(context.sensitive)
+        assertTrue(context.metadata.isEmpty())
+        val cancel = requireNotNull(actions.offer(caller, frame())).targets.single { it.label == FILES_CANCEL_LABEL }
+        store.updateFolderName("Owner draft")
+        assertEquals(false, actions.perform(caller, frame(), cancel.id, ScreenInput.Press))
+        assertEquals("Owner draft", store.uiState.value.newFolderDraft?.name)
+        beforeDraw = {
+            store.setNewFolderDialogOpen(false)
+            store.setNewFolderDialogOpen(true)
+            store.updateFolderName("Receipts")
+        }
+        assertNull(act(FILES_FOLDER_NAME_LABEL, ScreenInput.Fill("Receipts")))
+        beforeDraw = {}
+        assertEquals(true, act(FILES_FOLDER_NAME_LABEL, ScreenInput.Fill("")))
+        assertEquals("", store.uiState.value.newFolderDraft?.name)
+        assertEquals(true, act(FILES_CANCEL_LABEL))
+        assertNull(store.uiState.value.newFolderDraft)
+        assertEquals(documents, store.uiState.value.currentDirectoryPath)
+        assertEquals(sampleEntries, store.uiState.value.entries)
 
         store.selectSection(FilesSection.TRASH)
         beforeDraw = {

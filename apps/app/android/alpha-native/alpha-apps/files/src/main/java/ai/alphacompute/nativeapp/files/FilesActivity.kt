@@ -66,6 +66,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             store.navigateToDirectory(store.uiState.value.rootPath)
             refreshActiveListing()
         },
+        openFolder = ::handleEntryClick,
         navigateBack = {
             if (store.navigateUp()) {
                 refreshActiveListing()
@@ -225,6 +226,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                         onConfirmDelete = { entry -> performDelete(entry) },
                         onDismissDelete = store::closeDeleteDialog,
                         onOpenNewFolder = handlers.newFolder,
+                        onFolderNameChange = store::updateFolderName,
                         onConfirmNewFolder = { name -> performCreateFolder(name) },
                         onDismissNewFolder = { store.setNewFolderDialogOpen(false) },
                         onScanDocument = { launchDocumentScanner() },

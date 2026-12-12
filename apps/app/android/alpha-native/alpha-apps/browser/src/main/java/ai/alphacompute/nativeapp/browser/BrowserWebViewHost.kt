@@ -187,7 +187,7 @@ class BrowserWebViewPool(
     private val onTitleChanged: (tabId: String, title: String) -> Unit,
     private val onPageFinished: (tabId: String, url: String, title: String?, canGoBack: Boolean, canGoForward: Boolean) -> Unit,
     private val onNavigationError: (tabId: String, description: String) -> Unit,
-    private val onFindMatches: (tabId: String, activeOrdinal: Int, totalMatches: Int) -> Unit,
+    private val onFindMatches: (tabId: String, seq: Long, activeOrdinal: Int, totalMatches: Int) -> Unit,
     private val onExternalScheme: (uri: Uri) -> Boolean,
     private val onPageTextExtracted: (tabId: String, url: String, text: String, truncated: Boolean, sensitiveWithheld: Boolean) -> Unit = { _, _, _, _, _ -> },
 ) {
@@ -198,6 +198,8 @@ class BrowserWebViewPool(
         var isDesktopMode: Boolean = false,
         var lastExecutedCommandSeq: Long = 0L,
         var navigationGen: Long = 0L,
+        var runningFind: Long? = null,
+        var queuedFind: BrowserNavCommand? = null,
     )
 
     private val entries = LinkedHashMap<String, ManagedWebView>()
@@ -250,7 +252,7 @@ class BrowserWebViewPool(
         val cmd = tab.lastCommand
         if (cmd != null && cmd.seq > managed.lastExecutedCommandSeq) {
             managed.lastExecutedCommandSeq = cmd.seq
-            executeCommand(tab.id, managed.webView, cmd.action)
+            executeCommand(managed, cmd)
         }
     }
 
@@ -342,9 +344,17 @@ class BrowserWebViewPool(
             }
 
             setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
-                if (isDoneCounting) {
+                if (!isDoneCounting) return@setFindListener
+                val managed = entries[tab.id]?.takeIf { it.webView === this } ?: return@setFindListener
+                val seq = managed.runningFind ?: return@setFindListener
+                managed.runningFind = null
+                val queued = managed.queuedFind
+                managed.queuedFind = null
+                if (queued != null) {
+                    executeCommand(managed, queued)
+                } else {
                     val ordinal = if (numberOfMatches > 0) activeMatchOrdinal + 1 else 0
-                    onFindMatches(tab.id, ordinal, numberOfMatches)
+                    onFindMatches(tab.id, seq, ordinal, numberOfMatches)
                 }
             }
 
@@ -391,7 +401,11 @@ class BrowserWebViewPool(
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                    entries[tab.id]?.let { it.navigationGen += 1L }
+                    entries[tab.id]?.let {
+                        it.navigationGen += 1L
+                        it.runningFind = null
+                        it.queuedFind = null
+                    }
                     if (!url.isNullOrBlank()) {
                         onPageStarted(tab.id, url)
                     }
@@ -482,7 +496,17 @@ class BrowserWebViewPool(
         managed.webView.settings.userAgentString = targetUa
     }
 
-    private fun executeCommand(tabId: String, webView: WebView, action: BrowserNavAction) {
+    private fun executeCommand(managed: ManagedWebView, command: BrowserNavCommand) {
+        val webView = managed.webView
+        val action = command.action
+        if (action is BrowserNavAction.FindInPage || action is BrowserNavAction.FindNext || action == BrowserNavAction.ClearFind) {
+            if (managed.runningFind != null) {
+                managed.queuedFind = command
+                return
+            }
+        } else {
+            managed.queuedFind = null
+        }
         when (action) {
             is BrowserNavAction.LoadUrl -> {
                 val safe = BrowserUrlEngine.sanitizeWebUrl(action.url) ?: return
@@ -495,16 +519,16 @@ class BrowserWebViewPool(
             is BrowserNavAction.FindInPage -> {
                 if (action.query.isBlank()) {
                     webView.clearMatches()
-                    onFindMatches(tabId, 0, 0)
                 } else {
+                    managed.runningFind = command.seq
                     webView.findAllAsync(action.query)
                 }
             }
-            is BrowserNavAction.FindNext -> webView.findNext(action.forward)
-            BrowserNavAction.ClearFind -> {
-                webView.clearMatches()
-                onFindMatches(tabId, 0, 0)
+            is BrowserNavAction.FindNext -> {
+                managed.runningFind = command.seq
+                webView.findNext(action.forward)
             }
+            BrowserNavAction.ClearFind -> webView.clearMatches()
         }
     }
 

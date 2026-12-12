@@ -23,6 +23,7 @@ import { Machine as Talk } from "../gen/app__voice.effect.vibe";
 import { Machine as UpdatePage } from "../gen/app__update__page.effect.vibe";
 import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import { Views } from "../src/assistant/views.vibe";
 import calendar from "../src/calendar/index.tsx";
@@ -1421,6 +1422,28 @@ describe("Notes", () => {
       expect(button("Record voice")).toBeDefined();
       expect([...document.querySelectorAll("button")].filter((found) => found.textContent === "New note")).toHaveLength(1);
     });
+
+    const operation = { type: "screen_press", label: "New note" } as const;
+    const visit = screenVisit(screenShown("notes", 1, false, true, false), "Tap the new note button");
+    expect(screenRunNow(operation, false, visit)).toBe("ControlRunsNow");
+    const refresh = () => drawn(() => runtime.runFork(List.use((list) => list.send({ type: "refresh" }, From.owner))));
+    const held = Promise.withResolvers<void>();
+    world.notes.stateGate = held.promise;
+    try {
+      await refresh();
+      await until(alpha, runtime, List, (state) => state.read.status === "Loading");
+      expect(button("New note")?.disabled).toBe(true);
+      expect(screenRunNow(operation, false, visit)).toBe("ControlNotRun");
+    } finally {
+      delete world.notes.stateGate;
+      held.resolve();
+    }
+    await until(alpha, runtime, List, (state) => state.read.status === "Loaded");
+    expect(screenRunNow(operation, false, visit)).toBe("ControlRunsNow");
+    world.notes.revision += 1;
+    await refresh();
+    await until(alpha, runtime, List, (state) => state.read.status === "Loaded" && state.version === world.notes.revision + 1);
+    expect(screenRunNow(operation, false, visit)).toBe("ControlNotRun");
 
     await startRecordingAndAskDiscard(world, alpha, runtime, "Record voice");
     await press("Discard");

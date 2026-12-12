@@ -75,6 +75,8 @@ final class AlphaNativeScreen {
     private static final String NATIVE_NOTES_OPTIONS = "notes-list-options";
     private static final String NATIVE_NOTES_SELECTION = "notes-selection";
     private static final String NATIVE_NOTES_FOLDER = "notes-folder-draft";
+    private static final String FILES_FOLDER_DRAFT = "files-folder-draft";
+    private static final Set<Control> FOLDER_DRAFT = Set.of(new Control("field", "Folder name"), new Control("button", "Cancel"));
     private static final String NATIVE_NOTES_TRASH = "notes-trash";
     private static final int NOTES_FOLDER_INPUT_LIMIT = 48;
     private static final Control NOTES_GRID = new Control("button", "Grid view");
@@ -106,6 +108,9 @@ final class AlphaNativeScreen {
         new Control("button", "Menu"), new Control("button", "Tabs"));
     private static final Set<Control> BROWSER_LIBRARY = Set.of(new Control("button", "Back to page"),
         new Control("button", "Bookmarks"), new Control("button", "History"));
+    private static final String BROWSER_FIND = "browser-find";
+    private static final Set<Control> FIND_CONTROLS = Set.of(new Control("field", "Find in page"), new Control("button", "Close find in page"));
+    private static final Set<Control> FIND_WITH_STEPS = withButtons(FIND_CONTROLS, "Previous match", "Next match");
     private static final ComponentName NATIVE_CALENDAR = new ComponentName("ai.alphacompute.native.calendar",
         "ai.alphacompute.nativeapp.calendar.CalendarActivity");
     private static final String CALENDAR_NEW_EVENT = "calendar-new-event";
@@ -117,7 +122,7 @@ final class AlphaNativeScreen {
     private static final Set<Control> CALENDAR_OVERVIEW = Set.of(CALENDAR_MONTH_PICKER, CALENDAR_TODAY, CALENDAR_ADD);
     private static final Set<Control> CALENDAR_DRAFT = withButtons(Set.of(CALENDAR_CANCEL, new Control("field", "Title"),
         new Control("field", "Location"), new Control("field", "Notes")),
-        "Earlier start", "Later start", "Shorter duration", "Longer duration");
+        "Earlier start", "Later start", "Shorter duration", "Longer duration", "All day");
     private static final ComponentName NATIVE_CLOCK = new ComponentName("ai.alphacompute.native.clock",
         "ai.alphacompute.nativeapp.clock.ClockActivity");
     private static final String CLOCK_NEW_ALARM = "clock-new-alarm";
@@ -145,6 +150,8 @@ final class AlphaNativeScreen {
     private static final ComponentName NATIVE_REMINDERS = new ComponentName("ai.alphacompute.native.reminders",
         "ai.alphacompute.nativeapp.reminders.RemindersActivity");
     private static final String REMINDERS_LIST = "reminders-list";
+    private static final String REMINDERS_NEW_LIST = "reminders-new-list";
+    private static final Control REMINDERS_CLOSE_LIST = new Control("button", "Close list editor");
     private static final String REMINDERS_EDITOR = "reminders-editor";
     private static final String REMINDERS_EDIT_EDITOR = "reminders-edit-editor";
     private static final Control REMINDERS_BACK = new Control("button", "Back");
@@ -171,6 +178,7 @@ final class AlphaNativeScreen {
     private static final Set<Control> FILES_CATEGORIES = withButtons(Set.of(), "Files tools", "All files", "Internal storage",
         "Downloads", "Images", "Videos", "Audio", "Documents", "Trash");
     private static final Set<Control> FILES_LIBRARY = withButtons(Set.of(), "Files options", "Parent folder", "Refresh");
+    private static final Pattern FILES_FOLDER_POSITION = Pattern.compile("Open folder in position (?:[1-9]|[1-5][0-9]|60)");
     private static final ComponentName NATIVE_WALLET = new ComponentName("ai.alphacompute.native.wallet",
         "ai.alphacompute.nativeapp.wallet.WalletActivity");
     private static final String WALLET_SECTIONS = "wallet-sections";
@@ -300,7 +308,7 @@ final class AlphaNativeScreen {
                 NATIVE_NOTES_OPTIONS, withButtons(Set.of(NOTES_LIST, NOTES_GRID), "Select", "New folder", "Recently deleted"),
                 NATIVE_NOTES_SELECTION, Set.of(new Control("button", "Done")),
                 NATIVE_NOTES_TRASH, Set.of(new Control("heading", "Recently deleted")),
-                NATIVE_NOTES_FOLDER, Set.of(new Control("field", "Folder name"), new Control("button", "Cancel")),
+                NATIVE_NOTES_FOLDER, FOLDER_DRAFT,
                 NATIVE_NOTE_OPTIONS, Set.of(new Control("button", "Close note options")),
                 NATIVE_NOTE_ANALYSIS, Set.of(new Control("button", "Close note analysis")),
                 "notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
@@ -342,7 +350,7 @@ final class AlphaNativeScreen {
             "browser-tabs", Set.of(new Control("button", "Back to page"), new Control("button", "New tab")),
             "browser-bookmarks", BROWSER_LIBRARY,
             "browser-history", BROWSER_LIBRARY,
-            "browser-find", Set.of(new Control("field", "Find in page"), new Control("button", "Close find in page")))),
+            BROWSER_FIND, FIND_WITH_STEPS)),
         new App(NATIVE_CALENDAR, "Calendar", Map.of(
             "calendar-day", CALENDAR_OVERVIEW,
             "calendar-agenda", CALENDAR_OVERVIEW,
@@ -373,21 +381,24 @@ final class AlphaNativeScreen {
             "contacts-detail", Set.of(new Control("button", "Back to contacts"), new Control("button", "Edit contact")),
             CONTACTS_NEW, CONTACTS_DRAFT,
             CONTACTS_EDIT, CONTACTS_DRAFT)),
-        new App(NATIVE_REMINDERS, "Reminders", Map.of(
-            "reminders-overview", Set.of(REMINDERS_NEW, new Control("field", "Search reminders"), new Control("button", "Clear"),
+        new App(NATIVE_REMINDERS, "Reminders", Map.ofEntries(
+            Map.entry("reminders-overview", Set.of(REMINDERS_NEW, new Control("field", "Search reminders"), new Control("button", "Clear"),
                 new Control("button", "Today"), new Control("button", "Scheduled"), new Control("button", "All"),
-                new Control("button", "Overdue"), new Control("button", "Completed")),
-            "reminders-search", Set.of(REMINDERS_NEW, new Control("field", "Search reminders"), new Control("button", "Clear")),
-            REMINDERS_LIST, Set.of(REMINDERS_NEW, REMINDERS_BACK, new Control("button", "Sort and filter"), new Control("field", "New reminder...")),
-            "reminders-filters", Set.of(new Control("button", "Due date"), new Control("button", "Priority"),
+                new Control("button", "Overdue"), new Control("button", "Completed"), new Control("button", "New list"))),
+            Map.entry(REMINDERS_NEW_LIST, Set.of(REMINDERS_CLOSE_LIST, new Control("field", "List name"))),
+            Map.entry("reminders-search", Set.of(REMINDERS_NEW, new Control("field", "Search reminders"), new Control("button", "Clear"))),
+            Map.entry(REMINDERS_LIST, Set.of(REMINDERS_NEW, REMINDERS_BACK, new Control("button", "Sort and filter"), new Control("field", "New reminder..."))),
+            Map.entry("reminders-filters", Set.of(new Control("button", "Due date"), new Control("button", "Priority"),
                 new Control("button", "Title"), new Control("button", "Created"), new Control("button", "All priorities"),
-                new Control("button", "High priority"), new Control("button", "Medium priority"), new Control("button", "Low priority")),
-            REMINDERS_EDITOR, REMINDERS_EDITOR_CONTROLS,
-            REMINDERS_EDIT_EDITOR, REMINDERS_EDITOR_CONTROLS,
-            "reminders-editor-list", REMINDERS_EDITOR_PAGE,
-            "reminders-editor-priority", REMINDERS_EDITOR_PAGE,
-            "reminders-editor-repeat", REMINDERS_EDITOR_PAGE,
-            "reminders-editor-alert", REMINDERS_EDITOR_PAGE)),
+                new Control("button", "High priority"), new Control("button", "Medium priority"), new Control("button", "Low priority"))),
+            Map.entry(REMINDERS_EDITOR, REMINDERS_EDITOR_CONTROLS),
+            Map.entry(REMINDERS_EDIT_EDITOR, REMINDERS_EDITOR_CONTROLS),
+            Map.entry("reminders-editor-list", REMINDERS_EDITOR_PAGE),
+            Map.entry("reminders-editor-priority", withButtons(REMINDERS_EDITOR_PAGE, "None", "Low", "Medium", "High")),
+            Map.entry("reminders-editor-repeat", withButtons(REMINDERS_EDITOR_PAGE, "Never", "Daily", "Weekdays", "Weekends",
+                "Weekly", "Biweekly", "Monthly", "Every 3 months", "Every 6 months", "Yearly")),
+            Map.entry("reminders-editor-alert", withButtons(REMINDERS_EDITOR_PAGE, "No alert", "At due time", "5 minutes before",
+                "15 minutes before", "30 minutes before", "1 hour before")))),
         new App(NATIVE_TELEGRAM, "Telegram", Map.of(
             "telegram-chats", Set.of(new Control("field", "Search Telegram"), new Control("button", "New chat"),
                 new Control("button", "More Telegram options"), new Control("button", "All"),
@@ -410,6 +421,7 @@ final class AlphaNativeScreen {
             "files-home", withButtons(FILES_CATEGORIES, "Search files"),
             "files-library", FILES_LIBRARY,
             "files-filter", filterControls(),
+            FILES_FOLDER_DRAFT, FOLDER_DRAFT,
             "files-tools", withButtons(Set.of(), "Filter files", "Grid view", "List view", "Date", "Name", "Size",
                 "Scan document", "New folder"),
             "files-preview", withButtons(Set.of(), "Close preview", "File actions", "Previous page", "Next page"),
@@ -429,7 +441,7 @@ final class AlphaNativeScreen {
                 "New message", "More Slack options", "All", "Unread", "Mentions", "Channels", "Direct"),
             "slack-menu", Set.of(new Control("button", "Refresh")),
             "slack-new-dm", Set.of(new Control("field", "Find a person"), new Control("button", "Close")),
-            "slack-conversation", Set.of(SLACK_MESSAGE, new Control("button", "Back to channels")),
+            "slack-conversation", withButtons(Set.of(SLACK_MESSAGE), "Back to channels", "Open thread"),
             "slack-thread", Set.of(SLACK_MESSAGE, new Control("button", "Back to channel")))),
         new App(NATIVE_INBOX, "Inbox", Map.of(
             "inbox-signed-out", Set.of(new Control("heading", "Sign in to Alpha")),
@@ -445,7 +457,8 @@ final class AlphaNativeScreen {
             "workflows-add", withButtons(Set.of(), "Back", "Automation", "Scheduled digest", "More options", "Fewer options"),
             "workflows-detail", Set.of(new Control("button", "Back")),
             WORKFLOWS_EDITOR, Set.of(new Control("button", "Close editor"), new Control("field", "Name"),
-                new Control("field", "Instructions")))),
+                new Control("field", "Instructions"), new Control("field", "Date (YYYY-MM-DD)"),
+                new Control("field", "Time (e.g. 09:00 or 8:30 AM)")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
                 NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.RESIDENT_AGENT),
@@ -517,6 +530,10 @@ final class AlphaNativeScreen {
 
     private static boolean opensNativeRow(App app, String layer, Control control) {
         if (control == null || !"button".equals(control.role())) return false;
+        if (NATIVE_FILES.equals(app.activity())) {
+            return ("files-library".equals(layer) || "files-filter".equals(layer))
+                && FILES_FOLDER_POSITION.matcher(control.label()).matches();
+        }
         if (NATIVE_PHOTOS.equals(app.activity())) {
             return switch (layer) {
                 case "photos-albums" -> PHOTOS_ALBUM_POSITION.matcher(control.label()).matches();
@@ -538,7 +555,7 @@ final class AlphaNativeScreen {
                 || ("camera-video".equals(layer) && Set.of("Light on", "Switch camera").contains(control.label()));
         }
         if (NATIVE_FILES.equals(app.activity())) {
-            return Set.of("Scan document", "New folder", "Rename", "Delete").contains(control.label());
+            return FILES_FOLDER_DRAFT.equals(layer) || Set.of("Scan document", "New folder", "Rename", "Delete").contains(control.label());
         }
         if (NATIVE_PHOTOS.equals(app.activity())) {
             return PHOTOS_ITEM_POSITION.matcher(control.label()).matches()
@@ -556,6 +573,7 @@ final class AlphaNativeScreen {
             return contactsDraft(layer) && CONTACTS_CANCEL.equals(control);
         }
         if (NATIVE_REMINDERS.equals(app.activity())) {
+            if (REMINDERS_NEW_LIST.equals(layer)) return REMINDERS_CLOSE_LIST.equals(control);
             return (remindersDraft(layer) || REMINDERS_LIST.equals(layer)) && REMINDERS_BACK.equals(control);
         }
         if (NATIVE_CLOCK.equals(app.activity())) {
@@ -616,8 +634,12 @@ final class AlphaNativeScreen {
 
         Map.Entry<Control, OfferedAction> measured(Operation operation) {
             String value = operation.value();
-            if (NATIVE_NOTES_FOLDER.equals(layer) && value != null
-                && (value.length() > NOTES_FOLDER_INPUT_LIMIT || value.codePoints().anyMatch(Character::isISOControl))) return null;
+            if (value != null && (NATIVE_NOTES_FOLDER.equals(layer) || FILES_FOLDER_DRAFT.equals(layer))) {
+                if (value.length() > (NATIVE_NOTES_FOLDER.equals(layer) ? NOTES_FOLDER_INPUT_LIMIT : 255)
+                    || value.codePoints().anyMatch(Character::isISOControl)) return null;
+                if (FILES_FOLDER_DRAFT.equals(layer) && ((!value.isEmpty() && value.isBlank()) || value.contains("/") || value.contains("\\")
+                    || ".".equals(value.strip()) || "..".equals(value.strip()))) return null;
+            }
             var matching = actions.entrySet().stream().filter(entry -> operation.names(entry.getKey())).limit(2).toList();
             return matching.size() == 1 ? matching.getFirst() : null;
         }
@@ -659,7 +681,8 @@ final class AlphaNativeScreen {
                         || !app.layers().getOrDefault(place, Set.of()).contains(new Control("heading", heading))) return null;
                     return new Offer(app.view(), place, version, Map.of(), heading);
                 }
-                if ((NATIVE_NOTES_OPTIONS.equals(place) || NATIVE_NOTES_SELECTION.equals(place) || NATIVE_NOTES_FOLDER.equals(place))
+                if ((NATIVE_NOTES_OPTIONS.equals(place) || NATIVE_NOTES_SELECTION.equals(place) || NATIVE_NOTES_FOLDER.equals(place)
+                    || FILES_FOLDER_DRAFT.equals(place) || BROWSER_FIND.equals(place))
                     && extras.size() != 6) return null;
                 if (NATIVE_WORKFLOWS.equals(activity) && WORKFLOWS_FILTERS.equals(place)
                     && extras.get("label") instanceof String label
@@ -696,6 +719,7 @@ final class AlphaNativeScreen {
                 }
                 byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false, null));
             }
+            if (BROWSER_FIND.equals(layer) && !byControl.keySet().equals(FIND_CONTROLS) && !byControl.keySet().equals(FIND_WITH_STEPS)) return null;
             if (NATIVE_NOTES_OPTIONS.equals(layer) && byControl.containsKey(NOTES_GRID) && byControl.containsKey(NOTES_LIST)) return null;
             if (workflowStatusVisible && workflowType != null && WORKFLOW_TABS.contains(workflowType)) return null;
             if (NATIVE_WALLET.equals(app.activity())) {
@@ -732,7 +756,7 @@ final class AlphaNativeScreen {
                 case "notes-editor" -> "Note editor";
                 case NATIVE_NOTES_OPTIONS -> "Notes options";
                 case NATIVE_NOTES_SELECTION -> "Select notes";
-                case NATIVE_NOTES_FOLDER -> "New folder";
+                case NATIVE_NOTES_FOLDER, FILES_FOLDER_DRAFT -> "New folder";
                 case NATIVE_NOTE_OPTIONS -> "Note options";
                 case NATIVE_NOTE_ANALYSIS -> "Note analysis";
                 case NATIVE_MESSAGES_LIST -> "Messages";
@@ -767,7 +791,7 @@ final class AlphaNativeScreen {
                 case "browser-tabs" -> "Browser tabs";
                 case "browser-bookmarks" -> "Bookmarks";
                 case "browser-history" -> "History";
-                case "browser-find" -> "Find in page";
+                case BROWSER_FIND -> "Find in page";
                 case "maps-main" -> "Maps";
                 case MAPS_RESULTS -> "Map search results";
                 case "maps-place-detail" -> "Place details";
@@ -809,6 +833,7 @@ final class AlphaNativeScreen {
                 case CONTACTS_NEW -> "New contact";
                 case CONTACTS_EDIT -> "Edit contact";
                 case "reminders-overview", REMINDERS_LIST -> "Reminders";
+                case REMINDERS_NEW_LIST -> "New list";
                 case "reminders-search" -> "Search reminders";
                 case "reminders-filters" -> "Sort and filter";
                 case REMINDERS_EDITOR -> "New reminder";
@@ -988,10 +1013,11 @@ final class AlphaNativeScreen {
         }
 
         String draftReviewDetail(String app, String layer) {
-            if ("notes".equals(app) && NATIVE_NOTES_FOLDER.equals(layer)) {
-                if (value == null) return "Notes\n\nCancel closes New folder and discards the unsaved name.";
+            if (("notes".equals(app) && NATIVE_NOTES_FOLDER.equals(layer)) || ("files".equals(app) && FILES_FOLDER_DRAFT.equals(layer))) {
+                String owner = NATIVE_NOTES_FOLDER.equals(layer) ? "Notes" : "Files";
+                if (value == null) return owner + "\n\nCancel closes New folder and discards the unsaved name.";
                 String change = value.isEmpty() ? "Clear the folder name." : "Set the folder name to “" + value + "”.";
-                return change + "\n\nNotes\n\nThis edits the draft only. It won’t create a folder.";
+                return change + "\n\n" + owner + "\n\nThis edits the draft only. It won’t create a folder.";
             }
             if (value == null) {
                 if ("camera".equals(app) && ("camera-photo".equals(layer) || "camera-video".equals(layer))) {
@@ -1023,6 +1049,9 @@ final class AlphaNativeScreen {
                 }
                 if ("contacts".equals(app) && contactsDraft(layer) && CONTACTS_CANCEL.equals(control)) {
                     return "Contacts\n\nCancel can discard unsaved changes to the current contact.";
+                }
+                if (REMINDERS_NEW_LIST.equals(layer) && REMINDERS_CLOSE_LIST.equals(control)) {
+                    return "Reminders\n\nClosing the list editor discards the unsaved list.";
                 }
                 if ("reminders".equals(app) && REMINDERS_BACK.equals(control)) {
                     if (remindersDraft(layer)) return "Reminders\n\nGoing back can discard unsaved changes to this reminder.";

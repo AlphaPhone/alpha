@@ -43,7 +43,7 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
   const leavingDisplay = shelf.googleAccounts.find((item) => item.id === gooState.leaving);
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" data-screen-withheld="">
       {noteText ? (
         <Banner variant={gooState.note === "Disconnected" ? "info" : "warn"}>{noteText}</Banner>
       ) : null}
@@ -170,7 +170,7 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
         </ListRow>
       </ListGroup>
 
-      <ConfirmDialog screen="asks"
+      <ConfirmDialog screen="withheld"
         open={gooState.review.showing}
         title="Disconnect Google account?"
         confirmLabel="Confirm disconnect"

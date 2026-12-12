@@ -38,6 +38,7 @@ export interface QaCase {
   readonly area: string;
   readonly prompt: string;
   readonly startView: string;
+  readonly draft?: { readonly selector: string; readonly label: string; readonly expected: string };
   readonly replySource?: "phone" | "withheld";
   readonly after?: string;
   readonly fixture: string;
@@ -62,7 +63,7 @@ type Shape = keyof typeof shapes;
 
 /** Every field a matrix case may state and its shape, so a field the lever does not read, or reads as nothing, is reported rather than ignored. */
 export const caseFields: { readonly [Field in Exclude<keyof QaCase, "area">]-?: Shape } = {
-  id: "text", prompt: "text", startView: "text", replySource: "source", after: "text", fixture: "text", setup: "object", outward: "boolean", expect: "object", device: "object",
+  id: "text", prompt: "text", startView: "text", draft: "text", replySource: "source", after: "text", fixture: "text", setup: "object", outward: "boolean", expect: "object", device: "object",
 };
 
 /** Every field a case's `device` may state, and its shape. */
@@ -147,6 +148,22 @@ export function matrixDirectory(rootDir: string, cwd: string, flag: string | und
   return flag === undefined ? path.join(rootDir, "packages/cli/src/commands/qa/matrix") : path.resolve(cwd, flag);
 }
 
+/** Only the named launcher inputs of these forms can be compared to an empty draft or a literal word of the prompt. */
+const drafts = new Map<string, readonly [string, string]>([
+  ["Contacts", ['form[data-alpha-thin-layer="contacts-new"]', "First name"]],
+  ["Notes", ['[data-alpha-thin-layer="notes-editor"]', "Title"]],
+  ["Messages", ['[role="group"][aria-label="Recipients"]:not(:has(button))', "To"]],
+  ["Inbox", ['form[role="search"][aria-label="Search Gmail"]', "Search mail"]],
+  ["Maps", ['[data-alpha-thin-layer="maps-search"]', "Search Maps"]],
+]);
+
+function draftOf(view: string, prompt: string, expected: unknown): QaCase["draft"] {
+  const target = drafts.get(view);
+  if (!target || typeof expected !== "string" || (expected !== "" && !prompt.split(/\s+/u).includes(expected))) return undefined;
+  const [form, label] = target;
+  return { label, expected, selector: `[data-alpha-view="${view}"] ${form} input[aria-label="${label}"]` };
+}
+
 /** Every case of the matrix files in `directory`, in file and then written order. */
 export function loadMatrix(directory: string): Matrix {
   const cases: QaCase[] = [];
@@ -184,8 +201,11 @@ export function loadMatrix(directory: string): Matrix {
       ];
       if (unread.length > 0) problems.push(`${id}: the lever ignores ${unread.join("; ")}`);
       const after = text(read.after);
+      const startView = text(read.startView) || "Home";
+      const draft = draftOf(startView, prompt, read.draft);
+      if (read.draft !== undefined && !draft) problems.push(`${id}: draft needs a supported start view and an empty string or one word from the prompt`);
       cases.push({
-        id, area, prompt, startView: text(read.startView) || "Home", ...(after === "" ? {} : { after }), fixture: text(read.fixture), setup: record(read.setup),
+        id, area, prompt, startView, ...(draft ? { draft } : {}), ...(after === "" ? {} : { after }), fixture: text(read.fixture), setup: record(read.setup),
         ...(read.replySource === "phone" || read.replySource === "withheld" ? { replySource: read.replySource } : {}), outward: read.outward === true, expect: expectOf(read.expect), device: onDeviceOf(read.device),
       });
     }

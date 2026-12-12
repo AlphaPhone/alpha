@@ -1481,7 +1481,7 @@ function VoiceNote(props: NoteDetailProps) {
  * The rows of the list, drawn again only when the list, the notes or the waiting draft change, never as the open
  * note is typed. `hidden` is the note whose unsaved draft waits above the list; `covered` says a draft waits at all.
  */
-const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hidden, available, canNewNote, canStartRecord, selecting, exposeClear }: {
+const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hidden, available, canNewNote, canStartRecord, refreshingEmpty, selecting, exposeClear }: {
   readonly runtime: Runtime;
   readonly collection: Collection;
   readonly covered: boolean;
@@ -1489,6 +1489,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
   readonly available: boolean;
   readonly canNewNote: boolean;
   readonly canStartRecord: boolean;
+  readonly refreshingEmpty: boolean;
   readonly selecting: boolean;
   readonly exposeClear: boolean;
 }) {
@@ -1542,22 +1543,23 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
       disabled={selecting && !can(toggle)}
       onClick={selecting ? () => listEvent(toggle) : canOpen ? () => listEvent(open) : undefined} />;
   };
-  const emptyActions = !selecting && state.filter === 0 && (canNewNote || canStartRecord) ? (
-    <div className="flex flex-wrap items-center justify-center gap-2.5">
-      {canNewNote && (
-        <Button data-alpha-thin-control="notes-editor" onClick={() => void runtime.runPromise(writer.newNote("Text", available, state.filter, covered))}>
+  const emptyActions = !selecting && state.filter === 0 && (canNewNote || canStartRecord || refreshingEmpty) ? (
+    <div key={`${state.owner}/${state.version}/${state.shelf}`} className="flex flex-wrap items-center justify-center gap-2.5">
+      {(canNewNote || refreshingEmpty) && (
+        <Button disabled={!canNewNote} data-alpha-thin-control={canNewNote ? "notes-editor" : undefined}
+          onClick={canNewNote ? () => void runtime.runPromise(writer.newNote("Text", available, state.filter, covered)) : undefined}>
           <Plus aria-hidden className="size-5" />New note
         </Button>
       )}
-      {canStartRecord && (
-        <Button variant="secondary" onClick={() => void runtime.runPromise(record)}>
+      {(canStartRecord || (refreshingEmpty && runtime.runSync(NoteDevice).available)) && (
+        <Button variant="secondary" disabled={refreshingEmpty} onClick={refreshingEmpty ? undefined : () => void runtime.runPromise(record)}>
           <Mic aria-hidden className="size-5" />Record voice
         </Button>
       )}
     </div>
   ) : undefined;
   return <NoteRows data-screen-withheld={selecting ? "" : undefined}
-    state={state.read.status === "Failed" || state.owner === 0 ? "unavailable" : state.read.status === "Loaded" || state.rows.length > 0 ? "listed" : "loading"}
+    state={state.read.status === "Failed" || state.owner === 0 ? "unavailable" : state.read.status === "Loaded" || state.rows.length > 0 || refreshingEmpty ? "listed" : "loading"}
     message="Notes unavailable"
     pinned={shown.filter((item) => item.pinned).map(row)}
     others={shown.filter((item) => !item.pinned).map(row)}
@@ -1963,8 +1965,11 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const bindRenameCancel = (button: HTMLButtonElement | null) => bindNotesRenameCancel({ button, listRef, optionsRef, formRef, read, renameDraft, renameRevision });
   const canRemoveFolder = folder !== undefined && can(folderChange("RemoveFolder", folder.id, ""));
   const hiddenNote = !writing.showing && draftWaiting ? writing.note : undefined;
+  const refreshingEmpty = state.read.status === "Loading" && state.storage && !draftWaiting && !writing.showing
+    && state.version > 0 && state.version === collection.version && state.shelf === collection.shelf
+    && collection.rows.length === 0 && state.rows.length === 0 && collection.owner !== "" && state.owner === numberOf("owner", collection.owner);
   const shownEmptyActions = !selecting && state.filter === 0
-    && state.read.status === "Loaded" && state.owner !== 0
+    && (state.read.status === "Loaded" || refreshingEmpty) && state.owner !== 0
     && Notes.shown(state).every((item) => item.id === hiddenNote)
     && (canNewNote || canStartRecord);
   const hasOptionsMenu = canSelect || canOpenTrash || canShowPrevious || canAddFolder || rename !== undefined || canRemoveFolder;
@@ -2044,6 +2049,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         available={available}
         canNewNote={canNewNote}
         canStartRecord={canStartRecord}
+        refreshingEmpty={refreshingEmpty}
         selecting={selecting}
         exposeClear={over === undefined && form === undefined}
       />

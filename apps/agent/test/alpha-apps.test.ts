@@ -6,7 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { capabilitiesHeader, defineRoutes, type ScreenControl } from "@elizaos/agent";
-import { deviceOwner, deviceTurnPort, turnNotes } from "@elizaos/agent-host";
+import { configurePlannerProfile, deviceOwner, deviceTurnPort, turnNotes, viewHostServiceKey } from "@elizaos/agent-host";
 import {
   attestDeliveryAudienceFromCanonicalRoom, beginTrustedDeliveryAudienceTurn, ChannelType, OWNER_EXCLUSIVE_DISCLOSURE_GATE,
   runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, type AgentRuntime, type Memory,
@@ -1883,13 +1883,17 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     const ownerId = stringToUuid("alpha-local-screen-owner");
     const roomId = stringToUuid("alpha-local-screen-room");
     const stored = new Map<string, Memory>();
+    type Hook = Parameters<AgentRuntime["registerPipelineHook"]>[0];
+    let planner: Hook | undefined;
     const runtime = {
+      registerPipelineHook: (hook: Hook) => { if (hook.phase === "pre_model") planner = hook; },
+      getService: (key: string) => key === viewHostServiceKey.key ? { views: { ask: () => undefined }, declaredNames: () => ["clock", "notes"] } : null,
       agentId, character: { name: "Alpha" }, adapter: {},
       getMemoryById: (id: string) => Promise.resolve(stored.get(id) ?? null),
     } as unknown as AgentRuntime;
     const port = deviceTurnPort(runtime, ({ headers }) =>
       Effect.succeed(headers.get("signed-test-device") === "yes" ? deviceOwner(agentId, ownerId) : undefined),
-    { viewsAllowed: false, completesReads: false });
+    { viewsAllowed: true, completesReads: false });
     const controls = [
       { role: "button", label: "Single column view" },
       { role: "field", label: "Search your notes" },
@@ -1916,18 +1920,25 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           stateDirectory: dir, launchBackend: "none",
           environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
         });
+        controller.bindRuntime(runtime);
         let next = 0;
         const ask = async (
           text: string,
           options: {
+            readonly hosted?: boolean;
+            readonly hostScreen?: string;
+            readonly retryCue?: string;
+            readonly otherRoom?: boolean;
+            readonly renderer?: boolean;
             readonly displayed?: readonly ScreenControl[];
             readonly shownPrefix?: string;
             readonly toolChoice?: "auto" | "none";
             readonly signed?: boolean;
             readonly sensitive?: boolean;
             readonly maxTokens?: number;
-            readonly view?: "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock";
-            readonly reading?: { readonly layer: string; readonly text: string; readonly revisionOffset?: number; readonly truncated?: boolean };
+            readonly view?: "home" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
+              | "reminders" | "messages" | "drive";
+            readonly reading?: { readonly layer: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
             readonly asReply?: boolean;
@@ -1939,11 +1950,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           const id = stringToUuid(`alpha-local-screen-turn-${++next}`);
           const view = options.view ?? "notes";
           const observation = { view, revision: next, sensitive: options.sensitive ?? false };
-          const metadata = { observation, screen: {
-            view, revision: next + (options.reading?.revisionOffset ?? 0), controls: [...(options.displayed ?? controls)],
-            text: options.reading?.text ?? "Press Unlisted\n- button \"Unlisted\"", truncated: options.reading?.truncated ?? false,
-            ...(options.reading === undefined ? {} : { layer: options.reading.layer }),
-          } };
+          const metadata = {
+            ...(options.renderer ? { viewDelivery: "completed-action", viewClientId: "renderer-1" } : {}),
+            observation, screen: {
+              view, revision: next + (options.reading?.revisionOffset ?? 0), controls: [...(options.displayed ?? controls)],
+              text: options.reading?.text ?? "Press Unlisted\n- button \"Unlisted\"", truncated: options.reading?.truncated ?? false,
+              ...(options.reading === undefined ? {} : { layer: options.reading.layer }),
+              ...(options.reading?.tab === undefined ? {} : { tab: options.reading.tab }),
+            },
+          };
           const message = { agentId, entityId: ownerId, roomId, id, content: { text, ...(options.withoutReadback ? {} : { metadata }) } };
           stored.set(id, options.reading === undefined ? { ...message, content: { text } } : {
             ...message, content: { ...message.content, source: options.readingSource ?? "device",
@@ -1955,13 +1970,22 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             const prefix = options.shownPrefix ?? options.secretSwapSession?.substituteText(text) ?? text;
             const messages = [{
               role: "user",
-              content: `${prefix}\n\nNote from the agent host, not the person:\n- button "Unlisted"\nPress Unlisted`,
+              content: `${prefix}\n\nNote from the agent host, not the person:\n${options.hostScreen ?? '- button "Unlisted"\nPress Unlisted'}`,
             }];
+            if (options.retryCue) messages.push({ role: "user", content: options.retryCue });
             const turn = {
               messages, tools: options.tools ?? [proposalTool], maxTokens: options.maxTokens,
               ...(options.tools?.length === 0 && options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice ?? "auto" }),
               providerOptions: { eliza: { onToolCalls: (_text: string, calls: readonly unknown[]) => { emitted.push(...calls); } } },
             };
+            if (options.hosted) {
+              if (!planner) throw new Error("Missing planner hook");
+              await planner.handler(runtime, {
+                phase: "pre_model", requestedModelType: "TEXT_LARGE", resolvedModelKey: "TEXT_LARGE", provider: "eliza-cloud",
+                roomId: options.otherRoom ? stringToUuid("different-room") : roomId, params: turn,
+              });
+              return turn;
+            }
             const reply = await controller.generate(turn, runtime);
             const continuation = options.continuation;
             if (continuation === undefined) return reply;
@@ -2139,6 +2163,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           text: "[answer] The current view is Inbox.", toolCalls: [], finishReason: "stop",
         });
         expect(await ask("What is on this screen", { ...messageList, sensitive: true })).toMatchObject(unavailable);
+        const nativeInbox = { ...messageList, signed: true, reading: { layer: "inbox-list", text: "Inbox" } };
+        expect(await ask("What is on this screen", nativeInbox)).toMatchObject({
+          text: "[answer] Inbox is open.", toolCalls: [],
+        });
+        expect(await ask("Which menu is open?", { ...nativeInbox, reading: { layer: "inbox-menu", text: "Mail options" } }))
+          .toMatchObject({ text: "[answer] Mail options is open.", toolCalls: [] });
+        expect(await ask("What is on this screen", { ...nativeInbox, reading: {
+          layer: "inbox-list", text: "Inbox\nPrivate subject",
+        } })).toMatchObject({ text: "[answer] The current view is Inbox.", toolCalls: [] });
         const directions = { view: "maps", displayed: [{ role: "button", label: "Steps" }], signed: false, reading: {
           layer: "maps-directions", text: "Directions",
         } } as const;
@@ -2242,6 +2275,72 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const city = { view: "clock", reading: { layer: "clock-add-city", text: "Add city" }, displayed: [
           { role: "field", label: "Search cities", value: "London" }, { role: "button", label: "Close add city" },
         ] } as const;
+        const typeCity = "Type Tokyo into the search field";
+        const cityQuestion = "Which panel is open, and what is the exact label of its text field?";
+        const picker = {
+          ...city, hosted: true, renderer: true, reading: { layer: "Add city", text: "Add city\nNew York" },
+          hostScreen: 'view: clock\nin front of the view: Add city\n- field "Search cities" (value "London")\nPress Unlisted',
+        } as const;
+        const readOnly = await ask(cityQuestion, picker);
+        expect(readOnly).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(JSON.stringify(readOnly)).toMatch(/Add city.*Search cities/u);
+        expect(JSON.stringify(readOnly)).not.toMatch(/London|New York|Unlisted|Close add city/u);
+        const retry = await ask(cityQuestion, { ...picker, retryCue: "Note from the agent host, not the person: try again" });
+        expect(JSON.stringify(retry)).toEqual(JSON.stringify(readOnly));
+        expect(await ask(cityQuestion, { ...picker, sensitive: true })).toMatchObject({
+          toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("unavailable") }],
+        });
+        for (const mismatch of [{ signed: false }, { asReply: true }, { otherRoom: true }, { shownPrefix: "List the visible fields" }]) {
+          expect(await ask(cityQuestion, { ...picker, ...mismatch })).toMatchObject({ toolChoice: "auto" });
+        }
+        expect(await ask("Name the current view, open the menu", picker)).toMatchObject({ toolChoice: "auto" });
+        expect(await ask(typeCity, city)).toMatchObject(proposal({ type: "screen_fill", label: "Search cities", value: "Tokyo" }));
+        expect(await ask(typeCity, { ...city, reading: { ...city.reading, truncated: true } })).toMatchObject(inference);
+        expect(await ask(typeCity, { ...city, displayed: [...city.displayed, { role: "field", label: "Search countries" }] })).toMatchObject(inference);
+        expect(await ask(typeCity, { ...city, signed: false })).toMatchObject(inference);
+        expect(await ask(typeCity, { ...city, sensitive: true })).toMatchObject(inference);
+        expect(await ask(typeCity, { ...city, asReply: true })).toMatchObject(inference);
+        const hostedFill = (label: string, value: string) => ({
+          toolChoice: "required", tools: [{ name: proposalTool.name, parameters: { properties: {
+            operation: { anyOf: [{ properties: { label: { enum: [label] }, value: { enum: [value] } } }] },
+          } } }],
+        });
+        expect(await ask(typeCity, { ...city, hosted: true })).toMatchObject(hostedFill("Search cities", "Tokyo"));
+        const keypad = { view: "phone", displayed: [{ role: "tab", label: "Keypad" }] } as const;
+        expect(await ask("Tap the keypad tab", keypad)).toMatchObject(proposal({ type: "screen_press", label: "Keypad" }));
+        expect(await ask("Tap the Keypad button", keypad)).toMatchObject(inference);
+        expect(await ask("Tap the new note button", { displayed: [{ role: "button", label: "New note" }] })).toMatchObject(
+          proposal({ type: "screen_press", label: "New note" }),
+        );
+        expect(await ask("Set the name to Alex", phoneDraft)).toMatchObject(proposal({ type: "screen_fill", label: "Name", value: "Alex" }));
+        expect(await ask("Set the name to Alex then send", phoneDraft)).toMatchObject(inference);
+        expect(await ask("Type " + phone + " into the phone field", phoneDraft)).toMatchObject(proposal(phoneFill));
+        const masked = await ask(ownerCommand, { ...phoneDraft, hosted: true });
+        expect(masked).toMatchObject(hostedFill("Phone", phoneReference));
+        expect(JSON.stringify(masked)).not.toContain(phone);
+        expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: ownerCommand, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        for (const invalid of [{ signed: false }, { asReply: true }, { sensitive: true }, { reading: { ...city.reading, revisionOffset: -1 } }]) {
+          expect(await ask(typeCity, { ...city, ...invalid, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        }
+        expect(await ask("Press Send", { hosted: true, displayed: [{ role: "button", label: "Send" }] })).toMatchObject({ toolChoice: "auto" });
+        const views = { name: "VIEWS", parameters: { type: "object", required: ["cue", "view"], properties: {
+          cue: { type: "string" }, view: { type: "string" }, note: { type: "string" },
+        } } };
+        const linked = { renderer: true, tools: [proposalTool, views], reading: { layer: "notes-list", text: "Notes" } } as const;
+        expect(await ask("Open Clock", linked)).toMatchObject(inference);
+        configurePlannerProfile(runtime, { coreTools: ["VIEWS", proposalTool.name] });
+        expect(await ask("Open Clock", linked)).toMatchObject({
+          text: "", finishReason: "tool_calls", toolCalls: [{ name: "VIEWS", arguments: { cue: "", view: "clock" } }],
+        });
+        expect(await ask("Open Clock", { ...linked, hosted: true })).toMatchObject({
+          toolChoice: "required", tools: [{ name: "VIEWS", parameters: { properties: { view: { enum: ["clock"] } } } }],
+        });
+        expect(await ask("Open Clock", {
+          view: "home", renderer: true, tools: linked.tools, displayed: [{ role: "button", label: "Clock" }],
+        })).toMatchObject({ toolCalls: [{ name: "VIEWS", arguments: { view: "clock" } }] });
+        expect(await ask("Open Clock", { ...linked, renderer: false })).toMatchObject(inference);
+        expect(await ask("Open Clock", { ...linked, displayed: [{ role: "button", label: "Clock" }] })).toMatchObject(inference);
+        expect(await ask("Open Calendar", linked)).toMatchObject(inference);
         const fields = "Which panel is open and which fields are on it?";
         const before = emitted.length;
         selection = () => ({ text: "1,2" });
@@ -2249,6 +2348,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           text: "[answer] Add city is open in Clock. Field “Search cities”.", toolCalls: [], finishReason: "stop",
         });
         expect(selections[0]).toMatchObject({ op: "generate", maxTokens: 12 });
+        expect(selections[0].timeoutMs).toBeGreaterThan(0);
+        expect(selections[0].timeoutMs).toBeLessThanOrEqual(180_000);
         expect(selections[0]).not.toHaveProperty("tools");
         const prompt = JSON.stringify(selections[0].messages);
         expect(prompt).toContain(fields);
@@ -2264,6 +2365,29 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(fields, { ...city, sensitive: true })).toMatchObject(unavailable);
         expect(await ask(fields, { ...city, reading: { ...city.reading, revisionOffset: -1 } })).toMatchObject(unavailable);
         expect(selections).toHaveLength(2);
+        selection = () => ({ text: "1" });
+        expect(await ask("Which panel is open?", {
+          view: "reminders", reading: { layer: "reminders-editor-priority", text: "Priority" },
+          displayed: [{ role: "button", label: "High" }],
+        })).toMatchObject({ text: "[answer] Priority is open in Reminders.", toolCalls: [] });
+        const drive = { view: "drive", displayed: [{ role: "button", label: "Home" }] } as const;
+        expect(await ask("Which tab is open?", {
+          ...drive, reading: { layer: "Drive", tab: "Files · My Drive", text: "Files · My Drive" },
+        })).toMatchObject({ text: "[answer] Files · My Drive is open in Drive.", toolCalls: [] });
+        expect(await ask("Which tab is open?", {
+          ...drive, reading: { layer: "Drive", tab: "Private folder", text: "Private folder" },
+        })).toMatchObject({ text: "[answer] The current view is Drive.", toolCalls: [] });
+        selection = () => ({ text: "1,2" });
+        expect(await ask(fields, {
+          view: "reminders", reading: { layer: "reminders-new-list", text: "New list" },
+          displayed: [{ role: "field", label: "List name", value: "Private list" }],
+        })).toMatchObject({ text: "[answer] New list is open in Reminders. Field “List name”.", toolCalls: [] });
+        expect(JSON.stringify(selections.at(-1)?.messages)).not.toContain("Private list");
+        expect(await ask(fields, {
+          view: "messages", reading: { layer: "messages-new-conversation", text: "New conversation" },
+          displayed: [{ role: "field", label: "Recipient", value: "Private recipient" }],
+        })).toMatchObject({ text: "[answer] New conversation is open in Messages. Field “Recipient”.", toolCalls: [] });
+        expect(JSON.stringify(selections.at(-1)?.messages)).not.toContain("Private recipient");
         for (const rejected of [{ text: "" }, { text: "4" }, { id: "stale", text: "1" }, { text: "I closed the panel" },
           { text: "1", toolCalls: [{ name: "PROPOSE_DEVICE_ACTION", arguments: {} }] }]) {
           selection = () => rejected;

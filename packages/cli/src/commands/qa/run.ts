@@ -48,7 +48,7 @@ export interface ScriptedCacheStore {
   readonly entries: Readonly<Record<string, ScriptedCacheEntry>>;
 }
 
-interface Planned extends Pick<QaCase, "id" | "prompt" | "startView" | "fixture" | "setup" | "after" | "replySource"> { readonly open?: string; readonly judged: boolean }
+interface Planned extends Pick<QaCase, "id" | "prompt" | "startView" | "draft" | "fixture" | "setup" | "after" | "replySource"> { readonly open?: string; readonly judged: boolean }
 
 const AREA_ALIASES: Readonly<Record<string, readonly string[]>> = {
   account: ["settings-system"],
@@ -335,7 +335,7 @@ function planConversations(cases: readonly QaCase[], picked: readonly QaCase[]):
     if (first) judgedOnce.add(one.id);
     return {
       id: one.id, prompt: one.prompt, startView: one.startView, fixture: one.fixture, setup: one.setup,
-      ...(one.after === undefined ? {} : { after: one.after }), ...(one.device.open === undefined ? {} : { open: one.device.open }),
+      ...(one.draft ? { draft: one.draft } : {}), ...(one.after === undefined ? {} : { after: one.after }), ...(one.device.open === undefined ? {} : { open: one.device.open }),
       ...(one.replySource === undefined ? {} : { replySource: one.replySource }), judged: first,
     };
   }));

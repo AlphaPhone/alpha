@@ -25,6 +25,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -203,9 +204,30 @@ public final class AlphaLocalInferenceHost {
     private static final class TextTurn {
         final boolean cancellable;
         final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final String requestId;
+        final long startedNs = System.nanoTime();
+        final long budgetNs;
 
         TextTurn(boolean cancellable) {
+            this(cancellable, null, 0L);
+        }
+
+        TextTurn(boolean cancellable, String requestId, long timeoutMs) {
             this.cancellable = cancellable;
+            this.requestId = requestId;
+            this.budgetNs = TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        }
+
+        long remainingNs() {
+            return budgetNs - (System.nanoTime() - startedNs);
+        }
+
+        boolean expired() {
+            return budgetNs > 0 && remainingNs() <= 0;
+        }
+
+        boolean stopped() {
+            return cancelled.get() || expired() || Thread.currentThread().isInterrupted();
         }
     }
 
@@ -219,6 +241,8 @@ public final class AlphaLocalInferenceHost {
     private final ReentrantLock queueLock = new ReentrantLock();
     private final Condition textTurnChanged = queueLock.newCondition();
     private final Deque<TextTurn> textQueue = new ArrayDeque<>();
+    private static final int MAX_EARLY_CANCELS = 128;
+    private final LinkedHashSet<String> earlyCancels = new LinkedHashSet<>();
     private final ReentrantLock embeddingLock = new ReentrantLock();
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicInteger activeGenerations = new AtomicInteger(0);
@@ -364,12 +388,22 @@ public final class AlphaLocalInferenceHost {
 
     /** Signals cancellation to any in-flight or queued generation turn. */
     public void cancel() {
+        cancel(null);
+    }
+
+    private void cancel(String targetId) {
         queueLock.lock();
         try {
+            boolean matched = false;
             for (TextTurn turn : textQueue) {
-                if (turn.cancellable) {
+                if (turn.cancellable && (targetId == null || targetId.equals(turn.requestId))) {
                     turn.cancelled.set(true);
+                    matched = true;
                 }
+            }
+            if (targetId != null && !matched) {
+                earlyCancels.add(targetId);
+                if (earlyCancels.size() > MAX_EARLY_CANCELS) earlyCancels.remove(earlyCancels.iterator().next());
             }
             textTurnChanged.signalAll();
         } finally {
@@ -616,6 +650,18 @@ public final class AlphaLocalInferenceHost {
         float temperature,
         DeltaConsumer deltaConsumer
     ) throws IOException {
+        return generate(requestedModelId, messages, tools, maxTokens, temperature, deltaConsumer, new TextTurn(true));
+    }
+
+    private AlphaLocalChatTemplate.ParsedCompletion generate(
+        String requestedModelId,
+        List<AlphaLocalChatTemplate.ChatMessage> messages,
+        List<AlphaLocalChatTemplate.ToolSpec> tools,
+        int maxTokens,
+        float temperature,
+        DeltaConsumer deltaConsumer,
+        TextTurn turn
+    ) throws IOException {
         String modelId = requestedModelId == null || requestedModelId.isBlank()
             ? modelManager.activeModelId()
             : requestedModelId.trim();
@@ -626,7 +672,6 @@ public final class AlphaLocalInferenceHost {
         int tokenCap = maxTokens > 0 ? Math.min(maxTokens, MAX_EXPLICIT_TOKENS) : DEFAULT_MAX_TOKENS;
 
         cancelIdleUnload();
-        TextTurn turn = new TextTurn(true);
         if (!acquireTextTurn(turn)) {
             scheduleIdleUnloadIfIdle();
             return AlphaLocalChatTemplate.parseOutput(family, "", 0, 0);
@@ -634,7 +679,7 @@ public final class AlphaLocalInferenceHost {
         activeGenerations.incrementAndGet();
         try {
             cancelIdleUnload();
-            if (turn.cancelled.get()) {
+            if (turn.stopped()) {
                 return AlphaLocalChatTemplate.parseOutput(family, "", 0, 0);
             }
             if (!engine.isAvailable()) {
@@ -661,11 +706,13 @@ public final class AlphaLocalInferenceHost {
                 textContextHandle = opened;
                 coldLoad = true;
             }
+            if (turn.stopped()) return AlphaLocalChatTemplate.parseOutput(family, "", 0, 0);
             byte[] promptUtf8 = prompt.getBytes(StandardCharsets.UTF_8);
             int[] promptTokens = engine.tokenize(textContextHandle, promptUtf8);
             if (promptTokens == null || promptTokens.length == 0) {
                 throw new IOException("Prompt tokenization returned no tokens");
             }
+            if (turn.stopped()) return AlphaLocalChatTemplate.parseOutput(family, "", 0, 0);
             String candidateDrafterPath = resolveDrafterPath(entry);
             String effectiveDrafterPath = promptTokens.length <= MTP_MAX_SAFE_PROMPT_TOKENS
                 ? candidateDrafterPath
@@ -693,10 +740,10 @@ public final class AlphaLocalInferenceHost {
                 int emittedOffset = 0;
                 int produced = 0;
                 int maxStopLen = maxLength(stops);
-                while (prefillCompleted && produced < tokenCap && !turn.cancelled.get() && !Thread.currentThread().isInterrupted()) {
+                while (prefillCompleted && produced < tokenCap && !turn.stopped()) {
                     int stepCap = Math.min(Math.min(DEFAULT_STEP_TOKENS, MAX_STEP_TOKENS), tokenCap - produced);
                     String stepJson = engine.nextStep(stream, stepCap);
-                    if (stepJson == null || stepJson.isEmpty()) break;
+                    if (stepJson == null || stepJson.isEmpty() || (turn.requestId != null && turn.stopped())) break;
                     JSONObject step = new JSONObject(stepJson);
                     String piece = step.optString("text", "");
                     int nout = step.optInt("nout", 0);
@@ -723,7 +770,7 @@ public final class AlphaLocalInferenceHost {
                     if (done || nout <= 0) break;
                 }
                 if (prefillCompleted && deltaConsumer != null && accumulated.length() > emittedOffset
-                    && !turn.cancelled.get() && !Thread.currentThread().isInterrupted()) {
+                    && !turn.stopped()) {
                     deltaConsumer.onDelta(accumulated.substring(emittedOffset));
                 }
                 long generateEndNs = System.nanoTime();
@@ -873,16 +920,21 @@ public final class AlphaLocalInferenceHost {
     private boolean acquireTextTurn(TextTurn turn) {
         queueLock.lock();
         try {
+            if (turn.requestId != null && earlyCancels.remove(turn.requestId)) {
+                turn.cancelled.set(true);
+                return false;
+            }
             textQueue.addLast(turn);
             while (textQueue.peekFirst() != turn) {
-                if (turn.cancellable && (turn.cancelled.get() || Thread.currentThread().isInterrupted())) {
+                if (turn.cancellable && turn.stopped()) {
                     textQueue.remove(turn);
                     textTurnChanged.signalAll();
                     return false;
                 }
                 if (turn.cancellable) {
                     try {
-                        textTurnChanged.await();
+                        if (turn.budgetNs > 0) textTurnChanged.awaitNanos(turn.remainingNs());
+                        else textTurnChanged.await();
                     } catch (InterruptedException interrupted) {
                         Thread.currentThread().interrupt();
                         turn.cancelled.set(true);
@@ -894,7 +946,7 @@ public final class AlphaLocalInferenceHost {
                     textTurnChanged.awaitUninterruptibly();
                 }
             }
-            if (turn.cancellable && turn.cancelled.get()) {
+            if (turn.cancellable && turn.stopped()) {
                 textQueue.removeFirst();
                 textTurnChanged.signalAll();
                 return false;
@@ -962,7 +1014,7 @@ public final class AlphaLocalInferenceHost {
         TextTurn turn
     ) {
         if (mtpActive) {
-            if (turn.cancelled.get() || Thread.currentThread().isInterrupted()) {
+            if (turn.stopped()) {
                 return false;
             }
             engine.prefill(stream, promptTokens);
@@ -971,7 +1023,7 @@ public final class AlphaLocalInferenceHost {
         }
         int offset = Math.max(0, startOffset);
         while (offset < promptTokens.length) {
-            if (turn.cancelled.get() || Thread.currentThread().isInterrupted()) {
+            if (turn.stopped()) {
                 return false;
             }
             int chunkEnd = Math.min(promptTokens.length, offset + PREFILL_CHUNK_TOKENS);
@@ -1107,7 +1159,15 @@ public final class AlphaLocalInferenceHost {
                     writeLine(writer, new JSONObject().put("id", id).put("ok", true));
                 }
                 case "cancel" -> {
-                    cancel();
+                    if (req.has("targetId")) {
+                        if (!(req.opt("targetId") instanceof String target) || target.isBlank() || target.length() > 128) {
+                            writeLine(writer, errorJson("INVALID_TARGET", "Expected a generation request id").put("id", id));
+                            return;
+                        }
+                        cancel(target);
+                    } else {
+                        cancel();
+                    }
                     writeLine(writer, new JSONObject().put("id", id).put("ok", true));
                 }
                 case "generate" -> handleGenerate(id, req, false, writer);
@@ -1126,6 +1186,18 @@ public final class AlphaLocalInferenceHost {
 
     private void handleGenerate(String id, JSONObject req, boolean stream, BufferedWriter writer)
         throws IOException, JSONException {
+        long timeoutMs = 0L;
+        if (req.has("timeoutMs")) {
+            Object value = req.opt("timeoutMs");
+            if (!(value instanceof Integer || value instanceof Long) || req.optLong("timeoutMs") <= 0L) {
+                JSONObject invalid = errorJson("INVALID_TIMEOUT", "Expected a positive timeout in milliseconds").put("id", id);
+                if (stream) invalid.put("event", "error");
+                writeLine(writer, invalid);
+                return;
+            }
+            timeoutMs = req.getLong("timeoutMs");
+        }
+        TextTurn turn = new TextTurn(true, id, timeoutMs);
         String modelId = req.optString("modelId", modelManager.activeModelId());
         List<AlphaLocalChatTemplate.ChatMessage> messages = AlphaLocalChatTemplate.parseMessages(req.optJSONArray("messages"));
         List<AlphaLocalChatTemplate.ToolSpec> tools = AlphaLocalChatTemplate.parseTools(req.optJSONArray("tools"));
@@ -1141,7 +1213,15 @@ public final class AlphaLocalInferenceHost {
                 } catch (JSONException ignored) {
                 }
             } : null;
-            AlphaLocalChatTemplate.ParsedCompletion completion = generate(modelId, messages, tools, maxTokens, temperature, consumer);
+            AlphaLocalChatTemplate.ParsedCompletion completion = generate(modelId, messages, tools, maxTokens, temperature, consumer, turn);
+            if (turn.stopped()) {
+                JSONObject stopped = (turn.expired()
+                    ? errorJson("TIMEOUT", "Local generation timed out")
+                    : errorJson("CANCELLED", "Local generation cancelled")).put("id", id);
+                if (stream) stopped.put("event", "error");
+                writeLine(writer, stopped);
+                return;
+            }
             JSONObject reply = completion.toStructuredJson()
                 .put("id", id)
                 .put("ok", true)

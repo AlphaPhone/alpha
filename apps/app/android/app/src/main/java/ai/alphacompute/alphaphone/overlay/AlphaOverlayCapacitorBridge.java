@@ -448,9 +448,6 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             }
         }));
         if (coreScreenReady) emitPluginEvent("AlphaCoreScreen", "turn", turn.input());
-        else main.postDelayed(() -> {
-            if (coreScreenTurn == turn && !coreScreenReady) turn.end(AlphaCoreScreenTurn.End.UNAVAILABLE, "");
-        }, 5_000);
     }
 
     private void stopCoreScreen() {
@@ -602,7 +599,10 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     private void handleCoreScreen(String callId, String method, JSONObject options) {
         AlphaCoreScreenTurn turn = coreScreenTurn;
         if (BuildConfig.ALPHA_CORE_HEADLESS && "ready".equals(method)) {
-            if (!coreScreenReady && turn != null && turn.current()) emitPluginEvent("AlphaCoreScreen", "turn", turn.input());
+            if (!coreScreenReady && turn != null && turn.current()) {
+                if (sameAssistant(screenAttachment)) emitPluginEvent("AlphaCoreScreen", "turn", turn.input());
+                else turn.end(AlphaCoreScreenTurn.End.UNAVAILABLE, "");
+            }
             coreScreenReady = true;
             resolveCall(callId, new JSONObject());
             return;

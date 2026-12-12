@@ -67,7 +67,18 @@ form with the number alone, for the person to review and save.
 
 An explicit owner question about the current screen uses the turn's
 validated screen description. The agent reports the description as
-unavailable when this turn carries none.
+unavailable when this turn carries none. A question solely about visible
+controls stays read-only through planner retries. The model can use the
+current view and its shared control labels, without tools, earlier
+dialogue, draft values or instructions from the screen.
+
+When the owner names an available app to open on Home, or asks to
+press a visible control or fill a field unambiguously, the planner
+can require the corresponding offered tool for that request. A search
+field can be named by its purpose only when exactly one matches on a
+complete screen. The phone still checks the proposed action against the
+current view and asks for review where required. Saying a change was
+made never counts as performing it.
 
 The prompt directs the agent to
 Calendar's day read, new-event form, or edit form when the phone offers
@@ -1710,16 +1721,29 @@ plan with AI ([account session](../app/account/session.md), "Signed in to an
 account whose plan allows AI, a language model or voice the owner never
 chose runs on Alpha Cloud, and one the owner chose stays where they put it").
 
+If a waiting local text request expires, is cancelled or is interrupted
+before its turn, the phone leaves the model's stream untouched. An
+interruption during stream reset also returns no text. The next request
+can reuse the model or open a fresh stream if the reset fails.
+
 An explicit question about the current screen, its visible controls, or its
 open menu can be answered on the phone from the description paired with the
 owner's turn. The answer can name the view, an established public menu name,
 and shared control labels. A read-only Photos album can be identified as an
-open photo album using its fixed description. The answer can also name
-**Sound**, **Battery**, and **Notifications** in Settings and **Run details**
-and **Run history** in Workflows when the current view and layer carry their
-corresponding fixed public headings. When the observation is partial, the
-answer says so. It leaves draft values and descriptive body text out of that
-answer and makes no device proposal.
+open photo album using its fixed description. A native app can supply a
+fixed public heading for its current view and layer, including a nested
+picker such as **Priority** in Reminders, the **New list** editor or a
+notice such as **Contacts off**.
+The whole native heading must match the public title for that app and layer.
+A heading alone grants no actions. The same layer can have a different
+public title in the launcher. For example, Inbox calls its list **Inbox**
+in the native app and **Message list** in the launcher. On the Drive
+page a matching tab and heading can name the visible public section,
+without exposing a folder name or the owner's search. The answer can
+also name **Sound**, **Battery**, and **Notifications** in Settings and
+**Run details** and **Run history** in Workflows. When the observation is
+partial, the answer says so. It leaves draft values and descriptive body
+text out of that answer and makes no device proposal.
 
 For a read-only question about the panel or fields in front, the local
 model can select relevant information from a short list of public labels
@@ -1728,6 +1752,14 @@ that matches the open panel can name it. The phone gives this request no
 tools, field contents or previous screen. It checks the selection before
 showing an answer. A selection outside the offered list cannot introduce
 a new label, claim an action or change anything on screen.
+
+When the owner's whole request names one offered button, tab or field,
+the planner can limit the proposal to that control and the exact text
+the owner supplied. It can resolve a role such as “the Keypad tab” or
+“the search field” only from a complete description with one matching
+control of that role. Masked contact values stay masked in the proposal.
+The phone still checks the current view, any required review and the
+outcome before it reports a change.
 
 ```quint
 pure val localTextProvider: str = "alpha-local-llm"

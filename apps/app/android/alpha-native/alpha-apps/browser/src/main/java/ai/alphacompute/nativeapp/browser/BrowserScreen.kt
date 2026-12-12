@@ -324,6 +324,7 @@ fun BrowserScreen(
                     FindInPageOverlayBar(
                         palette = palette,
                         findState = uiState.findState,
+                        canStep = uiState.canStepFind,
                         onQueryChange = onUpdateFindQuery,
                         onPrev = { onFindNext(false) },
                         onNext = { onFindNext(true) },
@@ -1881,6 +1882,7 @@ private fun LibrarySegmentTab(
 private fun FindInPageOverlayBar(
     palette: BrowserOgPalette,
     findState: FindInPageState,
+    canStep: Boolean,
     onQueryChange: (String) -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
@@ -1934,19 +1936,19 @@ private fun FindInPageOverlayBar(
                     modifier = Modifier.padding(horizontal = 6.dp),
                 )
             }
-            IconButton(onClick = onPrev, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onPrev, enabled = canStep, modifier = Modifier.size(40.dp)) {
                 Icon(
                     imageVector = BrowserOgIcons.ChevronUp,
-                    contentDescription = "Previous match",
-                    tint = palette.foreground,
+                    contentDescription = BROWSER_PREVIOUS_MATCH,
+                    tint = if (canStep) palette.foreground else palette.mutedForeground,
                     modifier = Modifier.size(18.dp),
                 )
             }
-            IconButton(onClick = onNext, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onNext, enabled = canStep, modifier = Modifier.size(40.dp)) {
                 Icon(
                     imageVector = BrowserOgIcons.ChevronDown,
-                    contentDescription = "Next match",
-                    tint = palette.foreground,
+                    contentDescription = BROWSER_NEXT_MATCH,
+                    tint = if (canStep) palette.foreground else palette.mutedForeground,
                     modifier = Modifier.size(18.dp),
                 )
             }

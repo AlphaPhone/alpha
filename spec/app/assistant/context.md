@@ -869,9 +869,10 @@ Filling drafts text in the form. Closing discards it without running a
 search. Apply filter uses the visible draft and the form's normal local search.
 The receipt confirms the next complete answer for that exact filter in the
 same mounted form. A changed draft or folder retires the offer.
-Reminders
-can open a new-list draft and fill its name or choose its color or icon.
+Reminders can open a new-list draft and fill its name or choose its color or icon.
 Creating or saving the list is consequential.
+In the native app only the new list's name is editable by Ask Alpha.
+Closing that editor needs review. The owner saves the list or edits an existing one.
 Contacts can name the parts of an open new-contact draft without sharing
 their values, and saving is consequential. Calendar and Maps can offer
 their open search fields without attaching the search query to the turn.
@@ -964,9 +965,22 @@ filter panels, and navigate a preview. Private paths, filenames and
 drafts stay off the offer. Wallet exposes section changes and the visible
 Receive button only. It withholds account details, balances and transfers.
 
+In the launcher's Drive, only public navigation buttons in the foremost
+panel are available. The visible tab and section identify the page without
+offering a second press on the current tab. A search page replaces the
+underlying folder. The Type, People and Modified filter sheets offer only
+their own Close button. The screen description leaves out account
+information, file names, document text, fields and filter values.
+Searching, reading files and making changes still require the phone's
+[Drive approval](../drive/agent.md), even under Direct.
+The account profile and linked Google accounts stay private. Only the
+owner can connect, disconnect or change the agent's permissions.
+
 In a connected Slack workspace, the agent can search, use filters,
 refresh and find a person. A loaded channel or thread can offer a
-reviewed unsent draft. Changing the account, chat or thread invalidates
+reviewed unsent draft. A native channel with an empty composer can open
+a single visible **Open thread** target. The receipt waits for the
+matching thread. Changing the account, chat or thread invalidates
 the previous controls. Inbox can search, filter and navigate folders,
 including Drafts and Trash. Forward and Reply open local drafts. The
 owner reviews edits to To, Cc, Subject and the message body in a draft.
@@ -976,7 +990,8 @@ If the notice disappears or changes, that approval expires. Moving a
 message to Trash and sending it stay with the owner.
 Native Workflows can search routines and apply the visible
 [filter choices](../workflows/list.md) together. It can open the add
-menu. The owner reviews changes to Name and Instructions on a new draft.
+menu. The owner reviews changes to Name, Instructions, Time and the
+one-time Date on a new draft. An invalid time or date cannot be applied.
 Sending chat messages, saving a
 workflow and scheduling it remain with the owner. An interrupted review is
 unavailable. Only a decision on the same visible card counts.

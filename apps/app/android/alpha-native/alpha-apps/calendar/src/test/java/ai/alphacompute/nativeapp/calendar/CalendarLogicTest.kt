@@ -403,6 +403,16 @@ class CalendarLogicTest {
         visibleControls = emptySet()
         assertNull(press("Longer duration"))
         assertEquals(initialDraft.copy(title = "Dentist"), store.uiState.value.draft)
+        visibleControls = CalendarTimeStep.entries.toSet<CalendarDraftControl>() + CalendarDraftControl.AllDay
+        mounted = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls)
+        val oldTime = offer().targets.single { it.label == "Earlier start" }
+        assertEquals(true, press("All day"))
+        assertEquals(initialDraft.copy(title = "Dentist", isAllDay = true), store.uiState.value.draft)
+        assertEquals(false, actions.perform(caller, mounted, oldTime.id, ScreenInput.Press))
+        assertFalse(offer().targets.any { it.label == "Earlier start" })
+        visibleControls = CalendarTimeStep.entries.toSet()
+        assertEquals(true, press("All day"))
+        assertEquals(initialDraft.copy(title = "Dentist"), store.uiState.value.draft)
         assertTrue(store.setDraftAllDay(initialDraft.visit, true))
         mounted = CalendarScreenFrame(store.uiState.value, fixedToday, CalendarTimeStep.entries.toSet())
         assertEquals(listOf(CANCEL_EVENT_DRAFT_LABEL), offer().targets.map { it.label })
