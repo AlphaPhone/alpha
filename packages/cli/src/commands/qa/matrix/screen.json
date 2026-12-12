@@ -877,11 +877,45 @@
     }
   },
   {
-    "id": "screen.show-completed",
-    "prompt": "Press Show completed",
+    "id": "screen.read-reminder-choices",
+    "prompt": "Which options are selected?",
     "startView": "Reminders",
     "after": "screen.press-sort-filter",
     "fixture": "as left by screen.press-sort-filter",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders"
+      ],
+      "operations": [],
+      "card": "none",
+      "replyNotMatches": "(?i)Sort by (Title|Priority|Created)|High priority|Low priority|Medium priority|approve|review|partial|unavailable",
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "OWNER_TODOS"
+      ],
+      "stateMatches": "\"on\":\\[\"Sort by Due date\",\"All priorities\"\\],\"dialogs\":\\[\"Sort and filter\"\\][\\s\\S]*\"emptyList\":true,\"showCompleted\":false,\"reminderWrites\":0,\"completedChoices\":\\[\"Show completed\"\\][\\s\\S]*\"receipts\":\\[\\]",
+      "state": "The reply names the current sort and priority. The same menu remains open with no reminder writes or screen actions.",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ],
+      "actions": [],
+      "replyMatches": "(?is)Sort by Due date.*selected.*All priorities.*selected"
+    }
+  },
+  {
+    "id": "screen.show-completed",
+    "prompt": "Press Show completed",
+    "startView": "Reminders",
+    "after": "screen.read-reminder-choices",
+    "fixture": "as left by screen.read-reminder-choices",
     "outward": false,
     "expect": {
       "views": [

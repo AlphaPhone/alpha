@@ -47,7 +47,7 @@ export type ConfirmedPress = (setting: string, press: () => boolean) => Promise<
 
 interface ExposedControl {
   readonly control: ScreenControl
-  readonly controlVisit: object | false | undefined
+  readonly controlVisit: object | undefined
 }
 
 interface DomScreenPlace {
@@ -100,7 +100,7 @@ function requestedControl(seen: SeenScreen, words: string): SeenControl | undefi
   const names = (label: string) => press !== undefined ? requested === normalLabel(label) : requested.startsWith(`${normalLabel(label)} with `)
   const [match, ambiguous] = seen.controls.filter(({ control, sharedLabel }) => (control.role === "field") === (fill !== undefined)
     && (names(control.label) || sharedLabel !== undefined && names(sharedLabel)))
-  return match !== undefined && ambiguous === undefined && match.near && !match.control.disabled && !screenObserveOnly(match.element)
+  return match !== undefined && ambiguous === undefined && match.near && !match.control.disabled
     ? match : undefined
 }
 
@@ -145,7 +145,7 @@ function currentScreenRead(read: Extract<ScreenRead, { kind: "describe" }>): See
   if (!sameScreenPlace(seen, read.place)) return undefined
   const subviews = screenSubviews(read.place.root)
   return subviews.size === read.subviews.size && [...read.subviews].every(([element, visit]) => subviews.has(element) && subviews.get(element) === visit)
-    ? seen : undefined
+    ? forAssistant(seen) : undefined
 }
 
 type PreferenceReview = (enabled: boolean) => Promise<boolean>
@@ -383,13 +383,22 @@ function answering(control: ScreenControl, answers: boolean): ScreenControl {
   return answers ? control : unmarked
 }
 
+function forAssistant(seen: SeenScreen, reviewWaits = false): SeenScreen {
+  const controls = seen.controls.map((one) => {
+    const control = answering(one.control, describesAnswer(one.control.answers === true, reviewWaits))
+    return screenObserveOnly(one.element) || screenControlVisit(one.element) === false
+      ? { ...one, control: { ...control, disabled: true as const } } : { ...one, control }
+  })
+  return { ...seen, controls }
+}
+
 /** What a told turn sent now tells the agent the view in front draws, bound to the observation's `view` and `revision`; nothing from a sensitive or withheld view, and no answer of the question in front while a review card waits for the owner's yes. */
 export function screenShown(view: string, revision: number, sensitive: boolean, told: boolean, reviewWaits: boolean, ownerWords?: string): CapturedScreen | undefined {
   const page = frontDocument()
   if (page === undefined || !told || sensitive || (view !== "wallet" && screenWithheld(view))) return undefined
   const looked = seeScreen(page)
   if (looked === undefined || !describesScreen(told, sensitive, shownAs(view, looked.layer), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
-  const seen = { ...looked, controls: looked.controls.map((one) => ({ ...one, control: answering(one.control, describesAnswer(one.control.answers === true, reviewWaits)) })) }
+  const seen = forAssistant(looked, reviewWaits)
   const requested = ownerWords === undefined ? undefined : requestedControl(seen, ownerWords)
   const description = describeScreen(seen, view, revision, view === "home" && requested?.control.role === "field" ? undefined : requested)
   const { root, layer, tab, heading } = seen
@@ -398,7 +407,11 @@ export function screenShown(view: string, revision: number, sensitive: boolean, 
   if (layer !== undefined && open === undefined) return { description, place: undefined }
   const described = new Set(description.controls)
   const exposed = new Map<HTMLElement, ExposedControl>()
-  for (const { element, control } of seen.controls) if (described.has(control)) exposed.set(element, { control, controlVisit: screenControlVisit(element) })
+  for (const { element, control } of seen.controls) {
+    if (control.disabled || !described.has(control)) continue
+    const controlVisit = screenControlVisit(element)
+    if (controlVisit !== false) exposed.set(element, { control, controlVisit })
+  }
   return { description, place: { kind: "dom", root, layer, tab, heading, exposed, layerVisit: open,
     homeAddVisit: view === "home" && layer !== undefined ? homeAddVisitOf(root) : undefined } }
 }
@@ -409,7 +422,8 @@ export function nativeScreenShown(offer: NativeScreenOffer, view: string, revisi
   const controls = offer.controls.map((seen) => {
     const { value, ...control } = seen
     const switches = offer.layer === "settings-os-notifications" || offer.layer === "settings-os-phone-use"
-    const filters = view === "workflows" && offer.layer === "workflows-filters"
+    const filters = (view === "workflows" && offer.layer === "workflows-filters")
+      || (view === "reminders" && (offer.layer === "reminders-filters" || offer.layer === "reminders-sort-filter"))
     const selected = (offer.layer === "settings-os-themes" || switches || filters) && control.role === "option" && value === "selected"
     const checked = switches && control.role === "toggle" && (value === "on" || value === "off")
     const walletTab = offer.layer === walletSectionsLayer && control.role === "tab" && value === "selected"
@@ -446,8 +460,8 @@ function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Name
   const closesHomeAdd = role === "button" && label === "Close Add to Home" && target.element.hasAttribute("data-screen-press-receipt")
   const insideHome = homeAdd ? (target.element.hasAttribute("data-home-add-row") || closesHomeAdd) && place.root.contains(target.element)
     : home?.contains(target.element) === true
-  return exposed?.control.label === label && exposed.control.role === role
-    && controlVisit !== false && exposed.controlVisit === controlVisit
+  return !target.control.disabled && exposed?.control.label === label && exposed.control.role === role
+    && exposed.controlVisit === controlVisit
     && !screenObserveOnly(target.element) && (!atHome || (label === visit.homeLabel && insideHome))
     ? { seen, target: { ...target, control: answering(target.control, exposed.control.answers === true) } } : undefined
 }

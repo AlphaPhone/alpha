@@ -12,6 +12,7 @@ import { Machine as Passes } from "../gen/app__wallet__passes.effect.vibe";
 import { Machine as WorkflowClock } from "../gen/app__workflows__clock.effect.vibe";
 import { typingPause } from "../gen/kit__read.ts";
 import assistant from "../src/assistant/index.tsx";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import { civilDay, dayStart } from "../src/calendar/time.ts";
@@ -249,6 +250,35 @@ async function expectReturnedToCrypto(
 }
 
 describe("Browser hit-test", () => {
+  it('keeps the visible field reachable in a scrolled dialog (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+    const form = document.createElement("form");
+    form.dataset.alphaShellPage = "";
+    form.dataset.screenScrollport = "";
+    form.setAttribute("role", "dialog");
+    form.setAttribute("aria-modal", "true");
+    form.setAttribute("aria-label", "設定".repeat(60));
+    form.style.cssText = "position: fixed; top: 0; left: 0; height: 48px; overflow-y: auto";
+    const label = (row: number) => `${"項目名".repeat(39)} ${row}`;
+    for (let row = 1; row <= 8; row++) {
+      const field = document.createElement("input");
+      field.setAttribute("aria-label", label(row));
+      field.value = "東京".repeat(100);
+      field.style.cssText = "display: block; height: 48px";
+      form.append(field);
+    }
+    document.body.append(form);
+    try {
+      form.scrollTop = form.scrollHeight;
+      const captured = screenShown("clock", 1, false, true, false);
+      const visit = screenVisit(captured, "What is on screen?");
+      expect(captured?.description.truncated).toBe(true);
+      expect(new TextEncoder().encode(JSON.stringify(captured?.description)).byteLength).toBeLessThanOrEqual(8192);
+      expect(screenRunNow({ type: "screen_fill", label: label(8), value: "京都" }, false, visit)).toBe("ControlRunsNow");
+    } finally {
+      form.remove();
+    }
+  });
+
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Reviews silent recording from the microphone prompt (spec/app/camera/index.md, "Story: Take photos and videos")', async () => {
     await page.viewport(390, 844);

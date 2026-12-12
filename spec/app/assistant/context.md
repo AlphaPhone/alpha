@@ -525,8 +525,12 @@ note (2)”. A control already named “New note (2)” keeps that name. Each
 press or fill can therefore name one control.
 On a dense renderer screen, a direct typed or spoken press or fill keeps the
 one exact on-screen label the owner names within the turn's description limits.
-The remaining slots prefer controls in the viewport. A hidden, disabled or
-ambiguous control receives no preference.
+Every description keeps controls in the viewport ahead of offscreen ones
+as it fits the byte limit, then presents the retained controls in screen
+order. A hidden, disabled or ambiguous control receives no preference
+from an explicit request. Read-only fields and controls available only to
+the owner keep their labels and public states and are marked unavailable
+to the agent.
 
 On a split Android install the Ask Alpha tile opens the elected Core
 assistant before any other activity opens. The signed OS overlay may ask
@@ -889,6 +893,10 @@ The receipt confirms the next complete answer for that exact filter in the
 same mounted form. A changed draft or folder retires the offer.
 In the launcher, a Reminders list is offered under its name. Its count
 is a separate value, so a change in count does not rename the control.
+In Sort and filter, Ask Alpha can tell which sort and priority are
+selected in the current menu. Both the launcher and the native app
+keep those choices in the description. A question about the selection
+leaves the menu and reminders unchanged.
 Reminders can open a new-list draft and fill its name or choose its color or icon.
 Creating or saving the list is consequential.
 In the native app only the new list's name is editable by Ask Alpha.
@@ -1453,6 +1461,9 @@ does nothing when the label names none or several, when the control is
 disabled, on a sensitive or withheld view, or once the owner's request or
 the described screen visit is no longer current. The phone binds the control
 to the foreground view or layer that held it when the request was sent.
+The control must be available to Ask Alpha both when described and when
+used. Unlocking it later requires a new request. An unavailable control
+cannot lower Ask Alpha or trigger a review.
 Closing a layer ends that visit, even when a reopened layer uses the same
 title and control label. A redraw keeps a bound press available when the
 same mounted control still acts on the same state and draws the same
