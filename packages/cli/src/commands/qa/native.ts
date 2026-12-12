@@ -619,7 +619,8 @@ const clockSteps = [
   { prompt: "Fill Search cities with London", before: cityPicker, after: london, reply: /^Done\.$/ },
 ] as const;
 
-async function confirmClock(adb: Adb, matches: (ui: ClockWindow) => boolean, stage: string) {
+async function confirmClock(phone: NativePhone, matches: (ui: ClockWindow) => boolean, stage: string) {
+  const { adb } = phone;
   let consecutive = 0;
   let reason = "No focused Clock window";
   const confirmed = await waitFor(async () => {
@@ -628,7 +629,7 @@ async function confirmClock(adb: Adb, matches: (ui: ClockWindow) => boolean, sta
     consecutive = ui && matches(ui) ? consecutive + 1 : 0;
     reason = !ui ? "No usable Clock hierarchy" : consecutive === 0 ? "Unexpected Clock controls" : "Clock controls did not settle";
     return consecutive === 2 ? true : undefined;
-  }, 12_000);
+  }, phone.replyMs);
   if (!confirmed) throw new Error(reason + " " + stage);
 }
 
@@ -642,12 +643,12 @@ async function liveClockCity(phone: NativePhone): Promise<NativeOutcome> {
     if (!await clockInFront(adb) || (await adb.shell("cmd role get-role-holders --user 0 android.app.role.ASSISTANT")).trim() !== ALPHA_PACKAGE) {
       return fail("Keep Clock in front with Alpha Core assigned as assistant.");
     }
-    await confirmClock(adb, step.before, "before " + prompt);
+    await confirmClock(phone, step.before, "before " + prompt);
     await adb.shell("input keyevent KEYCODE_ASSIST");
     const open = await waitFor(async () => {
       const ui = await readCore();
       return ui?.field && ui.has("Ask Alpha sheet") && ui.has("Talk") ? ui : undefined;
-    }, 12_000);
+    }, phone.replyMs);
     if (!open?.field || !empty(open) || open.has(prompt)) {
       return fail("Need a ready Core composer and a fresh chat before " + prompt);
     }
@@ -680,7 +681,7 @@ async function liveClockCity(phone: NativePhone): Promise<NativeOutcome> {
     }, phone.replyMs);
     if (!answer?.matches || !answer.minimize) return fail("No new matching Core response for " + prompt);
     await tap(adb, answer.minimize);
-    await confirmClock(adb, step.after, "after " + prompt);
+    await confirmClock(phone, step.after, "after " + prompt);
   }
   return pass("Core described Alarms locally. Ask Alpha opened World and Add city, identified the open panel and Search cities field, then filled London in the city search field with London listed separately. No city selected.");
 }
