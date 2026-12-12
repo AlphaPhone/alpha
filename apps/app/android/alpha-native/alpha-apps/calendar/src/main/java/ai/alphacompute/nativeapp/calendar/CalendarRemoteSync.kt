@@ -496,7 +496,13 @@ class BinderCalendarRemoteSyncClient(
                 }
                 for (account in queryTargets) {
                     val calAccountId = if (account.grantId.isNotBlank()) "google-${account.grantId}" else "google-primary"
-                    if (calendars.none { it.id == calAccountId }) {
+                    val alreadyRepresented = calendars.any { existing ->
+                        existing.id == calAccountId ||
+                            (existing.source == CalendarSource.GOOGLE_CLOUD &&
+                                account.grantId.isNotBlank() &&
+                                existing.grantId == account.grantId)
+                    }
+                    if (!alreadyRepresented) {
                         calendars += CalendarAccount(
                             id = calAccountId,
                             displayName = account.email?.takeIf { it.isNotBlank() } ?: "Google Calendar",
@@ -674,10 +680,13 @@ class BinderCalendarRemoteSyncClient(
             )
         }.getOrNull() ?: return null
         if (!feedResp.isSuccess) return null
-        return CalendarSyncJsonParser.parseLifeOpsFeed(feedResp.bodyJson)
-            .firstOrNull { it.eventId == event.eventId }
-            ?.providerVersion
-            ?.takeIf { it.isNotBlank() }
+        val feedEvents = CalendarSyncJsonParser.parseLifeOpsFeed(feedResp.bodyJson)
+        val matched = feedEvents.firstOrNull {
+            it.eventId == event.eventId &&
+                (event.grantId.isNullOrBlank() || it.grantId == event.grantId) &&
+                it.calendarId == event.calendarId
+        } ?: feedEvents.firstOrNull { it.eventId == event.eventId }
+        return matched?.providerVersion?.takeIf { it.isNotBlank() }
     }
 
     private fun urlEncode(value: String): String =
@@ -786,9 +795,9 @@ object CalendarSyncJsonParser {
         return splitTopLevelObjects(arraySlice).mapNotNull { obj ->
             val id = BinderJsonCodec.extractStringField(obj, "id", "calendarId") ?: return@mapNotNull null
             val summary = BinderJsonCodec.extractStringField(obj, "summary", "title", "name") ?: "Alpha Calendar"
-            val account = BinderJsonCodec.extractStringField(obj, "accountEmail", "provider") ?: "Alpha Agent"
+            val account = BinderJsonCodec.extractStringField(obj, "accountEmail", "email", "account", "provider") ?: "Alpha Agent"
             val provider = BinderJsonCodec.extractStringField(obj, "provider")
-            val grantId = BinderJsonCodec.extractStringField(obj, "grantId")?.takeIf { it.isNotBlank() }
+            val grantId = BinderJsonCodec.extractStringField(obj, "grantId", "connectionId")?.takeIf { it.isNotBlank() }
             val writable = !obj.contains("\"readOnly\":true") && !obj.contains("\"writable\":false")
             val source = if (provider.equals("google", ignoreCase = true)) {
                 CalendarSource.GOOGLE_CLOUD
