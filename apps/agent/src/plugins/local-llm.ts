@@ -1525,7 +1525,6 @@ async function exactScreenTool(
   runtime: IAgentRuntime | undefined,
   calls: WeakMap<DeviceTurn, ExactScreenCall>,
   tracker: ExactScreenTurnTracker,
-  explain: (prompt: string) => Promise<LocalGenerateResult>,
 ): Promise<LocalGenerateResult | undefined> {
   if (runtime === undefined || params.toolChoice !== "auto" || params.responseSchema !== undefined) return undefined;
   if (params.attachments?.length) return undefined;
@@ -1534,7 +1533,7 @@ async function exactScreenTool(
   if (!target) return undefined;
   if ("type" in target) return target.type === "home-edit"
     ? { text: "[answer] " + homeTileInstructions(request), finishReason: "stop", toolCalls: [] }
-    : explain(unavailableControlPrompt(target));
+    : { text: "[answer] That control isn’t available to Ask Alpha on this screen.", finishReason: "stop", toolCalls: [] };
   const id = `${EXACT_SCREEN_CALL}${randomUUID().replaceAll("-", "")}`;
   if (target.name === "INBOX_COMPOSE_EMAIL") {
     if (!plannerProfileOf(runtime).coreTools?.includes(target.name)) return undefined;
@@ -2016,8 +2015,7 @@ export class AlphaLocalLlmController {
           this.generateOverUds(runtime, [{ role: "user", content: prompt }], [], new Set(), {
             signal: params.signal, maxTokens: Math.min(params.maxTokens ?? SCREEN_SELECTION_TOKENS, SCREEN_SELECTION_TOKENS), temperature: 0,
           }, "screen-facts"))
-        ?? await exactScreenTool(params, availableTools, runtime, this.exactScreenCalls, this.exactScreenTurns, (prompt) =>
-          this.generateOverUds(runtime, [{ role: "user", content: prompt }], [], new Set(), { signal: params.signal, maxTokens: 48 }))
+        ?? await exactScreenTool(params, availableTools, runtime, this.exactScreenCalls, this.exactScreenTurns)
         ?? await this.generateOverUds(runtime, messages, tools, allowedToolNames, params)
       : this.loopbackUrl !== undefined
         ? await this.generateOverLoopbackHttp(messages, tools, allowedToolNames, params)
