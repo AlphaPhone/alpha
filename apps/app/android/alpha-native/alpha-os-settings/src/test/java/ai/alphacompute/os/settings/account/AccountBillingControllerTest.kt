@@ -503,6 +503,49 @@ class AccountBillingControllerTest {
     }
 
     @Test
+    fun disconnectRequiresTheReviewedAccountAndGrantBeforeAndAfterDispatch() = runTest {
+        var owner = "first"
+        var dispatched = 0
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { _, _ ->
+                """{"signedIn":true,"credentialId":"$owner","account":{"signedIn":true,"userId":"$owner","organizationId":"org","credentialId":"$owner"}}"""
+            }
+            cloudHandler = { method, path, _, _, _ ->
+                when (method to path) {
+                    "GET" to "/api/v1/user" -> SettingsBrokerReply(200, """{"data":{"id":"$owner","email":"a@example.org"}}""")
+                    "GET" to "/api/v1/eliza/google/accounts" -> SettingsBrokerReply(
+                        200, """[{"connected":true,"identity":{"email":"a@example.org"},"grantedCapabilities":["google.gmail.triage"],"connectionId":"grant-1"}]""",
+                    )
+                    "POST" to "/api/v1/eliza/google/disconnect" -> {
+                        dispatched++
+                        owner = "third"
+                        SettingsBrokerReply(200, """{"ok":true}""")
+                    }
+                    else -> SettingsBrokerReply(200, "{}")
+                }
+            }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), retryDelayMs = 0L)
+        controller.refresh()
+        advanceUntilIdle()
+        controller.disconnectGoogleAccount("unknown")
+        advanceUntilIdle()
+        assertEquals(0, dispatched)
+        controller.disconnectGoogleAccount("grant-1")
+        owner = "second"
+        advanceUntilIdle()
+        assertEquals(0, dispatched)
+        assertEquals("second", controller.state.value.signIn.credentialId)
+        controller.disconnectGoogleAccount("grant-1")
+        advanceUntilIdle()
+        assertEquals(1, dispatched)
+        assertEquals("third", controller.state.value.signIn.credentialId)
+        assertEquals("grant-1", controller.state.value.googleAccounts.single().grantId)
+        assertFalse(controller.state.value.statusMessage == "Google account disconnected.")
+        controller.close()
+    }
+
+    @Test
     fun multipleGoogleAccountsConnectRedirectResumeLeaseUpgradeAndPerAccountDisconnectWork() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val serverAccounts = mutableListOf(

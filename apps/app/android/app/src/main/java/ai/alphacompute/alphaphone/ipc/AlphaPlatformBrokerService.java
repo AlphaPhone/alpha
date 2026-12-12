@@ -8,6 +8,7 @@ import ai.alphacompute.alphaphone.AlphaGoogleReturnActivity;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.BillingReturn;
 import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.InboxNoticeDelivery;
 import ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService;
 import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
@@ -150,7 +151,16 @@ public final class AlphaPlatformBrokerService extends Service {
             }
             Map<String, String> headers = parseStringMap(headersJson);
             boolean billingSession = expectedSessionCredentialId != null && !expectedSessionCredentialId.isBlank();
-            String bindingId = billingSession ? expectedSessionCredentialId : expectedCredentialId;
+            String bindingId;
+            try {
+                bindingId = billingSession ? expectedSessionCredentialId : isGoogleDisconnect(method, target)
+                    ? InboxNoticeDelivery.disconnectCredential(AlphaPlatformBrokerService.this, expectedCredentialId)
+                    : expectedCredentialId;
+            } catch (RuntimeException unavailable) {
+                closeQuietly(bodyFd);
+                notifyCloudError(cb, callId, "sign-in-required", "Google account unavailable");
+                return;
+            }
             Runnable task = PfdStreams.pfdTask(
                 bodyFd,
                 () -> executeCloud(callId, method, target, headers, inlineBody, bodyFd, bindingId, billingSession, cb),
@@ -402,6 +412,10 @@ public final class AlphaPlatformBrokerService extends Service {
         super.onDestroy();
     }
 
+    private static boolean isGoogleDisconnect(String method, String target) {
+        return "POST".equalsIgnoreCase(method) && "/api/v1/eliza/google/disconnect".equals(target);
+    }
+
     private void executeCloud(
         String callId,
         String method,
@@ -447,6 +461,14 @@ public final class AlphaPlatformBrokerService extends Service {
         } catch (IOException failed) {
             notifyCloudError(cb, callId, "reply-too-large", failed.getMessage());
             return;
+        }
+        if (isGoogleDisconnect(method, target) && answered.status() >= 200 && answered.status() < 300) {
+            try {
+                InboxNoticeDelivery.disconnectSucceeded(this, expectedCredentialId, requestBytes, replyBytes);
+            } catch (Exception unavailable) {
+                notifyCloudError(cb, callId, "unavailable", "Could not verify Google account and notification removal");
+                return;
+            }
         }
         String replyHeadersJson = encodeCloudHeaders(answered);
         try (PfdStreams.Payload packed = PfdStreams.pack(replyBytes, MAX_CLOUD_REPLY_BYTES)) {

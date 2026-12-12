@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -13,6 +14,66 @@ import java.util.List;
 import org.junit.Test;
 
 public final class AlphaHeadlessNoticeRoutingTest {
+    @Test
+    public void googleDisconnectRetiresOnlyTheAcknowledgedGrantAndSameLiveCredential() throws Exception {
+        var owner = new ai.eliza.plugins.signin.CredentialPolicy.Custody.Active(1, "first",
+            new ai.eliza.plugins.signin.CredentialPolicy.Account("user", "org"), 100, 1);
+        assertEquals("first", InboxNoticeDelivery.requireActiveCredential(owner, 99, null));
+        assertEquals("first", InboxNoticeDelivery.requireActiveCredential(owner, 99, "first"));
+        assertThrows(SecurityException.class, () -> InboxNoticeDelivery.requireActiveCredential(owner, 100, "first"));
+        assertThrows(SecurityException.class, () -> InboxNoticeDelivery.requireActiveCredential(owner, 99, "second"));
+        assertThrows(SecurityException.class, () -> InboxNoticeDelivery.requireActiveCredential(null, 99, "first"));
+        var request = new org.json.JSONObject().put("grantId", "grant-1").toString().getBytes(StandardCharsets.UTF_8);
+        var reply = new org.json.JSONObject().put("ok", true).toString().getBytes(StandardCharsets.UTF_8);
+        assertEquals("grant-1", InboxNoticeDelivery.disconnectedGrant(request, reply));
+        assertEquals("grant-1", InboxNoticeDelivery.disconnectedGrant(request, new byte[0]));
+        for (var bad : List.of(new org.json.JSONObject().put("ok", false),
+            new org.json.JSONObject().put("error", "revoked"), new org.json.JSONObject().put("grantId", "grant-2"))) {
+            assertThrows(SecurityException.class,
+                () -> InboxNoticeDelivery.disconnectedGrant(request, bad.toString().getBytes(StandardCharsets.UTF_8)));
+        }
+        assertThrows(SecurityException.class, () -> InboxNoticeDelivery.disconnectedGrant("{}".getBytes(StandardCharsets.UTF_8), reply));
+    }
+
+    @Test
+    public void nativeInboxOffersOnlyMailboxScopedSettingsAndNeverAnUnqualifiedRevoke() {
+        for (String method : List.of("status", "configure", "withdraw")) {
+            assertTrue(InboxNoticeDelivery.nativeSetting(method));
+        }
+        for (String method : List.of("pending", "notificationSettings", "withdrawAll", "reset")) {
+            assertFalse(InboxNoticeDelivery.nativeSetting(method));
+        }
+        assertEquals("grant_123-ABC", InboxNoticeDelivery.requireGrant("grant_123-ABC"));
+        assertThrows(SecurityException.class, () -> InboxNoticeDelivery.requireGrant(null));
+        for (Object invalid : List.of(org.json.JSONObject.NULL, "", " ", "../all", 123, "x".repeat(257))) {
+            assertThrows(SecurityException.class, () -> InboxNoticeDelivery.requireGrant(invalid));
+        }
+    }
+
+    @Test
+    public void nativeMailboxStatusDoesNotExposeOtherGrantsOrOwnerFields() throws Exception {
+        var raw = new org.json.JSONObject().put("status", "retrying").put("grantId", "first")
+            .put("credentialId", "private").put("incompleteCatchup", true).put("deniedNotices", 4);
+        var current = InboxNoticeDelivery.nativeStatus(raw, "first", false);
+        assertEquals("retrying", current.getString("status"));
+        assertFalse(current.getBoolean("notificationsAllowed"));
+        assertFalse(current.getBoolean("otherMailbox"));
+        assertTrue(current.getBoolean("incompleteCatchup"));
+        assertEquals(4, current.getInt("deniedNotices"));
+        assertFalse(current.has("grantId"));
+        assertFalse(current.has("credentialId"));
+        var other = InboxNoticeDelivery.nativeStatus(raw, "second", true);
+        assertEquals("disabled", other.getString("status"));
+        assertTrue(other.getBoolean("otherMailbox"));
+        assertTrue(other.getBoolean("notificationsAllowed"));
+        assertEquals(3, other.length());
+        raw.remove("grantId");
+        assertThrows(SecurityException.class, () -> InboxNoticeDelivery.nativeStatus(raw, "first", false));
+        var empty = InboxNoticeDelivery.nativeStatus(raw.put("status", "disabled"), "first", false);
+        assertFalse(empty.getBoolean("otherMailbox"));
+        assertEquals("disabled", empty.getString("status"));
+    }
+
     @Test
     public void nativeInboxTapRejectsStaleOwnerClockReceiptAndPriorLedgerEntry() throws Exception {
         var owner = new AlphaAgentService.Session(30, "owner");

@@ -105,6 +105,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private var noticeReceipt: String? = null
     private var openingNotice: Job? = null
     private var noticeQuestion: InboxNotice? = null
+    private var noticeSettings by mutableStateOf<GoogleMailAccount?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -219,6 +220,11 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                     }
                 },
                 onOpenSettings = ::openAlphaSettings,
+                onNoticeSettings = {
+                    if (isActivityResumed && activeSession === session && session === agentTransport.ownerSession.value &&
+                        uiState === store.uiState.value
+                    ) noticeSettings = uiState.activeAccount
+                },
                 onOpenLink = ::openMailLink,
                 onAskAlphaAboutMessage = { summary ->
                     if (activeSession === session && session === agentTransport.ownerSession.value &&
@@ -228,6 +234,23 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                 onClearNotice = store::clearStatusNotice,
             )
 
+            val account = noticeSettings
+            if (account != null && account == uiState.activeAccount && isActivityResumed && uiState.selectedMessageId == null &&
+                uiState.composeDraft == null && activeEmailReview == null
+            ) {
+                InboxNoticePreferences(
+                    account = account,
+                    connected = uiState.connectionStatus == InboxConnectionStatus.CONNECTED,
+                    request = { method ->
+                        if (activeSession === session && session === agentTransport.ownerSession.value && noticeSettings === account &&
+                            isActivityResumed && store.uiState.value.activeAccount == account && AlphaCrossAppIntents.isUnlocked(this)
+                        ) cloudProbe.notice(session, method, account.connectionId) else null
+                    },
+                    onDismiss = { noticeSettings = null },
+                )
+            } else if (account != null) {
+                SideEffect { if (noticeSettings === account) noticeSettings = null }
+            }
             val review = activeEmailReview
             if (review != null && isActivityResumed && review.matches(uiState)) {
                 InboxReviewDialog(
@@ -336,7 +359,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
 
     override fun currentScreen(): InboxScreenFrame? {
         val state = displayedState?.takeIf {
-            activeEmailReview == null && activeSession != null && activeSession === agentTransport.ownerSession.value &&
+            noticeSettings == null && activeEmailReview == null && activeSession != null && activeSession === agentTransport.ownerSession.value &&
                 it === store.uiState.value
         }
         return screenFrames.capture(state).also(::screenRendered)
@@ -356,6 +379,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     }
 
     private fun retireNotice() {
+        noticeSettings = null
         openingNotice?.cancel()
         openingNotice = null
         noticeReceipt = null

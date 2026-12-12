@@ -110,8 +110,13 @@ class AndroidPlatformCloudProbe(
         return withContext(Dispatchers.IO) {
             if (!isCurrent()) return@withContext null
             runCatching {
-                val args = JSONObject().put("epoch", session.epoch).put("ownerScope", session.ownerScope)
-                    .put(if (method == "claimNativeTap") "receipt" else "token", token)
+                val key = when (method) {
+                    "claimNativeTap" -> "receipt"
+                    "status", "configure", "withdraw" -> "grantId"
+                    "consume", "releaseQuestion" -> "token"
+                    else -> return@withContext null
+                }
+                val args = JSONObject().put("epoch", session.epoch).put("ownerScope", session.ownerScope).put(key, token)
                 val broker = IAlphaPlatformBroker.Stub.asInterface(binder)
                 val result = JSONObject(broker.corePluginCall("AlphaInboxNotices", method, args.toString()))
                 if (isCurrent() && result.opt("ok") == true) result.optJSONObject("result") else null

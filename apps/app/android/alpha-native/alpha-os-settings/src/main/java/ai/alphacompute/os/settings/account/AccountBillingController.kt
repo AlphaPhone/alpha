@@ -1254,8 +1254,22 @@ class AccountBillingController(
     }
 
     fun disconnectGoogleAccount(grantId: String) {
-        if (grantId.isBlank()) return
+        val reviewed = _state.value
+        if (reviewed.loading || !reviewed.signIn.signedIn || reviewed.signIn.credentialId.isNullOrBlank() ||
+            !grantId.matches(Regex("[A-Za-z0-9_-]{1,256}"))
+        ) return
+        val selected = reviewed.googleAccounts.singleOrNull { it.grantId == grantId } ?: return
+        suspend fun current(): Boolean {
+            if (!matchesReviewedAccount(reviewed.signIn)) return false
+            val now = _state.value
+            return !now.loading && now.signIn == reviewed.signIn &&
+                now.googleAccounts.singleOrNull { it.grantId == grantId } == selected
+        }
         launchAction("disconnect-google") {
+            if (!current()) {
+                refresh(force = true)
+                return@launchAction
+            }
             val body = SettingsJson.obj("grantId" to SettingsJson.quote(grantId))
             val reply = bridge.cloudRequest(
                 method = "POST",
@@ -1263,6 +1277,10 @@ class AccountBillingController(
                 bodyJson = body,
                 expectedCredentialId = null,
             )
+            if (!current()) {
+                refresh(force = true)
+                return@launchAction
+            }
             if (!reply.isSuccess) {
                 reportCloudFailure(reply, "Could not disconnect Google account.")
                 return@launchAction

@@ -557,7 +557,8 @@ public final class AlphaCorePluginDispatch {
             }
             case "AlphaInboxNotices" -> {
                 boolean nativeInbox = "ai.alphacompute.native.inbox".equals(resolvedCaller);
-                if (nativeInbox && ("claimNativeTap".equals(method) || "consume".equals(method) || "releaseQuestion".equals(method))) {
+                if (nativeInbox && ("claimNativeTap".equals(method) || "consume".equals(method) || "releaseQuestion".equals(method)
+                    || InboxNoticeDelivery.nativeSetting(method))) {
                     handleInboxNotices(appContext, method, args, resolve, reject, true);
                 } else if (AlphaIpcContract.CORE_PACKAGE.equals(resolvedCaller) || "ai.alphacompute.inbox".equals(resolvedCaller)) {
                     handleInboxNotices(appContext, method, args, resolve, reject, false);
@@ -1513,6 +1514,10 @@ public final class AlphaCorePluginDispatch {
                     throw new SecurityException("Unlock Alpha to manage Inbox notices");
                 }
             };
+            if (nativeInbox && InboxNoticeDelivery.nativeSetting(method)) {
+                resolve.accept(inbox.nativeSettings(method, options.opt("grantId"), unlockedGuard));
+                return;
+            }
             switch (method) {
                 case "claimNativeTap" -> {
                     if (!nativeInbox) throw new SecurityException("Only the Inbox app can open mail notices");

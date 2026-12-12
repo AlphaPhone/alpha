@@ -158,6 +158,7 @@ internal fun InboxScreen(
     onCloseCompose: () -> Unit,
     onConnectGoogle: () -> Unit,
     onOpenSettings: () -> Unit,
+    onNoticeSettings: () -> Unit,
     onOpenLink: (String) -> Unit,
     onAskAlphaAboutMessage: (MailSummary) -> Unit,
     onClearNotice: () -> Unit,
@@ -242,6 +243,7 @@ internal fun InboxScreen(
                 onOpenCompose = onOpenCompose,
                 onConnectGoogle = onConnectGoogle,
                 onOpenSettings = onOpenSettings,
+                onNoticeSettings = onNoticeSettings,
             )
         }
     }
@@ -284,6 +286,7 @@ private fun InboxListView(
     onOpenCompose: () -> Unit,
     onConnectGoogle: () -> Unit,
     onOpenSettings: () -> Unit,
+    onNoticeSettings: () -> Unit,
 ) {
     var searchOpen by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -417,6 +420,15 @@ private fun InboxListView(
                                         },
                                     )
                                 }
+                            }
+                            if (uiState.activeAccount != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Mail notifications") },
+                                    onClick = {
+                                        menuOpen = false
+                                        onNoticeSettings()
+                                    },
+                                )
                             }
                             DropdownMenuItem(
                                 text = { Text("Account settings") },
