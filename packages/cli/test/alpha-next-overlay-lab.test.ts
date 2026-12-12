@@ -686,6 +686,16 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
     }
   }
   expect(messages.after(dialog(compose))).toBe(true);
+  const compact = (number: string, recipient: string, firstLabel = "Phone number") => liveUi("ai.alphacompute.native.messages",
+    liveNode("New conversation") + liveNode("", 'content-desc="Cancel"') + compose
+    + liveField(firstLabel, number) + liveField("Recipient", recipient) + liveField("Message (optional)"));
+  const before = liveStep("messages-draft", 0);
+  expect(before.after(compact("", ""))).toBe(true);
+  expect(() => before.after(compact("", "Saved"))).toThrow(/already contains text/);
+  expect(messages.after(compact("", "Alex"))).toBe(true);
+  expect(messages.after(compact("Alex", ""))).toBe(false);
+  expect(messages.after(compact("", "Alex", "Recipient"))).toBe(false);
+  expect(messages.after(compact("", "Alex", ""))).toBe(false);
   expect(messages.after(dialog(container(true, caption)))).toBe(false);
   expect(messages.after(dialog(container(false, "") + caption))).toBe(false);
   expect(messages.after(dialog(container(false, container(true, caption))))).toBe(false);

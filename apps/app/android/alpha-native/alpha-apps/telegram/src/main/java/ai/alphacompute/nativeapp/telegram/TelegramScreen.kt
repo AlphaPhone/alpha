@@ -17,6 +17,10 @@ import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
+import ai.alphacompute.nativeapp.common.ui.AlphaEntryAction
+import ai.alphacompute.nativeapp.common.ui.AlphaEntryField
+import ai.alphacompute.nativeapp.common.ui.AlphaEntryHeader
+import ai.alphacompute.nativeapp.common.ui.AlphaEntrySheet
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
@@ -347,38 +351,32 @@ internal fun TelegramScreen(
     }
 
     if (uiState.newChatDialogOpen) {
-        AlertDialog(
-            onDismissRequest = { onNewChatDialogChange(false) },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            title = { Text("New Telegram chat") },
-            text = {
-                OutlinedTextField(
-                    value = uiState.newChatUsername,
-                    onValueChange = onNewChatUsernameChange,
-                    label = { Text(TELEGRAM_USERNAME_LABEL) },
-                    singleLine = true,
+        val close = { onNewChatDialogChange(false) }
+        AlphaEntrySheet(onDismiss = close, secure = true) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                AlphaEntryHeader(title = "New Telegram chat", onCancel = close)
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = onResolveNewChat,
-                    enabled = uiState.newChatUsername.isNotBlank(),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AlphaBrandBlue,
-                        contentColor = Color.White,
-                    ),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
-                    Text("Open")
+                    AlphaEntryField(
+                        value = uiState.newChatUsername,
+                        onValueChange = onNewChatUsernameChange,
+                        label = TELEGRAM_USERNAME_LABEL,
+                    )
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { onNewChatDialogChange(false) }) {
-                    Text("Cancel")
-                }
-            },
-        )
+                AlphaEntryAction(
+                    label = "Open",
+                    enabled = uiState.newChatUsername.isNotBlank(),
+                    onClick = onResolveNewChat,
+                )
+            }
+        }
     }
 
     if (uiState.signOutConfirmOpen) {
