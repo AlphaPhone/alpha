@@ -287,7 +287,8 @@ public final class AlphaLocalModelManager {
         try {
             return meteredChecker.getAsBoolean();
         } catch (RuntimeException unavailable) {
-            return false;
+            // An unknown network is never consent to a multi-gigabyte transfer.
+            return true;
         }
     }
 
@@ -358,22 +359,46 @@ public final class AlphaLocalModelManager {
     }
 
     private String verifyAndStamp(AlphaLocalLlmCatalog.ModelEntry entry) throws IOException {
-        String stamp = fileStamp(entry);
-        if (stamp == null || !entry.sha256().equalsIgnoreCase(sha256Hex(modelFile(entry)))
-            || !stamp.equals(fileStamp(entry))) {
-            verifiedFiles.remove(entry.id());
+        return entry == null ? null : verifyFile(entry.id(), modelFile(entry), entry.sizeBytes(), entry.sha256(), false);
+    }
+
+    /** Only pass verified companion paths to native inference. An unavailable drafter leaves plain text usable. */
+    String verifiedOptionalPath(AlphaLocalLlmCatalog.ModelEntry entry, String role) {
+        if (entry == null) return "";
+        for (var artifact : entry.optionalArtifacts()) {
+            if (!role.equals(artifact.role())) continue;
+            File file = optionalArtifactFile(entry, artifact);
+            String key = entry.id() + "/" + artifact.relativePath();
+            try {
+                if (verifyFile(key, file, artifact.sizeBytes(), artifact.sha256(), true) != null) return file.getAbsolutePath();
+            } catch (IOException | SecurityException unavailable) {
+                verifiedFiles.remove(key);
+            }
+        }
+        return "";
+    }
+
+    private String verifyFile(String key, File file, long bytes, String digest, boolean useCache) throws IOException {
+        String stamp = fileStamp(key, file, bytes, digest);
+        if (stamp != null && useCache && stamp.equals(verifiedFiles.get(key))) return stamp;
+        if (stamp == null || !digest.equalsIgnoreCase(sha256Hex(file))
+            || !stamp.equals(fileStamp(key, file, bytes, digest))) {
+            verifiedFiles.remove(key);
             return null;
         }
-        verifiedFiles.put(entry.id(), stamp);
+        verifiedFiles.put(key, stamp);
         return stamp;
     }
 
     String fileStamp(AlphaLocalLlmCatalog.ModelEntry entry) {
-        if (entry == null) return null;
+        return entry == null ? null : fileStamp(entry.id(), modelFile(entry), entry.sizeBytes(), entry.sha256());
+    }
+
+    private static String fileStamp(String key, File path, long bytes, String digest) {
         try {
-            var file = Files.readAttributes(modelFile(entry).toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!file.isRegularFile() || file.size() != entry.sizeBytes()) return null;
-            return entry.id() + ":" + entry.sha256() + ":" + file.fileKey() + ":" + file.size() + ":" + file.lastModifiedTime();
+            var file = Files.readAttributes(path.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!file.isRegularFile() || file.size() != bytes) return null;
+            return key + ":" + digest + ":" + file.fileKey() + ":" + file.size() + ":" + file.lastModifiedTime();
         } catch (IOException | SecurityException unavailable) {
             return null;
         }
@@ -453,7 +478,7 @@ public final class AlphaLocalModelManager {
                     if (task.cancelled.get()) return;
                     task.worker = Thread.currentThread();
                 }
-                downloadBlockingInternal(entry, entry.url(), entry.sizeBytes(), entry.sha256(), task.cancelled, listener);
+                downloadBlockingInternal(entry, entry.url(), entry.sizeBytes(), entry.sha256(), allowMetered, task.cancelled, listener);
             } finally {
                 synchronized (task) {
                     task.worker = null;
@@ -499,7 +524,7 @@ public final class AlphaLocalModelManager {
         if (!allowMetered && isNetworkMetered()) {
             throw new ModelRefusedException(ERROR_METERED_NETWORK, "Connect to Wi-Fi or confirm cellular download");
         }
-        return downloadBlockingInternal(entry, entry.url(), entry.sizeBytes(), entry.sha256(), new AtomicBoolean(false), listener);
+        return downloadBlockingInternal(entry, entry.url(), entry.sizeBytes(), entry.sha256(), allowMetered, new AtomicBoolean(false), listener);
     }
 
     /** Synchronously downloads and verifies an explicit URL/size/digest into {@code modelId}'s bundle for testing. */
@@ -514,7 +539,13 @@ public final class AlphaLocalModelManager {
         if (!allowMetered && isNetworkMetered()) {
             throw new ModelRefusedException(ERROR_METERED_NETWORK, "Connect to Wi-Fi or confirm cellular download");
         }
-        return downloadBlockingInternal(entry, overrideUrl, expectedBytes, expectedSha256, new AtomicBoolean(false), listener);
+        return downloadBlockingInternal(entry, overrideUrl, expectedBytes, expectedSha256, allowMetered, new AtomicBoolean(false), listener);
+    }
+
+    private DownloadProgress networkPaused(ProgressListener listener, AlphaLocalLlmCatalog.ModelEntry entry,
+                                            long received, long expectedBytes) {
+        return recordProgress(listener, new DownloadProgress(entry.id(), "failed", received, expectedBytes,
+            percentOf(received, expectedBytes), ERROR_METERED_NETWORK));
     }
 
     private DownloadProgress downloadBlockingInternal(
@@ -522,6 +553,7 @@ public final class AlphaLocalModelManager {
         String url,
         long expectedBytes,
         String expectedSha256,
+        boolean allowMetered,
         AtomicBoolean cancelled,
         ProgressListener listener
     ) {
@@ -538,6 +570,7 @@ public final class AlphaLocalModelManager {
         }
         try {
             if (existing < expectedBytes) {
+                if (!allowMetered && isNetworkMetered()) return networkPaused(listener, entry, existing, expectedBytes);
                 try (HttpRangeTransport.Response response = transport.open(url, existing)) {
                     int status = response.statusCode();
                     boolean append;
@@ -546,8 +579,6 @@ public final class AlphaLocalModelManager {
                     } else if (status == 200) {
                         append = false;
                         existing = 0L;
-                    } else if (status == 416 && existing == expectedBytes) {
-                        append = true;
                     } else {
                         return recordProgress(listener, new DownloadProgress(
                             entry.id(),
@@ -558,41 +589,49 @@ public final class AlphaLocalModelManager {
                             "HTTP " + status
                         ));
                     }
-                    if (status != 416) {
-                        long received = existing;
-                        byte[] buffer = new byte[65536];
-                        int lastReportedPercent = percentOf(received, expectedBytes);
-                        try (InputStream in = response.stream();
-                             FileOutputStream out = new FileOutputStream(partial, append)) {
-                            int read;
-                            while ((read = in.read(buffer)) != -1) {
-                                if (cancelled.get() || Thread.currentThread().isInterrupted()) {
-                                    return recordProgress(listener, new DownloadProgress(
-                                        entry.id(),
-                                        "cancelled",
-                                        received,
-                                        expectedBytes,
-                                        percentOf(received, expectedBytes),
-                                        null
-                                    ));
-                                }
-                                out.write(buffer, 0, read);
-                                received += read;
-                                int nextPercent = percentOf(received, expectedBytes);
-                                if (nextPercent != lastReportedPercent) {
-                                    lastReportedPercent = nextPercent;
-                                    recordProgress(listener, new DownloadProgress(
-                                        entry.id(),
-                                        "downloading",
-                                        received,
-                                        expectedBytes,
-                                        nextPercent,
-                                        null
-                                    ));
-                                }
+                    long received = existing;
+                    long nextNetworkCheck = existing + 1_048_576L;
+                    byte[] buffer = new byte[65536];
+                    int lastReportedPercent = percentOf(received, expectedBytes);
+                    try (InputStream in = response.stream();
+                         FileOutputStream out = new FileOutputStream(partial, append)) {
+                        while (true) {
+                            if (cancelled.get() || Thread.currentThread().isInterrupted()) {
+                                return recordProgress(listener, new DownloadProgress(
+                                    entry.id(),
+                                    "cancelled",
+                                    received,
+                                    expectedBytes,
+                                    percentOf(received, expectedBytes),
+                                    null
+                                ));
                             }
-                            out.getFD().sync();
+                            if (!allowMetered && received >= nextNetworkCheck && received < expectedBytes) {
+                                if (isNetworkMetered()) return networkPaused(listener, entry, received, expectedBytes);
+                                nextNetworkCheck = received + 1_048_576L;
+                            }
+                            int read = in.read(buffer);
+                            if (read < 0) break;
+                            if (read > expectedBytes - received) {
+                                return recordProgress(listener, new DownloadProgress(entry.id(), "failed", received,
+                                    expectedBytes, percentOf(received, expectedBytes), "SIZE_MISMATCH"));
+                            }
+                            out.write(buffer, 0, read);
+                            received += read;
+                            int nextPercent = percentOf(received, expectedBytes);
+                            if (nextPercent != lastReportedPercent) {
+                                lastReportedPercent = nextPercent;
+                                recordProgress(listener, new DownloadProgress(
+                                    entry.id(),
+                                    "downloading",
+                                    received,
+                                    expectedBytes,
+                                    nextPercent,
+                                    null
+                                ));
+                            }
                         }
+                        out.getFD().sync();
                     }
                 }
             }
@@ -603,7 +642,7 @@ public final class AlphaLocalModelManager {
             long finalLen = partial.length();
             recordProgress(listener, new DownloadProgress(entry.id(), "verifying", finalLen, expectedBytes, 100, null));
             if (finalLen != expectedBytes) {
-                partial.delete();
+                if (finalLen > expectedBytes) partial.delete();
                 return recordProgress(listener, new DownloadProgress(
                     entry.id(),
                     "failed",
@@ -758,6 +797,7 @@ public final class AlphaLocalModelManager {
         synchronized (stateLock) {
             selectionRevision++;
             verifiedFiles.remove(entry.id());
+            for (var artifact : entry.optionalArtifacts()) verifiedFiles.remove(entry.id() + "/" + artifact.relativePath());
             wasActive = entry.id().equals(activeModelId);
             if (wasActive) {
                 activatedStamp = null;
@@ -1055,7 +1095,7 @@ public final class AlphaLocalModelManager {
 
     private static boolean isAndroidNetworkMetered(Context context) {
         ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
-        return manager != null && manager.isActiveNetworkMetered();
+        return manager == null || manager.isActiveNetworkMetered();
     }
 
     private static DeviceMetricsProvider androidMetricsProvider(Context context, File root) {
