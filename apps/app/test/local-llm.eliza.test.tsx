@@ -1065,7 +1065,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         { view: "notes", layer: "workflows-run-history", title: "Run history",
           reply: "The current view is Notes." },
         { view: "contacts", layer: "contacts-list", title: "Contacts", button: "Clear filter",
-          reply: "In Contacts, I can see Clear filter." },
+          reply: "Contacts is open. I can see Clear filter." },
         { view: "contacts", layer: "contacts-detail", title: "Contact details", button: "Back to contacts",
           reply: "Contact details is open in Contacts. I can see Back to contacts." },
         { view: "contacts", layer: "contacts-new", title: "New contact", button: "Add phone",
@@ -1211,7 +1211,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         }, deviceHeaders);
         expect(answer.status).toBe(200);
         const result = await readReplyStream(Readable.from([Buffer.from(answer.sseText)]));
-        expect(result).toMatchObject({ kind: "Done", text: reply });
+        expect(result, `Visible screen ${index} · ${view}/${layer}`).toMatchObject({ kind: "Done", text: reply });
       }
       expect(inferredScreenAnswers).toEqual([]);
 
