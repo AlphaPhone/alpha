@@ -41,7 +41,7 @@ internal fun InboxStore.inboxScreenSurface(
 ): ScreenSurface? {
     val state = frame.state
     if (state !== uiState.value || !frame.visit.active) return null
-    if (state.pendingAuthUrl != null || state.isSending || state.isOperating || frame.visible.isEmpty()) return null
+    if (state.hasPrivatePrompt || state.isSending || state.isOperating || frame.visible.isEmpty()) return null
     val controls = mutableListOf<ScreenControl>()
     fun button(label: String, action: suspend () -> Boolean?) {
         if (label in frame.visible) controls.add(ScreenControl.Button(label, action))
@@ -129,7 +129,7 @@ internal fun InboxStore.inboxScreenSurface(
         }
         state.disconnected -> {
             if (state.connectionStatus != InboxConnectionStatus.UNLINKED || state.showsSearch || state.menuOpen ||
-                state.isLoadingList || state.isLoadingThread || state.pendingConnects != 0 ||
+                state.isLoadingList || state.isLoadingThread ||
                 !frame.visit.active || INBOX_SIGNED_OUT_TITLE !in frame.visible
             ) return null
             return ScreenSurface("inbox", "inbox-signed-out", listOf(ScreenControl.Heading(INBOX_SIGNED_OUT_TITLE)))

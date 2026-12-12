@@ -167,11 +167,16 @@ export async function away(page: Page) {
   await page.waitForTimeout(1500);
 }
 
-/** `flow`, begun only once Home has drawn Ask Alpha's bar, so that a slow first page is not taken for a missing control. */
+/** Begin when Home has drawn the control the walk needs. The Settings review also runs without an inline Ask Alpha bar. */
 export const steady = (flow: Flow): Flow => ({
   ...flow,
   async run(capture) {
-    if (flow.from !== "launch") await capture.page.getByRole("button", { name: "Open conversation" }).waitFor({ timeout: 240_000 });
+    if (flow.from !== "launch") {
+      const ready = flow.id === "sheet-drag"
+        ? homeOf(capture.page).getByRole("button", { name: /^Settings\b/ }).first()
+        : capture.page.getByRole("button", { name: "Open conversation" });
+      await ready.waitFor({ timeout: 240_000 });
+    }
     await flow.run(capture);
   },
 });
@@ -419,29 +424,43 @@ export const shell: AreaFlows = {
     },
     {
       id: "sheet-drag",
-      title: "Drag a review sheet down by its grip: it does not follow",
-      stories: ['spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"'],
+      title: "A review sheet follows the finger and springs back or closes",
+      stories: [
+        'spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"',
+        'spec/app/shell/gestures.md, "Story: Put a sheet away with a finger"',
+      ],
       async run({ page, shot, open }) {
         await open("Settings");
         await page.getByRole("button", { name: /^General/ }).first().click();
         await page.getByRole("button", { name: /^Notifications/ }).first().click();
-        await page.getByRole("switch", { name: /Other apps/ }).click();
-        const title = page.getByRole("heading", { name: "Read notifications from other apps?" });
-        await title.waitFor();
+        const otherApps = page.getByRole("switch", { name: /Other apps/ });
+        await otherApps.click();
+        const panel = page.getByRole("alertdialog", { name: "Read notifications from other apps?" });
+        await panel.waitFor();
         await shot("a review sheet with its grip");
-        const box = await title.boundingBox();
+        const box = await panel.boundingBox();
         if (box === null) throw new Error("no sheet");
-        const grip = box.y - 26;
-        const release = await held(page, [195, grip], 40);
-        await shot("held 40 points down the grip");
-        await release();
-        await page.waitForTimeout(600);
-        await shot("released after a short drag: the sheet springs back");
-        const far = await held(page, [195, grip], 170);
-        await shot("held 170 points down the grip: the sheet stays put");
-        await far();
-        await page.waitForTimeout(800);
-        await shot("released far down: the sheet is still open");
+        const grip: [number, number] = [box.x + box.width / 2, box.y + 12];
+        const pull = async (distance: number) => {
+          const release = await held(page, grip, distance);
+          try {
+            const moved = await panel.boundingBox();
+            if (!moved || Math.abs(moved.y - box.y - distance) > 2) throw new Error("the grip did not follow the finger");
+            await shot(`held ${distance} points down the grip`);
+          } finally {
+            await release();
+          }
+        };
+        await pull(40);
+        await page.waitForFunction((top) => {
+          const sheet = document.querySelector('[role="alertdialog"]');
+          return sheet && Math.abs(sheet.getBoundingClientRect().top - top) <= 1;
+        }, box.y);
+        await shot("released after a short drag and the sheet springs back");
+        await pull(100);
+        await panel.waitFor({ state: "detached" });
+        if (await otherApps.getAttribute("aria-checked") !== "false") throw new Error("drag enabled notification collection");
+        await shot("released beyond the threshold and collection remains off");
       },
     },
     {
@@ -1025,10 +1044,4 @@ export const shell: AreaFlows = {
       },
     },
   ] satisfies Flow[]).map(steady),
-  unreachable: [
-    {
-      story: 'spec/app/shell/gestures.md, "Story: Put a sheet away with a finger"',
-      why: "No sheet follows a finger: sheetRelease and dismissDistance (gen/app__shell__gestures.ts:20, :89) are imported nowhere in apps/app/src (app__shell__gestures is imported only by src/App.tsx:12 for swipe and src/home/pull.vibe:7 for the pull), and the grip of packages/ui/src/components/ConfirmDialog.tsx:39 and Sheet.tsx is the sheetHandle style alone, with no pointer handler. captures/shell/sheet-drag shows the sheet staying put under a 170-point drag.",
-    },
-  ],
 };

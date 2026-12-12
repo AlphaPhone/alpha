@@ -3,6 +3,8 @@ import { systemNoticeText } from "@elizaos/core";
 import { Effect } from "effect";
 import { act } from "react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { Machine as Binding } from "../gen/app__account__binding.effect.vibe";
+import { AccountShelf } from "../src/account/bridge.vibe";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Attachments } from "../gen/app__assistant__attachments.effect.vibe";
 import { Machine as Chats } from "../gen/app__assistant__chats.effect.vibe";
@@ -30,7 +32,7 @@ import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { Agent, type LocalLlmCatalogSnapshot, PINNED_LOCAL_MODELS } from "../src/platform/index.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { button, chatAction, closeAll, drawn, fill, hardware, later, only, open, openOver, press, seen, typeInto, underAct, until } from "./alpha.tsx";
+import { button, chatAction, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, seen, typeInto, underAct, until } from "./alpha.tsx";
 import { calendarThenReminders, draftKey, untoldStep } from "./fakes/ask.ts";
 import { tapNotice } from "./fakes/messaging.ts";
 import { prepared } from "./fakes/notes.ts";
@@ -53,6 +55,25 @@ const mounts: Mount[] = [
   { at: "view:Settings", load: () => import("../src/settings/index.tsx") },
   { at: "settings/activity", load: () => import("../src/assistant/settingsActivity.tsx") },
 ];
+
+it.each([false, true])('Manage plan takes the owner from the refused reply to offers without checkout on phone %s (spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"; spec/app/account/outside.md, "Story: Keep the agent out of my account")', async (phone) => {
+  const world = { ...scene(), phone };
+  const checkout = { starts: [], confirmations: [], opened: [], returned: null, paid: false };
+  world.checkout = checkout;
+  world.ask.refusal = { failureKind: "insufficient_credits", cloudCode: "allowance_exhausted", planAction: "funding" };
+  const { alpha, runtime } = await openAssistant(world, true, true, [...mounts, ...only("home", "overlay")]);
+  write("Can you check that again?");
+  await press("Send");
+  await until(alpha, runtime, Reply, (s) => s.status === "Interrupted");
+  await press("Manage plan");
+  await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Settings") && s.assistant === "Bar");
+  await vi.waitFor(() => {
+    expect(document.querySelector('[role="dialog"] details[open] [aria-label="Plans"]')?.textContent).toContain("$19.50");
+    expect(Boolean(button("Review Plus subscription"))).toBe(phone);
+  });
+  expect(checkout.starts).toEqual([]);
+  expect(checkout.opened).toEqual([]);
+});
 
 const lines = () => [...document.querySelectorAll("section[aria-label='Ask Alpha'] [role=log] article")].map((line) => line.querySelector("span:not([aria-hidden])")?.textContent);
 /** Whether the foot of the conversation shows the dots of a reply being written. */
@@ -199,6 +220,37 @@ async function sendTurn({ alpha, runtime }: Opened, prompt: string) {
   await drawn(() => vi.waitFor(() => expect(lines()).toContain(`You said: ${prompt}`)));
 }
 
+it('Names the hosted destination in an empty chat and beside the next draft only for the current binding (spec/app/assistant/context.md, "Story: Know when my words leave the phone")', async () => {
+  const world = { ...scene(), phone: true };
+  const opened = await openAssistant(world);
+  const { alpha } = opened;
+  const cloud = "Prompts and the context you share go to Alpha Cloud.";
+  const label = () => {
+    const id = document.querySelector("textarea[aria-label='Message Alpha']")?.getAttribute("aria-describedby");
+    return id ? document.getElementById(id)?.querySelector("[data-alpha-inference]")?.textContent : undefined;
+  };
+  const expectCloud = async (active: boolean) => {
+    await until(alpha, alpha.runtime, Binding, (state) => state.status === "Bound" && state.cloud === active);
+    await drawn(() => vi.waitFor(() => expect(label()).toBe(active ? cloud : undefined)));
+  };
+  const mode = (value: "local" | "cloud") => drawn(async () => {
+    expect(await alpha.runtime.runPromise(AccountShelf.use((shelf) => shelf.setAiMode(value)))).toBe(true);
+  });
+  await expectCloud(true);
+  await sendTurn(opened, "A private test question");
+  write("An unsent follow-up");
+  expect(label()).toBe(cloud);
+  await mode("local");
+  await expectCloud(false);
+  await mode("cloud");
+  await expectCloud(true);
+  expect(composerText()).toBe("An unsent follow-up");
+  world.signedIn = false;
+  await seen(false);
+  await seen(true);
+  await drawn(() => vi.waitFor(() => expect(label()).toBeUndefined()));
+});
+
 /** Start a new chat, which becomes chat 2, then go back to chat 1, sending `inNew` in the new one and `backInFirst` in the first. */
 async function acrossChats(opened: Opened, inNew: readonly string[], checkNew: () => Promise<void>, backInFirst: string) {
   const { alpha, runtime } = opened;
@@ -313,6 +365,56 @@ it('Keeps unverified scratch separate when the resident owner returns (spec/app/
   await runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.start()));
   await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open");
   expect([composerText(), [...world.ask.drafts.values()].some((draft) => draft.includes("Unverified scratch"))]).toEqual(["", false]);
+});
+
+it('Restoring an existing chat never adopts the draft from a vanished one (spec/app/assistant/composer.md, "Story: Write in the conversation showing")', async () => {
+  const world = { ...scene(), phone: true };
+  world.ask.kept.set("c1", { roomId: "r1", title: "Weekend", messages: [] });
+  world.ask.kept.set("c2", { roomId: "r2", title: "Dinner", messages: [] });
+  const { alpha, runtime } = await openAssistant(world);
+  const choose = async (title: string) => {
+    await chatsList(alpha);
+    await until(alpha, runtime, Chats, (s) => s.list.status === "Loaded");
+    await restore(title);
+    await until(alpha, runtime, Chats, (s) => s.chosen > 0 && s.page.status === "Loaded");
+    await until(alpha, runtime, Composer, (s) => s.binding.conversation > 0 && s.slot === "Open");
+  };
+  const keep = async (text: string) => {
+    write(text);
+    await until(alpha, runtime, Composer, (s) => s.editor.text && s.draft.sync === "Kept");
+  };
+  await choose("Dinner");
+  await keep("Table for two");
+  await choose("Weekend");
+  await keep("Book the cabin");
+  world.ask.kept.delete("c1");
+  await chatsList(alpha);
+  await until(alpha, runtime, Chats, (s) => s.chosen === 0 && s.list.status === "Loaded");
+  await until(alpha, runtime, Composer, (s) => s.binding.conversation === 0 && s.slot === "Open" && s.editor.text && s.draft.sync === "Kept");
+  expect(composerText()).toBe("Book the cabin");
+
+  // spec/app/assistant/chats.md, "Another conversation is chosen only while the turn and the composer are free"
+  await leaveSettings(alpha, "Full");
+  world.photos.access = { scope: "full", images: "full", videos: "denied" };
+  const [, photo] = world.photos.rows;
+  if (!photo) throw new Error("Missing picker fixture");
+  chatAction("Attach media");
+  await vi.waitFor(() => expect(button(photo.name)).toBeDefined());
+  await pressOnTop(photo.name);
+  await vi.waitFor(() => expect(button(`Remove ${photo.name} from the selection`)).toBeDefined());
+  await pressOnTop("Attach selected files");
+  await vi.waitFor(() => expect(button(`Remove ${photo.name}`)).toBeDefined());
+  await chatsList(alpha);
+  await until(alpha, runtime, Chats, (s) => s.list.status === "Loaded");
+  await vi.waitFor(() => expect([button("Restore conversation: Dinner")?.disabled, button("New conversation")?.disabled]).toEqual([true, false]));
+  await leaveSettings(alpha, "Full");
+  await press(`Remove ${photo.name}`);
+  await until(alpha, runtime, Composer, (s) => s.editor.files === 0);
+  await chatsList(alpha);
+  await restore("Dinner");
+  await until(alpha, runtime, Composer, (s) => s.binding.conversation > 0 && s.slot === "Open" && s.draft.sync === "Kept");
+  expect(composerText()).toBe("Table for two");
+  expect(world.ask.said).toEqual([]);
 });
 
 it('Keeps my phone draft through restart and leaves it with my account (spec/app/assistant/composer.md, "Story: Keep what I am writing")', async () => {
@@ -1877,6 +1979,22 @@ describe("Ask Alpha edge flows", () => {
     await press("Try again");
     await vi.waitFor(() => expect(composerText()).toBe("Close my tabs"));
     expect(world.ask.said.length).toBe(said);
+  });
+
+  // spec/app/assistant/chats.md, "Story: Start a conversation, or fork one"; spec/app/assistant/composer.md, "Story: Send what I wrote"
+  it("a creation receipt naming an existing chat leaves the first message in its own draft", async () => {
+    const world = { ...scene(), phone: false };
+    world.ask.kept.set("c1", { roomId: "r1", title: "Earlier chat", messages: [] });
+    const { alpha, runtime } = await openAssistant(world);
+    await chatsList(alpha);
+    await until(alpha, runtime, Chats, (s) => s.list.status === "Loaded" && s.ids.length === 1);
+    await leaveSettings(alpha, "Full");
+    write("Private first message");
+    await until(alpha, runtime, Composer, (s) => s.editor.text && s.draft.sync === "Kept");
+    await press("Send");
+    await until(alpha, runtime, Chats, (s) => s.make.id > 0 && s.make.outcome !== "Sent" && s.list.status === "Loaded");
+    const result = await runtime.runPromise(Effect.flatMap(Chats, (chats) => chats.get()));
+    expect([result.chosen, composerText(), world.ask.said]).toEqual([0, "Private first message", []]);
   });
 
   // spec/app/assistant/chats.md, "Story: Start a conversation, or fork one"; spec/app/assistant/composer.md, "Story: Send what I wrote"

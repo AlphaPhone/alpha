@@ -6,6 +6,16 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 
+/** The visible Android IME on the default display, in the same screen coordinates as a physical tap. */
+export function visibleKeyboardFrame(displays: string): readonly [number, number, number, number] | undefined {
+  const display = displays.split(/(?=^\s*Display: mDisplayId=)/m).find((block) => /^\s*Display: mDisplayId=0\b/.test(block));
+  const state = display?.split("WindowInsetsStateController")[1]?.split("Control map:")[0];
+  const match = /^\s*InsetsSource\s+id=\S+\s+type=ime\s+frame=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\][^\n]*?\bvisible=true\b/m.exec(state ?? "");
+  if (!match) return undefined;
+  const frame: readonly [number, number, number, number] = [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4])];
+  return frame[2] > frame[0] && frame[3] > frame[1] ? frame : undefined;
+}
+
 /** The Alpha launcher's package on the phone. */
 export const ALPHA_PACKAGE = "ai.alphacompute.alphaphone";
 

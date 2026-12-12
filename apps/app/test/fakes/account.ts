@@ -1,21 +1,16 @@
 // spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/signIn.md, "Story: Choose how to sign in"; spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/google.md, "Story: See my Google accounts"
-import type { BillingSnapshot, PlanOffer, Referral } from "@elizaos/cloud";
+import type { BillingSnapshot, GoogleStatus, PlanOffer, Referral } from "@elizaos/cloud";
 import type { AgentEvents, AgentStatus, ElizaAgentPlugin, ElizaCloudPlugin, ElizaSignInPlugin, NativeCloudRequest } from "@elizaos/os-bridges";
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import type { InvoicePage } from "../../src/account/bridge.vibe";
 import { type Platform, phonePlatform } from "../../src/platform/platform.vibe";
+import { accountStatus } from "./inbox.ts";
 import { type Faked, plugIn, plugin, rejection, unavailableMessagesReview, unavailableWalletKeys } from "./phone.ts";
 import { type Route, answering } from "./routes.ts";
 
 /** Mutable Google account entry served by the fake Cloud Google endpoints. */
-export interface FakeGoogleEntry {
-  readonly connected: boolean;
-  readonly identity: { readonly email: string } | null;
-  readonly grantedCapabilities: readonly string[];
-  readonly connectionId: string | null;
-  readonly linkedAt: string | null;
-}
+export type FakeGoogleEntry = Pick<GoogleStatus, "connected" | "identity" | "grantedCapabilities" | "connectionId" | "linkedAt">;
 
 /** Mutable boundary state driving the fake native plugins and Cloud routes for Account tests. */
 export interface AccountScene {
@@ -56,6 +51,7 @@ export interface AccountScene {
   redeemOutcome: "ok" | "invalid" | "unavailable";
   applyReferralStatus: number;
   googleAccounts: FakeGoogleEntry[];
+  googleManagementUnavailable?: boolean;
   googleConnectAuthUrl: string;
   googleConnectRedirectUrls: Array<string | undefined>;
   googleConnectCapabilities: unknown[];
@@ -361,7 +357,15 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
       if (scene.applyReferralStatus !== 200) return Response.json({ error: { code: "referral_error" } }, { status: scene.applyReferralStatus });
       return Response.json({ success: true });
     },
-    (req, url) => (req.method === "GET" && url.pathname === "/api/v1/eliza/google/accounts" ? Response.json(scene.googleAccounts) : undefined),
+    (req, url) => {
+      if (req.method !== "GET" || url.pathname !== "/api/v1/eliza/google/status") return;
+      const [only] = scene.googleAccounts;
+      if (scene.googleAccounts.length > 1) return new Response(null, { status: 400 });
+      return Response.json(accountStatus(only?.connected && only.identity && only.connectionId
+        ? { email: only.identity.email, connection: only.connectionId, capabilities: only.grantedCapabilities } : undefined));
+    },
+    (req, url) => (req.method === "GET" && url.pathname === "/api/v1/eliza/google/accounts"
+      ? scene.googleManagementUnavailable ? new Response(null, { status: 503 }) : Response.json(scene.googleAccounts) : undefined),
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/eliza/google/connect/initiate") return undefined;
       if (scene.googleConnectStatus !== 200) return Response.json({ error: { code: "unavailable" } }, { status: scene.googleConnectStatus });
@@ -377,6 +381,7 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
     },
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/eliza/google/disconnect") return undefined;
+      if (scene.googleManagementUnavailable) return new Response(null, { status: 503 });
       return req.json().catch(() => ({})).then((raw) => {
         const body = raw as { grantId?: string };
         const grantId = body.grantId ?? "";

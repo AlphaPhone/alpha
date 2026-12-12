@@ -140,7 +140,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     private var displayedState: WalletUiState? = null
     private val screenFrames = WalletScreenFrames()
     private val placements = ScreenPlacements(WalletSheet.NONE) { currentScreen() }
-    private var topResumed = false
+    private var topResumed by mutableStateOf(false)
     private val pkpassPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         task.acceptPassResult(uri)
     }
@@ -207,10 +207,11 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
             val uiState by store.uiState.collectAsState()
             val contextSnapshot = remember(uiState) { WalletContextBuilder.fromState(uiState) }
 
-            LaunchedEffect(isActivityResumed, contextSnapshot) {
-                if (isActivityResumed && session === transport.ownerSession.value) {
-                    contextPublisher.publish(contextSnapshot)
-                }
+            LaunchedEffect(isActivityResumed, topResumed, uiState) {
+                if (session === activeSession && uiState.isForeground(
+                        topResumed && isActivityResumed, session, transport.ownerSession.value, store.uiState.value,
+                    )
+                ) contextPublisher.publish(contextSnapshot) else contextPublisher.clear()
             }
 
             LaunchedEffect(isActivityResumed, uiState.passBrightnessBoosted) {
@@ -297,6 +298,8 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
             )
 
             SideEffect {
+                if (uiState.requiresSecureWindow) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                else if (session === transport.ownerSession.value) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 displayedState = uiState
                 currentScreen()
             }
@@ -354,14 +357,16 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
 
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
         this.topResumed = topResumed
-        if (!topResumed) screenFrames.leave()
+        if (!topResumed) {
+            screenFrames.leave()
+            contextPublisher.clear()
+        }
         currentScreen()
     }
 
     override fun currentScreen(): WalletScreenFrame? {
         val state = displayedState?.takeIf {
-            topResumed && isActivityResumed && activeSession != null &&
-                activeSession === transport.ownerSession.value && it === store.uiState.value
+            it.isForeground(topResumed && isActivityResumed, activeSession, transport.ownerSession.value, store.uiState.value)
         }
         return screenFrames.capture(state, state?.let { placements.visible(it.activeSheet) }.orEmpty()).also(::screenRendered)
     }

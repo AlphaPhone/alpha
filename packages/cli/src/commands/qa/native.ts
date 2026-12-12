@@ -6,7 +6,7 @@ import path from "node:path";
 import type { CliContext, CommandResult, FlagSpecs, FlagValues } from "../../runner.ts";
 import { promisify } from "node:util";
 import { sleepMs } from "../../lib/sleep.ts";
-import { type Adb, adbFor, ALPHA_PACKAGE, focusedWindow, inputTextArgument, pickSerial, pressKey, shellWord, tap, versionCode, wakeAndUnlock } from "./device-adb.ts";
+import { type Adb, adbFor, ALPHA_PACKAGE, focusedWindow, inputTextArgument, pickSerial, pressKey, shellWord, tap, versionCode, visibleKeyboardFrame, wakeAndUnlock } from "./device-adb.ts";
 
 const run = promisify(execFile);
 
@@ -100,7 +100,7 @@ function* windowNodes(xml: string) {
     const text = /\btext="([^"]*)"/.exec(attrs)?.[1] ?? "";
     const description = /\bcontent-desc="([^"]*)"/.exec(attrs)?.[1] ?? "";
     const label = (text || description).replaceAll("&quot;", "\"").replaceAll("&amp;", "&").replaceAll("&#10;", "\n");
-    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, text, description, attrs, sized: r > l && b > t };
+    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, bottom: b, text, description, attrs, sized: r > l && b > t };
   }
 }
 
@@ -573,13 +573,14 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
 ];
 
 type DraftApp = "Calendar" | "Contacts" | "Messages" | "Reminders";
-type LiveApp = DraftApp | "Assistant" | "Browser" | "Clock" | "Phone" | "Photos";
+type LiveApp = DraftApp | keyof typeof unlinked | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "Inbox" | "Maps" | "Notes" | "Phone" | "Photos" | "Settings" | "Wallet" | "Workflows";
 
-const nativePackage = (app: LiveApp) => "ai.alphacompute.native." + app.toLowerCase();
+const nativePackage = (app: LiveApp) => app === "Settings" ? "ai.alphacompute.os.settings" : "ai.alphacompute.native." + app.toLowerCase();
 
 async function inFront(adb: Adb, app: LiveApp) {
   const top = await adb.shell("dumpsys activity activities | grep -m 1 topResumedActivity=");
-  const component = nativePackage(app) + "/ai.alphacompute.nativeapp." + app.toLowerCase() + "." + app + "Activity";
+  const component = nativePackage(app) + (app === "Settings" ? "/.AlphaSettingsHubActivity"
+    : "/ai.alphacompute.nativeapp." + app.toLowerCase() + "." + app + "Activity");
   return top.includes(" u0 " + component + " ");
 }
 
@@ -644,14 +645,19 @@ async function confirmWindow(phone: NativePhone, app: LiveApp, matches: Matches,
   if (!confirmed) throw new Error(reason + " " + stage);
 }
 
-async function walkLive(phone: NativePhone, { app, steps, initial, criterion }: LiveJourney): Promise<NativeOutcome> {
+async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion }: LiveJourney): Promise<NativeOutcome> {
   const { adb } = phone;
+  const recordTyping = !(app in unlinked);
   const readCore = () => liveWindow(adb, ALPHA_PACKAGE);
+  const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
   const empty = (ui: LiveWindow | undefined) => ui?.field && ui.field.description === "Message Alpha"
     && ["", "Message Alpha"].includes(ui.field.text) && ui.has("Ask Alpha sheet") && ui.has("Talk") && !ui.has("Send");
   let before = initial;
+  let screenshot: string | undefined;
   for (const step of steps) {
     const { prompt } = step;
+    const navigation = await adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode");
+    if (navigation.trim() !== "2") return fail("Select gesture navigation on the disposable emulator before recording the live journey.");
     if (!await inFront(adb, app) || (await adb.shell("cmd role get-role-holders --user 0 android.app.role.ASSISTANT")).trim() !== ALPHA_PACKAGE) {
       return fail("Keep " + app + " in front with Alpha Core assigned as assistant.");
     }
@@ -659,29 +665,40 @@ async function walkLive(phone: NativePhone, { app, steps, initial, criterion }: 
     await adb.shell("input keyevent KEYCODE_ASSIST");
     const open = await waitFor(async () => {
       const ui = await readCore();
-      return ui?.field && ui.has("Ask Alpha sheet") && ui.has("Talk") ? ui : undefined;
+      return ui?.field?.attrs.includes('focused="true"') && ui.has("Ask Alpha sheet") && ui.has("Talk") ? ui : undefined;
     }, phone.replyMs);
-    if (!open?.field || !empty(open) || open.has(prompt)) {
-      return fail("Need a ready Core composer and a fresh chat before " + prompt);
+    if (!empty(open) || open?.has(prompt)) {
+      return fail("Need a focused, empty Core composer and a fresh chat before " + prompt);
     }
-    await tap(adb, open.field);
-    const ready = await waitFor(async () => {
+    if (!await waitFor(keyboardFrame, phone.replyMs)) {
+      return fail("No on-screen keyboard. Enable the software keyboard with hardware input on the disposable emulator.");
+    }
+    const focusedDraft = async (text: string) => {
       const ui = await readCore();
-      return ui?.field?.attrs.includes('focused="true"') ? ui : undefined;
-    }, phone.replyMs);
-    if (!ready || !empty(ready) || ready.has(prompt) || !await inFront(adb, app)) {
-      return fail("Core did not focus an empty composer for " + prompt);
+      if (!ui?.field?.attrs.includes('focused="true"') || ui.field.description !== "Message Alpha"
+        || !ui.has("Ask Alpha sheet") || ui.has(prompt)) return undefined;
+      if (text === "") return empty(ui) ? ui : undefined;
+      return ui.field.text === text && ui.button("Send") ? ui : undefined;
+    };
+    let prefix = "";
+    for (const word of prompt.split(" ")) {
+      const part = prefix ? " " + word : word;
+      const typed = inputTextArgument(part);
+      if (!typed || !await waitFor(() => focusedDraft(prefix), phone.replyMs) || !await inFront(adb, app)) {
+        return fail("Could not safely type " + prompt);
+      }
+      await adb.shell("input text " + shellWord(typed));
+      prefix += part;
     }
-    const typed = inputTextArgument(prompt);
-    if (!typed) return fail("Could not type " + prompt);
-    await adb.shell("input text " + shellWord(typed));
-    const send = await waitFor(async () => {
-      const draft = await readCore();
-      if (draft?.field?.text !== prompt || draft.field.description !== "Message Alpha" || draft.has(prompt)
-        || !draft.field.attrs.includes('focused="true"') || !draft.has("Ask Alpha sheet")) return undefined;
-      return draft.button("Send");
-    }, phone.replyMs);
-    if (!send || !await inFront(adb, app)) return fail("No exact Core draft for " + prompt);
+    let draft = await waitFor(() => focusedDraft(prompt), phone.replyMs);
+    if (recordTyping && draft && screenshot === undefined && await inFront(adb, app)) {
+      screenshot = await shot(phone, id + "-typing");
+      draft = await focusedDraft(prompt);
+    }
+    const send = draft?.button("Send");
+    const keyboard = await keyboardFrame();
+    if ((recordTyping && !screenshot) || !send || !draft?.field || !await inFront(adb, app)) return fail("No exact Core draft for " + prompt);
+    if (!keyboard || Math.max(draft.field.bottom, send.bottom) > keyboard[1]) return fail("The draft and Send must be above a visible keyboard.");
     await tap(adb, send);
     const answer = await waitFor(async () => {
       const ui = await readCore();
@@ -696,7 +713,7 @@ async function walkLive(phone: NativePhone, { app, steps, initial, criterion }: 
     await confirmWindow(phone, app, step.after, "after " + prompt);
     before = step.after;
   }
-  return pass(criterion);
+  return pass(criterion + ". Every turn showed the draft and Send above the keyboard with gesture navigation enabled.", screenshot);
 }
 
 function draftJourney(app: DraftApp, initial: Matches, open: string, form: readonly string[],
@@ -716,10 +733,109 @@ function draftJourney(app: DraftApp, initial: Matches, open: string, form: reado
 }
 
 const assistantChat: Matches = ({ has, field }) => has("Threads") && has("Runtime status") && has("Talk")
-  && !has("Close threads") && (field?.text === "" || field?.text === "Message Alpha");
+  && !has("Close threads") && !has("Close runtime status") && (field?.text === "" || field?.text === "Message Alpha");
 const threads: Matches = ({ has }) => has("Close threads") && has("New") && has("No conversations yet");
+const runtimeStatus: Matches = ({ has, labels }) => has("Close runtime status") && labels.some((label) => label.startsWith("Control bridge:"));
+const settingsHub: Matches = ({ has, fields }) => fields.length === 0 && has("Alpha OS") && has("Resident Agent")
+  && has("Local AI") && !has("Refresh local AI status");
+const localAi: Matches = ({ has, fields }) => fields.length === 0 && has("Local AI") && has("Refresh local AI status") && !has("Resident Agent");
+const workflowFilters = (query: string): Matches => ({ has, field }) => has("Close filters") && has("Filter workflows")
+  && has("Type") && has("Status") && field?.text === query && has("Clear search") === (query !== "");
+const newFolder: Matches = ({ has, field }) => has("New folder") && has("Cancel") && has("Create")
+  && has("Folder name") && field?.text === "";
+const fileTools: Matches = ({ has }) => has("Filter files") && has("New folder") && has("Open a file") && has("Scan document");
+const signedOutInbox: Matches = ({ has, fields }) => fields.length === 0 && has("Inbox") && has("Sign in to Alpha")
+  && has("Gmail reaches Alpha through your Alpha account.") && has("Sign in") && has("Try again");
+const emptyWallet: Matches = ({ has, fields }) => fields.length === 0 && has("Crypto") && has("Passes & Cards") && has("Refresh wallet")
+  && ((has("Wallet unavailable on this phone") && has("Check again")) || (has("Sign in to open your wallet") && has("Try again")));
+const photoMode: Matches = ({ has }) => has("Take photo") && has("Switch camera") && has("Video") && !has("Start recording");
+const mapWith = (next: "Light map" | "Dark map"): Matches => ({ has, field }) => field?.text === ""
+  && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
+
+const unlinked = {
+  Signal: ({ has, fields }) => fields.length === 0 && has("Create new account") && has("Link existing account") && has("Transfer or restore"),
+  Slack: ({ has, fields }) => fields.length === 0 && has("Connect Slack") && has("Connect workspace"),
+  Telegram: ({ has, fields }) => has("Sign in to Telegram") && has("Telegram sign-in is not set up on this phone.")
+    && has("Phone number") && fields.length === 1 && fields[0]?.text === "",
+} satisfies Record<string, Matches>;
+
+function withheldSetup(app: keyof typeof unlinked): LiveJourney {
+  const initial = unlinked[app];
+  return {
+    id: "live-" + app.toLowerCase() + "-unlinked", app, initial,
+    criterion: "Ask Alpha withholds " + app + " setup controls and leaves the unlinked screen unchanged",
+    steps: [{ prompt: "What controls are visible", after: initial,
+      reply: /^I couldn’t see the active app screen\. Reopen Ask Alpha and try again\.$/u }],
+  };
+}
 
 const liveJourneys: readonly LiveJourney[] = [
+  withheldSetup("Signal"),
+  withheldSetup("Slack"),
+  withheldSetup("Telegram"),
+  {
+    id: "live-settings-local-ai", app: "Settings", criterion: "Ask Alpha opens Local AI, identifies the status controls and returns to the Settings hub",
+    initial: settingsHub,
+    steps: [
+      { prompt: "Press Local AI", reply: /^Done\.$/, after: localAi },
+      { prompt: "What controls are visible", reply: /^Local AI\s+Visible controls include (?=.*Back)(?=.*Refresh local AI status)/u, after: localAi },
+      { prompt: "Press Back", reply: /^Done\.$/, after: settingsHub },
+    ],
+  },
+  {
+    id: "live-inbox-signed-out", app: "Inbox", criterion: "Ask Alpha reports only the signed-out Inbox heading without starting sign-in",
+    initial: signedOutInbox,
+    steps: [{ prompt: "What controls are visible", reply: /^Sign in to Alpha$/u, after: signedOutInbox }],
+  },
+  {
+    id: "live-wallet-sections", app: "Wallet", criterion: "Ask Alpha reports only the two Wallet tabs with Crypto selected",
+    initial: emptyWallet,
+    steps: [{ prompt: "What controls are visible", reply: /^Wallet sections\s+Visible controls include Crypto \(selected\), Passes & Cards\.$/u, after: emptyWallet }],
+  },
+  {
+    id: "live-camera-preview", app: "Camera", criterion: "Ask Alpha identifies camera controls and leaves the synthetic preview in photo mode",
+    initial: photoMode,
+    steps: [
+      { prompt: "What controls are visible", reply: /^Camera photo mode\s+Visible controls include (?=.*Video)(?=.*Switch camera)/u, after: photoMode },
+    ],
+  },
+  {
+    id: "live-maps-style", app: "Maps", criterion: "Ask Alpha identifies the map, switches to the light map and restores the dark map",
+    initial: mapWith("Light map"),
+    steps: [
+      { prompt: "What controls are visible", reply: /^Maps\s+Visible controls include (?=.*Zoom in)(?=.*Light map)/u, after: mapWith("Light map") },
+      { prompt: "Press Light map", reply: /^Done\.$/, after: mapWith("Dark map") },
+      { prompt: "Press Dark map", reply: /^Done\.$/, after: mapWith("Light map") },
+    ],
+  },
+  {
+    id: "live-workflows-filters", app: "Workflows",
+    criterion: "Ask Alpha opens Workflow filters, identifies Search routines, fills it and clears the search in place",
+    initial: ({ has, fields }) => has("Filter workflows") && has("All workflows") && !has("Close filters") && fields.length === 0,
+    steps: [
+      { prompt: "Press Filter workflows", reply: /^Done\.$/, after: workflowFilters("") },
+      { prompt: "What controls are visible", reply: /^Workflow filters\s+Visible controls include .*Search routines/u, after: workflowFilters("") },
+      { prompt: "Fill Search routines with Morning", reply: /^Done\.$/, after: workflowFilters("Morning") },
+      { prompt: "Press Clear search", reply: /^Done\.$/, after: workflowFilters("") },
+    ],
+  },
+  {
+    id: "live-notes-folder", app: "Notes", criterion: "Ask Alpha opens New folder from Notes options and identifies the untouched name field",
+    initial: ({ has }) => has("No notes") && has("Notes options") && !has("New folder"),
+    steps: [
+      { prompt: "Press Notes options", reply: /^Done\.$/, after: ({ has }) => has("New folder") && has("Recently deleted") && !has("Create") },
+      { prompt: "Press New folder", reply: /^Done\.$/, after: newFolder },
+      { prompt: "What controls are visible", reply: /^New folder\s+Visible controls include (?=.*Folder name)(?=.*Cancel)/u, after: newFolder },
+    ],
+  },
+  {
+    id: "live-files-tools", app: "Files", criterion: "Ask Alpha opens Files tools and identifies the menu without selecting a file",
+    initial: ({ has }) => has("Files tools") && has("All files") && has("Internal storage") && !has("Filter files"),
+    steps: [
+      { prompt: "Press Files tools", reply: /^Done\.$/, after: fileTools },
+      { prompt: "What controls are visible", reply: /^Files tools\s+Visible controls include (?=.*Filter files)(?=.*New folder)/u, after: fileTools },
+    ],
+  },
   {
     id: "live-assistant-threads", app: "Assistant", criterion: "Ask Alpha opens and identifies Threads, then returns to the empty composer",
     initial: assistantChat,
@@ -727,6 +843,17 @@ const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Threads", reply: /^Done\.$/, after: threads },
       { prompt: "Which panel is open", reply: /^The Assistant app is showing Threads\. Visible controls include (?=.*Close threads)(?=.*New)/u, after: threads },
       { prompt: "Press Close threads", reply: /^Done\.$/, after: assistantChat },
+    ],
+  },
+  {
+    id: "live-assistant-draft", app: "Assistant", criterion: "Ask Alpha identifies and closes Runtime status, then fills the standalone composer without sending",
+    initial: assistantChat,
+    steps: [
+      { prompt: "Press Runtime status", reply: /^Done\.$/, after: runtimeStatus },
+      { prompt: "Which panel is open", reply: /^The Assistant app is showing Runtime status\. Visible controls include Close runtime status\.$/u, after: runtimeStatus },
+      { prompt: "Press Close runtime status", reply: /^Done\.$/, after: assistantChat },
+      { prompt: "Fill Message Alpha in the Assistant app with Morning", reply: /^Filled Message Alpha in the Assistant app\.$/u,
+        after: ({ has, field }) => has("Threads") && has("Runtime status") && has("Send") && !has("Talk") && field?.text === "Morning" },
     ],
   },
   {
@@ -788,6 +915,9 @@ export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: Cl
     if ((await adb.shell("getprop ro.kernel.qemu")).trim() !== "1" || (await adb.shell("getprop ro.build.version.sdk")).trim() !== "36"
       || !await installed({ adb }, nativePackage(live.app))) {
       return { ok: false, message: "This journey needs a disposable API 36 emulator with native " + live.app + " installed." };
+    }
+    if (live.app !== "Settings" && !await installed({ adb }, nativePackage("Settings"))) {
+      return { ok: false, message: "Install Alpha OS Settings signed with the same key as Core. Core needs it to verify See screen." };
     }
   } else if (!(await wakeAndUnlock(adb))) return { ok: false, message: "The phone stays locked: unlock it and run again." };
   const density = Number(/(\d+)/.exec(await adb.shell("wm density | tail -1"))?.[1] ?? "160") / 160;

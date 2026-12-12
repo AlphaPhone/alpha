@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { expect, it } from "vitest";
-import { elizaOwner, mountCoreScreen, onScreen } from "./eliza/conversation.ts";
+import { elizaOwner, expectCoreReview, mountCoreScreen, onScreen } from "./eliza/conversation.ts";
 
 const resident = elizaOwner("core-notes-reviewed-done");
 
@@ -33,7 +33,8 @@ it('Approves the current saved checklist Done press (spec/app/assistant/context.
       await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation: { type: "screen_press", label: "Done" } } }, text);
       await mine.script({ kind: "text", parts: ["[answer] I can close the checklist."] }, text);
       host.turn(id, text);
-      await onScreen(() => expect(host.card()).toMatchObject({ id, title: "Press “Done”", action: exact }), 60_000);
+      await expectCoreReview(host, id);
+      expect(host.card()).toMatchObject({ id, title: "Press “Done”", action: exact });
       expect([open, actions]).toEqual([true, []]);
       host.decide(approved);
       await onScreen(() => expect(host.replies.find((reply) => reply.id === id && reply.kind === "finished")).toBeDefined(), 60_000);

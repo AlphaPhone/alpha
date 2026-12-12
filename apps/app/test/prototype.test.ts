@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { type Browser, chromium } from "playwright";
 import { afterAll, beforeAll, expect, it, onTestFinished } from "vitest";
+import { touch } from "./capture/flows/shell.ts";
 
 let browser: Browser;
 beforeAll(async () => { browser = await chromium.launch(); });
@@ -51,7 +52,7 @@ it('Restores each default app separately (spec/app/phone/details.md, "Story: Kee
   expect(await action("roleAsked").count()).toBe(0);
 });
 
-it('Keeps my draft when declining or answering a ring (spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha")', async () => {
+it('Keeps my draft when declining, answering and hanging up (spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha"; spec/app/phone/comms.md, "Story: Never lose End")', async () => {
   const { action, phone, scenario } = await preview("index");
   const draft = phone.getByRole("textbox", { name: "Ask Alpha" });
   const ongoing = phone.getByRole("region", { name: "Ongoing call" });
@@ -62,6 +63,12 @@ it('Keeps my draft when declining or answering a ring (spec/app/phone/comms.md, 
     expect(await action("ringChosen").count()).toBe(0);
     expect(await ongoing.count()).toBe(response === "Answer" ? 1 : 0);
     expect(await draft.inputValue()).toBe("Remind me to call back");
+    if (response === "Answer") {
+      const end = ongoing.getByRole("button", { name: "End call" });
+      await end.click();
+      expect(await end.count()).toBe(0);
+      expect(await draft.inputValue()).toBe("Remind me to call back");
+    }
   }
 });
 
@@ -171,6 +178,28 @@ it('Closes each Android entry through its own action (spec/app/startup/index.md,
   }
 });
 
+it('Dismisses a review only after a downward pull without deciding the request (spec/app/shell/gestures.md, "Story: Put a sheet away with a finger")', async () => {
+  const { action, page, phone } = await preview("approvals");
+  const sheet = action("sheetRelease").and(phone.getByRole("dialog"));
+  const first = await action("approve").getAttribute("data-req-id");
+  expect(first).toBeTruthy();
+  const pull = async (distance: number) => {
+    const { x, y, scale } = await sheet.evaluate((panel) => {
+      if (!(panel instanceof HTMLElement)) throw new Error("missing approval sheet");
+      const box = panel.getBoundingClientRect();
+      const scale = box.height / panel.offsetHeight;
+      return { x: box.x + box.width / 2, y: box.y + 12 * scale, scale };
+    });
+    await touch(page, [[x, y], [x, y + 24 * scale], [x, y + distance * scale]]);
+  };
+  await pull(40);
+  await sheet.evaluate((panel) => Promise.all(panel.getAnimations().map((animation) => animation.finished)).then(() => undefined));
+  expect(await action("approve").getAttribute("data-req-id")).toBe(first);
+  await pull(104);
+  await sheet.waitFor({ state: "detached", timeout: 5000 });
+  expect(await phone.getByText(/^(Approved|Declined): /).count()).toBe(0);
+});
+
 it('Moves to the next request after each decision (spec/app/approvals/proposal.md, "Story: Decide"; spec/app/approvals/index.md, "Story: One action at a time")', async () => {
   const { action, phone } = await preview("approvals");
   const approve = action("approve");
@@ -181,6 +210,32 @@ it('Moves to the next request after each decision (spec/app/approvals/proposal.m
   expect(next).not.toBe(first);
   await approve.click();
   expect(new Set([first, next, await decline.getAttribute("data-req-id")]).size).toBe(3);
+});
+
+it('Shows the installed model only while it is active on this phone (spec/app/account/provider.md, "Story: See where my requests go")', async () => {
+  const { phone } = await preview("account");
+  await phone.getByRole("tab", { name: "AI", exact: true }).click();
+  const card = phone.locator('[data-proto-id="ai-model-mode-card"]');
+  const catalog = phone.locator('[data-proto-id="ai-local-models"]');
+  const unload = catalog.getByRole("button", { name: "Unload" });
+  expect(await unload.count()).toBe(0);
+  const gemma = catalog.locator('[data-proto-id="ai-model-gemma-4-e2b-it-q4"]');
+  await gemma.getByRole("button", { name: "Activate" }).click();
+  await card.getByText("Gemma 4 E2B IT (Q4_0) runs on this phone.").waitFor();
+  expect(await unload.count()).toBe(1);
+  await card.getByRole("tab", { name: "Alpha Cloud" }).click();
+  expect(await unload.count()).toBe(0);
+  await card.getByRole("tab", { name: "On-Device" }).click();
+  await card.getByText("Activate a downloaded chat model to finish setup.").waitFor();
+  await gemma.getByRole("button", { name: "Activate" }).click();
+  await unload.click();
+  await gemma.getByRole("button", { name: "Activate" }).waitFor();
+  const embedding = catalog.locator('[data-proto-id="ai-model-bge-small-en-v1.5"]');
+  await embedding.getByRole("button", { name: "Download" }).click();
+  const activate = embedding.getByRole("button", { name: "Activate" });
+  await activate.waitFor();
+  expect(await activate.isDisabled()).toBe(true);
+  expect(await unload.count()).toBe(0);
 });
 
 it('Keeps the session when signing out is cancelled (spec/app/account/session.md, "Story: Sign out")', async () => {

@@ -44,7 +44,7 @@ interface ReplyFailureProps {
   cutOff?: CutOff;
   runtime?: LocalModelReadinessRuntime;
   onRetry?: () => void;
-  onSettings?: () => void;
+  onSettings?: (action: "funding" | "signIn") => void;
 }
 
 /** The agent's reason a reply stopped and the action available for it. */
@@ -59,7 +59,7 @@ export const ReplyFailure = memo(function ReplyFailure({ kind, fix = "NoFix", wa
     card={action === undefined || !fixShown(fix, kind)
       ? { kind: "plain", text: detail === undefined ? title : `${title}. ${detail}` }
       : { kind: "action", action, title, ...(detail === undefined ? {} : { detail }), ...(action === "funding" ? { label: "Manage plan" } : action === "retry" ? { label: "Try again" } : {}) }}
-    onAct={action === "retry" ? onRetry : action !== undefined ? onSettings : undefined}
+    onAct={action === "retry" ? onRetry : action !== undefined && onSettings ? () => onSettings(action) : undefined}
   />;
 });
 

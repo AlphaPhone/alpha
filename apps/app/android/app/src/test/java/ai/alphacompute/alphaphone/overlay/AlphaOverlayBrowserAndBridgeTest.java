@@ -334,6 +334,21 @@ public final class AlphaOverlayBrowserAndBridgeTest {
         }
     }
 
+    @Test public void coreScreenDispatchRechecksAttachmentAndLeaseWhenTheProviderReturns() {
+        var visible = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var lease = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var checked = new AlphaOverlayCapacitorBridge.ScreenDispatch(visible::get, lease::get);
+        assertTrue(checked.current());
+        lease.set(false);
+        assertFalse(checked.current());
+        lease.set(true);
+        visible.set(false);
+        assertFalse(checked.current());
+        assertFalse(new AlphaOverlayCapacitorBridge.ScreenDispatch(visible::get, () -> {
+            throw new AssertionError("Detached screen must not be consulted");
+        }).current());
+    }
+
     @Test public void coreScreenCapacitorBridgeEnrichesConversationTurnAndPreservesNotesObservation() throws Exception {
         JSONObject incoming = new JSONObject()
             .put("text", "Open Browser to example.com")

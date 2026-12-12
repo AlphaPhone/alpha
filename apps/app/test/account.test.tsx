@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { InferenceNotice } from "../src/assistant/InferenceNotice.tsx";
 // spec/app/account/index.md, "Story: Have the agent running"; spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/signIn.md, "Story: Sign in with a code"; spec/app/account/provider.md, "Story: Use my own key"; spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"; spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/codes.md, "Story: Redeem a code"; spec/app/account/google.md, "Story: See my Google accounts"; spec/app/account/access.md, "Story: Decide what the agent may change in Google"; spec/app/account/outside.md, "Story: Keep the agent out of my account"; spec/app/account/records.md, "Story: Restart after a failure that kept records"
 import { type Context, Effect, Exit, Layer, type ManagedRuntime, Schema, Stream } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
@@ -29,7 +30,7 @@ import { normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileLive, profileShelf } from "../src/account/profile.vibe";
 import { shownSection } from "../src/account/sections.vibe";
 import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
-import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY, saveIosAgentHostConfig, saveIosPairedMacName } from "../src/platform/index.vibe";
+import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY, activateLocalModel, readStoredLlmMode, readStoredLocalModel, saveIosAgentHostConfig, saveIosPairedMacName } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
 import { From, rooted, storeKey, together, untimed, whole } from "../src/runtime/index.vibe";
@@ -274,7 +275,7 @@ async function onIosAccount(alpha: Alpha, detach: () => void, check: (statusHost
   try {
     if (showStatus) {
       await drawn(() => {
-        statusRoot.render(<AccountStatus alpha={alpha} />);
+        statusRoot.render(<><AccountStatus alpha={alpha} /><InferenceNotice runtime={accountRuntime(alpha)} /></>);
       });
     }
     await drawn(() => alpha.runtime.runPromise(openAccount("Settings")));
@@ -772,10 +773,24 @@ describe("Account", () => {
     expect(screenRunNow({ type: "screen_press", label: "Confirm disconnect" }, false,
       screenVisit(review, "Press Confirm disconnect"))).toBe("ControlNotRun");
     expect(scene.disconnectedGrantIds).toEqual([]);
+    // spec/app/account/google.md, "Only a disconnect the readback confirmed leaves an account's sync paused"
+    scene.googleManagementUnavailable = true;
+    await press("Confirm disconnect");
+    await waitFor(runtime, Google.Machine, (g) => g.work === "Resting" && !g.review.showing);
+    const unconfirmed = await runtime.runPromise(Google.Machine.use((m) => m.get()));
+    expect([unconfirmed.note, unconfirmed.list.status, unconfirmed.paused]).toEqual(["Unconfirmed", "Failed", firstId]);
+    const shelf = () => runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot())));
+    expect(shelf()).toMatchObject({ pausedSyncAccounts: [firstId], forgottenMailAccounts: [], googleAccounts: [{ id: firstId }] });
+    scene.googleManagementUnavailable = false;
+    await seen(false);
+    await seen(true);
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
+    await vi.waitFor(() => expect(shelf().pausedSyncAccounts).toEqual([]));
+    await press("Disconnect");
     await press("Confirm disconnect");
     await waitFor(runtime, Google.Machine, (g) => g.note === "Disconnected" && g.links.length === 0);
     expect(scene.disconnectedGrantIds).toEqual(["conn-1"]);
-    const shelfAfter = runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot())));
+    const shelfAfter = shelf();
     expect(shelfAfter.pausedSyncAccounts).toContain(firstId);
     expect(shelfAfter.forgottenMailAccounts).toContain(firstId);
   });
@@ -1144,6 +1159,25 @@ describe("Account", () => {
     });
   });
 
+  it("changes routing only after the native engine loads the requested model (spec/app/account/provider.md, \"Story: See where my requests go\")", async () => {
+    const modelId = "qwen3.5-4b-q4";
+    const ready = { ok: true, loaded: true, activeModelId: modelId, activeStatus: "ready" };
+    let response: unknown;
+    const { runtime } = await bootFreeAccount({
+      localLlm: () => ({ activate: async () => response }),
+    });
+    const selection = async () => [await runtime.runPromise(readStoredLlmMode()), await runtime.runPromise(readStoredLocalModel())];
+    const original = await selection();
+    for (response of [undefined, { ...ready, ok: false }, { ...ready, activeModelId: DEFAULT_LOCAL_MODEL_ID },
+      { ...ready, activeStatus: "failed" }, { ...ready, loaded: false }, { ...ready, loaded: undefined }]) {
+      expect(await runtime.runPromise(activateLocalModel(modelId))).toBe(false);
+      expect(await selection()).toEqual(original);
+    }
+    response = ready;
+    expect(await runtime.runPromise(activateLocalModel(modelId))).toBe(true);
+    expect(await selection()).toEqual(["local", modelId]);
+  });
+
   it("exposes 3-way AI mode switcher, Gemma 4 catalog, and Billing review-to-Stripe checkout inside AccountPanel (spec/app/account/billing.md, \"Story: Pay in the browser\")", async () => {
     const deleted: string[] = [];
     let canDelete = false;
@@ -1398,6 +1432,7 @@ describe("Account", () => {
     }
   });
 
+  // spec/app/assistant/context.md, "Story: Know when my words leave the phone"
   it("switches cleanly across iOS API Key, Mac, Cloud modes and collapsible Cartesia Voice without exposing raw URLs, UUIDs, or writing keys to localStorage (spec/app/account/provider.md, \"Story: Use my own key\")", async () => {
     saveIosAgentHostConfig({ mode: "on-device", remoteUrl: "", hasToken: false });
     saveIosPairedMacName("");
@@ -1530,6 +1565,8 @@ describe("Account", () => {
       expect(directLlmCard).not.toBeNull();
       expect(document.getElementById("ios-direct-llm-base-url")).toBeNull();
       expect(directLlmCard.textContent).toContain("gpt-oss-120b");
+      const destination = () => statusHost.querySelector("[data-alpha-inference]")?.textContent;
+      expect(destination()).toBeUndefined();
 
       const llmAdvancedBtn = Array.from(directLlmCard.querySelectorAll("button")).find((btn) => btn.textContent?.includes("Advanced"));
       await drawn(() => { llmAdvancedBtn?.click(); });
@@ -1559,6 +1596,7 @@ describe("Account", () => {
         expect(document.querySelector('[data-testid="ios-active-engine-banner"]')?.textContent).toContain("Cerebras · qwen-3.8-27b");
         expect(statusHost.textContent).toContain("Cerebras · qwen-3.8-27b");
         expect(directLlmCard.textContent).toContain("Saved in Keychain: csk-...9999");
+        expect(destination()).toBe("Prompts and the context you share go to Cerebras using your key.");
       });
       expect(savedLlmPayloads[0]).toMatchObject({
         enabled: true,

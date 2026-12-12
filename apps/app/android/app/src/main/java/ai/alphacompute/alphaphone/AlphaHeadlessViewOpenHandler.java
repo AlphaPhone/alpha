@@ -70,6 +70,7 @@ public final class AlphaHeadlessViewOpenHandler {
     private static final String VIEW_TYPE_MAPS_HANDOFF = "maps-handoff";
     private static final String VIEW_TYPE_BROWSER_COMMAND = "browser-command";
     private static final String MAPS_HANDOFF_SUBVIEW_PREFIX = "maps-handoff:";
+    private static final String PLACE_NEAR = "place-near";
     private static final String VIEW_FEED_OWNER = "alpha-headless-view-feed";
     private static final String CAPABILITY_BROWSER_COMMAND = "browser-command";
     public static final String OS_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
@@ -179,7 +180,7 @@ public final class AlphaHeadlessViewOpenHandler {
         String requestKey
     ) {}
 
-    /** Prepared Resident Agent {@code MAPS_NAVIGATION_START} or {@code MAPS_SELECT} handoff. */
+    /** Prepared Maps search, selection or navigation handoff. */
     public record PreparedMapsHandoff(
         String action,
         boolean startNavigation,
@@ -189,6 +190,7 @@ public final class AlphaHeadlessViewOpenHandler {
         Double latitude,
         Double longitude,
         String travelMode,
+        boolean nearPhone,
         String requestKey
     ) {
         public String buildAlphaUri() {
@@ -236,6 +238,7 @@ public final class AlphaHeadlessViewOpenHandler {
                     .put("view", "Maps")
                     .put("action", startNavigation ? "navigate" : (isSearch ? "search" : "place"));
                 if (isSearch && name != null && !name.isBlank()) obj.put("query", name.trim());
+                if (isSearch && nearPhone) obj.put("intent", PLACE_NEAR);
                 if (name != null && !name.isBlank()) obj.put("name", name.trim());
                 if (address != null && !address.isBlank()) obj.put("address", address.trim());
                 if (providerPlaceId != null && !providerPlaceId.isBlank()) {
@@ -260,6 +263,7 @@ public final class AlphaHeadlessViewOpenHandler {
                     .put("action", action == null ? "" : action)
                     .put("startNavigation", startNavigation)
                     .put("requestKey", requestKey == null ? "" : requestKey);
+                if (nearPhone) obj.put("intent", PLACE_NEAR);
                 if (name != null && !name.isBlank()) obj.put("name", name);
                 if (address != null && !address.isBlank()) obj.put("address", address);
                 if (providerPlaceId != null && !providerPlaceId.isBlank()) obj.put("providerPlaceId", providerPlaceId);
@@ -288,6 +292,9 @@ public final class AlphaHeadlessViewOpenHandler {
                 if (lat != null && !Double.isFinite(lat)) lat = null;
                 if (lng != null && !Double.isFinite(lng)) lng = null;
                 String travelMode = blankToNull(obj.optString("travelMode", ""));
+                boolean nearPhone = PLACE_NEAR.equals(obj.opt("intent"));
+                if (obj.has("intent") && (!nearPhone || !"MAPS_PLACE".equals(action) || startNav
+                    || obj.has("latitude") || obj.has("longitude"))) return null;
                 String requestKey = obj.optString("requestKey", "").trim();
                 PreparedMapsHandoff parsed = new PreparedMapsHandoff(
                     action,
@@ -298,6 +305,7 @@ public final class AlphaHeadlessViewOpenHandler {
                     lat,
                     lng,
                     travelMode,
+                    nearPhone,
                     requestKey
                 );
                 return parsed.buildAlphaUri().isEmpty() ? null : parsed;
@@ -1580,6 +1588,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 lat,
                 lng,
                 travelMode,
+                false,
                 ""
             );
             String deepUri = provisional.buildAlphaUri();
@@ -1598,10 +1607,16 @@ public final class AlphaHeadlessViewOpenHandler {
                 lat,
                 lng,
                 travelMode,
+                false,
                 requestKey
             );
         }
         return matched;
+    }
+
+    private static boolean asksForNearbyPlaces(JSONObject scope, JSONObject card) {
+        return card != null && "awaiting-location".equals(scope.opt("state"))
+            && "locate".equals(card.opt("kind")) && PLACE_NEAR.equals(card.opt("intent"));
     }
 
     /** Extracts a {@code MAPS_PLACE} search query handoff to pair with an explicit {@code VIEWS("maps")} open. */
@@ -1624,8 +1639,13 @@ public final class AlphaHeadlessViewOpenHandler {
                 if (values != null) scope = values;
             }
             JSONObject card = scope.optJSONObject("card");
+            boolean nearPhone = asksForNearbyPlaces(scope, card);
             String query = blankToNull(scope.optString("query", ""));
-            if (query == null && card != null) query = blankToNull(card.optString("query", ""));
+            if (card != null && (query == null || nearPhone)) {
+                String cardQuery = blankToNull(card.optString("query", ""));
+                if (cardQuery != null) query = cardQuery;
+            }
+            if (nearPhone && query == null) continue;
             Double lat = null;
             Double lng = null;
             if (card != null && "places".equals(card.optString("kind")) && !card.isNull("near")) {
@@ -1652,7 +1672,7 @@ public final class AlphaHeadlessViewOpenHandler {
             }
             if (query == null) continue;
             PreparedMapsHandoff provisional = new PreparedMapsHandoff(
-                "MAPS_PLACE", false, query, null, null, lat, lng, null, ""
+                "MAPS_PLACE", false, query, null, null, lat, lng, null, nearPhone, ""
             );
             String deepUri = provisional.buildAlphaUri();
             if (deepUri.isEmpty()) continue;
@@ -1662,7 +1682,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 : (!safeTurnKey.isEmpty() ? safeTurnKey : "epoch-" + currentTurnEpoch(expectedClientId));
             String requestKey = VIEW_TYPE_MAPS_HANDOFF + "|" + expectedClientId + "|" + scopeToken + "|" + deepUri;
             matched = new PreparedMapsHandoff(
-                "MAPS_PLACE", false, query, null, null, lat, lng, null, requestKey
+                "MAPS_PLACE", false, query, null, null, lat, lng, null, nearPhone, requestKey
             );
         }
         return matched;
@@ -1690,11 +1710,12 @@ public final class AlphaHeadlessViewOpenHandler {
             if (!"awaiting-location".equals(scope.optString("state", "").trim())) continue;
             JSONObject cardObj = scope.optJSONObject("card");
             if (cardObj == null || !"locate".equals(cardObj.optString("kind", "").trim())) continue;
+            boolean nearPhone = asksForNearbyPlaces(scope, cardObj);
             String query = blankToNull(cardObj.optString("query", ""));
             if (query == null) query = blankToNull(scope.optString("query", ""));
             if (query == null) continue;
             PreparedMapsHandoff provisional = new PreparedMapsHandoff(
-                "MAPS_PLACE", false, query, null, null, null, null, null, ""
+                "MAPS_PLACE", false, query, null, null, null, null, null, nearPhone, ""
             );
             String deepUri = provisional.buildAlphaUri();
             if (deepUri.isEmpty()) continue;
@@ -1704,7 +1725,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 : (!safeTurnKey.isEmpty() ? safeTurnKey : "epoch-" + currentTurnEpoch(expectedClientId));
             String requestKey = VIEW_TYPE_MAPS_HANDOFF + "|" + expectedClientId + "|" + scopeToken + "|" + deepUri;
             matched = new PreparedMapsHandoff(
-                "MAPS_PLACE", false, query, null, null, null, null, null, requestKey
+                "MAPS_PLACE", false, query, null, null, null, null, null, nearPhone, requestKey
             );
         }
         return matched;
@@ -1838,6 +1859,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 continue;
             }
             String subview = values.optString("subview", "").trim();
+            if ("maps".equals(viewId) && subview.startsWith(MAPS_HANDOFF_SUBVIEW_PREFIX)) subview = "";
             if (drive && (!"drive".equals(viewId) || !"drive".equals(values.opt("viewId"))
                 || !Boolean.TRUE.equals(values.opt("navigationPrepared")) || values.has("subview")
                 || !requestId.equals(values.opt("completedActionHandoffId")))) continue;
@@ -2098,6 +2120,7 @@ public final class AlphaHeadlessViewOpenHandler {
             lat,
             lng,
             travelMode,
+            false,
             ""
         );
         return handoff.buildAlphaUri().isEmpty() ? null : handoff;

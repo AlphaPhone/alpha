@@ -5,6 +5,7 @@ import { createWriteStream, existsSync, globSync, openAsBlob } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { link, mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { defineCommand } from "../runner.ts";
 import { stageVerifiedPolicyRecord } from "./pixel-bundle.ts";
@@ -559,6 +560,10 @@ async function verifyUpdaterEnrollment(archive: string, work: string, guest: Gue
     ...(signedCopy === undefined ? {} : { output: signedCopy }) });
 }
 
+function isUpdaterVersionResolver(value: unknown): value is (buildDate: number) => unknown {
+  return typeof value === "function";
+}
+
 function isUpdaterVersionCode(code: unknown): code is number {
   return typeof code === "number" && Number.isSafeInteger(code) && code > 37 && code <= 2147483647;
 }
@@ -572,7 +577,7 @@ export async function verifyImageUpdater({ archive, work, profile, expectedIncre
   const dates = props.split(/\r?\n/).filter((line) => line.startsWith("ro.build.date.utc="));
   const date = dates.length === 1 ? /^ro\.build\.date\.utc=([1-9][0-9]*)$/.exec(dates[0] ?? "")?.[1] : undefined;
   const os = await import("@elizaos/os");
-  if (!("systemUpdaterVersionCode" in os) || typeof os.systemUpdaterVersionCode !== "function") {
+  if (!("systemUpdaterVersionCode" in os) || !isUpdaterVersionResolver(os.systemUpdaterVersionCode)) {
     throw new Error("The pinned @elizaos/os cannot verify a system updater version against its Pixel build date");
   }
   const expectedVersionCode: unknown = date === undefined ? undefined : os.systemUpdaterVersionCode(Number(date));
@@ -734,17 +739,30 @@ async function build(
   if (dependencies) verifyNativeDependencies(targetFiles, dependencies, mapping, environment());
   await verifyPixelInputPackages(targetFiles, productOut);
   if (nativeStage) verifyPixelNativeApks(guest.root, targetFiles, nativeStage.suiteChecksums, effectiveLauncherSha256, environment());
-  const storedTargets = await upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`);
   const installedSymbols = path.join(productOut, "symbols/recovery/root/system/bin/update_engine_sideload");
   const moduleSymbols = existsSync(installedSymbols) ? [installedSymbols] : globSync(
     path.join(aospRoot, "out/soong/.intermediates/system/update_engine/update_engine_sideload/android_recovery_arm64*/unstripped/update_engine_sideload"),
   );
   const symbols = moduleSymbols.length === 1 ? moduleSymbols[0] : undefined;
+  const sourceFile = "payload_consumer/postinstall_runner_action.cc";
+  const postinstallSource = path.join(aospRoot, "system/update_engine", sourceFile);
+  if (run.purpose === "qualification") {
+    if (!symbols || !/\s\.symtab\s+SYMTAB\s/.test(capture("readelf", ["--wide", "--sections", symbols], work))) {
+      throw new Error("Pixel qualification requires one unstripped update_engine_sideload recovery binary");
+    }
+    const manifest = fileURLToPath(import.meta.resolve("@elizaos/os/aosp/patches/recovery-postinstall-snapshots/manifest.json"));
+    const patch = await readJson(manifest, "reviewed recovery patch");
+    const files = Array.isArray(patch.files) ? patch.files.map(file => objectFrom(file, "reviewed recovery source")) : [];
+    const matched = files.filter(file => file.path === sourceFile);
+    if (matched.length !== 1 || matched[0]?.afterSha256 !== await digest(postinstallSource)) {
+      throw new Error("Pixel qualification requires the reviewed postinstall recovery source");
+    }
+  }
+  const storedTargets = await upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`);
   const body: BuildReceipt = {
     ...(symbols === undefined ? {} : { recoveryEvidence: {
       symbols: await upload(symbols, run.bucket, `${run.prefix}/build/recovery/update_engine_sideload.symbols`),
-      postinstallSource: await upload(path.join(aospRoot, "system/update_engine/payload_consumer/postinstall_runner_action.cc"),
-        run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
+      postinstallSource: await upload(postinstallSource, run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
     } }),
     schema: "alpha-pixel-build/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
     buildAttempt: run.jobAttempt,
@@ -927,9 +945,10 @@ export async function publishedFieldPairs(app: string, work: string) {
   const to = await loadBridgeRelease(field, work);
   await loadBridgeUnsigned(field.unsignedTarget, to, work, builtPrefix + "/build/target-files.zip");
   if (!Array.isArray(field.sources) || !field.sources.length || new Set(field.sources).size !== field.sources.length) throw new Error("Invalid approved field source inventory");
+  const sources: readonly unknown[] = policy.sources;
   const pairs = [];
   for (const source of field.sources) {
-    const row = policy.sources.find((candidate: unknown) => objectFrom(objectFrom(candidate, "source").targetFiles, "signed target files").sha256 === source);
+    const row = sources.find(candidate => objectFrom(objectFrom(candidate, "source").targetFiles, "signed target files").sha256 === source);
     const from = await loadBridgeRelease(row, work);
     if (from.timestamp >= to.timestamp || from.targets.sha256 === to.targets.sha256 || from.ota.sha256 === to.ota.sha256) throw new Error("The published field target must advance each approved source");
     pairs.push({ from, to });

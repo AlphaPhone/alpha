@@ -187,6 +187,9 @@ data class InboxUiState(
     fun canLoadMessageImages(message: MailFullMessage): Boolean =
         message.bodyHtml != null && !isLoadingThread && (loadRemoteImages || message.summary.id in shownImageMessageIds)
 
+    internal val hasPrivatePrompt: Boolean
+        get() = pendingComposeDraft != null || pendingAuthUrl != null || pendingConnects != 0
+
     val showsSearch: Boolean get() = searchOpen || searchQuery.isNotBlank()
     val disconnected: Boolean get() = (connectionStatus == InboxConnectionStatus.UNLINKED ||
         connectionStatus == InboxConnectionStatus.REAUTH_REQUIRED) && messages.isEmpty()

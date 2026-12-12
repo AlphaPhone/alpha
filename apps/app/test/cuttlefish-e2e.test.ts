@@ -1,5 +1,6 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"
 import { useInitialKeyboard } from "../gen/app__image.ts";
+import { visibleKeyboardFrame } from "@repo/cli";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -33,7 +34,6 @@ import {
   readAlphaInputWindow,
   renderContactSheetHtml,
   resolveOnboardingTapTarget,
-  visibleKeyboardFrame,
 } from "../scripts/cuttlefish-e2e.ts";
 import { NATIVE_SUITE_APKS } from "../scripts/native-suite-apks.ts";
 

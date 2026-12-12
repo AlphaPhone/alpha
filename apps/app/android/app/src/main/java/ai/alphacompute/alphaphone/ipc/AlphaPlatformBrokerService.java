@@ -50,16 +50,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -75,37 +72,25 @@ public final class AlphaPlatformBrokerService extends Service {
     private static final String CAPACITOR_CONFIG = "capacitor.config.json";
     private static final int MAX_CLOUD_REPLY_BYTES = 64 * 1024 * 1024;
     private static final long CORE_SPEECH_TIMEOUT_MS = 15_000L;
-    private static final int MAX_CAPTURED_SPEECH_EVENTS = 256;
 
     private volatile AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
     private volatile boolean destroyed;
     private final ExecutorService workers = PfdStreams.newBoundedDaemonPool(4, 64, "AlphaPlatformBroker");
     private final RemoteCallbackList<IAlphaEventCallback> signInObservers = new RemoteCallbackList<>();
-    private final RemoteCallbackList<IAlphaEventCallback> speechObservers = new RemoteCallbackList<>();
+    private final Map<AlphaBrokerSpeech.Client, AlphaBrokerSpeech> speechClients = new LinkedHashMap<>();
     private final AtomicLong signInEventSeq = new AtomicLong();
-    private final AtomicLong speechEventSeq = new AtomicLong();
-    private final List<SpeechCapture> activeSpeechCaptures = new CopyOnWriteArrayList<>();
     private final AtomicBoolean recognizingSavedNote = new AtomicBoolean(false);
 
     private LargeBodyGrant grants;
     private CloudRequestPolicy cloudPolicy;
     private CloudRequests cloudRequests;
     private final ConcurrentHashMap<String, String> activeCloudCalls = new ConcurrentHashMap<>();
-    private AlphaCoreSpeechHost speechHost;
+    private AlphaCoreSpeechHost savedNoteHost;
+    private AutoCloseable speechLockSubscription;
     private AutoCloseable signInSubscription;
     private AutoCloseable signInHostSubscription;
     private AutoCloseable billingReturnSubscription;
     private AutoCloseable localLlmProgressSubscription;
-
-    private static final class SpeechCapture {
-        final String pluginName;
-        final List<JSONObject> events = new CopyOnWriteArrayList<>();
-        final AtomicBoolean playbackStopped = new AtomicBoolean(false);
-
-        SpeechCapture(String pluginName) {
-            this.pluginName = pluginName;
-        }
-    }
 
     private final IAlphaPlatformBroker.Stub binder = new IAlphaPlatformBroker.Stub() {
         @Override public void cloudRequest(
@@ -264,7 +249,7 @@ public final class AlphaPlatformBrokerService extends Service {
                 return pluginErrorEnvelope("UNAUTHORIZED", "A saved note must supply its owned audio window");
             }
             if ("AlphaVoiceCloud".equals(pluginName) || "ElizaCloudSpeech".equals(pluginName)) {
-                return invokeSpeechPluginSync(pluginName, method, argsJson);
+                return invokeSpeechPluginSync(speechClient(callingPkg), pluginName, method, argsJson);
             }
             return AlphaCorePluginDispatch.invokeSyncJson(
                 AlphaPlatformBrokerService.this,
@@ -309,17 +294,13 @@ public final class AlphaPlatformBrokerService extends Service {
         }
 
         @Override public void registerSpeechObserver(IAlphaEventCallback cb) {
-            requireAuthorizedPackage();
-            if (cb != null) {
-                speechObservers.register(cb);
-            }
+            AlphaBrokerSpeech client = speechClient(requireAuthorizedPackage());
+            if (cb != null) client.register(cb);
         }
 
         @Override public void unregisterSpeechObserver(IAlphaEventCallback cb) {
-            requireAuthorizedPackage();
-            if (cb != null) {
-                speechObservers.unregister(cb);
-            }
+            AlphaBrokerSpeech client = speechClient(requireAuthorizedPackage());
+            if (cb != null) client.unregister(cb);
         }
 
         @Override public boolean launchSiblingApp(String targetPackage, String uri, String extrasJson) {
@@ -427,6 +408,7 @@ public final class AlphaPlatformBrokerService extends Service {
         if (cloudPolicy.loaded()) {
             cloudRequests = new CloudRequests(cloudPolicy, grants);
         }
+        speechLockSubscription = AlphaBrokerSpeech.observeLock(this, this::retireSpeechClients);
         signInSubscription = AlphaCorePluginDispatch.observeSignIn(this, this::broadcastSignInSettled);
         signInHostSubscription = AlphaCoreSignInHost.shared(this).subscribe(this::broadcastSignInEvent);
         billingReturnSubscription = BillingReturn.subscribe(this::broadcastBillingReturn);
@@ -450,9 +432,9 @@ public final class AlphaPlatformBrokerService extends Service {
         closeAutoQuietly(localLlmProgressSubscription);
         localLlmProgressSubscription = null;
         signInObservers.kill();
-        speechObservers.kill();
-        closeSpeechHost();
-        activeSpeechCaptures.clear();
+        closeAutoQuietly(speechLockSubscription);
+        speechLockSubscription = null;
+        closeSpeechHosts();
         if (cloudRequests != null) activeCloudCalls.values().forEach(cloudRequests::cancel);
         PfdStreams.shutdownAndClosePending(workers);
         if (grants != null) grants.clear();
@@ -655,116 +637,64 @@ public final class AlphaPlatformBrokerService extends Service {
         return AlphaCoreSignInHost.shared(this).invokeSync(callingPkg, method, argsJson);
     }
 
-    private synchronized AlphaCoreSpeechHost ensureSpeechHost() {
+    private synchronized AlphaBrokerSpeech speechClient(String pkg) {
+        int uid = Binder.getCallingUid();
+        if (destroyed || !android.os.Process.myUserHandle().equals(android.os.UserHandle.getUserHandleForUid(uid))
+                || !AlphaCameraCaptureHandoff.signedOnlyPackage(this, uid, pkg)) {
+            throw new SecurityException("Speech requires one current signed app");
+        }
+        return speechClients.computeIfAbsent(new AlphaBrokerSpeech.Client(uid, pkg), client ->
+            new AlphaBrokerSpeech(client, () -> {
+                BooleanSupplier owner = AlphaCoreSpeechHost.brokerOwner(this);
+                return () -> !destroyed && AlphaIpcContract.isInteractiveAndUnlocked(this) && owner.getAsBoolean();
+            }));
+    }
+
+    private synchronized AlphaCoreSpeechHost savedNoteHost() {
         if (destroyed) return null;
-        if (speechHost == null) {
-            speechHost = new AlphaCoreSpeechHost(this, this::handleSpeechEvent);
-        }
-        return speechHost;
+        if (savedNoteHost == null) savedNoteHost = new AlphaCoreSpeechHost(this, (plugin, name, data) -> {});
+        return savedNoteHost;
     }
 
-    private synchronized void closeSpeechHost() {
-        if (speechHost != null) {
-            speechHost.close();
-            speechHost = null;
-        }
+    private synchronized void retireSpeechClients() {
+        speechClients.values().forEach(AlphaBrokerSpeech::retire);
     }
 
-    private void handleSpeechEvent(String pluginName, String eventName, JSONObject data) {
-        String resolvedPlugin = (pluginName == null || pluginName.isBlank()) ? "AlphaVoiceCloud" : pluginName;
-        String name = eventName == null ? "" : eventName;
-        JSONObject payload = data == null ? new JSONObject() : data;
-        if (!name.isEmpty() && !activeSpeechCaptures.isEmpty()) {
-            JSONObject captured = null;
-            try {
-                captured = new JSONObject().put("name", name).put("payload", payload);
-            } catch (JSONException ignored) {
-            }
-            boolean stopped = "playbackStopped".equals(name) || "playbackEnded".equals(name) || "playbackFailed".equals(name);
-            for (SpeechCapture capture : activeSpeechCaptures) {
-                if (!resolvedPlugin.equals(capture.pluginName)) continue;
-                if (captured != null && capture.events.size() < MAX_CAPTURED_SPEECH_EVENTS) {
-                    capture.events.add(captured);
-                }
-                if (stopped) {
-                    capture.playbackStopped.set(true);
-                }
-            }
-        }
-        if (!name.isEmpty()) {
-            try {
-                broadcastSpeechEvent(
-                    new JSONObject()
-                        .put("plugin", resolvedPlugin)
-                        .put("name", name)
-                        .put("payload", payload)
-                );
-            } catch (JSONException ignored) {
-            }
-        }
+    private synchronized void closeSpeechHosts() {
+        speechClients.values().forEach(AlphaBrokerSpeech::close);
+        speechClients.clear();
+        if (savedNoteHost != null) savedNoteHost.close();
+        savedNoteHost = null;
     }
 
-    private void broadcastSpeechEvent(JSONObject wrapper) {
-        long seq = speechEventSeq.incrementAndGet();
-        String payload = wrapper == null ? "{}" : wrapper.toString();
-        int count = speechObservers.beginBroadcast();
-        try {
-            for (int index = 0; index < count; index++) {
-                try {
-                    speechObservers.getBroadcastItem(index).onEvent("speechEvent", seq, payload);
-                } catch (RemoteException ignored) {
-                }
-            }
-        } finally {
-            speechObservers.finishBroadcast();
-        }
-    }
-
-    private String invokeSpeechPluginSync(String pluginName, String method, String argsJson) {
-        AlphaCoreSpeechHost host = ensureSpeechHost();
-        if (host == null) {
-            return pluginErrorEnvelope("UNAVAILABLE", "Core speech service is shutting down");
-        }
+    private String invokeSpeechPluginSync(AlphaBrokerSpeech client, String pluginName, String method, String argsJson) {
         JSONObject options;
         try {
             options = argsJson == null || argsJson.isBlank() ? new JSONObject() : new JSONObject(argsJson);
         } catch (JSONException malformed) {
-            options = new JSONObject();
+            return pluginErrorEnvelope("INVALID", "Invalid speech request");
         }
-        SpeechCapture capture = new SpeechCapture(pluginName);
-        activeSpeechCaptures.add(capture);
-        CompletableFuture<String> pending = new CompletableFuture<>();
-        try {
-            host.dispatch(
-                pluginName,
-                method,
-                "broker-" + System.nanoTime(),
-                options,
-                data -> {
-                    JSONObject out = new JSONObject();
-                    try {
-                        out.put("ok", true).put("result", data == null ? new JSONObject() : data);
-                        if (!capture.events.isEmpty()) {
-                            JSONArray captured = new JSONArray();
-                            for (JSONObject item : new ArrayList<>(capture.events)) {
-                                captured.put(item);
-                            }
-                            out.put("events", captured);
-                        }
-                        if (capture.playbackStopped.get()) {
-                            out.put("playbackStopped", true);
-                        }
-                    } catch (JSONException ignored) {
-                    }
-                    pending.complete(out.toString());
-                },
-                (code, message) -> pending.complete(pluginErrorEnvelope(code, message))
-            );
-            return pending.get(CORE_SPEECH_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-        } catch (Exception timedOut) {
+        var visit = client.open();
+        AlphaCoreSpeechHost host = visit == null ? null : visit.host(this);
+        String retired = pluginErrorEnvelope("RETIRED", "The speech session changed");
+        if (host == null || !visit.current()) return retired;
+        try (var capture = visit.capture(pluginName)) {
+            if (capture == null) return retired;
+            var pending = capture.response;
+            host.dispatch(pluginName, method, "broker-" + System.nanoTime(), options, data -> {
+                try {
+                    pending.complete(capture.reply(data));
+                } catch (JSONException invalid) {
+                    pending.complete(pluginErrorEnvelope("INVALID", "Invalid speech response"));
+                }
+            }, (code, message) -> pending.complete(pluginErrorEnvelope(code, message)));
+            String reply = pending.get(CORE_SPEECH_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            return reply != null && visit.current() ? reply : retired;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return retired;
+        } catch (Exception unavailable) {
             return pluginErrorEnvelope("TIMEOUT", "Core speech request timed out");
-        } finally {
-            activeSpeechCaptures.remove(capture);
         }
     }
 
@@ -779,7 +709,9 @@ public final class AlphaPlatformBrokerService extends Service {
         };
         try {
             if (!current.getAsBoolean()) return pluginErrorEnvelope("RETIRED", "The Notes view changed");
-            ensureSpeechHost().transcribeSavedNoteWindow(request, cancelled -> {
+            var notes = savedNoteHost();
+            if (notes == null) return pluginErrorEnvelope("RETIRED", "The Notes view changed");
+            notes.transcribeSavedNoteWindow(request, cancelled -> {
                 if (cancelled.getAsBoolean() || !current.getAsBoolean()) throw new IOException();
                 try (var input = new ParcelFileDescriptor.AutoCloseInputStream(audio)) {
                     byte[] wav = input.readNBytes(bytes);

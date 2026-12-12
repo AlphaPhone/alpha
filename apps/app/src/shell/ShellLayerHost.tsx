@@ -7,6 +7,7 @@ import { Machine as Shell, canGoBack } from "../../gen/app__shell.effect.vibe";
 import type { Alpha } from "../runtime/ui.tsx";
 import { LayerAssistantTarget } from "./layer-assistant.ts";
 import { Backs } from "./shell.vibe";
+import { watchSheetDrag } from "./sheet-drag.vibe";
 
 export interface ShellLayerHostProps {
   /** The running shell instance receiving layer registrations and Back handoffs. */
@@ -23,13 +24,17 @@ export interface ShellLayerHostProps {
  * to shell Back routing (`ui-layer`) without duplicating explicit `Layers.Machine` registrations.
  */
 export function ShellLayerHost({ alpha, portalContainer, offersLayerAssistant = false, children }: ShellLayerHostProps) {
-  const stackRef = useRef<Array<{ readonly id: string; readonly dismiss: () => void; readonly active?: () => boolean }>>([]);
+  const stackRef = useRef<LayerEntry[]>([]);
+  const stopDragRef = useRef<(() => void) | undefined>(undefined);
   const [assistantOutlets, setAssistantOutlets] = useState<readonly HTMLDivElement[]>([]);
   const onLayerChange = useCallback((entry: LayerEntry) => {
     stackRef.current = stackRef.current.filter((item) => item.id !== entry.id);
-    if (entry.open) {
-      stackRef.current.push({ id: entry.id, dismiss: entry.dismiss, active: entry.active });
-    }
+    if (entry.open) stackRef.current.push(entry);
+    stopDragRef.current?.();
+    const front = stackRef.current.at(-1);
+    stopDragRef.current = front?.sheet
+      ? watchSheetDrag(front.sheet, () => stackRef.current.at(-1) === front, front.dismiss)
+      : undefined;
     alpha.taking("ui-layer", () => {
       while (stackRef.current.length > 0) {
         const top = stackRef.current.at(-1);

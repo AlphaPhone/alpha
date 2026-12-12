@@ -606,6 +606,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const firefoxToolOffers: boolean[] = [];
     let expectedFirefox: { readonly opId: number; readonly postSnapshotId: number } | undefined;
 
+    let loadedModelId: string | null = null;
     const mockUdsServer = net.createServer((conn) => {
       let buf = "";
       conn.on("error", () => {});
@@ -631,11 +632,12 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           observedOps.push(op);
 
           if (op === "status") {
-            conn.write(`${JSON.stringify({ id, ok: true, loadedModelId: "gemma-4-e2b-it-q4" })}\n`);
+            conn.write(`${JSON.stringify({ id, ok: true, engineAvailable: true, loaded: loadedModelId !== null, loadedModelId })}\n`);
             continue;
           }
           if (op === "load" || op === "unload") {
-            conn.write(`${JSON.stringify({ id, ok: true, modelId: req.modelId ?? "gemma-4-e2b-it-q4" })}\n`);
+            loadedModelId = op === "load" ? req.modelId ?? null : null;
+            conn.write(`${JSON.stringify({ id, ok: true, modelId: req.modelId, loaded: loadedModelId !== null })}\n`);
             continue;
           }
           if (op === "generate" || op === "generate_stream") {
@@ -671,7 +673,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
             if (asksForFirefox && canControl && !toolDispatched && firefoxSnapshotId !== undefined) {
               toolDispatched = true;
               const args = { op: { type: "ui_click", snapshotId: firefoxSnapshotId, expectedPackage: firefoxPackage, nodeId: firefoxNode } };
-              const gemmaToolRaw = `<|tool_call>call:DEVICE_CONTROL${JSON.stringify(args)}<tool_call|><end_of_turn>`;
+              const gemmaToolRaw = `<|channel>thought\n<|tool_call>call:DEVICE_CONTROL{}<tool_call|><channel|><|tool_call>call:DEVICE_CONTROL${JSON.stringify(args)}<tool_call|><turn|>`;
               if (op === "generate_stream") {
                 conn.write(`${JSON.stringify({ id, event: "done", ok: true, text: gemmaToolRaw, finishReason: "stop", usage: { promptTokens: 48, completionTokens: 20, totalTokens: 68 } })}\n`);
               } else {

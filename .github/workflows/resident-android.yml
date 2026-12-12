@@ -179,7 +179,7 @@ jobs:
             apps/app/android/.cache/voice-engine
             apps/app/android/.cache/voice-models
           key: ${{ steps.voice-key.outputs.key }}
-      - name: Prepare verified Robolectric Android 35 framework jar
+      - name: Prepare verified Robolectric Android frameworks
         run: bash scripts/ci/prepare-robolectric-android.sh "${HOME}/.m2/repository"
       - name: Run Alpha native JVM unit tests
         timeout-minutes: 15

@@ -1796,6 +1796,12 @@ before its turn, the phone leaves the model's stream untouched. An
 interruption during stream reset also returns no text. The next request
 can reuse the model or open a fresh stream if the reset fails.
 
+Gemma 4 receives the turn boundaries declared by the installed model.
+Only its public answer and completed tool calls leave the inference host.
+A private channel, even one cut short, supplies neither an answer nor a
+tool call. A screen request and its local model share the time left on
+the same turn. An answer that arrives after expiry is unavailable.
+
 An explicit question about the current screen, its visible controls, or its
 open menu can be answered on the phone from the description paired with the
 owner's turn. The answer can name the view, an established public menu name,

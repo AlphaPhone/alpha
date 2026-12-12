@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -110,6 +111,7 @@ public final class AlphaHeadlessMapsPlaceForwardingTest {
         assertEquals("Maps", payload.getString("view"));
         assertEquals("search", payload.getString("action"));
         assertEquals("coffee near me", payload.getString("query"));
+        assertFalse(payload.has("intent"));
     }
 
     @Test public void mapsPlaceKeepsTheNamedAnchorSeparateFromSearchResults() throws Exception {
@@ -132,6 +134,7 @@ public final class AlphaHeadlessMapsPlaceForwardingTest {
         assertEquals("coffee", payload.getString("query"));
         assertEquals(37.7955, payload.getDouble("lat"), 0.0);
         assertEquals(-122.3937, payload.getDouble("lng"), 0.0);
+        assertFalse(payload.has("intent"));
 
         card.put("near", new JSONObject().put("latitude", 91.0).put("longitude", 0.0));
         assertNull(AlphaHeadlessViewOpenHandler.extractPreparedMapsPlaceSearch(actions, "client", "turn"));
@@ -194,6 +197,7 @@ public final class AlphaHeadlessMapsPlaceForwardingTest {
             fakeInteractRpc()
         ));
         assertEquals(List.of("alpha://maps/search?q=Blue%20Bottle%20Coffee"), launcher.uris);
+        assertFalse(new JSONObject(launcher.payloads.get(0)).has("intent"));
     }
 
     @Test public void viewsMapsPairedWithMapsPlaceLocateCardExtractsCardQuery() throws Exception {
@@ -232,6 +236,17 @@ public final class AlphaHeadlessMapsPlaceForwardingTest {
         ));
         assertEquals(List.of("ai.alphacompute.native.maps"), launcher.packages);
         assertEquals(List.of("alpha://maps/search?q=coffee"), launcher.uris);
+        assertEquals("place-near", new JSONObject(launcher.payloads.get(0)).getString("intent"));
+
+        JSONObject views = actionResults.getJSONObject(0);
+        views.getJSONObject("data").getJSONObject("values").put("subview", prepared.subview());
+        var plain = AlphaHeadlessViewOpenHandler.extractPreparedView(new JSONArray().put(views), clientId, "turn-4b");
+        assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(
+            plain, AlphaSuitePolicy.defaults(), launcher, fakeInteractRpc()
+        ));
+        JSONObject opened = new JSONObject(launcher.payloads.get(1));
+        assertFalse(opened.has("query"));
+        assertFalse(opened.has("intent"));
     }
 
     @Test public void bareMapsPlaceAwaitingLocationLocateCardOpensMapsDirectlyWithoutHijackingNormalResults() throws Exception {
@@ -266,6 +281,18 @@ public final class AlphaHeadlessMapsPlaceForwardingTest {
         assertEquals("Maps", payload.getString("view"));
         assertEquals("search", payload.getString("action"));
         assertEquals("coffee", payload.getString("query"));
+        assertEquals("place-near", payload.getString("intent"));
+
+        JSONObject card = locateOnly.getJSONObject(0).getJSONObject("data").getJSONObject("card");
+        card.put("query", "gallery");
+        for (String intent : List.of("place-near", "route-origin")) {
+            card.put("intent", intent);
+            var next = AlphaHeadlessViewOpenHandler.extractPreparedView(locateOnly, clientId, "turn-" + intent);
+            var another = new CapturingLauncher();
+            assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(next, AlphaSuitePolicy.defaults(), another, null));
+            assertEquals(List.of("alpha://maps/search?q=gallery"), another.uris);
+            assertEquals("place-near".equals(intent), new JSONObject(another.payloads.get(0)).has("intent"));
+        }
 
         JSONArray normalSuccess = new JSONArray()
             .put(new JSONObject()

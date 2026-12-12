@@ -6,6 +6,8 @@ import ai.alphacompute.nativeapp.chatkit.JsonObject
 import ai.alphacompute.nativeapp.chatkit.JsonParser
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
@@ -56,6 +58,7 @@ class TelegramWave3MediaAndProfileTest {
         var userId = 1001L
         var beforeReply: suspend (String) -> Unit = {}
         var overrideReply: String? = null
+        var savedHistory: String = """{"messages":[]}"""
         var contactLookup: suspend (String) -> String = { """{"chats":[]}""" }
         private var meFirstName = "Nubs"
         private var meLastName = "Carson"
@@ -77,6 +80,9 @@ class TelegramWave3MediaAndProfileTest {
             calls.add(frame.path to body)
             if (basePath == "/api/telegram/account/chats" && "query=" in frame.path) {
                 return BrokerResponseFrame(frame.callId, 200, contactLookup(frame.path))
+            }
+            if (basePath == "/api/telegram/account/history" && "1001" in frame.path) {
+                return BrokerResponseFrame(frame.callId, 200, savedHistory)
             }
             val response = when (basePath) {
                 "/api/telegram/account/search" -> BrokerResponseFrame(frame.callId, 200, """{"chats":[],"messages":[]}""")
@@ -193,7 +199,8 @@ class TelegramWave3MediaAndProfileTest {
         store.openChat("user:42")
         val message = store.uiState.value.messages.first { it.id == 11L }
         store.openForwardSheet(message)
-        assertNull(store.telegramScreenSurface(TelegramScreenFrame(store.uiState.value)) { it(store.uiState.value) })
+        val covered = TelegramScreenFrame(store.uiState.value)
+        assertNull(store.telegramScreenSurface(covered) { it(covered) })
         assertTrue(TelegramContextBuilder.fromState(store.uiState.value).sensitive)
         val gate = CompletableDeferred<Unit>()
         probe.beforeReply = { path -> if (path.endsWith("/forward") || path.endsWith("/pin")) gate.await() }
@@ -265,6 +272,36 @@ class TelegramWave3MediaAndProfileTest {
         store.refreshStatusAndData(isBackgroundPoll = true)
         assertEquals(original, store.uiState.value.chats)
         assertEquals(listOf(saved), store.uiState.value.displayedChats)
+        assertFalse(store.uiState.value.isSavedMessages(saved.copy(chat = "user:42")))
+        assertTrue(store.uiState.value.isSavedMessages(saved.copy(title = "Personal")))
+        val cache = TelegramScreenFrameCache()
+        val caller = Any()
+        var mounted: String? = null
+        fun frame() = cache.frame(store.uiState.value, mounted)
+        val actions = ScreenActions<Any, TelegramScreenFrame> { shown ->
+            store.telegramScreenSurface(shown) { matches -> frame()?.let(matches) }
+        }
+        fun buttons() = requireNotNull(actions.offer(caller, frame())).targets
+        assertFalse(buttons().any { it.label == TELEGRAM_SAVED_LABEL })
+        mounted = saved.chat
+        val stale = buttons().single { it.label == TELEGRAM_SAVED_LABEL }
+        mounted = "user:42"
+        assertEquals(false, actions.perform(caller, frame(), stale.id, ScreenInput.Press))
+        assertFalse(buttons().any { it.label == TELEGRAM_SAVED_LABEL })
+        mounted = saved.chat
+        suspend fun pressSaved(): Boolean? {
+            val target = buttons().single { it.label == TELEGRAM_SAVED_LABEL }
+            return actions.perform(caller, frame(), target.id, ScreenInput.Press)
+        }
+        assertEquals(true, pressSaved())
+        assertEquals(saved.chat, store.uiState.value.loadedChatId)
+        store.closeChat()
+        probe.savedHistory = """{"messages":[{"id":9,"chat":"user:42","text":"Wrong peer"}]}"""
+        assertNull(pressSaved())
+        assertNull(store.uiState.value.loadedChatId)
+        assertTrue(store.uiState.value.messages.isEmpty())
+        assertFalse(probe.calls.any { it.first.endsWith("/send") || it.first.endsWith("/read") })
+        store.closeChat()
 
         val waiting = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()

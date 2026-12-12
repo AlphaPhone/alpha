@@ -572,8 +572,9 @@ there is room for a folder. The owner reviews filling **Folder name** or
 pressing **Cancel** on that same draft. A fill confirms only when the
 dialog draws the requested name. The description omits the name. The
 owner selects notes, creates and manages folders, restores notes and
-deletes them. A covered list offers none of its underlying controls. Native Notes, Phone Recents and Contacts, and the
-native Messages list offer their search field while it is fully visible.
+deletes them. A covered list offers none of its underlying controls.
+Native Notes, Phone Recents, Contacts, the Messages list and Telegram's
+chat list and conversation offer their search field while it is fully visible.
 A fill uses the owner's query handler and confirms when the same field
 draws the exact query on the current list. They offer **Clear search**
 when the drawn field holds text and the clear button is fully visible.
@@ -1027,6 +1028,23 @@ native sheet can start WebView engine preparation asynchronously on an owned
 view. The hidden screen worker opens when a live request needs it after the
 engine is ready. A request retired during startup cannot reach that worker.
 Closing the sheet or turning See screen off ends that permission.
+
+An idle sheet can stay open while the owner changes apps. A change
+withdraws the old controls immediately. Android can identify the new
+signed activity before the previous window leaves. An ordinary, fresh
+Assist response with one unprotected activity can wait for that exact
+activity to be the only one visible. It expires two seconds after the
+request. The wait retains no screen text. The visit stays current only
+while the request is fresh, consent remains in force and the authenticated
+activity is still eligible. Only the outgoing window may overlap the
+incoming one. Losing the activity, observing an unrelated window, or
+losing consent ends the wait permanently. A fresh request must establish
+a new visit. An approval or draft never moves to
+a different activity. Calendar, Settings, Wallet and Workflows can offer
+only their own signed controls. If the keyboard interrupts a draft there,
+a new read at submission must confirm the original, continuously visible
+activity before any control is offered.
+
 **What controls are on the Ask Alpha sheet?** names the controls on the
 current header, open panels and composer after the request clears. It reports
 the See screen setting. The owner changes that preference in Settings.
@@ -1053,9 +1071,11 @@ with the normal microphone permission and capture status. A recording
 started by the sheet's dictation control keeps going when the sheet collapses
 into the floating pill, its window is hosted again or the owner switches to
 another app, and what it hears is then the next spoken turn from the pill.
-Only the owner stopping voice, a new recording, the device locking or a
-protected app in front abandons it, and a result that arrives after that puts
-nothing in the composer and sends no request. A native Alpha app with voice
+Stopping voice, starting a new recording, locking the device, opening a
+protected app or replacing the owner or resident session ends the old
+capture. A late result puts nothing in the composer and sends no request.
+Resuming a muted handoff or interrupting a spoken reply must still belong
+to the session that handed off voice when the microphone opens. A native Alpha app with voice
 open hands it to the floating pill when the owner leaves it: the pill goes on
 listening, the words that app had heard so far open what the owner says next,
 and a reply that app is still thinking about or speaking is spoken there
@@ -1291,6 +1311,21 @@ it.
 
 ```quint
 type ScreenView = OrdinaryView | HomeView | WalletSections | WalletPassDraft | WalletPassDetail | WalletReceive | WalletTransferDraft | WithheldView
+
+type AssistVisit = WaitingForWindow | VisibleActivity | RetiredVisit
+
+pure def observeActivity(visit: AssistVisit, currentVisit: bool, soleActivity: bool): AssistVisit =
+  if (visit == RetiredVisit or not(currentVisit)) RetiredVisit
+  else if (soleActivity) VisibleActivity
+  else if (visit == VisibleActivity) RetiredVisit
+  else WaitingForWindow
+
+pure def lawOnlyTheCurrentSoleActivityIsAdmitted(visit: AssistVisit, currentVisit: bool, soleActivity: bool): bool =
+  (observeActivity(visit, currentVisit, soleActivity) == VisibleActivity)
+    iff (visit != RetiredVisit and currentVisit and soleActivity)
+
+pure def lawLeavingTheForegroundEndsTheVisit(currentVisit: bool, soleActivity: bool): bool =
+  observeActivity(observeActivity(VisibleActivity, true, false), currentVisit, soleActivity) == RetiredVisit
 
 type DraftTarget = { visit: int, revision: int, field: str, text: str }
 pure val liveValues = Set(

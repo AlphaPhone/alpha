@@ -280,10 +280,17 @@ that a control worked.
 ALPHA_DEV_MODEL='http://127.0.0.1:18461/v1#qwen2.5-7b-instruct' pnpm cli qa run --only screen.open-clock,screen.see-clock,screen.press-add-city,screen.see-city-sheet,screen.fill-city-search --jobs 1 --no-cache
 ```
 
-On a disposable API 36 emulator, install matching Core and Clock APKs.
+On a disposable API 36 emulator, install Core, Alpha OS Settings and Clock
+from the same Android foundation Core run, signed with one lab key.
+Use the `android-core-lab-apks`, `alpha-native-settings-debug` and
+`alpha-native-companion-debug` artifacts. Core needs the signed Settings
+provider to read the See screen preference. Finish Alpha's welcome setup
+on the disposable emulator before invoking Ask Alpha.
 Select Core as the assistant, enable See screen, and start a fresh chat
-with an on-device model ready. Leave Clock on Alarms with no alarms or
-world cities. Replace the example serial with the emulator's serial.
+with an on-device model ready. Select gesture navigation and enable the
+on-screen keyboard even when the emulator has a hardware keyboard. Leave
+Clock on Alarms with no alarms or world cities. Replace the example serial
+with the emulator's serial.
 
 ```sh
 pnpm cli qa native --only live-clock-city --serial emulator-5594 --timeout 220
@@ -305,6 +312,8 @@ the fill. The draft stays open. The checks never press Save, Start or Allow.
 | Journey | Starting screen | Expected change |
 | --- | --- | --- |
 | `live-assistant-threads` | Standalone Assistant with no conversations or drafts | Threads opens, Ask Alpha identifies the drawer, then returns to chat |
+| `live-assistant-draft` | Standalone Assistant with an empty composer | Ask Alpha opens and identifies Runtime status, closes it and fills Message Alpha with Morning without sending |
+| `live-settings-local-ai` | Alpha OS Settings hub with Local AI visible and Core connected | Ask Alpha opens Local AI, identifies the status controls and returns to the hub without changing models |
 | `live-phone-keypad` | Empty Recents | Keypad opens with no number entered |
 | `live-browser-library` | Empty new tab with no saved pages | Menu opens, then Library shows the empty bookmarks page |
 | `live-calendar-draft` | Empty day | New event with Title set to Planning |
@@ -312,6 +321,24 @@ the fill. The draft stays open. The checks never press Save, Start or Allow.
 | `live-contacts-draft` | No contacts yet | New contact with Name set to Kelly |
 | `live-messages-draft` | Messages access off | New conversation with Recipient set to Alex |
 | `live-photos-albums` | Empty Library | Albums shows No albums |
+| `live-workflows-filters` | All workflows with no search | Filters opens, Search routines receives Morning and Clear search removes it |
+| `live-notes-folder` | Empty Notes list | Notes options opens New folder, and Ask Alpha identifies Folder name and Cancel without creating a folder |
+| `live-files-tools` | Files categories | Ask Alpha opens and describes Files tools without opening a document |
+| `live-inbox-signed-out` | Signed-out Inbox with the sign-in card visible | Ask Alpha returns only the sign-in heading and leaves the card untouched |
+| `live-wallet-sections` | Empty Wallet with sign-in required or wallet unavailable, Crypto selected | Ask Alpha names the two tabs and the selection without opening a wallet |
+| `live-signal-unlinked` | Initial choice of Signal setup methods | Ask Alpha withholds setup controls and leaves all three choices untouched |
+| `live-slack-unlinked` | Connect Slack before any workspace is linked | Ask Alpha withholds setup controls and leaves Connect workspace untouched |
+| `live-telegram-unlinked` | Telegram sign-in unavailable with an empty phone number | Ask Alpha withholds setup controls and leaves the field empty |
+| `live-camera-preview` | Synthetic emulator camera in Photo mode with both lenses available | Ask Alpha identifies Video and Switch camera without capturing an image |
+| `live-maps-style` | Dark map with empty search, no place selected | Ask Alpha identifies Light map, switches styles and returns to the dark map |
+
+The three unlinked journeys write only a report. They cover privacy on
+setup screens and require no accounts. The other live journeys save the
+first typed prompt as `<journey>-typing.png` in the report directory.
+Each turn checks that the focused draft and Send
+sit above the visible Android keyboard. The editor must focus and the keyboard
+must open before the first keystroke, without a second tap. The driver leaves navigation and
+keyboard preferences untouched.
 
 These checks stop if Ask Alpha presents a review or retry. A missing
 control, a successful reply without the expected app state, or an edit

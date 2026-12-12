@@ -1,6 +1,8 @@
 // spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"
 import * as Plan from "../../gen/app__account__plan.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
+import * as Shell from "../../gen/app__shell.effect.vibe"
+import { AccountSections } from "./sections.vibe"
 import { contained } from "../runtime/index.vibe"
 
 /** The sign-in that owns a request, captured before its first network attempt. */
@@ -18,4 +20,26 @@ export effect function allowanceSpent(forSignIn: number): boolean!! {
   const signIn = try allowanceOwner()
   if (!Plan.canBillingRefused(prior, "AllowanceUsed", signIn, forSignIn)) return false
   return try contained(plan.send({ type: "billingRefused", refusal: "AllowanceUsed", signIn, forSignIn }), "recording a Cloud allowance refusal")
+}
+
+/** A tap on Manage plan can reveal the current owner's offers. It never starts a purchase. */
+// spec/app/account/outside.md, "Story: Keep the agent out of my account"
+export effect function openPlanFromReply(route: number): boolean!!Shell.Machine {
+  const shell = try Shell.Machine
+  const signIn = try allowanceOwner()
+  const before = try shell.get()
+  if (before.route !== route || before.textAsk.tag !== "NoTextAsk" || before.assistant === "Bar") return false
+  const step = Shell.showing(before, "Settings") ? { type: "goBack" } as const : { type: "openView", view: "Settings" } as const
+  if (!(try contained(shell.send(step, (s) => s.route === route), "showing Settings for Manage plan"))) return false
+  let visit = route + 1
+  const opened = try shell.get()
+  if (opened.route !== visit || !Shell.showing(opened, "Settings")) return false
+  if (opened.assistant === "Sheet" || opened.assistant === "Typing") {
+    if (!(try contained(shell.send({ type: "goBack" }, (s) => s.route === visit && s.assistant === opened.assistant), "lowering chat over Settings"))) return false
+    visit++
+  }
+  if (signIn <= 0 || (try allowanceOwner()) !== signIn) return false
+  const sections = Option.getOrUndefined(try Effect.serviceOption(AccountSections))
+  if (!sections) return false
+  return try sections.show("billing", { route: visit, signIn })
 }

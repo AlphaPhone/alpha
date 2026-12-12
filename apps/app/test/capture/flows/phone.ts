@@ -891,7 +891,7 @@ export const phone: AreaFlows = {
       },
     },
     {
-      id: "comms-ring",
+      id: "comms-ring-draft",
       title: "Answer or decline without losing the Ask Alpha draft",
       stories: [ring],
       async run(capture) {

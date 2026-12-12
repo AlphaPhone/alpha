@@ -16,13 +16,14 @@ afterEach(closeAll);
 async function openInboxFromHome(world: Parameters<typeof open>[0], ...extraPlaces: Parameters<typeof only>) {
   const { alpha } = await open(world, only("home", "view:Inbox", ...extraPlaces, "assistant"));
   await coverLifted(alpha);
-  // spec/app/home/tiles.md, "Only Phone, Messages, Inbox, Telegram, Slack and Signal show badges for waiting items, and editing hides all badges": the tile's name is its app's, with what waits there said after it
-  await page.getByRole("navigation", { name: "Apps on Home" })
-    .getByRole("button", { name: /^Inbox(?![A-Za-z])/ }).click();
+  const tile = page.getByRole("navigation", { name: "Apps on Home" }).getByRole("button", { name: /^Inbox(?![A-Za-z])/ });
+  if (world.image) await expect.element(tile).toHaveAccessibleName(/^Inbox,?\s*3 unread$/);
+  await tile.click();
   return alpha;
 }
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/inbox/drafts.md, "Story: Write a message"
+// spec/app/home/tiles.md, "Story: See what waits in an app"
 it('Keep a Files hand-off with its owner (spec/app/inbox/adding.md, "Story: Add files and people to my draft")', async () => {
   await page.viewport(412, 915);
   const world = { ...scene(), phone: true, image: true };

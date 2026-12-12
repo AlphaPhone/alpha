@@ -197,6 +197,13 @@ public final class AlphaCorePluginDispatch {
     }
 
     public static boolean scopeAgentOpen(Context context, Intent intent, AlphaAgentService.Session session) {
+        return scopeAgentOpen(context, intent, session, null);
+    }
+
+    private static boolean scopeAgentOpen(Context context, Intent intent, AlphaAgentService.Session session,
+        AlphaAgentService.Session noticeOwner) {
+        String uri = intent.getDataString();
+        if (uri != null && uri.startsWith(AlphaHeadlessNoticeActivity.TELEGRAM_NOTICE) && noticeOwner == null) return false;
         if (session == null || !session.equals(AlphaAgentService.servingSession(context))) return false;
         intent.putExtra(AlphaIpcContract.EXTRA_OWNER_SCOPE, session.ownerScope())
             .putExtra(AlphaIpcContract.EXTRA_OWNER_EPOCH, session.epoch())
@@ -260,7 +267,7 @@ public final class AlphaCorePluginDispatch {
                     agentOpen.putExtra(AlphaIpcContract.EXTRA_PAYLOAD, extrasJson);
                 }
                 if (packages == null || packages.resolveActivity(agentOpen, 0) != null) {
-                    if (!scopeAgentOpen(context, agentOpen, session)) return false;
+                    if (!scopeAgentOpen(context, agentOpen, session, noticeOwner)) return false;
                     intent = agentOpen;
                 }
             }

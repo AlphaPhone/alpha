@@ -30,9 +30,10 @@ import { handToMaps } from "../maps/handoff.ts";
 import { cardPlaceShown, mapsCardDirections, openMapsDirections } from "./maps-context.vibe";
 import { currentSurface } from "../surface.ts";
 import type { EmailDraftOffer } from "../inbox/handoff.vibe";
+import { openPlanFromReply } from "../account/allowance.vibe";
 import { shallow, useStore } from "../runtime/ui.tsx";
 import type { AssistantProps } from "./Assistant.tsx";
-import { checkAgain, damagedCopyKept, draftCardOf, freedom, holds, itWasSent, keepBoth } from "./assistant.vibe";
+import { checkAgain, damagedCopyKept, draftCardOf, holds, itWasSent, keepBoth } from "./assistant.vibe";
 import { EmailDraftReview } from "./EmailDraftReview.tsx";
 import { HeldConversation, useMessageRows, useSeen } from "./history.tsx";
 import { mapsCardQuery } from "./maps-cards.tsx";
@@ -342,9 +343,12 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     : { id: sendId, resumesAfter: (previous: number) => sendResumesFollowing(newest, previous, sendId) }, [newest, sendId]);
   const onSettingsPage = shell.state && showing(shell.state, "Settings") && shell.state.assistant !== "Bar" && shell.can(back);
   const settingsAction = shell.can(settings) ? settings : onSettingsPage ? back : undefined;
-  const onSettings = useCallback(() => {
-    if (settingsAction) void runtime.runPromiseExit(Effect.flatMap(ShellMachine, (machine) => machine.send(settingsAction)));
-  }, [runtime, settingsAction]);
+  const route = shell.state?.route;
+  const onSettings = useCallback((action: "funding" | "signIn") => {
+    if (!settingsAction || route === undefined) return;
+    if (action === "funding") void runtime.runPromiseExit(openPlanFromReply(route));
+    else void runtime.runPromiseExit(Effect.flatMap(ShellMachine, (machine) => machine.send(settingsAction, (s) => s.route === route)));
+  }, [runtime, settingsAction, route]);
   const { send: sendChats } = chats;
   const mapsShowing = Boolean(shell.state && showing(shell.state, "Maps"));
   const mapsAction = shell.can(maps) ? maps : (mapsShowing && shell.state?.assistant !== "Bar" && shell.can(back)) ? back : undefined;
@@ -408,7 +412,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   }, [availabilityReview, board, contactReview, draftCard, messagingDrafts, runtime, sensitive]);
   const returnToOriginal = useCallback(() => {
     const now = runtime.runSyncExit(Effect.flatMap(ComposerMachine, (machine) => machine.get()));
-    if (now._tag === "Success" && shown !== undefined) void sendChats({ type: "returnToOriginal", ...freedom(replying, holds(now.value), shown.chosen) });
+    if (now._tag === "Success" && shown !== undefined) void sendChats({ type: "returnToOriginal", replying, holding: holds(now.value) });
   }, [replying, runtime, sendChats, shown]);
   const rows = useMessageRows({
     runtime, board, lines, later, chats: shown, writing, replying, actions: messageActions, canReadAloud,

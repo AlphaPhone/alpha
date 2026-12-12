@@ -55,7 +55,7 @@ import type { Documents } from "../platform/index.vibe";
 import type { Telephony } from "../platform/index.vibe";
 import { AttachmentSources, type AttachmentSourceRow } from "./AttachmentSources.tsx";
 import { AttachmentPicker, choosePickerRow, clearPickerChoice, importPickerFiles, openAttachmentPicker, openContactAttachmentPicker, pickSystemDocument, selectPickerVolume, upPickerFolder } from "./attachment-picker.vibe";
-import { askComms, draftCardOf, freedom, holdAndSend, openChatSearch, openDockSheet, restTyping, startAndSend } from "./assistant.vibe";
+import { askComms, draftCardOf, holdAndSend, openChatSearch, openDockSheet, restTyping, startAndSend, startConversation } from "./assistant.vibe";
 import { contactChatActionsId } from "./contact-chat-id.ts";
 import { acceptedFiles, acceptedPhotos, attachmentAuthority, pictureOf, previewFile, removeContactFile, removeFile, retireBrowserPage, retireTranscript, sameBinding } from "./attachments.vibe";
 import { chip, HistorySheets, type MessageActions, useSeen } from "./history.tsx";
@@ -72,6 +72,7 @@ import { currentSurface, drawnView } from "../surface.ts";
 
 export interface AssistantProps {
   runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | DockMachine | ShellMachine | CanvasMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | CalendarReviews | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | Documents | AttachmentPicker | Agent | Device | KeyValueStore.KeyValueStore | NoteStore | NotesMachine | Backs | InboxMachine | DraftsMachine | Letters | Mail | Telephony, unknown>;
+  inferenceNotice?: ReactNode;
   messageActions?: MessageActions;
   speech?: Pick<AssistantComposerProps, "onTalk" | "onDictate" | "showUnavailableTalk"> & {
     voicePanel?: (onKeyboard: DictationKeyboard) => ReactNode;
@@ -105,6 +106,14 @@ function waiting(editor: Pick<Writing["editor"], "files" | "mail" | "transcript"
     ...(pageLabel !== undefined ? [{ id: "page", kind: "page", name: pageLabel } as const] : []),
     ...(editor.shown ? [{ id: "shown", kind: "image", name: "Photo" } as const] : []),
   ];
+}
+
+/** A preview may only open an attachment still in the current draft. */
+function previewAttachment(files: readonly Attached[], preview: (file: Attached) => void) {
+  return (id: string) => {
+    const file = files.find((one) => one.id === id);
+    if (file) preview(file);
+  };
 }
 
 const detached = { mail: "Mail", shown: "Shown" } as const;
@@ -440,7 +449,7 @@ function commsDraftText(runtime: AssistantProps["runtime"], subject: string): st
 }
 
 /** @model spec/app/assistant/index.md */
-export function Assistant({ runtime, messageActions, speech, canReadAloud = false, onBack, calendarReview, contactReview, availabilityReview, messagingDrafts, reviewSelectedEmail }: AssistantProps) {
+export function Assistant({ runtime, inferenceNotice, messageActions, speech, canReadAloud = false, onBack, calendarReview, contactReview, availabilityReview, messagingDrafts, reviewSelectedEmail }: AssistantProps) {
   const inLayer = use(LayerAssistantTarget) !== undefined;
   const conversation = useConversation(runtime);
   const attachments = useAttachments(runtime, previewable);
@@ -521,7 +530,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const quoted = quotedLine === undefined ? undefined : quotedWords(quotedLine);
   if (conversation.cause || chats.cause || composer.cause || reply.cause) return <Alert variant="destructive" className="m-4">Couldn’t open Ask Alpha</Alert>;
   if (!talking || !shown || !writing || search.state === undefined) return null;
-  const startNew = { type: "start", ...freedom(inFlight(talking.turn), false, 0) } as const;
+  const startNew = startConversation(inFlight(talking.turn), false, 0);
   const newChat = shown.chosen === 0;
   const sends = askable(talking) ? writing.sendsWhenAskable : writing.sendsWhenNot;
   const request = subject === undefined ? "" : (comms.state?.requests.find((draft) => draft.about === subject)?.request ?? "");
@@ -598,13 +607,14 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
         data-alpha-dragging={live ? "true" : undefined}
         data-alpha-typing={assistantDetent === "Typing" ? "" : undefined}
         voicePanel={voicePanel}
+        inferenceNotice={talking.ready ? inferenceNotice : undefined}
         detent={live && !onComms ? "sheet" : assistantDetent === "Full" ? "full" : assistantDetent === "Sheet" ? "sheet" : "bar"}
         underlay={underlay && !onComms && !inLayer ? currentView !== undefined && currentView !== "Browser" ? "pill" : "bar" : undefined}
         inert={leaving || undefined}
         barDrag={shell.state && !inLayer ? { onStart: gesture.onPress, onDrag: gesture.onDrag, onRelease: gesture.onRelease, onCancel: gesture.onCancel, from: compact || stowed ? "pill" : "bar",
           onLift: () => { void dock.send({ type: "press", detent: assistantDetent, now: untimed }).then(() => dock.send({ type: "lift", now: untimed })); } } : undefined}
         className={inLayer ? "relative min-h-0 w-full rounded-panel shadow-none" : onComms ? (full ? "relative w-full pt-1 in-data-[alpha-native]:pt-1" : stowed ? "pointer-events-none relative w-full" : "relative w-full") : open || live ? "fixed inset-x-0 bottom-0 mx-auto max-w-md" : compact || stowed ? "pointer-events-none sticky bottom-0" : "sticky bottom-0"}
-        style={inLayer ? (open ? { height: "min(26dvh, 12rem)" } : undefined) : onComms && !live && full ? { ...sheetStyle, height: "calc(var(--alpha-viewport-height, 100dvh) - var(--alpha-safe-top, 0px) - 52px)" } : sheetStyle}
+        style={inLayer ? (open ? { height: "clamp(10rem, 26dvh, 12rem)" } : undefined) : onComms && !live && full ? { ...sheetStyle, height: "calc(var(--alpha-viewport-height, 100dvh) - var(--alpha-safe-top, 0px) - 52px)" } : sheetStyle}
         header={{
           title: seen.titles.get(shown.chosen) ?? "Ask Alpha",
           context: { view, sensitive: talking.context.sensitive },
@@ -655,10 +665,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
           notice: notice === undefined || onComms ? undefined : { status: notice },
           unavailable: !talking.ready ? "away" : talking.context.sensitive ? "sensitive" : undefined,
           attachments: onComms ? contactFiles.map(chip) : waiting(writing, draftFiles, transcriptTitle, pageLabel),
-          onPreviewAttachment: canPreview ? (id) => {
-            const file = (onComms ? contactFiles : draftFiles).find((one) => one.id === id);
-            if (file) preview(file);
-          } : undefined,
+          onPreviewAttachment: canPreview ? previewAttachment(onComms ? contactFiles : draftFiles, preview) : undefined,
           quote: onComms ? undefined : quoted,
           editing: !onComms && writing.editing > 0,
           opener: !open ? grabber : undefined,

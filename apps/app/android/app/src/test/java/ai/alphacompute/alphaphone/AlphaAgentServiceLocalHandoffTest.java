@@ -4,9 +4,12 @@ package ai.alphacompute.alphaphone;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
+import ai.alphacompute.ipc.HostedInference;
 import ai.alphacompute.alphaphone.overlay.AlphaBootReceiver;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.alphaphone.contacts.AlphaContactsBridge;
@@ -99,9 +102,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     private Application app;
 
-    @Before
-    public void setUp() {
-        app = RuntimeEnvironment.getApplication();
+    static void resetRunnerForApplication(Application app) {
         var previous = AlphaLocalAgentRunner.shared(app);
         if (ReflectionHelpers.getField(previous, "appContext") != app) {
             assertTrue(previous.stopAndAwait(5_000L));
@@ -109,6 +110,12 @@ public final class AlphaAgentServiceLocalHandoffTest {
             launches.shutdown();
             ReflectionHelpers.setStaticField(AlphaLocalAgentRunner.class, "instance", null);
         }
+    }
+
+    @Before
+    public void setUp() {
+        app = RuntimeEnvironment.getApplication();
+        resetRunnerForApplication(app);
         RuntimeUpdatePause.configureStartAdmission(() -> true);
         setUserForeground(true);
         AlphaAgentService.stopRuntime(app);
@@ -262,6 +269,87 @@ public final class AlphaAgentServiceLocalHandoffTest {
         var token = new DeviceCredentialStore.Token(id, "test-fixture-" + id, account, expires);
         assertEquals(DeviceCredentialStore.Kept.KEPT, store.tokenAnswered(attempt, token));
         assertEquals(DeviceCredentialStore.Outcome.ACCEPTED, store.acknowledged(attempt, id, expires));
+    }
+
+    // spec/app/account/provider.md, "The owner's own key is selected only while a text key is saved"
+    @Test
+    public void missingOwnKeyCannotBorrowTheSignedInCloudLaunchOrDispatchAfterAHotSwitch() throws Exception {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        try {
+            signIn(store, "alice", "first");
+            assertTrue(AlphaAgentService.hasCloudCredentials(app));
+            var credentials = new AlphaAgentCredentials(app);
+            var channel = AgentService.channel();
+            long epoch = channel.policy().firstOpenable(1L);
+            String path = "/api/conversations/thread/messages/stream";
+            try (var seal = credentials.storageKey(credentials.current().account(), epoch)) {
+                assertTrue(channel.open(epoch, ai.eliza.os.agent.LaunchFrame.newToken(), app.getCacheDir().toPath().resolve("fake.sock")));
+                try {
+                    var prior = AlphaAgentService.servingSession(app);
+                    assertTrue(prior != null);
+                    assertTrue(AlphaAgentService.admitsInference(epoch, "POST", path));
+                    assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "own-key"));
+                    assertTrue(AlphaAgentService.hasCloudCredentials(app));
+                    assertNull(AlphaAgentService.servingSession(app));
+                    assertFalse(AlphaAgentService.admitsInference(epoch, "POST", path));
+                    assertTrue(AlphaAgentService.admitsInference(epoch, "GET", path));
+                    AlphaAgentService.dispatchMode(app, prior, () -> org.junit.Assert.fail("stale Cloud session"));
+                    AlphaAgentService.onCloudCredentialNotice(app, true);
+                    assertFalse(AlphaAgentService.ensureStartedIfEligibleAt(app, "test", 15_000L,
+                        () -> org.junit.Assert.fail("missing provider cannot auto-start Cloud")));
+                    assertFalse(AlphaAgentService.isOwnerStopped(app));
+                    assertFalse(AlphaLocalAgentRunner.shared(app).isActive());
+                    JSONObject status = AlphaAgentService.suiteStatus(app);
+                    assertEquals("failed", status.getString("state"));
+                    assertEquals("config", status.getString("failure"));
+                    assertTrue(status.getString("error").contains("Settings"));
+                    assertFalse(status.has("ownerScope"));
+                    assertFalse(status.has("inferenceProvider"));
+                    assertNull(AlphaAgentService.inferenceDisclosure(app));
+                } finally {
+                    channel.retire(epoch);
+                }
+            }
+        } finally {
+            store.signOut();
+        }
+    }
+
+    @Test
+    public void missingOwnKeyBlocksExplicitAndSdkRestartsUntilTheOwnerChangesTheirChoice() throws Exception {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        try {
+            signIn(store, "alice", "first");
+            AlphaAgentService.stopForOwner(app);
+            assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "own-key"));
+            AlphaAgentService.startAgent(app);
+            AlphaAgentService.restartAgent(app);
+            AlphaAgentService.ensureAgentStarted(app);
+            assertFalse(AlphaAgentService.isOwnerStopped(app));
+            assertEquals("config", AlphaAgentService.status(app).getString("failure"));
+            assertFalse(AlphaLocalAgentRunner.shared(app).isActive());
+            ServiceController<AlphaAgentService> controller = Robolectric.buildService(AlphaAgentService.class).create();
+            try {
+                var service = controller.get();
+                var start = new Intent(app, AlphaAgentService.class).setAction(AgentService.ACTION_RESTART);
+                assertEquals(Service.START_NOT_STICKY, service.onStartCommand(start, 0, 7));
+                var env = new LinkedHashMap<String, String>();
+                var refusal = assertThrows(AgentService.LaunchRefused.class, () -> service.configureLaunch(env));
+                assertTrue(refusal.getMessage().contains("provider key"));
+                assertTrue(env.isEmpty());
+            } finally {
+                controller.destroy();
+            }
+            AlphaAgentService.stopForOwner(app);
+            assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud"));
+            AlphaAgentService.onDirectConfigChanged(app);
+            assertTrue(AlphaAgentService.isOwnerStopped(app));
+            assertFalse(AlphaAgentService.shouldUseLocalRunner(app));
+            assertTrue(AlphaAgentService.hasCloudCredentials(app));
+            assertFalse(AlphaAgentService.status(app).has("failure"));
+        } finally {
+            store.signOut();
+        }
     }
 
     private static final class Journal implements DeviceCredentialStore.Slots {
@@ -685,15 +773,24 @@ public final class AlphaAgentServiceLocalHandoffTest {
                 ReflectionHelpers.ClassParameter.from(Context.class, app),
                 ReflectionHelpers.ClassParameter.from(long.class, 17L));
             Runnable stale = callbacks.stream().filter(item -> !before.contains(item)).findFirst().orElseThrow();
+            String path = "/api/conversations/thread/messages/stream";
+            assertFalse(AlphaAgentService.admitsInference(17L, "POST", path));
+            assertTrue(AlphaAgentService.admitsInference(17L, "GET", path));
+            assertTrue(AlphaAgentService.admitsInference(17L, "POST", "/api/alpha/local-llm/mode"));
             ReflectionHelpers.callStaticMethod(AlphaAgentService.class, "scheduleStartModeSyncLocked",
                 ReflectionHelpers.ClassParameter.from(Context.class, app),
                 ReflectionHelpers.ClassParameter.from(long.class, 18L));
             assertFalse(callbacks.contains(stale));
             Runnable current = callbacks.stream().filter(item -> !before.contains(item)).findFirst().orElseThrow();
+            assertTrue(AlphaAgentService.admitsInference(17L, "POST", path));
+            assertFalse(AlphaAgentService.admitsInference(18L, "POST", path));
             stale.run();
             assertTrue(callbacks.contains(current));
+            assertFalse(AlphaAgentService.admitsInference(18L, "POST", path));
             current.run();
             assertFalse(callbacks.contains(current));
+            assertFalse(AlphaAgentService.admitsInference(18L, "POST", path));
+            assertTrue(AlphaAgentService.admitsInference(19L, "POST", path));
         } finally {
             ReflectionHelpers.callStaticMethod(AlphaAgentService.class, "cancelPendingStartModeSyncLocked");
         }
@@ -817,25 +914,48 @@ public final class AlphaAgentServiceLocalHandoffTest {
     public void signalCapabilityRequiresTheExactServingOwnerAndLaunch() throws Exception {
         var active = new AlphaAgentService.Session(7, "a".repeat(64));
         var status = new JSONObject().put("state", "running").put("epoch", 7);
-        AlphaAgentService.describeSuiteSession(status, active, active);
+        AlphaAgentService.describeSuiteSession(status, active, active, HostedInference.CLOUD);
         assertEquals("android-loopback", status.getString("signalBackend"));
-        assertEquals(4, status.length());
-        AlphaAgentService.describeSuiteSession(status, active, new AlphaAgentService.Session(7, "b".repeat(64)));
+        assertEquals("cloud", status.getString("inferenceProvider"));
+        assertEquals(5, status.length());
+        AlphaAgentService.describeSuiteSession(status, active, new AlphaAgentService.Session(7, "b".repeat(64)), HostedInference.CLOUD);
         assertFalse(status.has("signalBackend"));
-        AlphaAgentService.describeSuiteSession(status, active, new AlphaAgentService.Session(6, active.ownerScope()));
+        AlphaAgentService.describeSuiteSession(status, active, new AlphaAgentService.Session(6, active.ownerScope()), HostedInference.CLOUD);
         assertFalse(status.has("signalBackend"));
-        AlphaAgentService.describeSuiteSession(status, active, null);
+        AlphaAgentService.describeSuiteSession(status, active, null, HostedInference.CLOUD);
         assertFalse(status.has("signalBackend"));
         assertEquals(active.ownerScope(), status.getString("ownerScope"));
-        AlphaAgentService.describeSuiteSession(status, null, active);
+        status.put("inferenceProvider", "cloud");
+        AlphaAgentService.describeSuiteSession(status, null, active, HostedInference.CLOUD);
+        assertFalse(status.has("inferenceProvider"));
         assertFalse(status.has("ownerScope"));
         assertFalse(status.has("signalBackend"));
-        AlphaAgentService.describeSuiteSession(status.put("state", "starting"), active, active);
+        AlphaAgentService.describeSuiteSession(status.put("state", "starting"), active, active, HostedInference.CLOUD);
         assertFalse(status.has("signalBackend"));
+        assertFalse(status.has("inferenceProvider"));
         status.put("state", "running").put("epoch", 8);
-        AlphaAgentService.describeSuiteSession(status, active, active);
+        AlphaAgentService.describeSuiteSession(status, active, active, HostedInference.CLOUD);
+        assertFalse(status.has("inferenceProvider"));
         assertFalse(status.has("signalBackend"));
         assertFalse(status.has("ownerScope"));
+    }
+
+    // spec/app/assistant/context.md, "Story: Know when my words leave the phone"
+    @Test
+    public void disclosureRequiresACurrentProviderAndNamesOnlyVerifiedDestinations() {
+        var served = new AlphaDirectConfigStore.LlmConfig(true, "user-entered", "https://api.cerebras.ai/v1/",
+            "sensitive-model", "test-only-private-key", 9, 1);
+        assertEquals("Prompts and the context you share go to Cerebras using your key.",
+            AlphaAgentService.directProvider(served, 9).disclosure());
+        assertNull(AlphaAgentService.directProvider(served, 8));
+        assertNull(AlphaAgentService.directProvider(null, 9));
+        var custom = new AlphaDirectConfigStore.LlmConfig(true, "openai", "https://api.openai.com.example/v1/private",
+            "sensitive-model", "test-only-private-key", 10, 1);
+        assertEquals(HostedInference.CUSTOM, AlphaAgentService.directProvider(custom, 10));
+        assertEquals("Prompts and the context you share go to your configured provider using your key.",
+            AlphaAgentService.directProvider(custom, 10).disclosure());
+        assertEquals("Prompts and the context you share go to Alpha Cloud.", HostedInference.CLOUD.disclosure());
+        assertNull(AlphaAgentService.inferenceDisclosure(null));
     }
 
     @Test

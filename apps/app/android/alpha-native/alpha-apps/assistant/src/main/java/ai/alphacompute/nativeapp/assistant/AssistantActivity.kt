@@ -31,6 +31,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -215,6 +216,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                 AssistantScreen(
                     uiState = uiState,
                     connectionState = connectionState,
+                    inferenceProvider = key(owner) { owner?.inferenceProvider?.collectAsState()?.value },
                     navigation = navigation,
                     onSelectThread = store::selectThread,
                     onNewThread = store::startNewThread,

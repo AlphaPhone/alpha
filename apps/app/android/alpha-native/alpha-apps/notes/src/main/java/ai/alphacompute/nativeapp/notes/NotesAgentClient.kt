@@ -506,6 +506,11 @@ object NotesJsonCodec {
             id = id,
             title = title,
             body = effectiveBody,
+            sourceKind = when (formatKind) {
+                "link" -> NoteSourceKind.LINK
+                "voice" -> NoteSourceKind.VOICE
+                else -> NoteSourceKind.ORDINARY
+            },
             checklist = checklist,
             isPinned = isPinned,
             tint = tint,

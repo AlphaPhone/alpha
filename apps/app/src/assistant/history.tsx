@@ -13,7 +13,7 @@ import { useMachine as useComposer } from "../../gen/app__assistant__composer.re
 import type * as Search from "../../gen/app__assistant__search.effect.vibe";
 import { useMachine as useSearch } from "../../gen/app__assistant__search.react.ts";
 import { isIOS } from "../platform/index.vibe";
-import { freedom, holds } from "./assistant.vibe";
+import { holds } from "./assistant.vibe";
 import type { MessageSelection } from "./message-actions.vibe";
 import { pictureOf } from "./attachments.vibe";
 import { MapsCardView, mapsCardsOf } from "./maps-cards.tsx";
@@ -89,7 +89,7 @@ interface HistoryProps {
   settled: boolean;
   canReadAloud: boolean;
   actions?: MessageActions;
-  onSettings?: () => void;
+  onSettings?: (action: "funding" | "signIn") => void;
   onPreview?: (file: Attached) => void;
   /** Opens Maps on what the newest agent message's Maps card shows, offered while that message's cards have not opened it. */
   onOpenMaps?: (card: MapsCard, message: number) => void;
@@ -120,9 +120,8 @@ const chosenOf = (chats: Chats.Chats | undefined) => chats?.chosen;
  * draws no message again.
  */
 export function HeldConversation({ runtime, children }: { runtime: ManagedRuntime.ManagedRuntime<Chats.Machine | Composer.Machine, unknown>; children: ReactNode }) {
-  const chosen = useChats(runtime, chosenOf).state ?? 0;
   const held = useComposer(runtime, heldOf).state;
-  return <AssistantConversationHeldContext value={freedom(false, held, chosen).holding}>{children}</AssistantConversationHeldContext>;
+  return <AssistantConversationHeldContext value={held}>{children}</AssistantConversationHeldContext>;
 }
 
 /** Recorded rows and their controls are rebuilt only when their data or available actions change, and a row is kept for its line while neither does. */
@@ -149,7 +148,7 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
     const here = (current: Chats.Chats) => current.chosen === chats.chosen && current.page.ticket === chats.page.ticket;
     const forkAt = (message: number) => {
       const now = runtime.runSyncExit(Effect.flatMap(Composer.Machine, (machine) => machine.get()));
-      if (now._tag === "Success") chat({ type: "fork", message, ...freedom(replying, holds(now.value), chats.chosen) }, here);
+      if (now._tag === "Success") chat({ type: "fork", message, replying, holding: holds(now.value) }, here);
     };
     const messages: HistoryRow[] = [];
     const messagesAfterLater: HistoryRow[] = [];
@@ -247,7 +246,7 @@ export const HistorySheets = memo(function HistorySheets({ runtime, board, retur
   const held = useComposer(runtime, finding?.open === true ? heldOf : unread).state;
   const seen = useSeen(board, hitsSeen);
   if (chosen === undefined || finding === undefined) return null;
-  const free = freedom(replying, held, chosen);
+  const free = { replying, holding: held };
   return (
     <AssistantSearchSheet
       open={finding.open}

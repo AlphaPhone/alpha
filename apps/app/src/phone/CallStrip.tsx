@@ -69,7 +69,7 @@ export function CallStrip({ runtime, stage = false }: CallStripProps) {
     if (!stageCalls.can(choose(true), "Owner")) return null;
     return (
       <div role="group" aria-label="Incoming call" data-screen-withheld=""
-        className="mx-3 flex shrink-0 flex-wrap items-center gap-2 rounded-2xl bg-card p-3 text-card-foreground">
+        className="mx-3 flex shrink-0 flex-wrap items-center gap-2 rounded-tile bg-card p-3 text-card-foreground">
         <span className="flex-1 font-semibold">Incoming call</span>
         <Button variant="outline" data-story='spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha"' data-quint="ringChosen" className="min-h-12"
           onClick={() => void stageCalls.send(choose(false), From.owner)}>Decline</Button>

@@ -10,9 +10,9 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import type * as TS from "typescript";
-import { cargoWorkspaceMemberDirs, CITED_SPEC_PATH, expandWorkspacePattern, isExcludedSpecPath, loadConfig, OWNER_MANIFEST_FILES, parsePnpmWorkspacePackages, workspaceGlobs, workspaceMemberDirs, type ResolvedVibestackConfig, type WorkspaceGlobs } from "./config.ts";
-import { escapeRegex, formatStamp, writeWhole } from "./run.ts";
-import { currentCheckMemo, evaluatorIdentity, invalidateCheckInputs, lasting } from "./installed.ts";
+import { cargoWorkspaceMemberDirs, CITED_SPEC_PATH, expandWorkspacePattern, isExcludedSpecPath, isRecord, loadConfig, OWNER_MANIFEST_FILES, parsePnpmWorkspacePackages, workspaceGlobs, workspaceMemberDirs, type ResolvedVibestackConfig, type WorkspaceGlobs } from "./config.ts";
+import { escapeRegex, formatStamp, localBin, writeWhole } from "./run.ts";
+import { currentCheckMemo, evaluatorIdentity, invalidateCheckInputs, lasting, packageLocation } from "./installed.ts";
 import { heading, type Spec } from "./parse.ts";
 import type { Result } from "./pipeline.ts";
 import { REGISTRY, shellQuote } from "./skill-links.ts";
@@ -968,19 +968,84 @@ export function workspacePackages(root: string, observe?: (directory: string) =>
   return [...found].map(([directory, name]) => ({ directory, name }));
 }
 
-export function nodeTestEnvironment(): string {
+function testNodePath(root?: string): string {
+  let value = process.env.NODE_PATH ?? "";
+  if (!value || !root) return value;
+  const { test, pretest, posttest } = packageScripts(root);
+  if (pretest || posttest || (test !== "vitest run" && test !== "pnpm exec vitest run")) return value;
+  const bin = localBin("vitest", root);
+  const vitest = packageLocation("vitest", root);
+  if (!bin || !vitest) return value;
+  const prefix = [path.join(vitest, "node_modules"), path.dirname(vitest), path.resolve(vitest, "../../../node_modules")].join(path.delimiter);
+  if (!value.startsWith(prefix)) return value;
+  const win = process.platform === "win32";
+  const assignment = (entry: string) => win ? `@SET "NODE_PATH=${entry}"` : `export NODE_PATH="${entry}"`;
+  const lines = fs.readFileSync(bin, "utf8").split(/\r?\n/).map((line) => line.trim()).filter((line) => /NODE_PATH=/i.test(line));
+  if (lines.length !== 2 || lines[0] !== assignment(prefix) || lines[1] !== assignment(prefix + (win ? ";%NODE_PATH%" : ":$NODE_PATH"))) return value;
+  while (value === prefix || value.startsWith(prefix + path.delimiter)) value = value.slice(prefix.length + 1);
+  return value;
+}
+
+export function nodeTestEnvironment(testRoot?: string): string {
   return JSON.stringify([
     process.versions.node, process.platform, process.arch, process.env.NODE_ENV ?? "test",
-    process.env.NODE_OPTIONS ?? "", process.env.NODE_PATH ?? "", process.env.NODE_PRESERVE_SYMLINKS,
+    process.env.NODE_OPTIONS ?? "", testNodePath(testRoot), process.env.NODE_PRESERVE_SYMLINKS,
     process.env.NODE_PRESERVE_SYMLINKS_MAIN, process.env.TZ, process.env.CI,
   ]);
+}
+
+/** A workspace test's declared environment and root-relative Turbo inputs. Unknown inputs require a fresh run. */
+function workspaceTestInputs(root: string, name: string): string | undefined {
+  const configs = ["turbo.json", "turbo.jsonc"].map((file) => path.join(root, file)).filter((file) => fs.existsSync(file));
+  if (!configs.length) return "";
+  if (configs.length !== 1) return undefined;
+  const { config, error } = tsApi().readConfigFile(configs[0], tsApi().sys.readFile);
+  if (error || !isRecord(config) || !isRecord(config.tasks)) return undefined;
+  const task = config.tasks[`${name}#test`] ?? config.tasks.test;
+  if (task === undefined) return "";
+  if (!isRecord(task)) return undefined;
+  const { inputs = [], env = [] } = task;
+  if (!Array.isArray(inputs) || !Array.isArray(env)) return undefined;
+  const hash = createHash("sha256");
+  for (const key of env) {
+    if (typeof key !== "string" || !/^\w+$/.test(key)) return undefined;
+    hash.update(JSON.stringify([key, process.env[key]]));
+  }
+  const prefix = "$TURBO_ROOT$/";
+  try {
+    const base = fs.realpathSync(root);
+    for (const pattern of inputs) {
+      if (typeof pattern !== "string") return undefined;
+      if (!pattern.startsWith(prefix)) continue;
+      const tree = pattern.endsWith("/**");
+      const file = pattern.slice(prefix.length, tree ? -3 : undefined);
+      if (file.split("/").some((part) => !/^[\w.@-]+$/.test(part) || part === "." || part === "..")) return undefined;
+      const target = path.join(base, file);
+      const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+      hash.update(JSON.stringify([pattern, !!stat]));
+      if (!stat) continue;
+      if (fs.realpathSync(target) !== target) return undefined;
+      if (!tree && stat.isFile()) hash.update(fileDigest(target));
+      else if (tree && stat.isDirectory()) {
+        const files: string[] = [];
+        for (const entry of fs.readdirSync(target, { recursive: true, withFileTypes: true })) {
+          if (entry.isFile()) files.push(path.join(entry.parentPath, entry.name));
+          else if (!entry.isDirectory()) return undefined;
+        }
+        for (const item of files.sort()) hash.update(JSON.stringify([path.relative(base, item), fileDigest(item)]));
+      } else return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return hash.digest("hex");
 }
 
 /**
  * A fingerprint of what a package's tests or its typecheck read: its files but `PROSE` and the simulations' traces, and
  * the top of its gen/ (an owner's is mirrored from the root's), the fixtures nested under its test/, the workspace packages it depends on, the lock file
  * and the fuzzing budget. Of a workspace package depended on, only what a dependent can load: not its spec/, Markdown
- * outside fixtures/, tests, drivers, traces or counterexamples, nor the packages nested in it, nor its gen/ unless its
+ * outside fixtures/, tests, drivers, traces or counterexamples, nor unexported packages nested in it, nor its gen/ unless its
  * scripts or its manifest reach into it, nor what git ignores unless it names it (`dependencyFiles`).
  */
 export function testInputs(root: string, mode: TestProfile = "normal", read: Inputs = "tests", options?: { fresh?: boolean }): string | undefined {
@@ -992,11 +1057,16 @@ export function testInputs(root: string, mode: TestProfile = "normal", read: Inp
   const evaluator = needsEvaluator ? evaluatorIdentity(root) : undefined;
   if (needsEvaluator && !evaluator) return undefined;
   const hash = createHash("sha256").update(JSON.stringify(["tests-v8", read, process.versions.node, process.platform, process.arch, profile(mode), ...evaluator ? [evaluator] : []]));
-  if (read !== "types") hash.update(nodeTestEnvironment());
+  if (read !== "types") hash.update(nodeTestEnvironment(read === "tests" ? root : undefined));
   const { lock } = packageManager(root);
   const parent = lock && path.dirname(lock);
   if (parent && path.resolve(root) !== path.resolve(parent)) {
     hash.update(JSON.stringify(["workspace", fileDigestIfExists(path.join(parent, "vibestack.json")), fileDigestIfExists(path.join(parent, "tsconfig.json"))]));
+    if (read === "tests") {
+      const external = workspaceTestInputs(parent, manifest(root).name);
+      if (external === undefined) return undefined;
+      hash.update(external);
+    }
     if (read === "tests" && packageScripts(parent).test === `pnpm --filter ${manifest(root).name} test`) {
       const shared = testInputs(parent, mode, read, options);
       if (!shared) return undefined;
@@ -1087,7 +1157,7 @@ export function testInputs(root: string, mode: TestProfile = "normal", read: Inp
       }
     }
     let gen = own || /(?:^|["/.])gen\//.test(JSON.stringify([pkg.exports, pkg.main, pkg.module, pkg.types]));
-    for (const file of own ? packageFiles(from, keep, { fixtures: true }) : dependencyFiles(from, keep)) {
+    for (const file of own ? packageFiles(from, keep, { fixtures: true, includeExports: true }) : dependencyFiles(from, keep)) {
       const checkGen = !gen && /\.(?:[cm]?[jt]sx?|vibex?)$/.test(file);
       if (update(from, file, checkGen)) gen = true;
     }
@@ -1374,13 +1444,21 @@ export const danglingCitations = (root: string, specs: Spec[], dir = ""): string
 /** A directory no stage reads in a package: build output, dependencies, saved explorations and hidden directories. */
 export const UNREAD = /^(node_modules|dist|build|out|coverage|storybook-static|__traces__|__screenshots__|target|__pycache__|cache|broadcast|\..*)$/;
 
+function exportsFrom(target: unknown, directory: string): boolean {
+  if (typeof target === "string") return target.startsWith(`./${directory}/`) && !target.split("/").includes("..");
+  return target !== null && typeof target === "object" && Object.values(target).some(value => exportsFrom(value, directory));
+}
+
 /**
  * A package's files under `dir` that `keep` accepts, as paths from it: not gen/, build output, dependencies, hidden
  * directories (such as `.cache/`), `.DS_Store` or the worktree registry, nor the packages nested in it, which are checked on their own, except,
- * with `fixtures`, those under a test/ directory, which its tests read; and in no directory `enters` refuses.
+ * with `fixtures`, those under test/, or with `includeExports`, those the package exports from. Only enter directories `enters` accepts.
  */
 export function packageFiles(root: string, keep: (file: string) => boolean,
-  { dir = "", fixtures = false, enters = () => true }: { dir?: string; fixtures?: boolean; enters?: (dir: string) => boolean } = {}): string[] {
+  { dir = "", fixtures = false, includeExports = false, enters = () => true }: {
+    dir?: string; fixtures?: boolean; includeExports?: boolean; enters?: (dir: string) => boolean;
+  } = {}): string[] {
+  const targets: unknown = includeExports ? manifest(root).exports : undefined;
   const out: string[] = [];
   let declaredOwners: Set<string> | undefined;
   let specDir = "spec";
@@ -1409,7 +1487,7 @@ export function packageFiles(root: string, keep: (file: string) => boolean,
       const nested = isDeclared || (!isCargoMember && OWNER_MANIFEST_FILES.some((file) =>
         !(androidSource && file.startsWith("build.gradle")) && fs.existsSync(path.join(root, rel, file))));
       const skip = nested && (e.name === "gen" || !fixtures || !/(?:^|\/)test\//.test(rel));
-      if (!skip && enters(rel)) walk(rel);
+      if ((!skip || exportsFrom(targets, rel)) && enters(rel)) walk(rel);
     }
   };
   walk(dir);
@@ -1524,7 +1602,7 @@ export function dependencyFiles(root: string, keep: (file: string) => boolean): 
     return false;
   };
   const reached = new Set<string>();
-  for (const file of packageFiles(root, keep, { enters })) {
+  for (const file of packageFiles(root, keep, { enters, includeExports: true })) {
     if (ignored.has(file)) unnamed.set(file, () => [file]);
     else reached.add(file);
   }

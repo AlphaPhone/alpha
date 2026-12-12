@@ -26,7 +26,8 @@ beside the sign-in, which mail, Calendar and Slack need whatever the model.
 ## Story: See where my requests go
 
 > As the owner, I want to know where Alpha sends what I ask, and what it
-> sends, before I choose.
+> sends, before I choose. If I select my own key and it becomes unavailable,
+> I want Alpha to stop the request and leave me in control of where to send it.
 
 ### The provider is undecided, Cloud or the owner's own key, with the keys saved and the phone's revision of that choice
 
@@ -81,6 +82,7 @@ type Moved = { state: Provider, out: List[Effect] }
 
 ### A request sends the message, the conversation it continues and the context the owner allowed, to Alpha Cloud or to Cerebras, and only Cerebras ever receives the owner's key
 
+The Account picker offers Cerebras for the owner's text key.
 With no provider chosen, nothing is sent. A voice key goes only to the
 voice provider, with the audio of what is said. A key saved beside Cloud
 is shown with what it will send once it is chosen.
@@ -110,9 +112,32 @@ pure def lawOnlyCerebrasReceivesTheOwnKey(mode: Mode): bool =
 The voice area takes whether a voice key is saved, and the session
 whether the owner's own key is in use.
 
+On split Android, Settings can also select OpenAI, OpenRouter, Anthropic
+or a custom HTTPS endpoint. The selected host is the only destination
+for its key. Immediately before sending text, the phone checks the owner and
+running agent again. With the owner's key selected it must also read the
+same saved key that started that agent. A matching revision alone cannot
+establish this. An unreadable, removed or replaced key sends nothing,
+even with a paid Cloud plan. A recovery read can make a later request
+possible. It never replays the refused one.
+
 ```quint
 pure def answersWith(planAllows: bool, s: Provider): Recipient =
   if (s.mode == OwnKey) Cerebras else if (s.mode == CloudAi and planAllows) AlphaCloud else NoOne
+
+type NativeTextRecipient = NoDispatch | SelectedHost | PlanCloud
+
+pure def nativeTextRecipient(planAllows: bool, mode: Mode, currentLaunch: bool, sameKey: bool): NativeTextRecipient =
+  if (not(currentLaunch)) NoDispatch
+  else if (mode == OwnKey and sameKey) SelectedHost
+  else if (mode == CloudAi and planAllows) PlanCloud
+  else NoDispatch
+
+pure def lawAReplacedLaunchSendsNothing(planAllows: bool, mode: Mode, sameKey: bool): bool =
+  nativeTextRecipient(planAllows, mode, false, sameKey) == NoDispatch
+
+pure def lawDirectTurnsNeverFallBackToCloud(planAllows: bool, sameKey: bool): bool =
+  nativeTextRecipient(planAllows, OwnKey, true, sameKey) == (if (sameKey) SelectedHost else NoDispatch)
 
 pure def ownKeyInUse(s: Provider): bool = s.mode == OwnKey
 

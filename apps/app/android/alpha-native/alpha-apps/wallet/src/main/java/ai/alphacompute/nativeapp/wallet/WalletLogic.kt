@@ -1084,7 +1084,7 @@ class WalletStore(
 
 object WalletContextBuilder {
     fun fromState(state: WalletUiState): ForegroundContextSnapshot {
-        val sensitive = state.activeSheet != WalletSheet.NONE || state.activeReview != null
+        val sensitive = state.activeSheet != WalletSheet.NONE || state.requiresSecureWindow
         val screen = when (state.activeSheet) {
             WalletSheet.RECEIVE -> "receive"
             WalletSheet.SEND -> "send"
@@ -1117,7 +1117,7 @@ object WalletContextBuilder {
             screen = screen,
             summary = summary,
             sensitive = sensitive,
-            metadata = mapOf(
+            metadata = if (sensitive) emptyMap() else mapOf(
                 "custody" to state.custody.name.lowercase(Locale.ROOT),
                 "pendingApprovals" to state.totalPendingApprovalsCount.toString(),
                 "holdingCount" to state.holdings.size.toString(),
