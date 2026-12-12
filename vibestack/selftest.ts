@@ -10798,7 +10798,7 @@ await win.close();
     assert.equal(exploreRes.status, 0, exploreRes.stdout + exploreRes.stderr);
   });
 
-  test("vibestack emulate and qa CLI commands audit, capture, verify, plan, record, run, and invalidate cache", verifyEmulateAndQaCli);
+  test("vibestack emulate and qa CLI commands audit, capture, verify, plan, record, run, and invalidate cache", () => verifyEmulateAndQaCli(scratchModules));
 }
 
 const LANES = process.env.CI ? Math.max(4, Math.min(6, os.availableParallelism() * 2)) : Math.max(4, Math.min(8, os.availableParallelism()));

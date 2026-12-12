@@ -39,12 +39,13 @@ function startResponsesFixture(response: { id: string; output_text: string }) {
   });
 }
 
-export async function verifyEmulateAndQaCli() {
+export async function verifyEmulateAndQaCli(modules: string) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "vibestack-emulate-qa-selftest-")));
   let liveStub: Awaited<ReturnType<typeof startResponsesFixture>> | undefined;
   let localEmulator: Awaited<ReturnType<typeof startResponsesFixture>> | undefined;
 
   try {
+    fs.symlinkSync(modules, path.join(root, "node_modules"), "dir");
     [liveStub, localEmulator] = await Promise.all([
       startResponsesFixture({ id: "resp_live_001", output_text: "hello from live api" }),
       startResponsesFixture({ id: "resp_emu_001", output_text: "hello from emulator" }),
