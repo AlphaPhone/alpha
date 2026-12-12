@@ -100,6 +100,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -151,6 +152,8 @@ internal fun TelegramScreen(
     onPickPhoto: () -> Unit = {},
     onPickFile: () -> Unit = {},
     onClearPendingMedia: () -> Unit = {},
+    onActionTarget: (TelegramMessage?) -> Unit = {},
+    onPhotoViewerChange: (Boolean) -> Unit,
     onStartReply: (TelegramMessage) -> Unit = {},
     onCancelReply: () -> Unit = {},
     onStartEdit: (TelegramMessage) -> Unit = {},
@@ -176,6 +179,7 @@ internal fun TelegramScreen(
     onInChatSearchQueryChange: (String) -> Unit,
     onRunInChatSearch: () -> Unit,
     onNewChatDialogChange: (Boolean) -> Unit,
+    onChatsMenuChange: (Boolean) -> Unit,
     onNewChatUsernameChange: (String) -> Unit,
     onResolveNewChat: () -> Unit,
     onApproveProposal: () -> Unit,
@@ -237,6 +241,8 @@ internal fun TelegramScreen(
                 onPickPhoto = onPickPhoto,
                 onPickFile = onPickFile,
                 onClearPendingMedia = onClearPendingMedia,
+                onActionTarget = onActionTarget,
+                onPhotoViewerChange = onPhotoViewerChange,
                 onStartReply = onStartReply,
                 onCancelReply = onCancelReply,
                 onStartEdit = onStartEdit,
@@ -264,6 +270,7 @@ internal fun TelegramScreen(
                 onRunSearch = onRunSearch,
                 onOpenChat = onOpenChat,
                 onRefresh = onRetryStatus,
+                onChatsMenuChange = onChatsMenuChange,
                 onNewChatClick = { onNewChatDialogChange(true) },
                 onEditProfileClick = onOpenEditProfile,
                 onSignOutClick = { onSignOutConfirmChange(true) },
@@ -335,7 +342,7 @@ internal fun TelegramScreen(
                 OutlinedTextField(
                     value = uiState.newChatUsername,
                     onValueChange = onNewChatUsernameChange,
-                    label = { Text("Username (e.g. @alex)") },
+                    label = { Text(TELEGRAM_USERNAME_LABEL) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -888,6 +895,7 @@ private fun TelegramChatsListScreen(
     onRunSearch: () -> Unit,
     onOpenChat: (String) -> Unit,
     onRefresh: () -> Unit,
+    onChatsMenuChange: (Boolean) -> Unit,
     onNewChatClick: () -> Unit,
     onEditProfileClick: () -> Unit,
     onSignOutClick: () -> Unit,
@@ -896,7 +904,6 @@ private fun TelegramChatsListScreen(
     onDismissBanner: () -> Unit,
 ) {
     val unreadChats = remember(uiState.chats) { TelegramReceiptResolver.unreadChatCount(uiState.chats) }
-    var overflowOpen by remember { mutableStateOf(false) }
     val owner = uiState.status?.user
     val ownerAvatar = rememberTelegramAvatar(mediaLoader, owner?.peerKey, owner?.photoVersion)
 
@@ -943,36 +950,36 @@ private fun TelegramChatsListScreen(
                         )
                     }
                     Box {
-                        IconButton(onClick = { overflowOpen = true }) {
+                        IconButton(onClick = { onChatsMenuChange(true) }) {
                             Icon(
                                 Icons.Rounded.MoreHoriz,
-                                contentDescription = "More Telegram options",
+                                contentDescription = TELEGRAM_MENU_LABEL,
                                 tint = MaterialTheme.colorScheme.onBackground,
                             )
                         }
                         DropdownMenu(
-                            expanded = overflowOpen,
-                            onDismissRequest = { overflowOpen = false },
+                            expanded = uiState.chatsMenuOpen,
+                            onDismissRequest = { onChatsMenuChange(false) },
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         ) {
                             DropdownMenuItem(
                                 text = { Text("Edit profile") },
                                 onClick = {
-                                    overflowOpen = false
+                                    onChatsMenuChange(false)
                                     onEditProfileClick()
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Refresh") },
+                                text = { Text(TELEGRAM_REFRESH_LABEL) },
                                 onClick = {
-                                    overflowOpen = false
+                                    onChatsMenuChange(false)
                                     onRefresh()
                                 },
                             )
                             DropdownMenuItem(
                                 text = { Text("Disconnect Telegram") },
                                 onClick = {
-                                    overflowOpen = false
+                                    onChatsMenuChange(false)
                                     onSignOutClick()
                                 },
                             )
@@ -1306,6 +1313,8 @@ private fun TelegramConversationScreen(
     onPickPhoto: () -> Unit,
     onPickFile: () -> Unit,
     onClearPendingMedia: () -> Unit,
+    onActionTarget: (TelegramMessage?) -> Unit,
+    onPhotoViewerChange: (Boolean) -> Unit,
     onStartReply: (TelegramMessage) -> Unit,
     onCancelReply: () -> Unit,
     onStartEdit: (TelegramMessage) -> Unit,
@@ -1325,8 +1334,7 @@ private fun TelegramConversationScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var actionTarget by remember { mutableStateOf<TelegramMessage?>(null) }
-    var fullscreenPhoto by remember { mutableStateOf<Pair<ImageBitmap, String>?>(null) }
+    var fullscreenPhoto by remember(chat.chat, uiState.status?.user?.peerKey) { mutableStateOf<Pair<ImageBitmap, String>?>(null) }
     val listState = rememberLazyListState()
     val isSavedMessages = uiState.isSavedMessages(chat)
     val headerAvatar = if (isSavedMessages) null else rememberTelegramAvatar(mediaLoader, chat.chat, chat.photoVersion)
@@ -1408,7 +1416,7 @@ private fun TelegramConversationScreen(
                         IconButton(onClick = { onInChatSearchToggle(!uiState.inChatSearchOpen) }) {
                             Icon(
                                 Icons.Outlined.Search,
-                                contentDescription = "Search in chat",
+                                contentDescription = TELEGRAM_CHAT_SEARCH_LABEL,
                                 tint = MaterialTheme.colorScheme.onBackground,
                             )
                         }
@@ -1433,7 +1441,7 @@ private fun TelegramConversationScreen(
                                 onInChatSearchQueryChange(next)
                                 onRunInChatSearch()
                             },
-                            placeholder = "Search messages in chat",
+                            placeholder = TELEGRAM_CHAT_QUERY_LABEL,
                         )
                     }
                 }
@@ -1715,15 +1723,19 @@ private fun TelegramConversationScreen(
                     receipt = receipt,
                     groupedWithPrev = groupedPrev,
                     groupedWithNext = groupedNext,
-                    onLongPress = { actionTarget = msg },
+                    onLongPress = { onActionTarget(msg) },
                     onTapReaction = { emoji -> onReactToMessage(msg.id, emoji) },
-                    onTapPhoto = { img, caption -> fullscreenPhoto = img to caption },
+                    onTapPhoto = { img, caption ->
+                        onPhotoViewerChange(true)
+                        fullscreenPhoto = img to caption
+                    },
                 )
             }
         }
     }
 
     fullscreenPhoto?.let { (bitmap, caption) ->
+        DisposableEffect(Unit) { onDispose { onPhotoViewerChange(false) } }
         TelegramFullscreenImageDialog(
             image = bitmap,
             caption = caption,
@@ -1731,7 +1743,7 @@ private fun TelegramConversationScreen(
         )
     }
 
-    actionTarget?.let { target ->
+    uiState.actionTarget?.let { target ->
         val isPinnedTarget = uiState.activePinnedMessageId == target.id
         val quickEmojis = listOf(
             "\uD83D\uDC4D",
@@ -1742,7 +1754,7 @@ private fun TelegramConversationScreen(
             "\uD83D\uDC40",
         )
         ModalBottomSheet(
-            onDismissRequest = { actionTarget = null },
+            onDismissRequest = { onActionTarget(null) },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Column(
@@ -1766,7 +1778,7 @@ private fun TelegramConversationScreen(
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .clickable {
-                                        actionTarget = null
+                                        onActionTarget(null)
                                         onReactToMessage(target.id, emoji)
                                     },
                             ) {
@@ -1783,7 +1795,7 @@ private fun TelegramConversationScreen(
                         leadingContent = { Icon(Icons.AutoMirrored.Outlined.Reply, contentDescription = null) },
                         headlineContent = { Text("Reply") },
                         modifier = Modifier.clickable {
-                            actionTarget = null
+                            onActionTarget(null)
                             onStartReply(target)
                         },
                     )
@@ -1792,7 +1804,7 @@ private fun TelegramConversationScreen(
                     leadingContent = { Icon(Icons.AutoMirrored.Outlined.Forward, contentDescription = null) },
                     headlineContent = { Text("Forward") },
                     modifier = Modifier.clickable {
-                        actionTarget = null
+                        onActionTarget(null)
                         onOpenForward(target)
                     },
                 )
@@ -1801,7 +1813,7 @@ private fun TelegramConversationScreen(
                         leadingContent = { Icon(Icons.Outlined.PushPin, contentDescription = null) },
                         headlineContent = { Text(if (isPinnedTarget) "Unpin message" else "Pin message") },
                         modifier = Modifier.clickable {
-                            actionTarget = null
+                            onActionTarget(null)
                             onPinMessage(target.id, isPinnedTarget)
                         },
                     )
@@ -1812,7 +1824,7 @@ private fun TelegramConversationScreen(
                         headlineContent = { Text("Copy text") },
                         modifier = Modifier.clickable {
                             ChatClipboardHelper.copyText(context, "Telegram message", target.text)
-                            actionTarget = null
+                            onActionTarget(null)
                         },
                     )
                 }
@@ -1821,7 +1833,7 @@ private fun TelegramConversationScreen(
                         leadingContent = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                         headlineContent = { Text("Edit") },
                         modifier = Modifier.clickable {
-                            actionTarget = null
+                            onActionTarget(null)
                             onStartEdit(target)
                         },
                     )
@@ -1836,7 +1848,7 @@ private fun TelegramConversationScreen(
                     },
                     headlineContent = { Text("Delete", color = MaterialTheme.colorScheme.error) },
                     modifier = Modifier.clickable {
-                        actionTarget = null
+                        onActionTarget(null)
                         onRequestDeleteMessage(target)
                     },
                 )

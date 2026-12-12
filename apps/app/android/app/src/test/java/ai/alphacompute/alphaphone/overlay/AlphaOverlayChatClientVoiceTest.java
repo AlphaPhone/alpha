@@ -416,7 +416,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         var approval = new ArrayList<Boolean>();
         turn.review("Fill Album name", "A synthetic title", null, approval::add);
         assertFalse(shown.get());
-        assertEquals(List.of(false), approval);
+        assertEquals(java.util.Collections.singletonList(null), approval);
     }
 
     // spec/app/clock/alarms.md, "Story: Manage my alarms"
@@ -521,7 +521,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertFalse(turn.consumeActionReview(untick));
         assertTrue(turn.consumeActionReview(tick));
         assertFalse(turn.consumeActionReview(tick));
-        assertEquals(List.of(false, true, true, true, true, true), results);
+        assertEquals(java.util.Arrays.asList(null, true, true, true, true, true), results);
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

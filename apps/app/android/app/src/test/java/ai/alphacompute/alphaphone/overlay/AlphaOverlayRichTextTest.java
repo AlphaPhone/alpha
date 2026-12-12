@@ -227,6 +227,7 @@ public final class AlphaOverlayRichTextTest {
             assertNotNull(actionBtn);
             assertNotNull(messagesList);
 
+            controller.chatClientForTest().configureAgentForTest(() -> null, () -> {}, ready -> () -> {}, 15_000L, 200L);
             actionBtn.performClick();
             assertTrue(controller.isTurnInFlight());
             controller.cancelChatClientTurnForTest();
@@ -299,6 +300,8 @@ public final class AlphaOverlayRichTextTest {
             assertEquals(AlphaOverlayRichText.NATIVE_MAPS_PACKAGE, started.getPackage());
             assertEquals("geo:0,0?q=coffee%20nearby", started.getDataString());
         } finally {
+            controller.cancelChatClientTurnForTest();
+            controller.chatClientForTest().configureAgentForTest(null, null, null, 15_000L, 200L);
             controller.onAssistantDone("", false);
             controller.collapseToPill();
             controller.resetCustomPosition();

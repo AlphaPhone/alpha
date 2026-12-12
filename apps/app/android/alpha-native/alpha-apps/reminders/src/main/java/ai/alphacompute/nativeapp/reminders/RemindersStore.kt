@@ -57,6 +57,7 @@ class RemindersStore(
             it.copy(
                 activeTab = tab,
                 navView = ReminderNavView.Smart(mappedSmart),
+                sortMenuOpen = false,
             )
         }
     }
@@ -68,6 +69,7 @@ class RemindersStore(
             state.copy(
                 selectedListId = listId,
                 navView = if (listId == null) ReminderNavView.Overview else ReminderNavView.CustomList(listId),
+                sortMenuOpen = false,
                 tabCounts = RemindersOrganizer.computeTabCounts(state.items, listId, now, zone),
             )
         }
@@ -86,6 +88,7 @@ class RemindersStore(
                 selectedListId = null,
                 navView = ReminderNavView.Smart(view),
                 searchQuery = "",
+                sortMenuOpen = false,
             )
         }
     }
@@ -98,6 +101,7 @@ class RemindersStore(
                 selectedListId = listId,
                 navView = ReminderNavView.CustomList(listId),
                 searchQuery = "",
+                sortMenuOpen = false,
                 tabCounts = RemindersOrganizer.computeTabCounts(state.items, listId, now, zone),
             )
         }
@@ -111,6 +115,7 @@ class RemindersStore(
                 selectedListId = null,
                 navView = ReminderNavView.Overview,
                 quickTitle = "",
+                sortMenuOpen = false,
                 tabCounts = RemindersOrganizer.computeTabCounts(state.items, null, now, zone),
             )
         }
@@ -119,20 +124,27 @@ class RemindersStore(
     fun setSortKey(sortKey: ReminderSortKey) {
         _uiState.update { state ->
             val nextAscending = if (state.sortKey == sortKey) !state.sortAscending else sortKey.defaultAscending
-            state.copy(sortKey = sortKey, sortAscending = nextAscending)
+            state.copy(sortKey = sortKey, sortAscending = nextAscending, sortMenuOpen = false)
         }
     }
 
     fun toggleShowCompleted() {
-        _uiState.update { it.copy(showCompleted = !it.showCompleted) }
+        _uiState.update { it.copy(showCompleted = !it.showCompleted, sortMenuOpen = false) }
     }
 
     fun setPriorityFilter(priority: ReminderPriority) {
-        _uiState.update { it.copy(priorityFilter = priority) }
+        _uiState.update { it.copy(priorityFilter = priority, sortMenuOpen = false) }
+    }
+
+    fun setSortMenuOpen(open: Boolean) {
+        _uiState.update {
+            val eligible = it.navView != ReminderNavView.Overview && it.searchQuery.isBlank() && it.editorDraft == null
+            it.copy(sortMenuOpen = open && eligible)
+        }
     }
 
     fun updateSearch(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
+        _uiState.update { it.copy(searchQuery = query, sortMenuOpen = false) }
     }
 
     fun updateQuickTitle(text: String) {
@@ -143,18 +155,20 @@ class RemindersStore(
         _uiState.update { it.copy(statusNotice = null) }
     }
 
+    internal fun editorToday() = ReminderTimeMath.todayCivilDate(nowProvider(), zoneProvider())
+
+    private var nextEditorVisit = 1L
+
     fun openNewEditor(
         initialTitle: String = "",
         initialDueDate: String? = null,
         initialDueMinute: Int? = null,
     ) {
-        val now = nowProvider()
-        val zone = zoneProvider()
         val state = _uiState.value
         val defaultDue = initialDueDate ?: when (val nav = state.navView) {
             is ReminderNavView.Smart -> when (nav.view) {
                 ReminderSmartView.TODAY, ReminderSmartView.SCHEDULED, ReminderSmartView.OVERDUE ->
-                    ReminderTimeMath.todayCivilDate(now, zone)
+                    editorToday()
                 ReminderSmartView.ALL, ReminderSmartView.COMPLETED -> null
             }
             is ReminderNavView.CustomList -> null
@@ -164,9 +178,11 @@ class RemindersStore(
             is ReminderNavView.CustomList -> nav.listId
             else -> state.selectedListId ?: DEFAULT_REMINDER_LIST_ID
         }
+        val visit = nextEditorVisit++
         _uiState.update {
             it.copy(
                 editorDraft = ReminderEditorDraft(
+                    visit = visit,
                     editingItemId = null,
                     title = initialTitle,
                     listId = activeList,
@@ -174,15 +190,19 @@ class RemindersStore(
                     dueMinute = initialDueMinute,
                     alertMinutes = if (defaultDue != null) 0 else null,
                 ),
+                editorPage = ReminderEditorPage.FORM,
+                sortMenuOpen = false,
             )
         }
     }
 
     fun openEditEditor(itemId: String): Boolean {
         val item = _uiState.value.items.firstOrNull { it.id == itemId } ?: return false
+        val visit = nextEditorVisit++
         _uiState.update {
             it.copy(
                 editorDraft = ReminderEditorDraft(
+                    visit = visit,
                     editingItemId = item.id,
                     title = item.title,
                     notes = item.notes,
@@ -195,6 +215,8 @@ class RemindersStore(
                     flagged = item.flagged,
                     subtasks = item.subtasks,
                 ),
+                editorPage = ReminderEditorPage.FORM,
+                sortMenuOpen = false,
             )
         }
         return true
@@ -208,7 +230,11 @@ class RemindersStore(
     }
 
     fun closeEditor() {
-        _uiState.update { it.copy(editorDraft = null) }
+        _uiState.update { it.copy(editorDraft = null, editorPage = ReminderEditorPage.FORM) }
+    }
+
+    fun setEditorPage(page: ReminderEditorPage) {
+        _uiState.update { if (it.editorDraft == null) it else it.copy(editorPage = page) }
     }
 
     suspend fun quickCreateFromInput(explicitDueDate: String? = null): ReminderItem? {
@@ -282,7 +308,9 @@ class RemindersStore(
                 subtasks = draft.subtasks.filter { it.title.isNotBlank() },
             )
         }
-        _uiState.update { it.copy(editorDraft = null) }
+        _uiState.update {
+            if (it.editorDraft?.visit != draft.visit) it else it.copy(editorDraft = null, editorPage = ReminderEditorPage.FORM)
+        }
         return saved
     }
 

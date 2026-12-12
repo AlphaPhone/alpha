@@ -38,7 +38,7 @@ export interface QaCase {
   readonly area: string;
   readonly prompt: string;
   readonly startView: string;
-  readonly replySource?: "phone";
+  readonly replySource?: "phone" | "withheld";
   readonly after?: string;
   readonly fixture: string;
   /** The phone state the case needs, as data the lever seeds (LOOP.md lists the keys); beside the free words of `fixture`. */
@@ -55,14 +55,14 @@ const shapes = {
   object: { fits: (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value), says: "an object" },
   boolean: { fits: (value: unknown) => typeof value === "boolean", says: "true or false" },
   card: { fits: (value: unknown) => value === "none" || value === "review", says: "none or review" },
-  phone: { fits: (value: unknown) => value === "phone", says: "phone" },
+  source: { fits: (value: unknown) => value === "phone" || value === "withheld", says: "phone or withheld" },
 } as const;
 
 type Shape = keyof typeof shapes;
 
 /** Every field a matrix case may state and its shape, so a field the lever does not read, or reads as nothing, is reported rather than ignored. */
 export const caseFields: { readonly [Field in Exclude<keyof QaCase, "area">]-?: Shape } = {
-  id: "text", prompt: "text", startView: "text", replySource: "phone", after: "text", fixture: "text", setup: "object", outward: "boolean", expect: "object", device: "object",
+  id: "text", prompt: "text", startView: "text", replySource: "source", after: "text", fixture: "text", setup: "object", outward: "boolean", expect: "object", device: "object",
 };
 
 /** Every field a case's `device` may state, and its shape. */
@@ -186,7 +186,7 @@ export function loadMatrix(directory: string): Matrix {
       const after = text(read.after);
       cases.push({
         id, area, prompt, startView: text(read.startView) || "Home", ...(after === "" ? {} : { after }), fixture: text(read.fixture), setup: record(read.setup),
-        ...(read.replySource === "phone" ? { replySource: "phone" as const } : {}), outward: read.outward === true, expect: expectOf(read.expect), device: onDeviceOf(read.device),
+        ...(read.replySource === "phone" || read.replySource === "withheld" ? { replySource: read.replySource } : {}), outward: read.outward === true, expect: expectOf(read.expect), device: onDeviceOf(read.device),
       });
     }
   }

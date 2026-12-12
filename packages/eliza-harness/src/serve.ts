@@ -30,10 +30,15 @@ const realModels = {
 const isNamed = (name: string): name is keyof typeof realModels => Object.hasOwn(realModels, name);
 
 /** The real model the dev server's owner, and the QA services' owner, talk to in place of the scripted one, where `ALPHA_DEV_MODEL` names one. */
-export function realModel(): RealModel | undefined {
-  const name = process.env.ALPHA_DEV_MODEL ?? "";
+export function realModel(name = process.env.ALPHA_DEV_MODEL ?? ""): RealModel | undefined {
   if (name === "") return undefined;
-  if (!isNamed(name)) throw new Error(`ALPHA_DEV_MODEL names ${Object.keys(realModels).join(" or ")}, not ${name}`);
+  if (!isNamed(name)) {
+    const loopback = /^(http:\/\/(?:127\.0\.0\.1|\[::1\]):[1-9]\d{0,4}\/v1)#([A-Za-z0-9][A-Za-z0-9._:/-]*)$/u.exec(name);
+    if (!loopback || !URL.canParse(loopback[1])) {
+      throw new Error("ALPHA_DEV_MODEL expects cerebras, cloud or http://127.0.0.1:PORT/v1#MODEL");
+    }
+    return { baseUrl: loopback[1], model: loopback[2], defaultMaxTokens: 1024, key: null };
+  }
   const { baseUrl, keyFile } = realModels[name];
   const file = path.join(os.homedir(), keyFile);
   const key = fs.readFileSync(file, "utf8").trim();

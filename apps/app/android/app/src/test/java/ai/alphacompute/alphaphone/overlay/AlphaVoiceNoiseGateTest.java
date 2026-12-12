@@ -186,7 +186,18 @@ public final class AlphaVoiceNoiseGateTest {
                 "App: Browser (ai.alphacompute.native.browser)",
                 0
             );
-            AlphaOverlayChatClient.ScreenSnapshot enriched = AlphaOverlayChatClient.applyActiveContext(base, browserContext);
+            var urlOnly = AlphaOverlayChatClient.applyActiveContext(base, browserContext);
+            assertEquals("https://news.ycombinator.com/item?id=42", urlOnly.webUri);
+            assertFalse(AlphaOverlayChatClient.shouldAttachScreenVisual("What's on screen?", urlOnly));
+            JSONObject withheld = client.existingTurnPayload("What's on screen?", urlOnly, true);
+            assertFalse(withheld.has("images"));
+            assertFalse(withheld.has("metadata"));
+
+            var authorized = new JSONObject(browserContext);
+            authorized.getJSONObject("snapshot").put("browserPage", new JSONObject()
+                .put("tabId", "1").put("revision", "2").put("url", urlOnly.webUri)
+                .put("title", "Hacker News").put("text", "Article").put("capturedAt", 1_765_300_000_123L));
+            AlphaOverlayChatClient.ScreenSnapshot enriched = AlphaOverlayChatClient.applyActiveContext(base, authorized.toString());
             assertTrue(enriched.canShare());
             assertEquals("https://news.ycombinator.com/item?id=42", enriched.webUri);
             assertTrue(enriched.summary.contains("Hacker News"));

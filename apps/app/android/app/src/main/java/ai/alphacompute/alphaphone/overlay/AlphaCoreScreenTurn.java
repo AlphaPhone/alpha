@@ -80,13 +80,18 @@ final class AlphaCoreScreenTurn {
         Object presentation = new Object();
         reviewPresentation = presentation;
         if (!onScreen() || title.isBlank() || title.length() > 160 || detail.length() > 4_200) {
-            choose.accept(false);
+            reviewPresentation = null;
+            choose.accept(null);
             return;
         }
         AlphaNativeScreen.ReviewPreview prepared = preparedReview;
-        review.show(title, detail, allowed -> {
-            boolean approved = allowed && onScreen() && reviewPresentation == presentation;
-            if (reviewPresentation == presentation) reviewPresentation = null;
+        review.show(title, detail, approved -> {
+            boolean currentPresentation = reviewPresentation == presentation;
+            if (currentPresentation) reviewPresentation = null;
+            if (!currentPresentation || approved == null || !onScreen()) {
+                choose.accept(null);
+                return;
+            }
             if (approved && action != null) {
                 approvedAction = action;
             } else if (approved && prepared != null && preparedReview == prepared
