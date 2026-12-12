@@ -1,4 +1,6 @@
 import hashlib
+import io
+import zipfile
 import importlib.util
 import json
 import os
@@ -109,7 +111,13 @@ class HeliBoardModulePlanTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="alpha-heliboard-test-") as tmp_dir:
             root = Path(tmp_dir)
-            payload = b"synthetic-heliboard-apk-payload"
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w", compression=zipfile.ZIP_DEFLATED) as package:
+                for abi, machine in (("arm64-v8a", 183), ("armeabi-v7a", 40), ("x86", 3), ("x86_64", 62)):
+                    for name in ("libjni_latinime.so", "libandroidx.graphics.path.so"):
+                        header = b"\x7fELF\x02\x01" + bytes(12) + machine.to_bytes(2, "little")
+                        package.writestr(f"lib/{abi}/{name}", header + bytes(32))
+            payload = data.getvalue()
             payload_sha = hashlib.sha256(payload).hexdigest()
             cached = root / "cache.apk"
             cached.write_bytes(payload)
@@ -123,12 +131,16 @@ class HeliBoardModulePlanTest(unittest.TestCase):
             staged_apk = aosp_root / "external/heliboard/HeliBoard.apk"
             self.assertTrue(staged_apk.is_file())
 
+            fake_align = root / "zipalign"
+            fake_align.write_text('#!/bin/sh\ntest "$1 $2 $3" = "-c -p 4"\n', encoding="utf-8")
+            fake_align.chmod(0o755)
             fake_aapt2 = root / "fake-aapt2"
             fake_aapt2.write_text(
                 "#!/bin/sh\n"
                 "if [ \"$2\" = \"badging\" ]; then\n"
                 "  echo \"package: name='helium314.keyboard' versionCode='4201' versionName='4.2'\"\n"
                 "else\n"
+                "  echo 'A: android:extractNativeLibs(0x010104ea)=true'\n"
                 "  echo 'A: name=\"helium314.keyboard.latin.LatinIME\"'\n"
                 "  echo 'A: permission=\"android.permission.BIND_INPUT_METHOD\"'\n"
                 "fi\n",
@@ -154,6 +166,25 @@ class HeliBoardModulePlanTest(unittest.TestCase):
             )
             self.assertTrue(ok_report["ok"], ok_report["failures"])
 
+            def verified():
+                return fetcher.verify_tree(synthetic_pin, aosp_root, fake_aapt2, fake_signer, True)
+
+            for arch in ("x86_64", "arm64"):
+                lib = staged_apk.parent / "native" / arch / "libjni_latinime.so"
+                original = lib.read_bytes()
+                lib.write_bytes(b"wrong bytes")
+                self.assertFalse(verified()["ok"])
+                lib.write_bytes(original)
+            original = fake_align.read_text()
+            fake_align.write_text("#!/bin/sh\nexit 1\n")
+            self.assertFalse(verified()["ok"])
+            fake_align.write_text(original)
+            blueprint = staged_apk.with_name("Android.bp")
+            original = blueprint.read_text()
+            blueprint.write_text(original.replace("HeliBoardGraphics", "OtherLibrary"))
+            self.assertFalse(verified()["blueprintOk"])
+            blueprint.write_text(original)
+            self.assertTrue(verified()["ok"])
             staged_apk.write_bytes(b"tampered-bytes")
             tampered_report = fetcher.verify_tree(
                 synthetic_pin,

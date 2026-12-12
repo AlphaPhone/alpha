@@ -15,6 +15,7 @@ import sys
 import tempfile
 from typing import Any
 import urllib.request
+import zipfile
 
 PIN_FILE_DEFAULT = Path(__file__).resolve().parent / "heliboard-pin.json"
 NOTICE_FILE_DEFAULT = Path(__file__).resolve().parent / "NOTICE"
@@ -33,12 +34,53 @@ android_app_import {{
     apk: "{apk_name}",
     presigned: true,
     preprocessed: true,
+    // Upstream signs deflated JNI entries. Verify alignment at import and install the exact libraries beside the APK.
+    skip_preprocessed_apk_checks: true,
+    required: ["HeliBoardJni", "HeliBoardGraphics"],
     product_specific: true,
     dex_preopt: {{
         enabled: false,
     }},
 }}
 """
+
+
+LIBRARIES = {"HeliBoardJni": "libjni_latinime.so", "HeliBoardGraphics": "libandroidx.graphics.path.so"}
+ARCHES = {"arm64": ("arm64-v8a", 183), "x86_64": ("x86_64", 62)}
+
+
+def blueprint(release: dict[str, Any]) -> str:
+    text = GENERATED_BLUEPRINT_TEMPLATE.format(module_name=release["expectedModule"], apk_name=release["targetApkName"])
+    for module, name in LIBRARIES.items():
+        text += f'\nprebuilt_app_native {{\n    name: "{module}",\n    filename: "{name}",\n'
+        text += "    product_specific: true,\n    arch: {\n"
+        for arch in ARCHES:
+            text += f'        {arch}: {{\n            src: "native/{arch}/{name}",\n'
+            text += f'            relative_install_path: "HeliBoard/lib/{arch}",\n        }},\n'
+        text += "    },\n}\n"
+    return text
+
+
+def native_payload(apk: Path, *, install: bool) -> None:
+    """A system app cannot rely on package-manager extraction from a read-only partition."""
+    with zipfile.ZipFile(apk) as zf:
+        entries = [i for i in zf.infolist() if i.filename.startswith("lib/") and i.filename.endswith(".so")]
+        expected = {f"lib/{abi}/{name}" for abi in ("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+                    for name in LIBRARIES.values()}
+        if (len(entries) != len(expected) or {i.filename for i in entries} != expected or
+                any(i.compress_type != zipfile.ZIP_DEFLATED or i.file_size > 8 * 1024 * 1024 for i in entries)):
+            raise ValueError("Unexpected HeliBoard JNI layout or compression")
+        for arch, (abi, machine) in ARCHES.items():
+            for name in LIBRARIES.values():
+                data = zf.read(f"lib/{abi}/{name}")
+                if data[:6] != b"\x7fELF\x02\x01" or int.from_bytes(data[18:20], "little") != machine:
+                    raise ValueError(f"Wrong HeliBoard JNI architecture for {abi}/{name}")
+                path = apk.parent / "native" / arch / name
+                if install:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                if path.is_symlink() or not path.is_file() or path.read_bytes() != data:
+                    raise ValueError(f"HeliBoard JNI payload differs from pinned APK for {abi}/{name}")
 
 
 def sha256_file(path: Path) -> str:
@@ -224,7 +266,13 @@ def verify_apk(
             release["imeServiceClass"] in xmltree.stdout
             and "android.permission.BIND_INPUT_METHOD" in xmltree.stdout
         )
+        extract = re.search(r"android:extractNativeLibs(?:\(0x[0-9a-f]+\))?=true\b", xmltree.stdout)
+        zipalign = resolved_aapt2.with_name("zipalign")
+        aligned = zipalign.is_file() and subprocess.run(
+            [str(zipalign), "-c", "-p", "4", str(apk_path)], capture_output=True, check=False,
+        ).returncode == 0
         m_ok = (
+            aligned and extract is not None and
             badging.returncode == 0
             and xmltree.returncode == 0
             and pkg_name == release["packageName"]
@@ -241,6 +289,8 @@ def verify_apk(
             "categoryHomePresent": has_home,
             "internetPermissionPresent": has_internet,
             "imeServiceDeclared": has_ime,
+            "aligned": aligned,
+            "extractNativeLibs": extract is not None,
         }
         if not m_ok:
             failures.append(
@@ -280,19 +330,19 @@ def verify_tree(
         require_apk_tools=require_apk_tools,
     )
     failures = list(report["failures"])
+    if not failures:
+        try:
+            native_payload(apk_path, install=False)
+        except (ValueError, OSError, zipfile.BadZipFile) as error:
+            failures.append(str(error))
     bp_ok = False
     if not bp_path.is_file():
         failures.append(f"Missing generated Android.bp: {bp_path}")
     else:
         bp_text = bp_path.read_text(encoding="utf-8")
-        has_module = f'name: "{release["expectedModule"]}"' in bp_text
-        has_apk = f'apk: "{release["targetApkName"]}"' in bp_text
-        has_latin_override = "LatinIME" in bp_text
-        bp_ok = has_module and has_apk and not has_latin_override
-        if not has_module or not has_apk:
-            failures.append(f"Generated Android.bp missing expected module/apk entries: {bp_path}")
-        if has_latin_override:
-            failures.append("HeliBoard Android.bp must not override LatinIME fallback")
+        bp_ok = bp_text == blueprint(release)
+        if not bp_ok:
+            failures.append("Generated HeliBoard blueprint differs from pinned APK and native library plan")
     notice_ok = notice_path.is_file() and "GPL-3.0" in notice_path.read_text(encoding="utf-8")
     if not notice_ok:
         failures.append(f"Missing GPL-3.0 NOTICE file: {notice_path}")
@@ -344,11 +394,8 @@ def fetch_into_aosp(
             )
         tmp_path.replace(dst_apk)
 
-    bp_content = GENERATED_BLUEPRINT_TEMPLATE.format(
-        module_name=release["expectedModule"],
-        apk_name=release["targetApkName"],
-    )
-    (target_dir / "Android.bp").write_text(bp_content, encoding="utf-8")
+    native_payload(dst_apk, install=True)
+    (target_dir / "Android.bp").write_text(blueprint(release), encoding="utf-8")
     shutil.copyfile(notice_src, target_dir / "NOTICE")
     return dst_apk
 
