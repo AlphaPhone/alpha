@@ -12,7 +12,10 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZoneOffset
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -78,8 +81,9 @@ class CalendarLogicTest {
         }
     }
 
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
     @Test
-    fun startsEmptyWithoutFakeEventsWhenPermissionMissingOrProviderEmpty() {
+    fun startsEmptyWithoutFakeEventsWhenPermissionMissingOrProviderEmpty() = runTest {
         val ungranted = CalendarStore(
             systemProvider = NoOpCalendarSystemProvider(),
             zoneProvider = { utc },
@@ -88,6 +92,28 @@ class CalendarLogicTest {
         ungranted.refreshLocalCalendar()
         assertTrue(ungranted.uiState.value.events.isEmpty())
         assertEquals(CalendarDataSource.PERMISSION_REQUIRED, ungranted.uiState.value.dataSource)
+
+        var drawn: CalendarScreenFrame? = null
+        backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            ungranted.uiState.collect { drawn = CalendarScreenFrame(it, fixedToday, emptySet()) }
+        }
+        fun current() = drawn?.takeIf { it.state === ungranted.uiState.value }
+        val caller = Any()
+        val actions = ScreenActions<Any, CalendarScreenFrame> { frame ->
+            ungranted.calendarScreenSurface(frame) { matches ->
+                yield()
+                current()?.let(matches)
+            }
+        }
+        fun newEvent() = requireNotNull(actions.offer(caller, current())).targets.single { it.label == NEW_EVENT_LABEL }
+        val stale = newEvent()
+        ungranted.syncRemoteSources()
+        assertNull(current())
+        yield()
+        assertEquals(false, actions.perform(caller, current(), stale.id, ScreenInput.Press))
+        val fresh = newEvent()
+        assertEquals(true, actions.perform(caller, current(), fresh.id, ScreenInput.Press))
+        assertNotNull(ungranted.uiState.value.draft)
 
         val grantedEmpty = CalendarStore(
             systemProvider = FakeCalendarSystemProvider(),
@@ -167,6 +193,21 @@ class CalendarLogicTest {
         val editVisit = requireNotNull(store.openEditEventDraft(created.id))
         assertTrue(store.updateDraftField(editVisit, CalendarDraftField.TITLE, "Kernel Sync v2"))
         assertTrue(store.adjustDraftDuration(editVisit, 30))
+        val owner = Any()
+        val steps = CalendarTimeStep.entries.toSet()
+        val frame = CalendarScreenFrame(store.uiState.value, fixedToday, steps)
+        val actions = ScreenActions<Any, CalendarScreenFrame> {
+            store.calendarScreenSurface(it) { matches ->
+                matches(CalendarScreenFrame(store.uiState.value, fixedToday, steps))
+            }
+        }
+        val editing = requireNotNull(actions.offer(owner, frame))
+        assertEquals("calendar-edit-event", editing.layer)
+        val later = editing.targets.single { it.label == "Later start" }
+        assertEquals(true, actions.perform(owner, frame, later.id, ScreenInput.Press))
+        assertEquals(15, store.uiState.value.draft?.startMinute)
+        assertEquals(45, store.uiState.value.draft?.endMinute)
+        assertEquals(1, broadcaster.count)
         val updated = requireNotNull(store.saveDraft(editVisit))
         assertEquals("Kernel Sync v2", updated.title)
         assertEquals(2, broadcaster.count)
@@ -259,6 +300,7 @@ class CalendarLogicTest {
         assertTrue(capturedCloudQueries.single().contains("\"timeZone\":\"Z\""))
     }
 
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
     @Test
     fun intentParserDirectActionsContextAndAgentOpenWorkTogether() = runTest {
         val viewIntent = requireNotNull(
@@ -298,27 +340,95 @@ class CalendarLogicTest {
         )
         store.refreshLocalCalendar()
         val caller = Any()
-        val actions = ScreenActions<Any, CalendarUiState> { store.calendarScreenSurface(it) }
-        val offer = requireNotNull(actions.offer(caller, store.uiState.value))
-        assertEquals("calendar-day", offer.layer)
-        val agendaBtn = offer.targets.single { it.label == CalendarViewMode.AGENDA.label }.id
-        assertEquals(true, actions.perform(caller, store.uiState.value, agendaBtn, ScreenInput.Press))
+        var visibleControls = emptySet<CalendarDraftControl>()
+        var mounted = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls)
+        val actions = ScreenActions<Any, CalendarScreenFrame> {
+            store.calendarScreenSurface(it) { matches ->
+                mounted = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls)
+                if (matches(mounted)) true else null
+            }
+        }
+        fun offer() = requireNotNull(actions.offer(caller, mounted))
+        suspend fun press(label: String) =
+            actions.perform(caller, mounted, offer().targets.single { it.role == "button" && it.label == label }.id, ScreenInput.Press)
+        suspend fun fill(label: String, value: String) =
+            actions.perform(caller, mounted, offer().targets.single { it.role == "field" && it.label == label }.id, ScreenInput.Fill(value))
+
+        val dayOffer = offer()
+        assertEquals("calendar-day", dayOffer.layer)
+        assertFalse(dayOffer.targets.any { it.label == CalendarViewMode.AGENDA.label || it.label == NEXT_PERIOD_LABEL })
+        assertEquals(true, press(OPEN_MONTH_PICKER_LABEL))
+        assertEquals("calendar-month", offer().layer)
+        assertFalse(offer().targets.any { it.label == NEW_EVENT_LABEL })
+        assertEquals(true, press(NEXT_PERIOD_LABEL))
+        assertEquals(fixedToday.plusMonths(1), store.uiState.value.selectedDate)
+        assertEquals(true, press(SEARCH_EVENTS_LABEL))
+        assertEquals("calendar-search", offer().layer)
+        assertEquals(true, fill(SEARCH_EVENTS_LABEL, "Dental office"))
+        assertEquals(CalendarPanel.Search("Dental office"), store.uiState.value.panel)
+        val searchContext = CalendarContextBuilder.fromState(store.uiState.value, utc)
+        assertEquals("search", searchContext.screen)
+        assertFalse(searchContext.toString().contains("Dental office"))
+        assertEquals(true, press(CLOSE_SEARCH_LABEL))
+        assertEquals(CalendarPanel.Closed, store.uiState.value.panel)
+        assertEquals(true, press(OPEN_MONTH_PICKER_LABEL))
+        assertEquals(true, press(CalendarViewMode.AGENDA.label))
         assertEquals(CalendarViewMode.AGENDA, store.uiState.value.viewMode)
 
-        val newOffer = requireNotNull(actions.offer(caller, store.uiState.value))
-        val newBtn = newOffer.targets.single { it.label == NEW_EVENT_LABEL }.id
-        assertEquals(true, actions.perform(caller, store.uiState.value, newBtn, ScreenInput.Press))
-        assertNotNull(store.uiState.value.draft)
+        visibleControls = setOf(CalendarDraftField.TITLE)
+        assertEquals(true, press(NEW_EVENT_LABEL))
+        val initialDraft = requireNotNull(store.uiState.value.draft)
 
-        val draftOffer = requireNotNull(actions.offer(caller, store.uiState.value))
+        val draftOffer = offer()
+        assertEquals("calendar-new-event", draftOffer.layer)
+        assertFalse(draftOffer.targets.any { it.label in setOf(CalendarDraftField.LOCATION.label, CalendarDraftField.NOTES.label, "Save") })
         val titleField = draftOffer.targets.single { it.label == CalendarDraftField.TITLE.label }.id
-        assertEquals(true, actions.perform(caller, store.uiState.value, titleField, ScreenInput.Fill("Dentist")))
+        assertEquals(false, actions.perform(Any(), mounted, titleField, ScreenInput.Fill("Other caller")))
+        assertEquals(true, fill(CalendarDraftField.TITLE.label, "Dentist"))
+        assertEquals(initialDraft.visit, store.uiState.value.draft?.visit)
         assertEquals("Dentist", store.uiState.value.draft?.title)
+        assertEquals(false, actions.perform(caller, mounted, titleField, ScreenInput.Fill("Stale field")))
+        assertFalse(offer().targets.any { it.label == "Earlier start" })
+        visibleControls = CalendarTimeStep.entries.toSet()
+        mounted = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls)
+        val staleStep = offer().targets.single { it.label == "Later start" }.id
+        assertEquals(true, press("Earlier start"))
+        assertEquals(initialDraft.copy(title = "Dentist", startHour = 8, startMinute = 45, endHour = 9, endMinute = 45),
+            store.uiState.value.draft)
+        assertEquals(false, actions.perform(caller, mounted, staleStep, ScreenInput.Press))
+        assertEquals(true, press("Later start"))
+        assertEquals(initialDraft.copy(title = "Dentist"), store.uiState.value.draft)
+        assertEquals(true, press("Shorter duration"))
+        assertEquals(initialDraft.copy(title = "Dentist", endHour = 9, endMinute = 45), store.uiState.value.draft)
+        visibleControls = emptySet()
+        assertNull(press("Longer duration"))
+        assertEquals(initialDraft.copy(title = "Dentist"), store.uiState.value.draft)
+        assertTrue(store.setDraftAllDay(initialDraft.visit, true))
+        mounted = CalendarScreenFrame(store.uiState.value, fixedToday, CalendarTimeStep.entries.toSet())
+        assertEquals(listOf(CANCEL_EVENT_DRAFT_LABEL), offer().targets.map { it.label })
+        assertTrue(store.setDraftAllDay(initialDraft.visit, false))
+        mounted = CalendarScreenFrame(store.uiState.value, fixedToday, setOf(CalendarDraftField.LOCATION))
+        visibleControls = emptySet()
+        assertNull(fill(CalendarDraftField.LOCATION.label, "Clinic"))
+        assertEquals("Clinic", store.uiState.value.draft?.location)
+        assertFalse(offer().targets.any { it.label == CalendarDraftField.LOCATION.label })
+        visibleControls = setOf(CalendarDraftField.NOTES)
+        mounted = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls)
+        assertEquals(true, fill(CalendarDraftField.NOTES.label, "First line\nSecond line"))
+        assertEquals("First line\nSecond line", store.uiState.value.draft?.description)
 
-        val cancelOffer = requireNotNull(actions.offer(caller, store.uiState.value))
-        val cancelBtn = cancelOffer.targets.single { it.label == CANCEL_EVENT_DRAFT_LABEL }.id
-        assertEquals(true, actions.perform(caller, store.uiState.value, cancelBtn, ScreenInput.Press))
+        assertEquals(true, press(CANCEL_EVENT_DRAFT_LABEL))
         assertNull(store.uiState.value.draft)
+        assertTrue(store.uiState.value.events.isEmpty())
+        assertEquals("calendar-agenda", offer().layer)
+
+        visibleControls = CalendarTimeStep.entries.toSet()
+        for (minute in listOf(30, 45)) {
+            store.openNewEventDraft(startHour = 23, startMinute = minute, endHour = 23, endMinute = 45)
+            mounted = CalendarScreenFrame(store.uiState.value, fixedToday, visibleControls)
+            assertEquals(setOf("Earlier start", CANCEL_EVENT_DRAFT_LABEL), offer().targets.map { it.label }.toSet())
+            assertEquals(true, press(CANCEL_EVENT_DRAFT_LABEL))
+        }
 
         val replies = mutableListOf<Pair<Boolean, String?>>()
         val openDay = VerifiedAgentOpen(

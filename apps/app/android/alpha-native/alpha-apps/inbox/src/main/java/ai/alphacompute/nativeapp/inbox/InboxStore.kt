@@ -45,6 +45,22 @@ class InboxStore(
 
     val uiState: StateFlow<InboxUiState> = _uiState.asStateFlow()
 
+    private class ListRead
+    private var currentRead: ListRead? = null
+
+    private fun beginListRead(): ListRead {
+        val read = ListRead()
+        currentRead = read
+        _uiState.update { it.copy(isLoadingList = true) }
+        return read
+    }
+
+    internal fun invalidateListRead() {
+        if (_uiState.value.activeAccountId == null) return
+        currentRead = null
+        _uiState.update { if (it.isLoadingList) it.copy(isLoadingList = false) else it }
+    }
+
     fun readSettingsImages(allowed: Boolean) {
         _uiState.update { it.copy(loadRemoteImages = allowed) }
     }
@@ -75,17 +91,31 @@ class InboxStore(
         _uiState.update { it.copy(pendingAuthUrl = null) }
     }
 
+    fun setSearchOpen(open: Boolean) {
+        if (!open) updateSearchQuery("")
+        _uiState.update { it.copy(searchOpen = open) }
+    }
+
+    fun setMenuOpen(open: Boolean) {
+        _uiState.update { it.copy(menuOpen = open) }
+    }
+
     fun updateSearchQuery(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
+        if (_uiState.value.searchQuery == query) return
+        invalidateListRead()
+        _uiState.update { it.copy(searchQuery = query, nextPageToken = null) }
     }
 
     fun toggleUnreadOnly() {
-        _uiState.update { it.copy(unreadOnly = !it.unreadOnly) }
+        invalidateListRead()
+        _uiState.update { it.copy(unreadOnly = !it.unreadOnly, nextPageToken = null) }
     }
 
     suspend fun refreshAll(): Boolean {
-        _uiState.update { it.copy(isLoadingList = true) }
-        return when (val accResult = cloudClient.fetchAccounts()) {
+        val read = beginListRead()
+        val accResult = cloudClient.fetchAccounts()
+        if (read !== currentRead) return false
+        return when (accResult) {
             is CloudCallResult.Ok -> {
                 val connected = accResult.value.filter { it.connected }
                 cache.saveAccounts(connected)
@@ -95,7 +125,11 @@ class InboxStore(
                             connectionStatus = InboxConnectionStatus.UNLINKED,
                             accounts = emptyList(),
                             activeAccountId = null,
+                            pendingUndo = null,
                             messages = emptyList(),
+                            nextPageToken = null,
+                            isLoadingThread = false,
+                            shownImageMessageIds = emptySet(),
                             selectedMessageId = null,
                             threadMessages = emptyList(),
                             isLoadingList = false,
@@ -106,13 +140,9 @@ class InboxStore(
                     val chosenId = _uiState.value.activeAccountId
                         ?.takeIf { id -> connected.any { it.connectionId == id } }
                         ?: connected.first().connectionId
-                    _uiState.update {
-                        it.copy(
-                            connectionStatus = InboxConnectionStatus.CONNECTED,
-                            accounts = connected,
-                            activeAccountId = chosenId,
-                        )
-                    }
+                    val previous = _uiState.value
+                    val connectedState = previous.copy(connectionStatus = InboxConnectionStatus.CONNECTED, accounts = connected)
+                    _uiState.value = if (chosenId == previous.activeAccountId) connectedState else connectedState.forAccount(chosenId)
                     refreshFolderList()
                 }
             }
@@ -166,24 +196,25 @@ class InboxStore(
         }
     }
 
+    private fun InboxUiState.forAccount(connectionId: String) = copy(
+        activeAccountId = connectionId,
+        selectedMessageId = null,
+        threadMessages = emptyList(),
+        isLoadingThread = false,
+        shownImageMessageIds = emptySet(),
+        pendingUndo = null,
+        messages = cache.loadFolderMessages(connectionId, folder),
+        nextPageToken = null,
+    )
+
     suspend fun selectAccount(connectionId: String) {
-        if (_uiState.value.activeAccountId == connectionId) return
-        val cached = cache.loadFolderMessages(connectionId, _uiState.value.folder)
-        _uiState.update {
-            it.copy(
-                activeAccountId = connectionId,
-                selectedMessageId = null,
-                threadMessages = emptyList(),
-                shownImageMessageIds = emptySet(),
-                pendingUndo = null,
-                messages = cached,
-                nextPageToken = null,
-            )
-        }
+        val state = _uiState.value
+        if (state.activeAccountId == connectionId || state.accounts.none { it.connectionId == connectionId }) return
+        _uiState.value = state.forAccount(connectionId)
         refreshFolderList()
     }
 
-    suspend fun selectFolder(folder: MailFolder) {
+    suspend fun selectFolder(folder: MailFolder): Boolean {
         val accountId = _uiState.value.activeAccountId
         val cached = if (accountId != null) cache.loadFolderMessages(accountId, folder) else emptyList()
         _uiState.update {
@@ -192,13 +223,12 @@ class InboxStore(
                 unreadOnly = if (folder == MailFolder.INBOX) it.unreadOnly else false,
                 selectedMessageId = null,
                 threadMessages = emptyList(),
+                isLoadingThread = false,
                 messages = cached,
                 nextPageToken = null,
             )
         }
-        if (accountId != null) {
-            refreshFolderList()
-        }
+        return refreshFolderList()
     }
 
     suspend fun submitSearch() {
@@ -213,13 +243,14 @@ class InboxStore(
         val pageToken = if (loadMore) state.nextPageToken else null
         if (loadMore && pageToken.isNullOrBlank()) return false
 
-        _uiState.update { it.copy(isLoadingList = true) }
+        val read = beginListRead()
         val res = if (state.folder == MailFolder.DRAFTS && state.searchQuery.isBlank() && !state.unreadOnly) {
             cloudClient.fetchDrafts(account.connectionId, pageToken = pageToken)
         } else {
             val query = MailTextUtils.buildSearchQuery(state.folder, state.searchQuery, state.unreadOnly)
             cloudClient.searchMail(account.connectionId, query, maxResults = 25, pageToken = pageToken)
         }
+        if (read !== currentRead) return false
         return when (res) {
             is CloudCallResult.Ok -> {
                 val combined = if (loadMore) {
@@ -280,6 +311,7 @@ class InboxStore(
         val account = state.activeAccount ?: return false
         val summary = state.messages.firstOrNull { it.id == messageId } ?: return false
 
+        invalidateListRead()
         val draftId = summary.draftId
         if (!draftId.isNullOrBlank()) {
             return openDraftSummary(account, draftId)
@@ -301,6 +333,7 @@ class InboxStore(
         _uiState.update {
             it.copy(
                 selectedMessageId = messageId,
+                menuOpen = false,
                 threadMessages = initialMessages,
                 shownImageMessageIds = emptySet(),
                 isLoadingThread = true,
@@ -308,6 +341,8 @@ class InboxStore(
         }
 
         val res = cloudClient.readThreadOrMessage(account.connectionId, summary.id, summary.threadId)
+        val live = _uiState.value
+        if (live.activeAccountId != account.connectionId || live.selectedMessageId != messageId) return false
         when (res) {
             is CloudCallResult.Ok -> {
                 res.value.forEach { full ->
@@ -370,9 +405,16 @@ class InboxStore(
         account: GoogleMailAccount,
         draftId: String,
     ): Boolean {
+        if (_uiState.value.isOperating || _uiState.value.composeDraft != null) return false
         _uiState.update { it.copy(isOperating = true) }
+        val origin = _uiState.value
         return try {
-            when (val res = cloudClient.fetchDraft(account.connectionId, draftId)) {
+            val res = cloudClient.fetchDraft(account.connectionId, draftId)
+            if (_uiState.value !== origin) {
+                _uiState.update { it.copy(isOperating = false) }
+                return false
+            }
+            when (res) {
                 is CloudCallResult.Ok -> {
                     val detail = res.value
                     if (detail.threaded || detail.providerDigest == null) {
@@ -568,24 +610,38 @@ class InboxStore(
         }
     }
 
-    suspend fun undoLastAction(): Boolean {
+    suspend fun undoLastAction(active: () -> Boolean = { true }): Boolean {
         val state = _uiState.value
         val pending = state.pendingUndo ?: return false
         val account = state.activeAccount?.takeIf { it.connectionId == pending.accountId } ?: return false
-        _uiState.update { it.copy(pendingUndo = null, isOperating = true) }
+        _uiState.update { it.copy(pendingUndo = null, statusNotice = null, isOperating = true) }
+        val origin = _uiState.value
+        fun stillCurrent() = active() && _uiState.value === origin
         val res = try {
             when (val current = cloudClient.readThreadOrMessage(account.connectionId, pending.message.id, pending.message.threadId)) {
-                is CloudCallResult.Ok -> cloudClient.relabelMessage(
-                    grantId = account.connectionId,
-                    kind = pending.undoKind,
-                    messageId = pending.message.id,
-                    expectedHistoryId = current.value.firstOrNull { it.summary.id == pending.message.id }?.summary?.historyId.orEmpty(),
-                )
+                is CloudCallResult.Ok -> {
+                    val historyId = current.value.firstOrNull { it.summary.id == pending.message.id }?.summary?.historyId
+                    if (historyId.isNullOrBlank() || !stillCurrent()) {
+                        _uiState.update { it.copy(isOperating = false) }
+                        return false
+                    }
+                    cloudClient.relabelMessage(
+                        grantId = account.connectionId,
+                        kind = pending.undoKind,
+                        messageId = pending.message.id,
+                        expectedHistoryId = historyId,
+                        stillCurrent = ::stillCurrent,
+                    )
+                }
                 else -> current
             }
         } catch (ce: CancellationException) {
             _uiState.update { it.copy(isOperating = false) }
             throw ce
+        }
+        if (!stillCurrent()) {
+            _uiState.update { it.copy(isOperating = false) }
+            return false
         }
         return when (res) {
             is CloudCallResult.Ok -> {
@@ -612,11 +668,11 @@ class InboxStore(
         }
     }
 
-    suspend fun restoreMessage(messageId: String): Boolean {
+    suspend fun restoreMessage(messageId: String, active: () -> Boolean = { true }): Boolean {
         val state = _uiState.value
         val account = state.activeAccount ?: return false
-        val target = state.messages.firstOrNull { it.id == messageId }
-            ?: state.threadMessages.firstOrNull { it.summary.id == messageId }?.summary
+        val target = state.threadMessages.firstOrNull { it.summary.id == messageId }?.summary
+            ?: state.messages.firstOrNull { it.id == messageId }
             ?: return false
         val kind = if (state.folder == MailFolder.TRASH || target.labels.contains("TRASH")) {
             "untrash"
@@ -624,11 +680,17 @@ class InboxStore(
             "unarchive"
         }
         _uiState.update { it.copy(isOperating = true) }
+        val origin = _uiState.value
+        fun stillCurrent() = active() && _uiState.value === origin
         val res = try {
-            cloudClient.relabelMessage(account.connectionId, kind, messageId, target.historyId.orEmpty())
+            cloudClient.relabelMessage(account.connectionId, kind, messageId, target.historyId.orEmpty(), ::stillCurrent)
         } catch (ce: CancellationException) {
             _uiState.update { it.copy(isOperating = false) }
             throw ce
+        }
+        if (!stillCurrent()) {
+            _uiState.update { it.copy(isOperating = false) }
+            return false
         }
         return when (res) {
             is CloudCallResult.Ok -> {
@@ -751,7 +813,8 @@ class InboxStore(
     }
 
     fun openCompose(initial: ComposeDraft = ComposeDraft()) {
-        _uiState.update { it.copy(composeDraft = initial) }
+        invalidateListRead()
+        _uiState.update { it.copy(composeDraft = initial, menuOpen = false) }
     }
 
     fun openReply(message: MailSummary, replyAll: Boolean = false) {
@@ -887,15 +950,20 @@ class InboxStore(
     }
 
     suspend fun startGoogleConnect(): String? {
-        return when (val res = cloudClient.initiateGoogleConnect()) {
-            is CloudCallResult.Ok -> {
-                _uiState.update { it.copy(pendingAuthUrl = res.value) }
-                res.value
+        _uiState.update { it.copy(pendingConnects = it.pendingConnects + 1) }
+        try {
+            return when (val res = cloudClient.initiateGoogleConnect()) {
+                is CloudCallResult.Ok -> {
+                    _uiState.update { it.copy(pendingAuthUrl = res.value) }
+                    res.value
+                }
+                else -> {
+                    handleOperationFailure(res)
+                    null
+                }
             }
-            else -> {
-                handleOperationFailure(res)
-                null
-            }
+        } finally {
+            _uiState.update { it.copy(pendingConnects = it.pendingConnects - 1) }
         }
     }
 
