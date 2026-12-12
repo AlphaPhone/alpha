@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -645,6 +646,107 @@ class NotesAgentSyncTest {
         assertEquals(setOf("remote-keep", "remote-offline-1"), finalIds)
         assertFalse("remote-del" in remoteNotes)
         assertTrue("remote-offline-1" in remoteNotes)
+    }
+
+    private suspend fun requestNote(store: NotesStore, path: String): Boolean {
+        val verified = VerifiedAgentOpen(
+            uri = "alpha://notes/$path",
+            claimId = "fixture",
+            ticket = 1,
+            nonce = "synthetic",
+            payload = null,
+        )
+        return NotesAgentOpenHandler.apply(store, verified, brokerWaitTimeoutMs = 0)
+    }
+
+    @Test
+    fun accountCacheWaitsForFreshFormatAndLinksStayOwnerOnlyAcrossAllAgentEntrypoints() = runTest {
+        val link = noteRow("clip-1", "Travel", "", ""","format":{"kind":"link","data":{"url":"https://example.org"}}""")
+        val plain = noteRow("text-2", "Letters", "Body")
+        val state = stateOf(6, "$link,$plain")
+        val probe = FakeNotesBrokerProbe { frame ->
+            BrokerResponseFrame(frame.callId, 200, """{"success":true,"data":$state}""")
+        }
+        val disk = InMemoryNotesPersistence()
+        assertTrue(buildStore(probe, disk).syncWithAgent())
+        val store = buildStore(probe, disk)
+        val frames = NotesScreenFrames()
+        val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
+        val assistant = Any()
+        fun offer(vararg controls: NotesScreenControl) =
+            actions.offer(assistant, frames.capture(store.uiState.value, controls.toSet()))
+        val cached = store.uiState.value.notes.first()
+        assertEquals(NoteSourceKind.UNVERIFIED, cached.sourceKind)
+        assertNull(offer(NotesScreenControl.SavedCard(cached, 1)))
+        probe.connected = false
+        assertFalse(requestNote(store, "note/text-2"))
+        assertNull(store.uiState.value.editor)
+        probe.connected = true
+        assertFalse(requestNote(store, "note/clip-1"))
+        assertFalse(requestNote(store, "open?title=Travel"))
+        assertFalse(requestNote(store, "move?id=clip-1"))
+        val clip = store.uiState.value.notes.single { it.id == "clip-1" }
+        assertEquals(NoteSourceKind.LINK, clip.sourceKind)
+        assertNull(store.openSavedNoteFromScreen(store.uiState.value, clip))
+        assertNull(offer(NotesScreenControl.SavedCard(clip, 1)))
+        store.openNote(clip.id)
+        assertEquals("https://example.org", store.uiState.value.editingNote?.body)
+        val context = NotesContextBuilder.fromState(store.uiState.value)
+        assertTrue(context.sensitive)
+        assertNull(context.focusedEntityId)
+        assertTrue(listOf(clip.id, clip.title, clip.body).none(context.toBoundedSnapshotJson()::contains))
+        assertNull(offer(NotesScreenControl.TITLE, NotesScreenControl.BODY, NotesScreenControl.BACK))
+        store.addToChecklist(clip.id)
+        store.addChecklistItem(clip.id, "item")
+        assertEquals(clip, store.uiState.value.editingNote)
+        assertTrue(store.pendingDirtyNoteIds().isEmpty())
+        store.closeEditor()
+        assertTrue(requestNote(store, "note/text-2"))
+        assertEquals("text-2", store.uiState.value.editingNoteId)
+        assertTrue(probe.requests.none { it.method == "POST" })
+    }
+
+    @Test
+    fun duplicateTitlesAndIncorrectIdsCannotRedirectAnAgentOpenMoveOrRestore() = runTest {
+        val active = listOf("work-1", "work-2").joinToString(",") { noteRow(it, "Plan", "Draft") }
+        val trash = listOf("old-1", "old-2").joinToString(",") {
+            """{"note":${noteRow(it, "Draft", "Old")},"deletedAt":"2026-12-08T18:02:00Z"}"""
+        }
+        val state = """{"revision":10,"notes":[$active],"trash":[$trash]}"""
+        val probe = FakeNotesBrokerProbe { frame ->
+            BrokerResponseFrame(frame.callId, 200, """{"success":true,"data":$state}""")
+        }
+        val store = buildStore(probe)
+        assertTrue(store.syncWithAgent())
+        requireNotNull(store.createFolder("Work"))
+        for (path in listOf(
+            "open?title=plan", "move?title=Plan&folder=Work", "restore?title=Draft",
+            "note/Plan", "open?id=wrong&title=Plan", "restore?id=Draft",
+        )) assertFalse(path, requestNote(store, path))
+        assertNull(store.uiState.value.editor)
+        assertTrue(store.uiState.value.notes.all { it.folderId == null })
+        assertTrue(probe.requests.none { it.method == "POST" })
+        assertTrue(requestNote(store, "note/work-2"))
+        assertEquals("work-2", store.uiState.value.editingNoteId)
+    }
+
+    @Test
+    fun savedVoiceSourceCannotBeReplacedWithAChecklistByTheOwnerOrAssistant() = runTest {
+        val voice = noteRow("audio-1", "Talk", "", ""","format":{"kind":"voice","data":{"lines":[{"t":"Quote"}]}}""")
+        val probe = FakeNotesBrokerProbe { frame ->
+            BrokerResponseFrame(frame.callId, 200, """{"success":true,"data":${stateOf(7, voice)}}""")
+        }
+        val store = buildStore(probe)
+        assertTrue(store.syncWithAgent())
+        assertTrue(requestNote(store, "note/audio-1"))
+        val note = requireNotNull(store.uiState.value.editingNote)
+        val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
+        val frame = NotesScreenFrames().capture(store.uiState.value, setOf(NotesScreenControl.CHECKLIST))
+        assertNull(actions.offer(Any(), frame))
+        store.addToChecklist(note.id)
+        assertEquals(note, store.uiState.value.editingNote)
+        assertEquals("Quote", note.body)
+        assertTrue(store.pendingDirtyNoteIds().isEmpty())
     }
 
     @Test

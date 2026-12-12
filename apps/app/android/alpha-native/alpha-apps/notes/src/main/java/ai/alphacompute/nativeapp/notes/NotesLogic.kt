@@ -126,6 +126,8 @@ object NoteFolderRules {
     }
 }
 
+enum class NoteSourceKind { ORDINARY, LINK, VOICE, UNVERIFIED }
+
 data class NoteEntry(
     val id: String,
     val title: String,
@@ -137,7 +139,14 @@ data class NoteEntry(
     val editedLabel: String,
     val voiceClips: List<VoiceNoteClip> = emptyList(),
     val folderId: String? = null,
+    val sourceKind: NoteSourceKind = NoteSourceKind.ORDINARY,
 ) {
+    internal val ownerOnly: Boolean
+        get() = sourceKind == NoteSourceKind.LINK || sourceKind == NoteSourceKind.UNVERIFIED
+
+    internal val canAddChecklist: Boolean
+        get() = sourceKind == NoteSourceKind.ORDINARY
+
     val uncheckedItems: List<ChecklistItem>
         get() = checklist.filterNot { it.checked }
 
@@ -145,7 +154,8 @@ data class NoteEntry(
         get() = checklist.filter { it.checked }
 
     internal val hasContent: Boolean
-        get() = title.isNotBlank() || body.isNotBlank() || checklist.any { it.text.isNotBlank() } || voiceClips.isNotEmpty()
+        get() = sourceKind != NoteSourceKind.ORDINARY || title.isNotBlank() || body.isNotBlank() ||
+            checklist.any { it.text.isNotBlank() } || voiceClips.isNotEmpty()
 }
 
 data class NotesPartitions(
@@ -444,7 +454,8 @@ class NotesStore(
         if (epochClock <= maxExistingEpoch) {
             epochClock = maxExistingEpoch + 1L
         }
-        val reconciledNotes = loaded.map { note ->
+        val reconciledNotes = loaded.map { saved ->
+            val note = if (saved.id in syncedRemoteIds) saved.copy(sourceKind = NoteSourceKind.UNVERIFIED) else saved
             val fid = note.folderId
             if (fid != null && fid in retiredAtInit) {
                 note.copy(folderId = null).also { persistence.upsert(it) }
@@ -670,7 +681,7 @@ class NotesStore(
     }
 
     internal fun openSavedNoteFromScreen(expected: NotesUiState, note: NoteEntry): NotesUiState? {
-        if (expected.editor != null || expected.recentlyDeletedNote != null || !note.hasContent ||
+        if (note.ownerOnly || expected.editor != null || expected.recentlyDeletedNote != null || !note.hasContent ||
             expected.notes.none { it === note }) return null
         return openEditor(NotesEditor(note.id, visit = NotesEditorVisit(publishesDetails = false)), expected)
     }
@@ -814,6 +825,7 @@ class NotesStore(
     }
 
     fun addChecklistItem(noteId: String, text: String = "") {
+        if (_uiState.value.notes.none { it.id == noteId && it.canAddChecklist }) return
         val item = ChecklistItem(id = "chk-${epochClock}-${++idCounter}", text = text, checked = false)
         mutateNote(noteId) { note ->
             note.copy(
@@ -855,6 +867,7 @@ class NotesStore(
 
     fun addToChecklist(noteId: String) {
         val note = _uiState.value.notes.firstOrNull { it.id == noteId } ?: return
+        if (!note.canAddChecklist) return
         if (note.checklist.isEmpty()) convertBodyToChecklist(noteId) else addChecklistItem(noteId)
     }
 
@@ -942,11 +955,11 @@ class NotesStore(
         val pending = NotesAnalysis.Pending()
         val previous = _uiState.getAndUpdate { state ->
             val editor = state.editor
-            if (editor?.visit === visit && state.editingNote != null) {
+            if (editor?.visit === visit && state.editingNote?.ownerOnly == false) {
                 state.copy(editor = editor.copy(analysis = pending))
             } else state
         }
-        val note = previous.editingNote?.takeIf { previous.editor?.visit === visit } ?: return
+        val note = previous.editingNote?.takeIf { !it.ownerOnly && previous.editor?.visit === visit } ?: return
         val result = try {
             transport.analyzeNote(
                 title = note.title,
@@ -1240,8 +1253,9 @@ class NotesStore(
         noteId: String,
         brokerWaitTimeoutMs: Long = COLD_OPEN_BROKER_WAIT_MS,
         syncTimeoutMs: Long = COLD_OPEN_SYNC_TIMEOUT_MS,
+        forceRefresh: Boolean = false,
     ): Boolean {
-        if (uiState.value.notes.any { it.id == noteId }) return true
+        if (!forceRefresh && uiState.value.notes.any { it.id == noteId && it.sourceKind != NoteSourceKind.UNVERIFIED }) return true
         val client = agentClient ?: return false
         val requestToken = synchronized(syncCoalesceLock) { ++syncTokenCounter }
         if (!client.isLive) {
@@ -1413,33 +1427,54 @@ class NotesStore(
         }
     }
 
-    suspend fun restoreTrashedNote(noteId: String, deletedAtIso: String? = null): Boolean {
-        val client = agentClient ?: return false
-        if (!client.isLive) return false
+    suspend fun restoreTrashedNote(noteId: String, deletedAtIso: String? = null): Boolean =
+        restoreSelected(NoteTarget(noteId, byTitle = false), deletedAtIso) != null
+
+    internal suspend fun restoreForAgent(target: NoteTarget): String? {
+        val state = _uiState.value
+        val matches = state.trashedNotes.filter { target.matches(it.note) }
+        val recent = state.recentlyDeletedNote?.takeIf(target::matches)
+        if (matches.size > 1 || matches.any { it.note.ownerOnly || (recent != null && recent.id != it.note.id) }) return null
+        val shown = matches.singleOrNull()
+        if (shown == null && recent != null) {
+            if (recent.ownerOnly) return null
+            undoDelete()
+            return recent.id.takeIf { id -> uiState.value.notes.any { it.id == id } }
+        }
+        return restoreSelected(target, shown?.deletedAtIso, forAgent = true, expectedId = shown?.note?.id)
+    }
+
+    private suspend fun restoreSelected(
+        target: NoteTarget,
+        deletedAtIso: String?,
+        forAgent: Boolean = false,
+        expectedId: String? = null,
+    ): String? {
+        val client = agentClient ?: return null
+        if (!client.isLive) return null
         return syncMutex.withLock {
-            val fresh = fetchCurrent(client) ?: return@withLock false
+            val fresh = fetchCurrent(client) ?: return@withLock null
             synchronized(metaLock) {
                 remoteRevision = fresh.revision
                 persistSyncMetaLocked()
             }
-            val needle = noteId.trim()
-            val matchedTrash = fresh.trash.firstOrNull { it.note.id == needle }
-                ?: fresh.trash.singleOrNull { it.note.title.trim().equals(needle, ignoreCase = true) }
-                ?: return@withLock false
+            val matchedTrash = fresh.trash.singleOrNull { target.matches(it.note) } ?: return@withLock null
+            if (forAgent && matchedTrash.note.ownerOnly) return@withLock null
+            if (expectedId != null && matchedTrash.note.id != expectedId) return@withLock null
             val resolvedNoteId = matchedTrash.note.id
             val resolvedDeletedAt = matchedTrash.deletedAtIso
-            if (!deletedAtIso.isNullOrBlank() && deletedAtIso != resolvedDeletedAt) return@withLock false
+            if (!deletedAtIso.isNullOrBlank() && deletedAtIso != resolvedDeletedAt) return@withLock null
             val outcome = restoreWithConflictRetryLocked(client, resolvedNoteId, resolvedDeletedAt)
-            if (!outcome.ok) return@withLock false
+            if (!outcome.ok) return@withLock null
             synchronized(metaLock) {
                 pendingDeleteIds.remove(resolvedNoteId)
                 syncedRemoteIds.add(resolvedNoteId)
                 outcome.snapshot?.let { remoteRevision = it.revision }
                 persistSyncMetaLocked()
             }
-            val nextSnapshot = outcome.snapshot ?: return@withLock false
+            val nextSnapshot = outcome.snapshot ?: return@withLock null
             applyRemoteSnapshotLocked(nextSnapshot)
-            true
+            resolvedNoteId
         }
     }
 
@@ -1675,7 +1710,7 @@ class NotesStore(
             val local = existingById[remote.id]
             val effectiveFolderId = remote.folderId?.takeUnless { it in retiredSnapshot }
             val resolved = if (local != null && remote.id in dirtySnapshot) {
-                local
+                local.copy(sourceKind = remote.sourceKind)
             } else {
                 ensureDiscoveredFolder(effectiveFolderId)
                 remote.copy(
@@ -1769,6 +1804,9 @@ object NotesContextBuilder {
         if (editing == null && state.listMode is NotesListMode.Panel) {
             return ForegroundContextSnapshot(view = "notes", route = "/notes", screen = "list", summary = state.listMode.heading)
         }
+        if (editing?.ownerOnly == true) {
+            return ForegroundContextSnapshot(view = "notes", route = "/notes/editor", screen = "editor", sensitive = true)
+        }
         if (editing != null && state.editor?.visit?.publishesDetails == false) {
             return ForegroundContextSnapshot(view = "notes", route = "/notes/editor", screen = "editor", summary = "Note editor")
         }
@@ -1820,6 +1858,18 @@ object NotesContextBuilder {
                 sensitive = false,
                 metadata = meta,
             )
+        }
+    }
+}
+
+internal class NoteTarget(val value: String, val byTitle: Boolean) {
+    fun matches(note: NoteEntry): Boolean =
+        if (byTitle) note.title.trim().equals(value, ignoreCase = true) else note.id == value
+
+    companion object {
+        fun of(id: String?, title: String?): NoteTarget? {
+            val query = (id ?: title)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return NoteTarget(query, byTitle = id == null)
         }
     }
 }
@@ -1881,28 +1931,31 @@ object NotesAgentOpenHandler {
             verified.reply(true, """{"view":"notes","action":"folder-create","folderId":"${BinderJsonCodec.escape(created.id)}"}""", null)
             return true
         }
-        if (firstLower == "move") {
-            val noteCandidates = listOfNotNull(
-                target.queryOrPayload("noteId", "id")?.takeIf { it.isNotBlank() },
-                target.queryOrPayload("title")?.takeIf { it.isNotBlank() },
-            ).distinct()
-            var targetNote = noteCandidates.firstNotNullOfOrNull { resolveNoteByIdOrTitle(store, it) }
-            val needsFolderSync = !requestedFolder.isNullOrBlank() && store.resolveFolderByIdOrName(requestedFolder) == null
-            if ((targetNote == null || needsFolderSync) && noteCandidates.isNotEmpty()) {
+        val queryId = target.queryOrPayload("noteId", "id")
+        val queryTitle = target.queryOrPayload("title")
+        suspend fun findNote(needle: NoteTarget, refreshFolder: Boolean = false): NoteEntry? {
+            val matches = store.uiState.value.notes.filter(needle::matches)
+            if (matches.size > 1) return null
+            val original = matches.singleOrNull()
+            if (original == null || original.sourceKind == NoteSourceKind.UNVERIFIED || refreshFolder) {
                 try {
                     store.syncBeforeExplicitNoteOpen(
-                        noteId = noteCandidates.first(),
+                        noteId = needle.value,
                         brokerWaitTimeoutMs = brokerWaitTimeoutMs,
                         syncTimeoutMs = syncTimeoutMs,
+                        forceRefresh = needle.byTitle || refreshFolder,
                     )
                 } catch (e: CancellationException) {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
                     throw e
                 }
-                if (targetNote == null) {
-                    targetNote = noteCandidates.firstNotNullOfOrNull { resolveNoteByIdOrTitle(store, it) }
-                }
             }
+            return store.uiState.value.notes.singleOrNull(needle::matches)
+                ?.takeIf { !it.ownerOnly && (original == null || original.id == it.id) }
+        }
+        if (firstLower == "move") {
+            val needsFolderSync = !requestedFolder.isNullOrBlank() && store.resolveFolderByIdOrName(requestedFolder) == null
+            val targetNote = NoteTarget.of(queryId, queryTitle)?.let { findNote(it, needsFolderSync) }
             if (targetNote == null) {
                 verified.reply(false, null, "NotFound")
                 return false
@@ -1926,47 +1979,18 @@ object NotesAgentOpenHandler {
             return moved
         }
         if (firstLower == "restore") {
-            val restoreCandidates = listOfNotNull(
-                target.queryOrPayload("noteId", "id")?.takeIf { it.isNotBlank() },
-                target.queryOrPayload("title")?.takeIf { it.isNotBlank() },
-            ).distinct()
-            val noteQuery = restoreCandidates.firstOrNull()
-            if (noteQuery.isNullOrBlank()) {
-                verified.reply(false, null, "NotFound")
-                return false
-            }
-            val trashedMatch = restoreCandidates.firstNotNullOfOrNull { candidate ->
-                store.uiState.value.trashedNotes.firstOrNull { item ->
-                    item.note.id == candidate || item.note.title.trim().equals(candidate.trim(), ignoreCase = true)
-                }
-            }
-            val targetId = trashedMatch?.note?.id ?: noteQuery
-            val restored = try {
-                if (trashedMatch != null) {
-                    store.restoreTrashedNote(trashedMatch.note.id, trashedMatch.deletedAtIso)
-                } else {
-                    val recent = store.uiState.value.recentlyDeletedNote
-                    if (recent != null && restoreCandidates.any { c ->
-                            recent.id == c || recent.title.trim().equals(c.trim(), ignoreCase = true)
-                        }
-                    ) {
-                        store.undoDelete()
-                        true
-                    } else {
-                        restoreCandidates.any { candidate -> store.restoreTrashedNote(candidate, null) }
-                    }
-                }
+            val restoredId = try {
+                NoteTarget.of(queryId, queryTitle)?.let { store.restoreForAgent(it) }
             } catch (e: CancellationException) {
                 verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
                 throw e
             }
-            val resolvedId = restoreCandidates.firstNotNullOfOrNull { resolveNoteByIdOrTitle(store, it)?.id } ?: targetId
-            verified.reply(
-                restored,
-                """{"view":"notes","action":"restore","noteId":"${BinderJsonCodec.escape(resolvedId)}"}""",
-                if (restored) null else "NotFound",
-            )
-            return restored
+            if (restoredId == null) {
+                verified.reply(false, null, "NotFound")
+                return false
+            }
+            verified.reply(true, """{"view":"notes","action":"restore","noteId":"${BinderJsonCodec.escape(restoredId)}"}""", null)
+            return true
         }
         if (firstLower == "folder") {
             store.closeEditor()
@@ -1984,29 +2008,13 @@ object NotesAgentOpenHandler {
             verified.reply(true, """{"view":"notes"}""", null)
             return true
         }
-        val explicitNoteId = when {
-            firstLower == "note" || firstLower == "open" -> target.secondSegment()
-                ?: target.queryOrPayload("id", "noteId", "title")
-            firstLower != null && firstLower != "search" -> first
-            else -> target.queryOrPayload("id", "noteId")
+        val explicit = when {
+            firstLower == "note" || firstLower == "open" -> NoteTarget.of(target.secondSegment() ?: queryId, queryTitle)
+            firstLower != null && firstLower != "search" -> NoteTarget.of(first, null)
+            else -> NoteTarget.of(queryId, null)
         }
-        if (!explicitNoteId.isNullOrBlank()) {
-            val localMatchId = resolveNoteByIdOrTitle(store, explicitNoteId)?.id
-            val resolvedId = if (localMatchId != null) {
-                localMatchId
-            } else {
-                val exists = try {
-                    store.syncBeforeExplicitNoteOpen(
-                        noteId = explicitNoteId,
-                        brokerWaitTimeoutMs = brokerWaitTimeoutMs,
-                        syncTimeoutMs = syncTimeoutMs,
-                    )
-                } catch (e: CancellationException) {
-                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
-                    throw e
-                }
-                if (exists) explicitNoteId else resolveNoteByIdOrTitle(store, explicitNoteId)?.id
-            }
+        if (explicit != null) {
+            val resolvedId = findNote(explicit)?.id
             if (resolvedId == null) {
                 verified.reply(false, null, "NotFound")
                 return false
@@ -2039,15 +2047,5 @@ object NotesAgentOpenHandler {
         }
         verified.reply(true, """{"view":"notes"}""", null)
         return true
-    }
-
-    private fun resolveNoteByIdOrTitle(store: NotesStore, rawQuery: String?): NoteEntry? {
-        val needle = rawQuery?.trim()
-        if (needle.isNullOrEmpty()) return null
-        val notes = store.uiState.value.notes
-        notes.firstOrNull { it.id == needle }?.let { return it }
-        notes.firstOrNull { it.title.trim().equals(needle, ignoreCase = true) }?.let { return it }
-        val substringMatches = notes.filter { it.title.contains(needle, ignoreCase = true) }
-        return if (substringMatches.size == 1) substringMatches.first() else null
     }
 }
