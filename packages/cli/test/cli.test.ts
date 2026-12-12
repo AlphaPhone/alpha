@@ -63,7 +63,7 @@ import {
   type ValidateReport,
   type WalkthroughReport,
 } from "../src/index.ts";
-import { createRecorder, parseJson } from "./helpers.ts";
+import { createRecorder, parseJson, parseJsonObject } from "./helpers.ts";
 
 const templateRoot = path.resolve(import.meta.dirname, "../../..");
 const mainPath = path.resolve(import.meta.dirname, "../src/main.ts");
@@ -993,13 +993,15 @@ sys.exit(2)
         return { code, message: captured.err() + captured.out() };
       },
       readGithub, writeGithub, storeGcs,
-      editBundle(version: number, change: (index: { systemUpdater?: { versionCode: number }; pixel: { inputDefaultsTargetFilesSha256?: string } }) => void) {
+      editBundle(version: number, change: (index: Record<string, unknown>, pixel: object, updater: object) => void) {
         const state = readGithub();
         const asset = state.releases.find(r => r.tag_name === "alpha-v" + version)?.assets.find(a => a.name === "alpha-release-bundle.json");
         if (!asset) throw new Error("Missing published Pixel bundle fixture");
         const file = path.join(dir, String(asset.id));
-        const index = JSON.parse(fs.readFileSync(file, "utf8"));
-        change(index);
+        const index = parseJsonObject(fs.readFileSync(file, "utf8"));
+        const { pixel, systemUpdater } = index;
+        if (!pixel || typeof pixel !== "object" || !systemUpdater || typeof systemUpdater !== "object") throw new Error("Expected the qualified Pixel index");
+        change(index, pixel, systemUpdater);
         const bytes = Buffer.from(JSON.stringify(index, null, 2) + "\n");
         fs.writeFileSync(file, bytes);
         asset.size = bytes.length;
@@ -1087,13 +1089,13 @@ sys.exit(2)
       first.enrollmentFor(fleetReceipt);
 
       const historical = { ...first.publication, sign: { ...first.publication.sign }, build: { ...first.publication.build },
-        manifest: JSON.parse(fs.readFileSync(manifest1Out, "utf8")) };
+        manifest: parseJsonObject(fs.readFileSync(manifest1Out, "utf8")) };
       delete historical.sign.systemUpdater;
       delete historical.build.inputDefaultsTargetFilesSha256;
       harness.storeGcs("pixel-stable-publications/v1/next/genesis.json", Buffer.from(JSON.stringify({
         schema: 1, parent: "genesis", publication: historical,
       })));
-      harness.editBundle(1009, index => { delete index.systemUpdater; delete index.pixel.inputDefaultsTargetFilesSha256; });
+      harness.editBundle(1009, (index, pixel) => { delete index.systemUpdater; Reflect.deleteProperty(pixel, "inputDefaultsTargetFilesSha256"); });
       await expect(stableRollout(dir, templateRoot, historical, first.localOta, { runAppTool })).rejects.toThrow("asset-free installation notice");
       expect(readGithub().writes).toEqual(completedWrites);
       const held = readGithub();
@@ -1155,10 +1157,10 @@ sys.exit(2)
       const indexBytes = fs.readFileSync(path.join(dir, String(latestIndex.id)));
       const healthy = readGithub();
       for (const field of ["updater", "keyboard", "missing"] as const) {
-        harness.editBundle(1010, index => {
-          if (field === "keyboard") index.pixel.inputDefaultsTargetFilesSha256 = "0".repeat(64);
+        harness.editBundle(1010, (index, pixel, updater) => {
+          if (field === "keyboard") Object.assign(pixel, { inputDefaultsTargetFilesSha256: "0".repeat(64) });
           else if (field === "missing") delete index.systemUpdater;
-          else if (index.systemUpdater) index.systemUpdater.versionCode += 1;
+          else Object.assign(updater, { versionCode: 123457 });
         });
         await expect(stableRollout(dir, templateRoot, late.publication, late.localOta, { otaAssetName: late.assetName, runAppTool }))
           .rejects.toThrow("differs from its protected stable publication");
