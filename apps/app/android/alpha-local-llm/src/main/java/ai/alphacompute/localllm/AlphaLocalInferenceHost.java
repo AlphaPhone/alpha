@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -234,6 +235,7 @@ public final class AlphaLocalInferenceHost {
 
     private final Path socketPath;
     private final AlphaLocalModelManager modelManager;
+    private final Function<String, AlphaLocalLlmCatalog.ModelEntry> modelById;
     private final NativeLlmEngine engine;
     private final SocketServerFactory socketFactory;
     private final long idleUnloadMs;
@@ -312,6 +314,18 @@ public final class AlphaLocalInferenceHost {
         SocketServerFactory socketFactory,
         long idleUnloadMs
     ) {
+        this(socketPath, modelManager, engine, socketFactory, idleUnloadMs, AlphaLocalLlmCatalog::byId);
+    }
+
+    AlphaLocalInferenceHost(
+        Path socketPath,
+        AlphaLocalModelManager modelManager,
+        NativeLlmEngine engine,
+        SocketServerFactory socketFactory,
+        long idleUnloadMs,
+        Function<String, AlphaLocalLlmCatalog.ModelEntry> modelById
+    ) {
+        this.modelById = modelById;
         this.socketPath = socketPath;
         this.modelManager = modelManager;
         this.engine = engine;
@@ -503,11 +517,7 @@ public final class AlphaLocalInferenceHost {
         String modelId = requestedModelId == null || requestedModelId.isBlank()
             ? modelManager.activeModelId()
             : requestedModelId.trim();
-        AlphaLocalLlmCatalog.ModelEntry entry = AlphaLocalLlmCatalog.byId(modelId);
-        String mmprojPath = resolveVisionMmprojPath(entry);
-        if (mmprojPath.isEmpty()) {
-            throw new IOException("Vision mmproj projector is not installed for " + modelId);
-        }
+        AlphaLocalLlmCatalog.ModelEntry entry = modelById.apply(modelId);
         cancelIdleUnload();
         TextTurn visionTurn = new TextTurn(false);
         acquireTextTurn(visionTurn);
@@ -516,6 +526,10 @@ public final class AlphaLocalInferenceHost {
             cancelIdleUnload();
             if (!engine.isVisionAvailable()) {
                 throw new IOException("Native libelizainference vision support is unavailable");
+            }
+            String mmprojPath = modelManager.verifiedOptionalPath(entry, "vision");
+            if (mmprojPath.isEmpty()) {
+                throw new IOException("Vision projector is missing or failed verification for " + modelId);
             }
             if (shouldReleaseVisionProjectorAfterTurn()) {
                 closeStreamLocked();
@@ -535,6 +549,10 @@ public final class AlphaLocalInferenceHost {
                 loadedBundleDir = bundlePath;
                 loadedModelId = modelId;
                 textContextHandle = opened;
+                if (!mmprojPath.equals(modelManager.verifiedOptionalPath(entry, "vision"))) {
+                    closeContextLocked();
+                    throw new IOException("Vision projector changed during model load for " + modelId);
+                }
             }
             engine.configureVisionContextTokens(resolveVisionContextTokens());
             visionAttempted = true;
@@ -565,7 +583,7 @@ public final class AlphaLocalInferenceHost {
         String modelId = requestedModelId == null || requestedModelId.isBlank()
             ? AlphaLocalLlmCatalog.DEFAULT_EMBEDDING_ID
             : requestedModelId.trim();
-        AlphaLocalLlmCatalog.ModelEntry entry = AlphaLocalLlmCatalog.byId(modelId);
+        AlphaLocalLlmCatalog.ModelEntry entry = modelById.apply(modelId);
         int resolvedPooling = pooling > 0 ? pooling : POOLING_CLS;
         cancelIdleUnload();
         embeddingLock.lock();
@@ -608,7 +626,7 @@ public final class AlphaLocalInferenceHost {
 
     /** Loads the model bundle for {@code modelId} into the isolated text context. */
     public JSONObject loadModel(String modelId) throws JSONException {
-        AlphaLocalLlmCatalog.ModelEntry entry = AlphaLocalLlmCatalog.byId(modelId);
+        AlphaLocalLlmCatalog.ModelEntry entry = modelById.apply(modelId);
         if (entry == null) {
             return errorJson("UNKNOWN_MODEL", "Unknown model: " + modelId);
         }
@@ -675,7 +693,7 @@ public final class AlphaLocalInferenceHost {
         String modelId = requestedModelId == null || requestedModelId.isBlank()
             ? modelManager.activeModelId()
             : requestedModelId.trim();
-        AlphaLocalLlmCatalog.ModelEntry entry = AlphaLocalLlmCatalog.byId(modelId);
+        AlphaLocalLlmCatalog.ModelEntry entry = modelById.apply(modelId);
         String family = entry != null ? entry.family() : AlphaLocalChatTemplate.normalizeFamily(modelId);
         String prompt = AlphaLocalChatTemplate.formatPrompt(family, messages, tools);
         List<String> stops = AlphaLocalChatTemplate.stopSequences(family);
@@ -724,10 +742,10 @@ public final class AlphaLocalInferenceHost {
                 throw new IOException("Prompt tokenization returned no tokens");
             }
             if (turn.stopped()) return AlphaLocalChatTemplate.parseOutput(family, "", 0, 0);
-            String candidateDrafterPath = resolveDrafterPath(entry);
             String effectiveDrafterPath = promptTokens.length <= MTP_MAX_SAFE_PROMPT_TOKENS
-                ? candidateDrafterPath
+                ? modelManager.verifiedOptionalPath(entry, "mtp")
                 : "";
+            if (turn.stopped()) return AlphaLocalChatTemplate.parseOutput(family, "", 0, 0);
             boolean mtpActive = !effectiveDrafterPath.isEmpty();
             AcquiredStream acquired = acquireOrResetStreamLocked(
                 entry,
@@ -1352,28 +1370,6 @@ public final class AlphaLocalInferenceHost {
         if (handle == 0L) return false;
         engine.closeContext(handle);
         return true;
-    }
-
-    private String resolveDrafterPath(AlphaLocalLlmCatalog.ModelEntry entry) {
-        if (entry == null) return "";
-        for (AlphaLocalLlmCatalog.Artifact artifact : entry.optionalArtifacts()) {
-            if ("mtp".equals(artifact.role())) {
-                File drafter = new File(modelManager.modelBundleDir(entry.id()), artifact.relativePath());
-                if (drafter.isFile()) return drafter.getAbsolutePath();
-            }
-        }
-        return "";
-    }
-
-    private String resolveVisionMmprojPath(AlphaLocalLlmCatalog.ModelEntry entry) {
-        if (entry == null) return "";
-        for (AlphaLocalLlmCatalog.Artifact artifact : entry.optionalArtifacts()) {
-            if ("vision".equals(artifact.role())) {
-                File mmproj = new File(modelManager.modelBundleDir(entry.id()), artifact.relativePath());
-                if (mmproj.isFile()) return mmproj.getAbsolutePath();
-            }
-        }
-        return "";
     }
 
     private static int firstStopIndex(String text, List<String> stops) {
