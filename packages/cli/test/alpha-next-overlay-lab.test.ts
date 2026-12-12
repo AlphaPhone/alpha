@@ -12,6 +12,7 @@ const core = "ai.alphacompute.alphaphone";
 const settings = "ai.alphacompute.os.settings";
 const assistant = "ai.alphacompute.native.assistant";
 const clock = "com.android.deskclock";
+const stock = { clock, gallery: "com.android.gallery3d", calendar: "com.android.calendar" };
 const notes = "ai.alphacompute.native.notes";
 const sheet = "AskAlphaOverlaySheet";
 
@@ -98,7 +99,7 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
     if (command === "shell am get-current-user") return "0";
     if (command.startsWith("shell cmd role")) return core;
     if (command.startsWith("shell cmd package query-activities")) {
-      return [...PIXEL_NATIVE_SUITE_ENTRIES.map(app => app.applicationId), clock, "com.android.gallery3d", "com.android.calendar"]
+      return [...PIXEL_NATIVE_SUITE_ENTRIES.map(app => app.applicationId), clock, stock.gallery, stock.calendar]
         .map(pkg => "  " + pkg + "/" + (PIXEL_NATIVE_SUITE_ENTRIES.find(app => app.applicationId === pkg)?.launcherActivity ?? ".Activity"))
         .concat("  ai.alphacompute.native.files/ai.alphacompute.nativeapp.files.drive.DriveActivity").join("\n");
     }
@@ -209,39 +210,34 @@ test("a failed screen assertion survives a separate failure to clean up the shee
   expect(fixture.actions).not.toContain("50");
 });
 
-test("all hosts cover every native launcher plus three Android activities with repeat opens", async () => {
-  const fixture = lab(true, true);
-  const result = await exercise(fixture, "all");
-  expect(result.ok, JSON.stringify(result)).toBe(true);
-  const { hosts, entries } = result.data as { hosts: string[]; entries: Array<{ restored: number }> };
-  expect(hosts).toHaveLength(23);
-  expect(hosts).toContain("com.android.gallery3d");
-  expect(hosts).toContain("com.android.calendar");
-  expect(hosts).toContain("ai.alphacompute.native.signal");
-  expect(hosts).not.toContain("ai.alphacompute.os.overlay");
-  expect(entries.map(entry => entry.restored)).toEqual([2, 2, ...Array<number>(21).fill(1)]);
-  expect(fixture.restored()).toBe(true);
-});
-
-test("Google API emulators exercise the installed external apps and keep both Clock repetitions", async () => {
+test.each([
+  { title: "all hosts cover every native launcher plus three Android activities with repeat opens", ...stock },
+  {
+    title: "Google API emulators exercise the installed external apps and keep both Clock repetitions",
+    clock: "com.google.android.deskclock",
+    gallery: "com.google.android.apps.photos",
+    calendar: "com.google.android.calendar",
+  },
+])("$title", async installed => {
   const fixture = lab(true, true);
   const read = fixture.adb;
   fixture.adb = (...args) => {
     const reply = read(...args);
     return args.join(" ").startsWith("shell cmd package query-activities")
-      ? reply.replace(clock, "com.google.android.deskclock")
-        .replace("com.android.calendar", "com.google.android.calendar")
-        .replace("com.android.gallery3d", "com.google.android.apps.photos")
+      ? reply.replace(clock, installed.clock).replace(stock.calendar, installed.calendar).replace(stock.gallery, installed.gallery)
       : reply;
   };
   const result = await exercise(fixture, "all");
   expect(result.ok, JSON.stringify(result)).toBe(true);
   const { hosts, entries } = result.data as { hosts: string[]; entries: Array<{ restored: number }> };
   expect(hosts).toHaveLength(23);
-  expect(hosts).toContain("com.google.android.calendar");
-  expect(hosts).toContain("com.google.android.apps.photos");
-  expect(hosts[0]).toBe("com.google.android.deskclock");
+  expect(hosts).toContain(installed.calendar);
+  expect(hosts).toContain(installed.gallery);
+  expect(hosts).toContain("ai.alphacompute.native.signal");
+  expect(hosts).not.toContain("ai.alphacompute.os.overlay");
+  expect(hosts[0]).toBe(installed.clock);
   expect(entries[0].restored).toBe(2);
+  expect(entries.map(entry => entry.restored)).toEqual([2, 2, ...Array<number>(21).fill(1)]);
   expect(fixture.restored()).toBe(true);
 });
 

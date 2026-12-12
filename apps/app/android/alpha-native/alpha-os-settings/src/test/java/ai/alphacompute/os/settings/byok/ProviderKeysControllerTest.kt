@@ -33,6 +33,7 @@ class ProviderKeysControllerTest {
     ) : SettingsPlatformBridge {
         var malformedMethod: String? = null
         var failedMethod: String? = null
+        var confirmsRevision = true
         var busyMethod: String? = null
         var beforeReply: (String) -> Unit = {}
         val coreCalls = mutableListOf<Triple<String, String, String>>()
@@ -86,6 +87,8 @@ class ProviderKeysControllerTest {
                         "configured" to "true",
                         "hasApiKey" to "true",
                         "enabled" to "true",
+                        "version" to "7",
+                        "updatedAtMs" to "1750000000123",
                         "maskedKey" to SettingsJson.quote(AlphaByokKeyStore.maskApiKey(requireNotNull(args.str("apiKey")))),
                         "provider" to SettingsJson.quote(requireNotNull(args.str("provider"))),
                         "baseUrl" to SettingsJson.quote(requireNotNull(args.str("baseUrl"))),
@@ -93,8 +96,12 @@ class ProviderKeysControllerTest {
                     )
                     """{"ok":true,"config":$config}"""
                 }
-                method == "clearConfig" -> """{"ok":true,"config":{"configured":false,"hasApiKey":false,"enabled":false}}"""
-                method == "setMode" -> """{"ok":true,"mode":"${args.str("mode")}"}"""
+                method == "clearConfigIfCurrent" -> """{"ok":true,"config":{"configured":false,"hasApiKey":false,"enabled":false}}"""
+                method == "setMode" -> SettingsJson.obj(
+                    "ok" to "true",
+                    "mode" to SettingsJson.quote(requireNotNull(args.str("mode"))),
+                    "directConfig" to if (confirmsRevision) args.obj("directConfig")?.let(SettingsJson::encode) else null,
+                )
                 else -> """{"ok":true}"""
             }
             beforeReply(method)
@@ -282,6 +289,11 @@ class ProviderKeysControllerTest {
         assertTrue(controller.state.value.coreBridgeSynced)
         assertTrue(bridge.coreCalls.any { it.first == "ElizaDirectLlm" && it.second == "saveConfig" })
         assertTrue(bridge.coreCalls.any { it.first == "AlphaLocalLlm" && it.second == "setMode" && it.third.contains("own-key") })
+        val modePayload = bridge.coreCalls.single { it.second == "setMode" }.third
+        val guard = requireNotNull(SettingsJson.parseObject(modePayload)?.obj("directConfig"))
+        assertEquals(7L, guard.long("version"))
+        assertEquals(1_750_000_000_123L, guard.long("updatedAtMs"))
+        assertFalse(modePayload.contains("apiKey") || modePayload.contains("sk-ant-valid-key-7788"))
 
         controller.selectVoiceProvider("openai")
         assertEquals("gpt-4o-mini-tts", controller.state.value.voiceModelId)
@@ -353,11 +365,13 @@ class ProviderKeysControllerTest {
         assertEquals(1, bridge.coreCalls.count { it.second == "setMode" })
         assertFalse(bridge.coreCalls.any { it.second == "setMode" && it.third.contains("cloud") })
         assertEquals(false, configuredCallbacks.last())
-        assertTrue(bridge.coreCalls.any { it.first == "ElizaDirectLlm" && it.second == "clearConfig" })
+        val clear = bridge.coreCalls.single { it.first == "ElizaDirectLlm" && it.second == "clearConfigIfCurrent" }
+        assertTrue(clear.third == bridge.coreCalls.single { it.second == "saveConfig" }.third)
         controller.selectAiEngine(LocalAiMode.CLOUD)
         advanceUntilIdle()
         assertEquals(listOf(LocalAiMode.OWN_KEY, LocalAiMode.CLOUD), modeCallbacks)
         assertEquals(LocalAiMode.CLOUD, controller.state.value.activeMode)
+        assertNull(SettingsJson.parseObject(bridge.coreCalls.last().third)?.get("directConfig"))
 
         controller.close()
     }
@@ -453,6 +467,13 @@ class ProviderKeysControllerTest {
         assertFalse(controller.state.value.coreBridgeSynced)
         assertNotNull(controller.state.value.errorMessage)
         bridge.malformedMethod = null
+        bridge.confirmsRevision = false
+        controller.selectAiEngine(LocalAiMode.OWN_KEY)
+        advanceUntilIdle()
+        assertTrue(selected.isEmpty())
+        assertFalse(controller.state.value.coreBridgeSynced)
+        assertEquals(LocalAiMode.LOCAL, controller.state.value.activeMode)
+        bridge.confirmsRevision = true
         controller.selectAiEngine(LocalAiMode.OWN_KEY)
         advanceUntilIdle()
         assertTrue(controller.state.value.coreBridgeSynced)
@@ -484,10 +505,10 @@ class ProviderKeysControllerTest {
         advanceUntilIdle()
         val expected = requireNotNull(store.load().llm)
         bridge.coreCalls.clear()
-        bridge.busyMethod = "clearConfig"
+        bridge.busyMethod = "clearConfigIfCurrent"
         controller.removeLlmKey()
         advanceUntilIdle()
-        assertEquals(listOf("clearConfig"), bridge.coreCalls.map { it.second })
+        assertEquals(listOf("clearConfigIfCurrent"), bridge.coreCalls.map { it.second })
         assertEquals(expected, store.load().llm)
         assertEquals(LocalAiMode.OWN_KEY, controller.state.value.activeMode)
         assertFalse(controller.state.value.coreBridgeSynced)
@@ -497,7 +518,7 @@ class ProviderKeysControllerTest {
         assertFalse(busy.contains("private fixture"))
         bridge.coreCalls.clear()
         bridge.busyMethod = null
-        bridge.failedMethod = "clearConfig"
+        bridge.failedMethod = "clearConfigIfCurrent"
         controller.removeLlmKey()
         advanceUntilIdle()
         assertEquals(expected, store.load().llm)
@@ -505,7 +526,7 @@ class ProviderKeysControllerTest {
         assertNotNull(controller.state.value.errorMessage)
         assertFalse(controller.state.value.coreBridgeSynced)
         bridge.failedMethod = null
-        bridge.malformedMethod = "clearConfig"
+        bridge.malformedMethod = "clearConfigIfCurrent"
         controller.removeLlmKey()
         advanceUntilIdle()
         assertEquals(expected, store.load().llm)
@@ -517,7 +538,7 @@ class ProviderKeysControllerTest {
         assertEquals(LocalAiMode.LOCAL, controller.state.value.activeMode)
         assertNull(store.load().llm)
         assertNull(controller.state.value.savedLlm)
-        assertEquals(List(3) { "clearConfig" }, bridge.coreCalls.map { it.second })
+        assertEquals(List(3) { "clearConfigIfCurrent" }, bridge.coreCalls.map { it.second })
         controller.close()
     }
 
@@ -556,8 +577,13 @@ class ProviderKeysControllerTest {
             AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()),
         )
         val bridge = RecordingBridge()
+        val selected = mutableListOf<LocalAiMode>()
+        val configured = mutableListOf<Boolean>()
         val controller = ProviderKeysController(
-            store, bridge, FakeVerifier(), dispatcher = StandardTestDispatcher(testScheduler),
+            store, bridge, FakeVerifier(),
+            onSelectLocalAiMode = { selected += it },
+            onByokConfiguredChanged = { configured += it },
+            dispatcher = StandardTestDispatcher(testScheduler),
         )
         controller.start(LocalAiMode.LOCAL)
         bridge.beforeReply = {
@@ -577,10 +603,33 @@ class ProviderKeysControllerTest {
         }
         controller.removeLlmKey()
         advanceUntilIdle()
-        assertEquals(listOf("saveConfig", "clearConfig"), bridge.coreCalls.map { it.second })
+        assertEquals(listOf("saveConfig", "clearConfigIfCurrent"), bridge.coreCalls.map { it.second })
         assertEquals("csk-third-9876", store.load().llm?.apiKey)
         assertNotNull(controller.state.value.errorMessage)
         assertFalse(controller.state.value.coreBridgeSynced)
+        for (reselect in listOf(false, true)) {
+            controller.start(LocalAiMode.LOCAL)
+            configured.clear()
+            bridge.coreCalls.clear()
+            bridge.beforeReply = { method ->
+                if (method == "setMode") {
+                    val saved = requireNotNull(store.load().llm)
+                    store.saveLlm(saved.copy(apiKey = if (reselect) "csk-sixth-9876" else "csk-fifth-9876"))
+                }
+            }
+            if (reselect) {
+                controller.selectAiEngine(LocalAiMode.OWN_KEY)
+            } else {
+                controller.updateLlmApiKeyInput("csk-fourth-9876")
+                controller.saveLlmKey()
+            }
+            advanceUntilIdle()
+            assertEquals(listOf("saveConfig", "setMode"), bridge.coreCalls.map { it.second })
+            assertTrue(selected.isEmpty() && configured.isEmpty())
+            assertFalse(controller.state.value.coreBridgeSynced)
+            assertEquals(LocalAiMode.LOCAL, controller.state.value.activeMode)
+            assertNotNull(controller.state.value.errorMessage)
+        }
         controller.close()
     }
 

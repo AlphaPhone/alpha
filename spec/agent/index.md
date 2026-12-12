@@ -112,11 +112,14 @@ keeps the request on the usual planning path.
 
 A search field can be named by its purpose only when exactly one matches on a
 complete screen. Tapping the search bar and typing a value is one fill
-of that field. It submits nothing. On Home, a request to add, move or
-remove a tile gets the owner's editing instructions without opening
-an app or moving a tile. The phone still checks the proposed action against the
-current view and asks for review where required. Saying a change was
-made never counts as performing it.
+of that field. It submits nothing. If the person also asks to search or
+submit, the planner withholds the fill. On Home, a request to add, move
+or remove a tile gets editing instructions without opening an app or
+moving a tile. The request must mention the Home screen or a tile, or
+name a visible button or a declared app view on Home. A reference to a
+place called home alone does not qualify. The phone still checks the proposed
+action against the current view and asks for review where required.
+Saying a change was made never counts as performing it.
 
 The prompt directs the agent to
 Calendar's day read, new-event form, or edit form when the phone offers

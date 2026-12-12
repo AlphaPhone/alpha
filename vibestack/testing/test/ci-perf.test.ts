@@ -6,7 +6,7 @@ import { zstdCompressSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { hostedCiWorkspace, hostedVerify } from "../../chromium.ts";
 import { assignProofShard, syncSpecCacheRemote } from "../../commands.ts";
-import { isFreshDist, resolveViteServeCommand } from "../../explore.ts";
+import { isFreshDist, pageInputs, resolveViteServeCommand } from "../../explore.ts";
 import { stampsMatchRestored } from "../../installed.ts";
 import type { Spec } from "../../parse.ts";
 import { resolvePrefix } from "../../remote-cache.ts";
@@ -405,13 +405,13 @@ describe("U7: configurable remote-cache prefix and vite preview explore command"
     expect(resolvePrefix("/org/repo/")).toBe("org/repo/");
   });
 
-  it("uses vite preview when dist/index.html is fresh and falls back to vite when stale or absent", () => {
+  it("uses vite preview when dist/index.html is fresh and falls back to vite when stale or absent", async () => {
     const dir = makeTempDir();
     fs.mkdirSync(path.join(dir, "node_modules", ".bin"), { recursive: true });
     fs.writeFileSync(path.join(dir, "node_modules", ".bin", "vite"), "#!/bin/sh\n", { mode: 0o755 });
     fs.mkdirSync(path.join(dir, "src"), { recursive: true });
     fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "web-app", scripts: { dev: "vite" } }));
-    fs.writeFileSync(path.join(dir, "index.html"), "<!doctype html>");
+    fs.writeFileSync(path.join(dir, "index.html"), '<!doctype html><script type="module" src="/src/main.ts"></script>');
     fs.writeFileSync(path.join(dir, "src", "main.ts"), "console.log(1);\n");
 
     expect(isFreshDist(dir)).toBe(false);
@@ -424,13 +424,48 @@ describe("U7: configurable remote-cache prefix and vite preview explore command"
     fs.mkdirSync(path.join(dir, "dist"), { recursive: true });
     fs.writeFileSync(path.join(dir, "dist", "index.html"), "<!doctype html><script></script>");
 
+    expect(isFreshDist(dir)).toBe(false);
+    const { build } = await import("vite");
+    const { vibestackVite } = await import("../../vite.ts");
+    await build({ root: dir, logLevel: "silent", plugins: vibestackVite({ tokens: false, mobile: false, vibelangHmr: false }) });
     expect(isFreshDist(dir)).toBe(true);
     expect(resolveViteServeCommand(dir, "dev")).toContain(" preview --host 127.0.0.1 --port 0 --strictPort=false");
 
+    const prior = process.env.VITE_TEST_ORIGIN;
+    try {
+      process.env.VITE_TEST_ORIGIN = `${prior ?? ""}/changed`;
+      expect(isFreshDist(dir)).toBe(false);
+    } finally {
+      if (prior === undefined) delete process.env.VITE_TEST_ORIGIN;
+      else process.env.VITE_TEST_ORIGIN = prior;
+    }
+    const source = path.join(dir, "src", "main.ts");
+    fs.writeFileSync(source, "console.log(2);\n");
+    fs.utimesSync(source, past, past);
+    expect(isFreshDist(dir)).toBe(false);
+    fs.writeFileSync(source, "console.log(1);\n");
+    fs.utimesSync(source, past, past);
+    expect(isFreshDist(dir)).toBe(true);
     const future = new Date(Date.now() + 10_000);
-    fs.utimesSync(path.join(dir, "src", "main.ts"), future, future);
+    fs.utimesSync(source, future, future);
     expect(isFreshDist(dir)).toBe(false);
     expect(resolveViteServeCommand(dir, "dev")).not.toContain(" preview ");
+    fs.utimesSync(source, past, past);
+    if (process.platform !== "win32") {
+      const linked = path.join(dir, "public", "linked.txt");
+      fs.mkdirSync(path.dirname(linked));
+      fs.symlinkSync(source, linked);
+      expect(pageInputs(dir)).toBeUndefined();
+      expect(isFreshDist(dir)).toBe(false);
+      fs.rmSync(path.dirname(linked), { recursive: true });
+    }
+    fs.rmSync(path.join(dir, "dist", "assets"), { recursive: true });
+    expect(isFreshDist(dir)).toBe(false);
+    fs.rmSync(path.join(dir, ".cache", "vite-preview.json"));
+    fs.mkdirSync(path.join(dir, ".cache", "vite-preview.json"));
+    await build({ root: dir, logLevel: "silent", plugins: vibestackVite({ tokens: false, mobile: false, vibelangHmr: false }) });
+    expect(fs.existsSync(path.join(dir, "dist", "index.html"))).toBe(true);
+    expect(isFreshDist(dir)).toBe(false);
   });
 });
 

@@ -1,6 +1,6 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"
 import { useInitialKeyboard } from "../gen/app__image.ts";
-import { visibleKeyboardFrame } from "@repo/cli";
+import { assistantClearOfOverlays, visibleKeyboardFrame } from "@repo/cli";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -421,6 +421,23 @@ describe('Cuttlefish Alpha NEXT E2E runner helpers (spec/app/image/index.md, "St
       centerX: 360,
       centerY: 1156,
     });
+
+    const assistant = [
+      "  Window #3 Window{ab20 u0 ai.alphacompute.native.assistant/.AssistantActivity}:",
+      "    mViewVisibility=0x0 mHasSurface=true isOnScreen=true isVisible=true",
+    ].join("\n");
+    const hiddenDock = [
+      "  Window #1 Window{aaaa u0 AskAlphaOverlay}:",
+      "    mViewVisibility=0x4 mHasSurface=true isOnScreen=false isVisible=false",
+    ].join("\n");
+    expect(assistantClearOfOverlays(assistant)).toBe(true);
+    expect(assistantClearOfOverlays([hiddenDock, assistant].join("\n"))).toBe(true);
+    expect(assistantClearOfOverlays([assistant, hiddenDock + " isVisible=true"].join("\n"))).toBe(false);
+    expect(assistantClearOfOverlays([hiddenDock, nativeOverlayWindows, assistant].join("\n"))).toBe(false);
+    expect(assistantClearOfOverlays([assistant, "  Window #4 Window{ff21 u0 AskAlphaOverlaySheet}:",
+      "    mViewVisibility=0x0 isOnScreen=true isVisible=true"].join("\n"))).toBe(false);
+    expect(assistantClearOfOverlays([assistant, "  Window #4 Window{ff21 u0 AskAlphaOverlay}:"].join("\n"))).toBe(false);
+    expect(assistantClearOfOverlays("mCurrentFocus=Window{ab20 u0 ai.alphacompute.native.assistant/.AssistantActivity}")).toBe(false);
 
     const nativeSheetWindows = [
       "  Window #2 Window{abcd u0 AskAlphaOverlay}:",

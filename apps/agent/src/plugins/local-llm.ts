@@ -720,7 +720,7 @@ function namedScreenRequest(request: string, { controls, view, truncated }: Scre
   }
   const search = /^(?:tap|click|press)(?: on)? (?:the )?search (?:bar|field) and (?:type|enter) (.+)$/iu.exec(request)?.[1];
   if (search !== undefined) {
-    if (truncated || /(?:\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|send|type|enter))\b|["“”]| (?:in|into) |[.!?]$)/iu.test(search)
+    if (truncated || /(?:\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|send|type|enter|search|submit))\b|["“”]| (?:in|into) |[.!?]$)/iu.test(search)
       || controls.some(({ role, label }) => role !== "field" && /^search (?:bar|field)$/iu.test(label))
       || controls.filter(({ role, label }) => role === "field" && /\bsearch\b/iu.test(label)).length !== 1) return undefined;
     return "Type " + search + " into the search field";
@@ -845,8 +845,8 @@ async function screenTarget(
     ?? /^go (home)[.!]?$/iu.exec(request)?.[1];
   const recipient = /^(?:create|start|compose) (?:a )?new email to (__ELIZA_CONTACT_\S+__|[a-z\d_+.-]{1,64}@[a-z\d.-]{1,190}\.[a-z]{2,63})$/iu.exec(request)?.[1];
   const sms = /^send ([\p{L}][\p{L}'’-]*(?: [\p{L}][\p{L}'’-]*){0,3}) a text "([^"\r\n]{1,1600})"$/iu.exec(request);
-  const homeEdit = /^(?:put|add|move|remove) [\p{L}\p{N} ]{1,100} (?:on|to|from) (?:my |the )?home(?: screen)?[.!]?$/iu.test(request)
-    && !/\b(?:and|then|instead|unless|without)\b/iu.test(request);
+  const homeEdit = /^(?:put|add|move|remove) (?:my |the )?([\p{L}\p{N} ]{1,100}) (?:on|to|from) (?:my |the )?home(?: screen)?[.!]?$/iu.exec(request)?.[1];
+  if (homeEdit && /\b(?:and|then|instead|unless|without)\b/iu.test(homeEdit)) return undefined;
   if (!opening && !homeEdit && !recipient && !sms && !exactScreenRequest(request)) return undefined;
   const name = opening ? "VIEWS" : recipient ? "INBOX_COMPOSE_EMAIL" : PROPOSE_DEVICE_ACTION;
   const [tool, ...duplicates] = tools.map(asRecord).filter((item) => item.name === name);
@@ -858,8 +858,14 @@ async function screenTarget(
   const { observation, screen, voiceUi } = readTurnContext(turn.message);
   if (observation?.sensitive === true && /^fill /iu.test(request) && /^fill /iu.test(turn.ownerText)) return withheldFill;
   if (observation?.sensitive !== false) return undefined;
-  if (homeEdit) return screen?.view === "home" && screen.layer === undefined && turn.ownerText === request
-    && turn.message.content.text === request ? { type: "home-edit" } : undefined;
+  if (homeEdit) {
+    if (screen?.view !== "home" || screen.layer !== undefined || turn.ownerText !== request || turn.message.content.text !== request) return undefined;
+    const target = homeEdit.toLowerCase();
+    const tile = /\bhome screen[.!]?$/iu.test(request) || /\btiles?\b/u.test(target)
+      || screen.controls.some(({ role, label }) => role === "button" && label.toLowerCase() === target)
+      || serviceOf(runtime, viewHostServiceKey)?.declaredNames?.().includes(target);
+    return tile ? { type: "home-edit" } : undefined;
+  }
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);
   if (schema.type !== "object" || asRecord(properties.cue).type !== "string") return undefined;
