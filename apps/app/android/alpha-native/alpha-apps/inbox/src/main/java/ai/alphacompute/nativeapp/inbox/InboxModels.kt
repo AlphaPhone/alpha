@@ -120,7 +120,15 @@ data class ComposeDraft(
     val draftId: String? = null,
     val expectedDigest: String? = null,
     val forwardAttachments: ForwardAttachments? = null,
-)
+) {
+    val hasUnsavedContent: Boolean
+        get() = toText.isNotBlank() ||
+            ccText.isNotBlank() ||
+            bccText.isNotBlank() ||
+            subject.isNotBlank() ||
+            bodyText.isNotBlank() ||
+            mode != ComposeMode.COMPOSE || draftId != null || replyMessageId != null || forwardAttachments != null
+}
 
 data class ForwardAttachments(
     val messageId: String,
@@ -163,6 +171,7 @@ data class InboxUiState(
     val isLoadingThread: Boolean = false,
     val isOperating: Boolean = false,
     val composeDraft: ComposeDraft? = null,
+    val pendingComposeDraft: ComposeDraft? = null,
     val isSending: Boolean = false,
     val statusNotice: String? = null,
     val pendingUndo: PendingUndoAction? = null,

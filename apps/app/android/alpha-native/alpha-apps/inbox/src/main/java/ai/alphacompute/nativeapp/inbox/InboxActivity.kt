@@ -182,10 +182,11 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
             }
 
             BackHandler(enabled = uiState.composeDraft != null || uiState.selectedMessageId != null) {
-                if (uiState.composeDraft != null) {
-                    store.closeCompose()
-                } else {
-                    store.closeMessage()
+                when {
+                    uiState.pendingComposeDraft != null -> store.dismissPendingComposeDraft()
+                    uiState.isSending -> Unit
+                    uiState.composeDraft != null -> store.closeCompose()
+                    else -> store.closeMessage()
                 }
             }
 
@@ -233,6 +234,12 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                     onUpdateDraft = store::updateComposeDraft,
                     onSendDraft = { sessionScope.launch { store.sendCurrentDraft() } },
                     onCloseCompose = store::closeCompose,
+                    onConfirmReplaceDraft = {
+                        if (isActivityResumed && session === agentTransport.ownerSession.value) {
+                            uiState.pendingComposeDraft?.let { store.confirmReplaceComposeDraft(it) }
+                        }
+                    },
+                    onDismissPendingDraft = store::dismissPendingComposeDraft,
                     onConnectGoogle = {
                         lifecycleScope.launch {
                             if (!isActivityResumed || session !== agentTransport.ownerSession.value) return@launch
@@ -534,7 +541,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
             }
             return
         }
-        if (!store.acceptsExternalNavigation()) return
+        if (store.uiState.value.isSending) return
         val uriStr = intent.dataString
         if (!uriStr.isNullOrBlank()) {
             MailtoIntentParser.parse(uriStr)?.let { draft ->

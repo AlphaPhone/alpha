@@ -173,6 +173,8 @@ internal fun InboxScreen(
     onUpdateDraft: ((ComposeDraft) -> ComposeDraft) -> Unit,
     onSendDraft: () -> Unit,
     onCloseCompose: () -> Unit,
+    onConfirmReplaceDraft: () -> Unit = {},
+    onDismissPendingDraft: () -> Unit = {},
     onConnectGoogle: () -> Unit,
     onOpenSettings: () -> Unit,
     onNoticeSettings: () -> Unit,
@@ -207,6 +209,7 @@ internal fun InboxScreen(
         uiState.composeDraft != null -> {
             InboxComposeView(
                 draft = uiState.composeDraft,
+                pendingReplacement = uiState.pendingComposeDraft,
                 fromEmail = uiState.activeAccount?.email,
                 isSending = uiState.isSending,
                 canSend = uiState.activeAccount?.canSend == true && uiState.connectionStatus == InboxConnectionStatus.CONNECTED,
@@ -214,6 +217,8 @@ internal fun InboxScreen(
                 onUpdateDraft = onUpdateDraft,
                 onSend = onSendDraft,
                 onClose = onCloseCompose,
+                onConfirmReplaceDraft = onConfirmReplaceDraft,
+                onDismissPendingDraft = onDismissPendingDraft,
             )
         }
         uiState.selectedMessageId != null -> {
@@ -1938,6 +1943,7 @@ private fun RemoteMessageImageItem(
 @Composable
 private fun InboxComposeView(
     draft: ComposeDraft,
+    pendingReplacement: ComposeDraft?,
     fromEmail: String?,
     isSending: Boolean,
     canSend: Boolean,
@@ -1945,7 +1951,31 @@ private fun InboxComposeView(
     onUpdateDraft: ((ComposeDraft) -> ComposeDraft) -> Unit,
     onSend: () -> Unit,
     onClose: () -> Unit,
+    onConfirmReplaceDraft: () -> Unit,
+    onDismissPendingDraft: () -> Unit,
 ) {
+    if (pendingReplacement != null) {
+        AlertDialog(
+            onDismissRequest = onDismissPendingDraft,
+            title = { Text("Replace unsaved draft?") },
+            text = {
+                Text(
+                    "You have an unsaved email draft open. Keep your current draft or replace it with the new one?",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = onConfirmReplaceDraft) {
+                    Text("Replace draft")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissPendingDraft) {
+                    Text("Keep current")
+                }
+            },
+        )
+    }
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     Scaffold(
