@@ -160,6 +160,43 @@ class MessagesNotificationsTest {
     }
 
     @Test
+    fun groupedCodesAndSetupLinksCannotAppearInSmsPreviewsDigestsOrReplyRequests() {
+        val sink = RecordingNotificationSink()
+        val secretTitle = "Your PIN is 9310"
+        val helper = MessagesNotificationHelper(sink, { true }, { secretTitle }, { 2 })
+        val bodies = listOf(
+            "Your verification code is 482-910",
+            "Your verification code is 48\u200B29\u200B10",
+            "Use OTP ４８２ ９１０",
+            "SGNL://linkdevice?uuid=sample&pub_key=sample",
+            "tg://login?token=sample",
+        )
+        helper.notifyIncomingMessages(bodies.map { SmsPersistenceRecord("+14155550142", it, 1L, 1, 0, 0) })
+        helper.notifyIncomingMedia("+14155550142", 2L)
+        assertTrue(sink.posted.all { it.title == "New message" })
+        assertEquals(List(bodies.size) { "Private message" }.joinToString("\n"), sink.posted.first().body)
+        for (body in bodies) {
+            val thread = MessageThread(
+                id = "sys-thread-1",
+                senderName = "Maya",
+                phoneNumber = "+14155550142",
+                transport = MessageTransportKind.SMS,
+                lastUpdatedEpochSec = 20L,
+                timeLabel = "Now",
+                unreadCount = 1,
+                messages = listOf(MessageBubble("old", true, body, "Earlier")) +
+                    List(4) { MessageBubble("regular$it", false, "How are you?", "Now") },
+            )
+            assertTrue(MessagesOrganizer.looksLikeSensitiveOtp(thread))
+            assertFalse(MessagesReplyDraftCodec.canDraftForThread(thread))
+            val digest = requireNotNull(MessagesOrganizer.buildGroupedNotificationSummary(listOf(thread)))
+            assertTrue(digest.contains("redacted"))
+            val hinted = thread.copy(messages = thread.messages.drop(1), notificationDigestHint = body)
+            assertTrue(MessagesOrganizer.looksLikeSensitiveOtp(hinted))
+        }
+    }
+
+    @Test
     fun multimediaAndTextShareBadgeAndCancellationIdentityAndRedactCodes() {
         val sink = RecordingNotificationSink()
         val helper = MessagesNotificationHelper(sink, { true }, { null }, { 2 })

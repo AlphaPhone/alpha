@@ -122,6 +122,9 @@ public final class NotificationPrivacyFilter {
                     + "\\b(?:use|enter)\\s+(?:code\\s+)?(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\s+(?:to\\s+(?:sign[-\\s]?in|log[-\\s]?in|verify|confirm|authenticate)|as\\s+your\\b)|"
                     + "\\b(?:one[-\\s]?time\\s+pin|(?:your\\s+)?pin\\s*(?:is\\s*:?|[:])\\s*\\d{4,8})\\b)");
 
+    private static final Pattern PAIRING_URI_PATTERN = Pattern.compile(
+            "(?i)(?:sgnl://(?:linkdevice|transfer)\\?|signalcaptcha://|tg://login\\?)");
+
     private static final Pattern CREDENTIAL_CONTENT_PATTERN = Pattern.compile(
             "(?i)\\b(password\\s+reset|reset\\s+your\\s+password|temporary\\s+password|"
                     + "password\\s+changed|your\\s+password\\s+is|one[-\\s]?time\\s+password|"
@@ -153,6 +156,9 @@ public final class NotificationPrivacyFilter {
         if (input == null || input.packageName.isEmpty()) {
             return new FilterDecision(false, Sensitivity.LOCKSCREEN_PRIVATE, "missing_input");
         }
+        if (isPackageOptedOut(input.packageName, optedOutPackages)) {
+            return new FilterDecision(false, Sensitivity.OPTED_OUT, "package_opted_out");
+        }
         if (!input.userUnlocked) {
             return new FilterDecision(false, Sensitivity.LOCKSCREEN_PRIVATE, "user_locked");
         }
@@ -164,9 +170,6 @@ public final class NotificationPrivacyFilter {
         }
         if (input.deviceLocked && input.visibility != VISIBILITY_PUBLIC) {
             return new FilterDecision(false, Sensitivity.LOCKSCREEN_PRIVATE, "lockscreen_private");
-        }
-        if (isPackageOptedOut(input.packageName, optedOutPackages)) {
-            return new FilterDecision(false, Sensitivity.OPTED_OUT, "package_opted_out");
         }
         final Sensitivity packageSensitivity = classifyPackage(input.packageName);
         if (packageSensitivity != Sensitivity.CLEAR) {
@@ -220,7 +223,8 @@ public final class NotificationPrivacyFilter {
                 || OTP_DIRECT_PHRASE_PATTERN.matcher(spaced).find()) {
             return Sensitivity.OTP_CODE;
         }
-        if (CREDENTIAL_CONTENT_PATTERN.matcher(stripped).find()
+        if (PAIRING_URI_PATTERN.matcher(stripped).find()
+                || CREDENTIAL_CONTENT_PATTERN.matcher(stripped).find()
                 || CREDENTIAL_CONTENT_PATTERN.matcher(spaced).find()) {
             return Sensitivity.CREDENTIAL;
         }

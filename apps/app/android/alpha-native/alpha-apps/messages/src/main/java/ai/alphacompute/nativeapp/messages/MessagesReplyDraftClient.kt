@@ -60,7 +60,6 @@ object MessagesReplyDraftCodec {
     }
 
     fun canDraftForThread(thread: MessageThread): Boolean {
-        if (MessagesOrganizer.looksLikeSensitiveOtp(thread)) return false
         return prepareRequest(thread) != null
     }
 
@@ -96,9 +95,14 @@ object MessagesReplyDraftCodec {
         }
         val tail = monotonic.takeLast(MAX_TURNS)
         if (tail.isEmpty() || tail.last().direction != "in") return null
+        val participant = sanitizeParticipant(thread.senderName)
+        val shortCode = thread.phoneNumber.count(Char::isDigit) in 3..6
+        if ((participant != null && MessagesOrganizer.containsCredential(participant)) ||
+            tail.any { MessagesOrganizer.containsCredential(it.body, shortCode) }
+        ) return null
 
         return PreparedReplyDraftRequest(
-            participant = sanitizeParticipant(thread.senderName),
+            participant = participant,
             messages = tail,
             truncated = monotonic.size > tail.size,
         )

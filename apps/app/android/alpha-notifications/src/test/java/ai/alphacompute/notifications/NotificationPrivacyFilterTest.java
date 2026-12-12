@@ -13,6 +13,26 @@ public final class NotificationPrivacyFilterTest {
         }
     }
 
+    @Test
+    public void setupLinksAndExcludedPackagesRemainPrivateAtEveryVisibility() {
+        for (String body : new String[] {
+                "Scan sgnl://linkdevice?uuid=sample&pub_key=example",
+                "SGNL://TRANSFER?token=sample", "tg://login?token=sample",
+                "si\u200bgnalcaptcha://sample"}) {
+            check(NotificationPrivacyFilter.classifyText(body) == NotificationPrivacyFilter.Sensitivity.CREDENTIAL,
+                    "Setup links carry account authorization and must remain hidden");
+        }
+        for (boolean unlocked : new boolean[] {false, true}) {
+            for (int visibility : new int[] {-1, 0, 1}) {
+                var input = new NotificationPrivacyFilter.NotificationInput(
+                        "com.example.muted", "Title", "Text", "", "msg", visibility, true, unlocked);
+                var decision = NotificationPrivacyFilter.evaluate(input, Set.of("com.example.muted"));
+                check(!decision.allowed && decision.sensitivity == NotificationPrivacyFilter.Sensitivity.OPTED_OUT,
+                        "Even the presence of an excluded package must not be summarized");
+            }
+        }
+    }
+
     /** Verifies fail-closed privacy redaction across OTP, credentials, financial, lockscreen, and opt-out rules. */
     @Test
     public void testFailClosedPrivacyRedaction() {

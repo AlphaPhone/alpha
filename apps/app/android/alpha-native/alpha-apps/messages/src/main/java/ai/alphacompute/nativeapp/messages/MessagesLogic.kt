@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.notifications.NotificationPrivacyFilter
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -203,7 +204,7 @@ object SmsIntentParser {
  * Pure-Kotlin sorting, search, and fail-closed OTP-redacting grouped notification summary formatter.
  */
 object MessagesOrganizer {
-    private val otpCodeRegex = Regex("\\b\\d{4,8}\\b")
+    private val otpCodeRegex = Regex("""(?<!\p{Nd})\p{Nd}(?:[\p{Cf}\p{Zs}\p{Pd}]?\p{Nd}){3,7}(?!\p{Nd})""")
     private val otpKeywords = listOf(
         "code",
         "verification",
@@ -252,21 +253,27 @@ object MessagesOrganizer {
      * Fail-closed 2FA / OTP detector applied before any unread notification summary formatting.
      */
     fun looksLikeSensitiveOtp(thread: MessageThread): Boolean {
-        if (thread.isVerificationOtp) return true
-        val digitsOnlySender = thread.phoneNumber.filter(Char::isDigit)
-        val isShortCodeSender = digitsOnlySender.length in 3..6
-        return thread.messages.takeLast(3).any { msg ->
-            if (msg.fromMe) return@any false
-            val lower = msg.body.lowercase()
-            val hasCodeDigits = otpCodeRegex.containsMatchIn(lower)
-            val hasKeyword = otpKeywords.any { lower.contains(it) }
-            hasCodeDigits && (hasKeyword || isShortCodeSender)
+        if (thread.isVerificationOtp || containsCredential(thread.senderName) ||
+            thread.notificationDigestHint?.let { containsCredential(it) } == true
+        ) return true
+        val shortCode = thread.phoneNumber.count(Char::isDigit) in 3..6
+        return thread.messages.takeLast(MessagesReplyDraftCodec.MAX_TURNS).any {
+            containsCredential(it.body, shortCode)
         }
     }
 
-    fun redactSensitiveTokens(text: String): String {
-        return otpCodeRegex.replace(text, "••••••")
+    internal fun containsCredential(text: String, shortCode: Boolean = false): Boolean {
+        if (otpCodeRegex.containsMatchIn(text) && (shortCode || otpKeywords.any { text.contains(it, ignoreCase = true) })) {
+            return true
+        }
+        return when (NotificationPrivacyFilter.classifyText(text)) {
+            NotificationPrivacyFilter.Sensitivity.OTP_CODE, NotificationPrivacyFilter.Sensitivity.CREDENTIAL -> true
+            else -> false
+        }
     }
+
+    fun redactSensitiveTokens(text: String): String =
+        if (NotificationPrivacyFilter.isSensitiveText(text)) "Private message" else otpCodeRegex.replace(text, "••••••")
 
     /**
      * Builds a concise Android 16 grouped notification summary subtitle for unread threads
@@ -277,16 +284,16 @@ object MessagesOrganizer {
         if (unreadThreads.isEmpty()) return null
 
         val totalUnread = totalUnreadCount(unreadThreads)
-        val safeFragments = unreadThreads
-            .filterNot { looksLikeSensitiveOtp(it) }
+        val (sensitiveThreads, ordinaryThreads) = unreadThreads.partition(::looksLikeSensitiveOtp)
+        val safeFragments = ordinaryThreads
             .take(2)
             .map { thread ->
-                val firstName = thread.senderName.substringBefore(" ")
-                val rawSnippet = thread.notificationDigestHint ?: thread.latestBody.take(36)
-                "$firstName: ${redactSensitiveTokens(rawSnippet)}"
+                val firstName = redactSensitiveTokens(thread.senderName).substringBefore(" ")
+                val rawSnippet = thread.notificationDigestHint ?: thread.latestBody
+                "$firstName: ${redactSensitiveTokens(rawSnippet).take(36)}"
             }
 
-        val redactedOtpCount = unreadThreads.count { looksLikeSensitiveOtp(it) }
+        val redactedOtpCount = sensitiveThreads.size
         val prefix = "$totalUnread unread"
         val details = buildList {
             addAll(safeFragments)

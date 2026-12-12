@@ -120,7 +120,8 @@ class MessagesNotificationHelper(
                 notificationId = MessagesNotificationContract.notificationIdForAddress(address.ifBlank { "Unknown" }),
                 channelId = MessagesNotificationContract.CHANNEL_ID,
                 address = address,
-                title = address.takeIf { it.isNotBlank() }?.let(resolveContactName) ?: "New message",
+                title = address.takeIf { it.isNotBlank() }?.let(resolveContactName)
+                    ?.takeUnless { MessagesOrganizer.containsCredential(it) } ?: "New message",
                 body = "Multimedia message",
                 timestampMs = timestampMs,
                 badgeCount = queryUnreadSmsCount().coerceAtLeast(1),
@@ -151,7 +152,8 @@ class MessagesNotificationHelper(
             val latest = bucket.maxByOrNull { it.dateEpochMs } ?: bucket.last()
             val address = latest.address.trim()
             val contactName = resolveContactName(address)?.trim()?.takeIf { it.isNotEmpty() }
-            val title = contactName ?: MessagesNotificationContract.formatAddressForDisplay(address)
+            val title = (contactName ?: MessagesNotificationContract.formatAddressForDisplay(address))
+                .takeUnless { MessagesOrganizer.containsCredential(it) } ?: "New message"
             val body = bucket
                 .map { MessagesOrganizer.redactSensitiveTokens(it.body.trim()) }
                 .filter { it.isNotEmpty() }
