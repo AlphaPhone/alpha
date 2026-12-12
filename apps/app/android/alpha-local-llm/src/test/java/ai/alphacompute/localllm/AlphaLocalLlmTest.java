@@ -303,7 +303,25 @@ public final class AlphaLocalLlmTest {
         assertEquals(bytes.length - 1L, manager.partialFile(entry).length());
         assertFalse(manager.modelFile(entry).exists());
         limit.set(bytes.length);
-        assertEquals("installed", manager.downloadBlockingForTest(entry, url, bytes.length, digest, true, null).phase());
+        for (var expected : List.of(digest, "0".repeat(64))) {
+            var phases = new ArrayList<String>();
+            var cancelled = manager.downloadBlockingForTest(entry, url, bytes.length, expected, true, progress -> {
+                if (!"downloading".equals(progress.phase())) phases.add(progress.phase());
+                if ("verifying".equals(progress.phase())) assertTrue(manager.cancelDownload(entry.id()));
+            });
+            assertEquals("cancelled", cancelled.phase());
+            assertEquals(List.of("verifying", "cancelled"), phases);
+            assertArrayEquals(bytes, Files.readAllBytes(manager.partialFile(entry).toPath()));
+            assertFalse(manager.modelFile(entry).exists());
+        }
+        assertEquals("installed", manager.downloadBlockingForTest(entry, url, bytes.length, digest, true, progress -> {
+            if ("installed".equals(progress.phase())) {
+                assertFalse(manager.cancelDownload(entry.id()));
+                assertEquals("DOWNLOAD_STOPPING", assertThrows(AlphaLocalModelManager.ModelRefusedException.class,
+                    () -> manager.delete(entry.id())).code);
+            }
+        }).phase());
+        assertFalse(manager.partialFile(entry).exists());
         assertEquals(List.of(0L, 1_048_576L, bytes.length - 1L), offsets);
         var overrun = manager.downloadBlockingForTest(entry, url, 1, digest, true, null);
         assertEquals("SIZE_MISMATCH", overrun.error());
