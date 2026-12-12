@@ -1,24 +1,37 @@
 package ai.alphacompute.nativeapp.signal
 
 import ai.alphacompute.nativeapp.chatkit.AlphaCommsTheme
+import ai.alphacompute.nativeapp.chatkit.AndroidChatVoiceMedia
 import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.ResidentAgentClient
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
+import android.Manifest
+import android.app.Application
+import android.app.KeyguardManager
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.os.PowerManager
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
-import android.provider.OpenableColumns
 import android.view.WindowManager
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -27,375 +40,157 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewModelScope
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
-    private lateinit var agentClient: ResidentAgentClient
-    private lateinit var contextPublisher: AlphaContextPublisher
-    private lateinit var contactPhotoLoader: AlphaContactPhotoLoader
-    private lateinit var store: SignalStore
-    private val mounts = SignalScreenMounts(::publishScreen)
-    private val frameCache = SignalScreenFrameCache(mounts)
-    private var screenForeground = false
-    private var renderedState: SignalUiState? = null
-    private var isActivityResumed by mutableStateOf(false)
-    private var pendingIntent: Intent? = null
-    private var pendingIntentVersion by mutableIntStateOf(0)
+private val SUPPORTED_UPLOAD_MIMES = setOf(
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "audio/aac",
+    "audio/ogg",
+    "video/mp4",
+    "application/pdf",
+    "text/plain",
+)
+private val SUPPORTED_PICKER_MIMES = SUPPORTED_UPLOAD_MIMES.toTypedArray()
 
-    private val photoPickerLauncher = registerForActivityResult(
-        ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
-        if (uri != null) {
-            importAttachmentFromUri(uri, fallbackContentType = "image/jpeg")
-        }
+internal fun signalUploadMime(supplied: String?, fileName: String?, fallback: String): String? {
+    val mime = supplied?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    if (mime in SUPPORTED_UPLOAD_MIMES) return mime
+    if (mime.startsWith("audio/")) return null
+    return when (fileName?.substringAfterLast('.', "")?.lowercase(Locale.ROOT).orEmpty()) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        "pdf" -> "application/pdf"
+        "txt", "md", "csv", "log", "json" -> "text/plain"
+        "mp4" -> "video/mp4"
+        "ogg", "opus" -> "audio/ogg"
+        "aac" -> "audio/aac"
+        "" -> fallback.takeIf { mime.isEmpty() && it in SUPPORTED_UPLOAD_MIMES }
+        else -> null
     }
+}
 
-    private val fallbackImagePickerLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            importAttachmentFromUri(uri, fallbackContentType = "image/jpeg")
-        }
-    }
+internal class SignalSessions(scope: CoroutineScope, private val probe: BinderBrokerProbe) {
+    class Binding(val session: ResidentSession, val store: SignalStore, val jobs: CoroutineScope)
+    val client = BinderResidentAgentClient(probe, "signal")
+    private val active = MutableStateFlow<Binding?>(null)
+    val binding = active.asStateFlow()
+    var pendingIntent: Intent? = null
+    var pendingIntentVersion by mutableIntStateOf(0)
+    var pendingImportVisit: Long? = null
+    private var resumed = false
 
-    private val filePickerLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            importAttachmentFromUri(uri, fallbackContentType = "application/pdf")
-        }
-    }
-
-    private val saveAttachmentLauncher = registerForActivityResult(
-        ActivityResultContracts.CreateDocument("*/*"),
-    ) { uri ->
-        val pending = store.consumePendingExport()
-        if (uri != null && pending != null) {
-            exportAttachmentToUri(uri, pending.attachment.displayName, pending.bytes)
-        }
-    }
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        enableAlphaEdgeToEdge()
-
-        agentClient = BinderResidentAgentClient.create(applicationContext, "signal")
-        contextPublisher = AlphaContextPublisher.create(applicationContext, "signal")
-        contactPhotoLoader = AlphaContactPhotoLoader(applicationContext)
-        store = SignalStore(SignalApiClient(agentClient))
-        pendingIntent = intent
-        if (intent != null) {
-            pendingIntentVersion += 1
-        }
-
-        setContent {
-            AlphaCommsTheme {
-                val uiState by store.uiState.collectAsState()
-                val connectionState by agentClient.connectionState.collectAsState()
-                val contextSnapshot = remember(uiState) { SignalContextBuilder.fromState(uiState) }
-
-                LaunchedEffect(contextSnapshot.sensitive) {
-                    if (contextSnapshot.sensitive) {
-                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    } else {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    }
-                }
-
-                var binderReadyForQueuedIntents by remember { mutableStateOf(false) }
-
-                LaunchedEffect(connectionState.mode) {
-                    if (connectionState.mode == TransportMode.BINDER_LIVE) {
-                        store.refreshStatusAndData()
-                        binderReadyForQueuedIntents = true
-                        pendingIntent?.let { queued ->
-                            pendingIntent = null
-                            handleIntent(queued)
-                        }
-                    } else {
-                        binderReadyForQueuedIntents = false
-                    }
-                }
-
-                LaunchedEffect(binderReadyForQueuedIntents, pendingIntentVersion) {
-                    if (binderReadyForQueuedIntents) {
-                        pendingIntent?.let { queued ->
-                            pendingIntent = null
-                            handleIntent(queued)
-                        }
-                    }
-                }
-
-                LaunchedEffect(isActivityResumed, connectionState.mode, uiState.isLinkingFlow, uiState.isLinked) {
-                    if (!isActivityResumed || connectionState.mode != TransportMode.BINDER_LIVE) return@LaunchedEffect
-                    val intervalMs = when {
-                        uiState.isLinkingFlow -> 2_000L
-                        uiState.isLinked -> 5_000L
-                        else -> return@LaunchedEffect
-                    }
-                    while (isActive) {
-                        delay(intervalMs)
-                        store.refreshStatusAndData(isBackgroundPoll = true)
-                    }
-                }
-
-                LaunchedEffect(isActivityResumed, contextSnapshot) {
-                    if (isActivityResumed) {
-                        contextPublisher.publish(contextSnapshot)
-                    }
-                }
-
-                BackHandler(enabled = uiState.activeChatId != null) {
-                    when {
-                        uiState.editingMessage != null -> store.cancelEdit()
-                        uiState.replyingToMessage != null -> store.cancelReply()
-                        else -> lifecycleScope.launch { store.closeChat() }
-                    }
-                }
-
-                SignalScreen(
-                    mounts = mounts,
-                    uiState = uiState,
-                    contactPhotoLoader = contactPhotoLoader,
-                    onRetryStatus = { lifecycleScope.launch { store.refreshStatusAndData() } },
-                    onSyncFromPhone = { lifecycleScope.launch { store.syncFromPhone() } },
-                    onSelectOnboardingChoice = store::selectOnboardingChoice,
-                    onDeviceNameChange = store::updateDeviceName,
-                    onStartLink = { lifecycleScope.launch { store.startDeviceLinking() } },
-                    onCancelLink = store::cancelDeviceLinking,
-                    onConfirmLink = { lifecycleScope.launch { store.confirmDeviceLink() } },
-                    onPollLinkStatus = { lifecycleScope.launch { store.pollLinkStatus() } },
-                    onRegisterPhoneChange = store::updateRegisterPhone,
-                    onStartRegistration = { transport -> lifecycleScope.launch { store.startRegistration(transport) } },
-                    onRegisterCaptchaChange = store::updateRegisterCaptcha,
-                    onSubmitCaptcha = { lifecycleScope.launch { store.submitRegistrationCaptcha() } },
-                    onRegisterCodeChange = store::updateRegisterCode,
-                    onVerifyCode = { lifecycleScope.launch { store.verifyRegistrationCode() } },
-                    onRegisterDisplayNameChange = store::updateRegisterDisplayName,
-                    onRegisterPinChange = store::updateRegisterPin,
-                    onRegisterRegLockChange = store::updateRegisterRegLock,
-                    onSaveProfilePin = { lifecycleScope.launch { store.saveRegistrationProfilePin() } },
-                    onMigrateMethodChange = store::updateMigrateMethod,
-                    onMigratePhoneChange = store::updateMigratePhone,
-                    onStartMigration = { method -> lifecycleScope.launch { store.startMigration(method) } },
-                    onMigratePinChange = store::updateMigratePin,
-                    onVerifyMigrationPin = { lifecycleScope.launch { store.verifyMigrationPin() } },
-                    onConfirmTransferSas = { matched -> lifecycleScope.launch { store.confirmTransferSas(matched) } },
-                    onMigratePassphraseChange = store::updateMigratePassphrase,
-                    onMigrateBackupPayloadChange = store::updateMigrateBackupPayload,
-                    onImportBackup = { lifecycleScope.launch { store.importEncryptedBackup() } },
-                    onFilterChange = { filter -> lifecycleScope.launch { store.setFilter(filter) } },
-                    onSearchChange = store::updateSearchQuery,
-                    onRunSearch = { edit -> lifecycleScope.launch { store.runSearch(edit) } },
-                    onOpenChat = { chatId, title -> lifecycleScope.launch { store.openChat(chatId, fallbackTitle = title) } },
-                    onCloseChat = { lifecycleScope.launch { store.closeChat() } },
-                    onCreateChat = { recipient, title -> lifecycleScope.launch { store.createNewChat(recipient, title) } },
-                    onCreateGroup = { title, members -> lifecycleScope.launch { store.createGroup(title, members) } },
-                    onTogglePin = { chat -> lifecycleScope.launch { store.togglePinChat(chat) } },
-                    onToggleMute = { chat -> lifecycleScope.launch { store.toggleMuteChat(chat) } },
-                    onToggleArchive = { chat -> lifecycleScope.launch { store.toggleArchiveChat(chat) } },
-                    onRespondRequest = { chatId, decision -> lifecycleScope.launch { store.respondToRequest(chatId, decision) } },
-                    onSetDisappearing = { chatId, seconds -> lifecycleScope.launch { store.setDisappearingTimer(chatId, seconds) } },
-                    onLeaveGroup = { groupId -> lifecycleScope.launch { store.leaveGroup(groupId) } },
-                    onComposerChange = store::updateComposer,
-                    onSendMessage = { lifecycleScope.launch { store.sendMessage(userInitiatedTap = true) } },
-                    onOverlayChange = store::setOverlay,
-                    onActionTarget = store::setActionTarget,
-                    onPhotoViewerChange = store::setPhotoViewerOpen,
-                    onStartReply = store::startReply,
-                    onCancelReply = store::cancelReply,
-                    onStartEdit = store::startEdit,
-                    onCancelEdit = store::cancelEdit,
-                    onRequestDeleteMessage = store::requestDeleteMessage,
-                    onDismissDeleteMessage = store::dismissDeleteMessage,
-                    onConfirmDeleteMessage = { forEveryone ->
-                        lifecycleScope.launch { store.confirmDeleteMessage(forEveryone) }
-                    },
-                    onReactToMessage = { messageId, emoji ->
-                        lifecycleScope.launch { store.reactToMessage(messageId, emoji) }
-                    },
-                    onRequestAiDraft = { lifecycleScope.launch { store.generateAiDraftReply() } },
-                    onPickPhoto = ::launchPhotoPicker,
-                    onPickFile = ::launchFilePicker,
-                    onRemovePendingAttachment = store::removePendingAttachment,
-                    onLoadAttachment = { id -> lifecycleScope.launch { store.loadAttachment(id) } },
-                    onSaveAttachment = ::launchSaveAttachment,
-                    onInChatSearchToggle = store::setInChatSearchOpen,
-                    onInChatSearchQueryChange = store::updateInChatSearchQuery,
-                    onRunInChatSearch = { edit -> lifecycleScope.launch { store.runInChatSearch(edit) } },
-                    onOpenSafetyNumber = { chatId -> lifecycleScope.launch { store.openSafetyNumber(chatId) } },
-                    onVerifySafetyNumber = { chatId -> lifecycleScope.launch { store.verifySafetyNumber(chatId) } },
-                    onCloseSafetyNumber = store::closeSafetyNumber,
-                    onOpenSettings = { open -> lifecycleScope.launch { store.setSettingsOpen(open) } },
-                    onUnlinkCompanionDevice = { deviceId -> lifecycleScope.launch { store.unlinkCompanionDevice(deviceId) } },
-                    onUpdatePolicy = { policy -> lifecycleScope.launch { store.updatePolicy(policy) } },
-                    onApproveProposal = { lifecycleScope.launch { store.approvePendingProposal() } },
-                    onDeclineProposal = { lifecycleScope.launch { store.declinePendingProposal() } },
-                    onUnlinkConfirmChange = store::setUnlinkConfirmOpen,
-                    onConfirmUnlink = { lifecycleScope.launch { store.unlinkDevice() } },
-                    onDismissBanner = store::dismissBanner,
-                )
-
-                SideEffect {
-                    renderedState = uiState
-                    publishScreen()
+    init {
+        scope.launch {
+            client.ownerSession.collect { session ->
+                val previous = active.value
+                if (previous?.session === session) return@collect
+                previous?.jobs?.cancel()
+                if (previous != null) pendingIntent = null
+                pendingImportVisit = null
+                previous?.store?.consumePendingExport()
+                active.value = session?.let {
+                    val scoped = BinderResidentAgentClient(probe.forSession(it), "signal")
+                    Binding(
+                        it,
+                        SignalStore(
+                            SignalApiClient(scoped),
+                            initiallyResumed = resumed,
+                            linkedDeviceOnly = it.signalLoopback,
+                        ),
+                        CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job])),
+                    )
                 }
             }
         }
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        screenRendered(frameCache.rendered(null))
-        setIntent(intent)
-        if (agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE) {
-            lifecycleScope.launch {
-                handleIntent(intent)
-                publishScreen()
-            }
-        } else {
-            pendingIntent = intent
-            pendingIntentVersion += 1
-        }
+    fun isCurrent(store: SignalStore): Boolean {
+        val current = active.value ?: return false
+        return current.store === store && current.session === client.ownerSession.value
     }
 
-    override fun onStart() {
-        super.onStart()
-        agentClient.connect()
-        contextPublisher.connect()
+    fun submit(store: SignalStore, action: suspend SignalStore.() -> Unit) {
+        val current = active.value ?: return
+        if (!isCurrent(store)) return
+        current.jobs.launch { if (isCurrent(store)) store.action() }
     }
 
-    override fun onResume() {
-        super.onResume()
-        isActivityResumed = true
-        contactPhotoLoader.clearMisses()
-        if (agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE) {
-            lifecycleScope.launch { store.refreshStatusAndData() }
-        }
+    fun setResumed(value: Boolean) {
+        resumed = value
+        val store = active.value?.store ?: return
+        submit(store) { this.setResumed(value) }
     }
+}
 
-    override fun onPause() {
-        isActivityResumed = false
-        publishScreen()
-        contextPublisher.clear()
-        super.onPause()
-    }
+internal class SignalTask(application: Application) : AndroidViewModel(application) {
+    val sessions = SignalSessions(viewModelScope, AndroidBinderBrokerProbe(application))
 
-    override fun onStop() {
-        contextPublisher.disconnect()
-        agentClient.disconnect()
-        super.onStop()
-    }
+    private val contentResolver = application.contentResolver
 
-    override fun onDestroy() {
-        contactPhotoLoader.clearAll()
-        contextPublisher.close()
-        super.onDestroy()
-    }
-
-    override fun onAppBarForegroundChanged(topResumed: Boolean) {
-        screenForeground = topResumed
-        publishScreen()
-    }
-
-    private fun publishScreen() {
-        screenRendered(mountedFrame())
-    }
-
-    private fun mountedFrame() = frameCache.rendered(renderedState?.takeIf { screenForeground && isActivityResumed })
-
-    override fun currentScreen() = mountedFrame()?.takeIf { it.state === store.uiState.value }
-
-    override fun describeScreen(state: SignalScreenFrame) = store.signalScreenSurface(state, frameCache)
-
-    private fun launchPhotoPicker() {
-        val launched = runCatching {
-            if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(this)) {
-                photoPickerLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                )
-            } else {
-                fallbackImagePickerLauncher.launch(arrayOf("image/jpeg", "image/png", "image/webp", "image/gif"))
-            }
-            true
-        }.getOrDefault(false)
-        if (!launched) {
-            store.reportError("Photo picker is unavailable on this device.")
-        }
-    }
-
-    private fun launchFilePicker() {
-        val launched = runCatching {
-            filePickerLauncher.launch(SUPPORTED_PICKER_MIMES)
-            true
-        }.getOrDefault(false)
-        if (!launched) {
-            store.reportError("File picker is unavailable on this device.")
-        }
-    }
-
-    private fun launchSaveAttachment(attachment: SignalAttachment, bytes: ByteArray) {
-        store.stagePendingExport(attachment, bytes)
-        val launched = runCatching {
-            saveAttachmentLauncher.launch(attachment.displayName)
-            true
-        }.getOrDefault(false)
-        if (!launched) {
-            store.consumePendingExport()
-            store.reportError("Document saver is unavailable on this device.")
-        }
-    }
-
-    private fun importAttachmentFromUri(uri: Uri, fallbackContentType: String) {
-        lifecycleScope.launch {
+    fun importAttachmentFromUri(uri: Uri, fallbackContentType: String) {
+        val visit = sessions.pendingImportVisit ?: return
+        sessions.pendingImportVisit = null
+        val store = sessions.binding.value?.store ?: return
+        if (uri.scheme != "content" || visit != store.chatVisit) return
+        sessions.submit(store) {
             val loaded = withContext(Dispatchers.IO) {
                 readBoundedAttachmentFromUri(uri, fallbackContentType)
             }
-            loaded.onSuccess { pending ->
-                store.addPendingAttachment(pending)
-            }.onFailure { err ->
-                store.reportError(err.message ?: "Could not read selected file.")
-            }
+            if (!sessions.isCurrent(store) || visit != chatVisit) return@submit
+            loaded.onSuccess { addPendingAttachment(it) }
+                .onFailure { reportError("Could not read the selected attachment. Choose a file up to 4 MiB.") }
         }
     }
 
-    private fun exportAttachmentToUri(uri: Uri, name: String, bytes: ByteArray) {
-        lifecycleScope.launch {
+    fun exportAttachmentToUri(uri: Uri, export: PendingSignalExport) {
+        val store = sessions.binding.value?.store ?: return
+        val (attachment, bytes, visit) = export
+        fun current() = sessions.isCurrent(store) && visit == store.chatVisit &&
+            store.uiState.value.containsAttachment(attachment, bytes)
+        if (uri.scheme != "content" || !current()) return
+        sessions.submit(store) {
             val saved = withContext(Dispatchers.IO) {
                 runCatching {
-                    contentResolver.openOutputStream(uri)?.use { out ->
+                    check(current())
+                    contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                        check(current())
                         out.write(bytes)
                         out.flush()
                     } ?: error("Unable to open destination file.")
                 }
             }
-            saved.onSuccess {
-                store.reportStatusMessage("Saved $name.")
-            }.onFailure { err ->
-                store.reportError(err.message ?: "Failed to save $name.")
-            }
+            if (!current()) return@submit
+            saved.onSuccess { reportStatusMessage("Saved ${attachment.displayName}.") }
+                .onFailure { reportError("Failed to save the selected attachment.") }
         }
     }
 
     private fun readBoundedAttachmentFromUri(uri: Uri, fallbackContentType: String): Result<PendingSignalAttachment> =
         runCatching {
             val rawName = resolveDisplayName(uri)
-            val resolvedMime = contentResolver.getType(uri)?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
-            val inferred = inferMimeFromFileName(rawName)
-            val rawMime = when {
-                resolvedMime != null && resolvedMime in SUPPORTED_UPLOAD_MIMES -> resolvedMime
-                inferred != null && inferred in SUPPORTED_UPLOAD_MIMES -> inferred
-                fallbackContentType in SUPPORTED_UPLOAD_MIMES && resolvedMime == null -> fallbackContentType
-                else -> error("Unsupported file type. Supported formats: JPEG, PNG, WebP, GIF, MP4, AAC, OGG, PDF, and plain text.")
-            }
+            val rawMime = signalUploadMime(contentResolver.getType(uri), rawName, fallbackContentType)
+                ?: error("Unsupported file type. Supported formats: JPEG, PNG, WebP, GIF, MP4, AAC, OGG, PDF, and plain text.")
             val fileName = rawName ?: if (rawMime.startsWith("image/", ignoreCase = true)) {
                 "photo.jpg"
             } else {
@@ -432,7 +227,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
             PendingSignalAttachment(
                 localId = "local-${UUID.randomUUID()}",
                 contentType = rawMime,
-                fileName = fileName.take(180),
+                fileName = fileName.take(128),
                 bytes = bytes,
                 width = width,
                 height = height,
@@ -450,44 +245,457 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
         }
     }.getOrNull()
 
-    private fun inferMimeFromFileName(fileName: String?): String? {
-        val ext = fileName?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
-        return when (ext) {
-            "jpg", "jpeg" -> "image/jpeg"
-            "png" -> "image/png"
-            "webp" -> "image/webp"
-            "gif" -> "image/gif"
-            "pdf" -> "application/pdf"
-            "txt", "md", "csv", "log", "json" -> "text/plain"
-            "mp4" -> "video/mp4"
-            "ogg", "opus" -> "audio/ogg"
-            "aac", "m4a" -> "audio/aac"
-            else -> null
+    override fun onCleared() {
+        sessions.client.disconnect()
+    }
+}
+
+class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
+    private val task by viewModels<SignalTask>()
+    private val sessions get() = task.sessions
+    private lateinit var agentClient: ResidentAgentClient
+    private lateinit var contextPublisher: AlphaContextPublisher
+    private lateinit var contactPhotoLoader: AlphaContactPhotoLoader
+    private lateinit var store: SignalStore
+    private var activeSession by mutableStateOf<ResidentSession?>(null)
+    private val mounts = SignalScreenMounts(::publishScreen)
+    private val frameCache = SignalScreenFrameCache(mounts)
+    private var screenForeground = false
+    private var renderedState: SignalUiState? = null
+    private var isActivityResumed by mutableStateOf(false)
+    private val voiceMedia by lazy { AndroidChatVoiceMedia(application) }
+    private var currentVoice: SignalVoiceReview? = null
+    private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val message = if (granted) "Tap Voice to start recording." else "Allow microphone access in Settings to record a voice message."
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    private fun mayRecord(): Boolean =
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
+            getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false &&
+            getSystemService(PowerManager::class.java)?.isInteractive == true &&
+            getSystemService(AudioManager::class.java)?.isMicrophoneMute == false
+
+    private val photoPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            task.importAttachmentFromUri(uri, fallbackContentType = "image/jpeg")
+        } else sessions.pendingImportVisit = null
+    }
+
+    private val fallbackImagePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            task.importAttachmentFromUri(uri, fallbackContentType = "image/jpeg")
+        } else sessions.pendingImportVisit = null
+    }
+
+    private val filePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            task.importAttachmentFromUri(uri, fallbackContentType = "application/octet-stream")
+        } else sessions.pendingImportVisit = null
+    }
+
+    private val saveAttachmentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*"),
+    ) { uri ->
+        val export = sessions.binding.value?.store?.consumePendingExport()
+        if (uri != null && export != null) task.exportAttachmentToUri(uri, export)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableAlphaEdgeToEdge()
+
+        agentClient = sessions.client
+        contextPublisher = AlphaContextPublisher.create(applicationContext, "signal")
+        contactPhotoLoader = AlphaContactPhotoLoader(applicationContext)
+        lifecycleScope.launch {
+            sessions.binding.collect { binding ->
+                currentVoice?.cancel()
+                renderedState = null
+                contactPhotoLoader.clearAll()
+                contextPublisher.clear()
+                if (binding != null) store = binding.store
+                activeSession = binding?.session
+                publishScreen()
+            }
+        }
+        if (savedInstanceState == null) intent?.let(::acceptIntent)
+
+        setContent {
+            val session = activeSession
+            val observed = agentClient.ownerSession.collectAsState().value
+            if (session == null || session !== observed) {
+                AlphaCommsTheme {
+                    androidx.compose.material3.TextButton(onClick = agentClient::connect) {
+                        androidx.compose.material3.Text("Waiting for Alpha. Retry")
+                    }
+                }
+                return@setContent
+            }
+            androidx.compose.runtime.key(session) { AccountScreen(store) }
+        }
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun AccountScreen(store: SignalStore) {
+        AlphaCommsTheme {
+            val uiState = store.uiState.collectAsState().value
+            val connectionState by agentClient.connectionState.collectAsState()
+            val renderedProposal = uiState.pendingProposal
+            val displayedNumber = uiState.safetyNumberSheet
+            val displayedCode = uiState.status?.transferSasCode
+            val displayedTicket = uiState.status?.transferTicket
+            val contextSnapshot = remember(uiState) { SignalContextBuilder.fromState(uiState) }
+            SideEffect {
+                if (contextSnapshot.sensitive || uiState.checkingIdentity) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+
+            var binderReadyForQueuedIntents by remember { mutableStateOf(false) }
+
+            LaunchedEffect(connectionState.mode, isActivityResumed) {
+                binderReadyForQueuedIntents = false
+                if (isActivityResumed && connectionState.mode == TransportMode.BINDER_LIVE) {
+                    store.refreshStatusAndData()
+                    binderReadyForQueuedIntents = isActivityResumed && sessions.isCurrent(store)
+                }
+            }
+
+            LaunchedEffect(binderReadyForQueuedIntents, sessions.pendingIntentVersion, uiState.checkingIdentity) {
+                if (binderReadyForQueuedIntents && isActivityResumed && sessions.isCurrent(store) && !uiState.checkingIdentity) {
+                    sessions.pendingIntent?.let { queued ->
+                        sessions.pendingIntent = null
+                        handleIntent(queued)
+                        publishScreen()
+                    }
+                }
+            }
+
+            LaunchedEffect(isActivityResumed, connectionState.mode, uiState.pollIntervalMs) {
+                if (!isActivityResumed || connectionState.mode != TransportMode.BINDER_LIVE) return@LaunchedEffect
+                val intervalMs = uiState.pollIntervalMs ?: return@LaunchedEffect
+                while (isActive) {
+                    delay(intervalMs)
+                    store.refreshStatusAndData(isBackgroundPoll = true)
+                }
+            }
+
+            if (uiState.checkingIdentity) {
+                androidx.compose.material3.TextButton(
+                    enabled = !uiState.loadingStatus,
+                    onClick = { sessions.submit(store) { refreshStatusAndData() } },
+                ) {
+                    androidx.compose.material3.Text(if (uiState.loadingStatus) "Checking Signal account…" else "Reconnect Signal")
+                }
+                return@AlphaCommsTheme
+            }
+
+            val visit = store.chatVisit
+            fun sameVisit() = isActivityResumed && sessions.isCurrent(store) && visit == store.chatVisit
+            fun submit(action: suspend SignalStore.() -> Unit) {
+                if (sameVisit()) sessions.submit(store) { if (chatVisit == visit) action() }
+            }
+
+            val voice = remember(store, visit) {
+                SignalVoiceReview(
+                    lifecycleScope,
+                    voiceMedia,
+                    allowed = { sameVisit() && store.uiState.value.canRecordVoice && mayRecord() },
+                    stageAttachment = store::addPendingAttachment,
+                    report = store::reportError,
+                )
+            }
+            val reviewingVoice = voice.stage != null
+            DisposableEffect(voice) {
+                currentVoice = voice
+                onDispose {
+                    voice.cancel()
+                    if (currentVoice === voice) currentVoice = null
+                }
+            }
+            LaunchedEffect(isActivityResumed, contextSnapshot, reviewingVoice) {
+                if (reviewingVoice) contextPublisher.clear()
+                else if (isActivityResumed) contextPublisher.publish(contextSnapshot)
+            }
+            if (reviewingVoice) SignalVoiceDialog(voice)
+
+            BackHandler(enabled = !uiState.isLinked && uiState.onboardingChoice != SignalOnboardingChoice.HUB) {
+                submit { cancelOnboarding() }
+            }
+
+            BackHandler(enabled = uiState.activeChatId != null) {
+                when {
+                    uiState.editingMessage != null -> store.cancelEdit()
+                    uiState.replyingToMessage != null -> store.cancelReply()
+                    else -> submit { closeChat() }
+                }
+            }
+
+            androidx.compose.runtime.key(visit) {
+                SignalScreen(
+                    mounts = mounts,
+                    uiState = uiState,
+                    contactPhotoLoader = contactPhotoLoader,
+                    onRetryStatus = { submit { refreshStatusAndData() } },
+                    onSyncFromPhone = { submit { syncFromPhone() } },
+                    onSelectOnboardingChoice = store::selectOnboardingChoice,
+                    onDeviceNameChange = store::updateDeviceName,
+                    onStartLink = { submit { startDeviceLinking() } },
+                    onCancelLink = { submit { cancelOnboarding() } },
+                    onConfirmLink = { submit { confirmDeviceLink() } },
+                    onPollLinkStatus = { submit { pollLinkStatus() } },
+                    onRegisterPhoneChange = store::updateRegisterPhone,
+                    onStartRegistration = { transport -> submit { startRegistration(transport) } },
+                    onRegisterCaptchaChange = store::updateRegisterCaptcha,
+                    onSubmitCaptcha = { submit { submitRegistrationCaptcha() } },
+                    onRegisterCodeChange = store::updateRegisterCode,
+                    onVerifyCode = { submit { verifyRegistrationCode() } },
+                    onRegisterDisplayNameChange = store::updateRegisterDisplayName,
+                    onRegisterPinChange = store::updateRegisterPin,
+                    onRegisterRegLockChange = store::updateRegisterRegLock,
+                    onSaveProfilePin = { submit { saveRegistrationProfilePin() } },
+                    onMigrateMethodChange = store::updateMigrateMethod,
+                    onMigratePhoneChange = store::updateMigratePhone,
+                    onStartMigration = { method -> submit { startMigration(method) } },
+                    onMigratePinChange = store::updateMigratePin,
+                    onVerifyMigrationPin = { submit { verifyMigrationPin() } },
+                    onConfirmTransferSas = { matched -> submit { confirmTransferSas(matched, displayedCode, displayedTicket) } },
+                    onMigratePassphraseChange = store::updateMigratePassphrase,
+                    onMigrateBackupPayloadChange = store::updateMigrateBackupPayload,
+                    onImportBackup = { submit { importEncryptedBackup() } },
+                    onFilterChange = { filter -> submit { setFilter(filter) } },
+                    onSearchChange = { query ->
+                        if (sameVisit()) {
+                            store.updateSearchQuery(query)
+                            if (query.isBlank()) submit { runSearch() }
+                        }
+                    },
+                    onRunSearch = { edit -> submit { runSearch(edit) } },
+                    onOpenChat = { chatId, title -> submit { openChat(chatId, fallbackTitle = title) } },
+                    onCloseChat = { submit { closeChat() } },
+                    onCreateChat = { recipient, title -> submit { createNewChat(recipient, title) } },
+                    onCreateGroup = { title, members -> submit { createGroup(title, members) } },
+                    onTogglePin = { chat -> submit { togglePinChat(chat) } },
+                    onToggleMute = { chat -> submit { toggleMuteChat(chat) } },
+                    onToggleArchive = { chat -> submit { toggleArchiveChat(chat) } },
+                    onRespondRequest = { chatId, decision -> submit { respondToRequest(chatId, decision) } },
+                    onSetDisappearing = { chatId, seconds -> submit { setDisappearingTimer(chatId, seconds) } },
+                    onLeaveGroup = { groupId -> submit { leaveGroup(groupId) } },
+                    onComposerChange = { if (sameVisit()) store.updateComposer(it) },
+                    onSendMessage = {
+                        if (store.uiState.value === uiState) submit { sendMessage(userInitiatedTap = true) }
+                    },
+                    onRequestAiDraft = { submit { generateAiDraftReply() } },
+                    onOverlayChange = { if (sameVisit()) store.setOverlay(it) },
+                    onActionTarget = { if (sameVisit()) store.setActionTarget(it) },
+                    onPhotoViewerChange = {
+                        if (sessions.isCurrent(store) && visit == store.chatVisit) store.setPhotoViewerOpen(it)
+                    },
+                    onStartReply = { if (sameVisit()) store.startReply(it) },
+                    onCancelReply = { if (sameVisit()) store.cancelReply() },
+                    onStartEdit = { if (sameVisit()) store.startEdit(it) },
+                    onCancelEdit = { if (sameVisit()) store.cancelEdit() },
+                    onRequestDeleteMessage = { if (sameVisit()) store.requestDeleteMessage(it) },
+                    onDismissDeleteMessage = { if (sameVisit()) store.dismissDeleteMessage() },
+                    onConfirmDeleteMessage = { forEveryone ->
+                        if (store.uiState.value.pendingDeleteMessage === uiState.pendingDeleteMessage) {
+                            submit { confirmDeleteMessage(forEveryone) }
+                        }
+                    },
+                    onReactToMessage = { messageId, emoji ->
+                        submit { reactToMessage(messageId, emoji) }
+                    },
+                    onPickPhoto = { if (sameVisit()) launchPhotoPicker() },
+                    onPickFile = { if (sameVisit()) launchFilePicker() },
+                    onRecordVoice = {
+                        if (sameVisit() && currentVoice === voice && store.uiState.value.canRecordVoice) {
+                            when {
+                                checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
+                                    microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+                                !mayRecord() -> store.reportError("Microphone unavailable. Check microphone access.")
+                                else -> voice.start()
+                            }
+                        }
+                    },
+                    onRemovePendingAttachment = { if (sameVisit()) store.removePendingAttachment(it) },
+                    onLoadAttachment = { id -> submit { loadAttachment(id) } },
+                    onSaveAttachment = { attachment, bytes ->
+                        if (sameVisit()) launchSaveAttachment(attachment, bytes)
+                    },
+                    onInChatSearchToggle = store::setInChatSearchOpen,
+                    onInChatSearchQueryChange = store::updateInChatSearchQuery,
+                    onRunInChatSearch = { edit -> submit { runInChatSearch(edit) } },
+                    onOpenSafetyNumber = { chatId -> submit { openSafetyNumber(chatId) } },
+                    onVerifySafetyNumber = { chatId -> submit { verifySafetyNumber(chatId, displayedNumber) } },
+                    onCloseSafetyNumber = store::closeSafetyNumber,
+                    onOpenSettings = { open -> submit { setSettingsOpen(open) } },
+                    onUnlinkCompanionDevice = { deviceId ->
+                        if (store.uiState.value.linkedDevices === uiState.linkedDevices) {
+                            submit { unlinkCompanionDevice(deviceId) }
+                        }
+                    },
+                    onUpdatePolicy = { policy ->
+                        if (store.uiState.value.agentPolicy === uiState.agentPolicy) submit { updatePolicy(policy) }
+                    },
+                    onEditProposal = { submit { editProposal(renderedProposal) } },
+                    onApproveProposal = { submit { decideProposal(renderedProposal, approve = true) } },
+                    onDeclineProposal = { submit { decideProposal(renderedProposal, approve = false) } },
+                    onUnlinkConfirmChange = { if (sameVisit()) store.setUnlinkConfirmOpen(it) },
+                    onConfirmUnlink = {
+                        if (uiState.unlinkConfirmOpen && store.uiState.value.unlinkConfirmOpen) {
+                            submit { unlinkDevice() }
+                        }
+                    },
+                    onDismissBanner = store::dismissBanner,
+                )
+            }
+
+            SideEffect {
+                if (sessions.isCurrent(store)) {
+                    renderedState = uiState.takeUnless { reviewingVoice }
+                    publishScreen()
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        screenRendered(frameCache.rendered(null))
+        currentVoice?.cancel()
+        acceptIntent(intent)
+    }
+
+    private fun acceptIntent(incoming: Intent) {
+        setIntent(Intent(Intent.ACTION_MAIN))
+        sessions.pendingIntent = null
+        if (SignalIntentParser.isPairingLink(incoming.action, incoming.dataString)) {
+            android.widget.Toast.makeText(
+                this,
+                "To link a device, scan this code in Signal on your primary phone.",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        sessions.pendingIntent = incoming
+        sessions.pendingIntentVersion += 1
+    }
+
+    override fun onStart() {
+        super.onStart()
+        agentClient.connect()
+        contextPublisher.connect()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        contactPhotoLoader.clearAll()
+        isActivityResumed = true
+        sessions.setResumed(true)
+    }
+
+    override fun onPause() {
+        isActivityResumed = false
+        renderedState = null
+        publishScreen()
+        currentVoice?.cancel()
+        sessions.setResumed(false)
+        contextPublisher.clear()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        contextPublisher.disconnect()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        currentVoice?.cancel()
+        contactPhotoLoader.clearAll()
+        contextPublisher.close()
+        super.onDestroy()
+    }
+
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        screenForeground = topResumed
+        publishScreen()
+    }
+
+    private fun publishScreen() {
+        screenRendered(currentScreen())
+    }
+
+    override fun currentScreen(): SignalScreenFrame? {
+        val rendered = renderedState?.takeIf {
+            screenForeground && isActivityResumed && currentVoice?.stage == null && activeSession != null &&
+                activeSession === agentClient.ownerSession.value && sessions.isCurrent(store) && !it.checkingIdentity
+        }
+        return frameCache.rendered(rendered)?.takeIf { it.state === store.uiState.value }
+    }
+
+    override fun describeScreen(state: SignalScreenFrame) = store.signalScreenSurface(state, frameCache)
+
+    private fun launchPhotoPicker() {
+        if (sessions.pendingImportVisit != null || store.hasPendingExport) return
+        sessions.pendingImportVisit = store.chatVisit
+        val launched = runCatching {
+            if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(this)) {
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+            } else {
+                fallbackImagePickerLauncher.launch(arrayOf("image/jpeg", "image/png", "image/webp", "image/gif"))
+            }
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            sessions.pendingImportVisit = null
+            store.reportError("Photo picker is unavailable on this device.")
+        }
+    }
+
+    private fun launchFilePicker() {
+        if (sessions.pendingImportVisit != null || store.hasPendingExport) return
+        sessions.pendingImportVisit = store.chatVisit
+        val launched = runCatching {
+            filePickerLauncher.launch(SUPPORTED_PICKER_MIMES)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            sessions.pendingImportVisit = null
+            store.reportError("File picker is unavailable on this device.")
+        }
+    }
+
+    private fun launchSaveAttachment(attachment: SignalAttachment, bytes: ByteArray) {
+        if (store.hasPendingExport || sessions.pendingImportVisit != null || !store.uiState.value.containsAttachment(attachment, bytes)) return
+        store.stagePendingExport(attachment, bytes)
+        val launched = runCatching {
+            saveAttachmentLauncher.launch(attachment.displayName)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            store.consumePendingExport()
+            store.reportError("Document saver is unavailable on this device.")
         }
     }
 
     private suspend fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent, activeSession)?.let { verified ->
             SignalAgentOpenHandler.apply(store, verified)
             return
         }
         val parsed = SignalIntentParser.parse(intent.action, intent.dataString) ?: return
         store.handleDeepLink(parsed)
-    }
-
-    companion object {
-        private val SUPPORTED_UPLOAD_MIMES = setOf(
-            "image/jpeg",
-            "image/png",
-            "image/webp",
-            "image/gif",
-            "audio/aac",
-            "audio/ogg",
-            "video/mp4",
-            "application/pdf",
-            "text/plain",
-        )
-        private val SUPPORTED_PICKER_MIMES = SUPPORTED_UPLOAD_MIMES.toTypedArray()
     }
 }

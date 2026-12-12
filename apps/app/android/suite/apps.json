@@ -696,7 +696,7 @@
       "allowedAgentRoutePrefixes": ["/api/health", "/api/status"],
       "allowedCloudRoutePrefixes": ["/api/v1/user", "/api/v1/maps/"]
     },
-    { "id": "native_files", "applicationId": "ai.alphacompute.native.files", "allowedAgentRoutePrefixes": ["/api/health", "/api/status"] },
+    { "id": "native_files", "applicationId": "ai.alphacompute.native.files", "allowedAgentRoutePrefixes": ["/api/health", "/api/status"], "allowedCloudRoutePrefixes": ["/api/v1/eliza/google/accounts", "/api/v1/eliza/google/status", "/api/v1/eliza/google/drive/"] },
     { "id": "native_workflows", "applicationId": "ai.alphacompute.native.workflows", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/workflow/", "/api/triggers", "/api/scheduled-tasks", "/api/notifications", "/api/approvals", "/api/lifeops/calendar", "/api/alpha/reminders"] },
     { "id": "native_wallet", "applicationId": "ai.alphacompute.native.wallet", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/wallet", "/api/approvals"] }
   ]

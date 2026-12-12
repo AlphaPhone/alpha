@@ -104,6 +104,11 @@ public final class AlphaSiblingAppResolutionTest {
         AlphaSuitePolicy.AppRule thinNotes = policy.ruleForPackage("ai.alphacompute.notes");
         AlphaSuitePolicy.AppRule core = policy.ruleForPackage("ai.alphacompute.alphaphone");
 
+        var files = policy.ruleForId("native_files");
+        assertTrue(AlphaContextRegistryService.isViewAuthorizedForRule(files, "Drive"));
+        assertTrue(AlphaContextRegistryService.isViewAuthorizedForRule(files, "files"));
+        assertFalse(AlphaContextRegistryService.isViewAuthorizedForRule(files, "native_drive"));
+        assertFalse(AlphaContextRegistryService.isViewAuthorizedForRule(nativeNotes, "Drive"));
         assertTrue(AlphaContextRegistryService.isViewAuthorizedForRule(nativeNotes, "notes"));
         assertTrue(AlphaContextRegistryService.isViewAuthorizedForRule(nativeNotes, "Notes"));
         assertTrue(AlphaContextRegistryService.isViewAuthorizedForRule(nativeNotes, "native_notes"));

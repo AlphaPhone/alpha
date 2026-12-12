@@ -42,8 +42,9 @@
             <intent-filter>
                 <action android:name="ai.alphacompute.action.AGENT_OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="alpha" android:host="reminders" />
-                <data android:scheme="alpha" android:host="native_reminders" />
+                <data android:scheme="alpha" />
+                <data android:host="reminders" />
+                <data android:host="native_reminders" />
             </intent-filter>
         </activity>
 
@@ -52,6 +53,10 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
                 <action android:name="ai.alphacompute.native.reminders.ACTION_ALARM_FIRE" />
                 <action android:name="ai.alphacompute.native.reminders.ACTION_NOTIFICATION_COMPLETE" />
                 <action android:name="ai.alphacompute.native.reminders.ACTION_NOTIFICATION_SNOOZE" />

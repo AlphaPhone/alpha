@@ -24,7 +24,13 @@ import ai.alphacompute.os.settings.screens.SystemUpdatesScreen
 import ai.alphacompute.os.settings.screens.ThemesScreen
 import ai.alphacompute.os.settings.screens.VisibleSettingsChoices
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import ai.alphacompute.nativeipc.SandboxedPlayStateMachine
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.platform.LocalContext
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
@@ -42,6 +48,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -52,6 +59,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
@@ -75,7 +83,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     private val viewModel: AlphaOsSettingsViewModel by viewModels()
     private lateinit var devicePrivacyController: DevicePrivacyController
     private var requestedRoute by mutableStateOf<String?>(null)
-    private var routeRequestNonce by mutableStateOf(0)
+    private var routeRequestNonce by mutableIntStateOf(0)
     private val routeFrames = SettingsRouteFrames<NavBackStackEntry>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -189,7 +197,6 @@ private fun AlphaSettingsNavApp(
     val updatesState by viewModel.updatesState.collectAsStateWithLifecycle()
     val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
     val providerKeysState by viewModel.providerKeysState.collectAsStateWithLifecycle()
-    val crossAppNotificationsState by viewModel.crossAppNotificationsState.collectAsStateWithLifecycle()
     val devicePrivacyState by devicePrivacyController.state.collectAsStateWithLifecycle()
     val seeScreenEnabled by viewModel.seeScreenEnabled.collectAsStateWithLifecycle()
     val askBeforeActingEnabled by viewModel.askBeforeActingEnabled.collectAsStateWithLifecycle()
@@ -264,8 +271,9 @@ private fun AlphaSettingsNavApp(
                 viewModel.refreshAccountBilling()
             }
             SettingsDetail(SettingsHubSection.ACCOUNT, entry, navController, onRouteRendered) { back ->
+                val reviewed = accountState
                 AccountBillingScreen(
-                    state = accountState,
+                    state = reviewed,
                     onBack = back,
                     onRefresh = viewModel::refreshAccountBilling,
                     onOpenSignIn = viewModel::openAccountSignIn,
@@ -274,11 +282,11 @@ private fun AlphaSettingsNavApp(
                     onCloseEmailSignIn = viewModel::closeEmailSignInForm,
                     onSendEmailCode = viewModel::sendEmailSignInCode,
                     onVerifyEmailCode = viewModel::verifyEmailSignInCode,
-                    onSignOut = viewModel::signOutAccount,
+                    onSignOut = { viewModel.signOutAccount(reviewed.signIn) },
                     onChoosePlan = viewModel::chooseBillingPlan,
                     onOpenBillingPortal = viewModel::openBillingPortal,
                     onOpenInvoice = viewModel::openBillingInvoice,
-                    onCancelSubscription = viewModel::cancelSubscription,
+                    onCancelSubscription = { viewModel.cancelSubscription(reviewed) },
                     onKeepSubscription = viewModel::keepSubscription,
                     onRedeemCode = viewModel::redeemSubscriptionCode,
                     onCopyReferralCode = viewModel::copyReferralCode,
@@ -466,8 +474,15 @@ private fun AlphaSettingsNavApp(
         composable(AlphaSettingsRoute.NOTIFICATIONS) { entry ->
             val listState = rememberLazyListState()
             val choices = remember(entry, listState) { VisibleSettingsChoices(listState) }
-            LaunchedEffect(Unit) {
-                viewModel.refreshCrossAppNotifications()
+            val notifications = viewModel.crossAppNotificationsController
+            val policy by notifications.state.collectAsStateWithLifecycle()
+            LifecycleResumeEffect(entry, accountState.signIn.credentialId, accountState.signIn.signedIn) {
+                notifications.refresh()
+                val apps = viewModel.refreshNotificationApps()
+                onPauseOrDispose {
+                    apps.cancel()
+                    notifications.retire()
+                }
             }
             SettingsDetail(SettingsHubSection.NOTIFICATIONS, entry, navController, onRouteRendered, readChoices = choices::read) { back ->
                 NotificationsScreen(
@@ -475,15 +490,10 @@ private fun AlphaSettingsNavApp(
                     onBack = back,
                     onShadeSummariesToggle = viewModel::setShadeSummariesEnabled,
                     onSmartBundlesToggle = viewModel::setSmartBundlesEnabled,
-                    onModeChange = viewModel::setNotificationSummaryMode,
                     onAppToggle = viewModel::setAppNotificationSummarize,
                     choices = choices,
-                    crossAppState = crossAppNotificationsState,
-                    onCrossAppCollectionToggle = viewModel::setCrossAppCollectionEnabled,
-                    onCrossAppHistoryToggle = viewModel::setCrossAppHistoryEnabled,
-                    onResumeCrossAppCollection = viewModel::resumeCrossAppCollection,
-                    onClearCrossAppHistory = viewModel::clearCrossAppNotificationHistory,
-                    onOpenNotificationAccess = viewModel::openNotificationAccessSettings,
+                    crossAppState = policy,
+                    notifications = notifications,
                 )
             }
         }
@@ -515,6 +525,20 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.SANDBOXED_PLAY) { entry ->
+            val context = LocalContext.current
+            LifecycleResumeEffect(entry, context) {
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(context: Context, intent: Intent) {
+                        if (intent.data?.schemeSpecificPart in SandboxedPlayStateMachine.REQUIRED_INSTALL_ORDER) {
+                            viewModel.refreshSandboxedPlay()
+                        }
+                    }
+                }
+                val filter = IntentFilter(Intent.ACTION_PACKAGE_REMOVED).apply { addDataScheme("package") }
+                ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+                viewModel.refreshSandboxedPlay()
+                onPauseOrDispose { context.unregisterReceiver(receiver) }
+            }
             val listState = rememberLazyListState()
             val choices = remember(entry, listState) { VisibleSettingsChoices(listState) }
             SettingsDetail(SettingsHubSection.SANDBOXED_PLAY, entry, navController, onRouteRendered, readChoices = choices::read) { back ->

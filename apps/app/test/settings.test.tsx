@@ -528,6 +528,7 @@ describe("Settings", () => {
     });
   });
 
+  // spec/kit/review.md, "Story: Confirm what was shown"
   it('Review notification collection and choose apps (spec/app/notices/collection.md, "Story: Manage collection in Settings")', async () => {
     const { world } = await settingsOpen();
     await press("General");
@@ -535,6 +536,11 @@ describe("Settings", () => {
     await vi.waitFor(() => expect(titled("Other apps")).toBeDefined());
     await tap("Other apps");
     expect(world.settings.mirror.enabled).toBe(false);
+    world.settings.mirror = { ...world.settings.mirror, revision: "changed-while-reviewing" };
+    await press("Turn on");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t update notification collection"));
+    expect(world.settings.mirror).toMatchObject({ enabled: false, revision: "changed-while-reviewing" });
+    await tap("Other apps");
     await press("Turn on");
     await vi.waitFor(() => expect(world.settings.mirror.enabled).toBe(true));
     await vi.waitFor(() => expect(titled("Choose apps")?.hasAttribute("disabled")).toBe(false));
@@ -688,6 +694,7 @@ describe("Settings", () => {
     expect(button(/^Microphone may be on/)).toBeUndefined();
     await drawn(() => pause.resolve({ ...listener.status, state: "PAUSED_USER", listening: false, microphoneOpen: false, saved: false }));
     await vi.waitFor(() => expect(button(/^Microphone may be on/)).toBeDefined());
+    expect(button(/^Microphone may be on/)?.hasAttribute("place")).toBe(false);
     await press(/^Microphone may be on/);
     await vi.waitFor(() => expect(world.settings.opened).toEqual(["home"]));
     await press("Privacy");
@@ -905,7 +912,7 @@ describe("Settings", () => {
   it("Decide whether Alpha asks before it acts (spec/app/settings/preferences.md, \"Story: Decide whether Alpha asks before it acts\")", async () => {
     // spec/app/settings/preferences.md, "What the phone could not read is taken as asking first, loading no images and sharing nothing"
     localStorage.setItem("alpha.preferences", "{ not json");
-    const { alpha, world } = await settingsOpen();
+    const { alpha, world } = await settingsOpen({ ...scene(), phone: true, signedIn: false });
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Failed");
     const unread = await alpha.runtime.runPromise(Prefs.Machine.use((prefs) => prefs.get()));
     expect([Prefs.asksBeforeActing(unread, "WebAction"), Prefs.allows(unread, "BrowserPage")]).toEqual([true, false]);
@@ -915,14 +922,14 @@ describe("Settings", () => {
     await press("Privacy");
     await tap("Recover device settings");
     await press("Recover");
-    // spec/app/settings/preferences.md, "A new phone lets Alpha act without asking first, load images in Inbox, use its location, the Browser page open, and Telegram or Slack screen context, and change Gmail, Calendar and Drive"
+    // spec/app/settings/preferences.md, "A new phone starts with device defaults and no permission to change a signed-in Google account"
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "BrowserPage") && Prefs.allows(s, "TelegramContext") && Prefs.allows(s, "SlackContext") && !Prefs.asksBeforeActing(s, "WebAction") && s.images);
     // spec/app/settings/preferences.md, "The owner changes Ask before Alpha acts, Load images or what Alpha may share only once the phone has read them, one save at a time, with ten seconds to save"
     await tap("Ask before Alpha acts");
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && Prefs.asksBeforeActing(s, "WebAction"));
     await tap("Browser page for Alpha");
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && !Prefs.allows(s, "BrowserPage"));
-    // spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail, Calendar or Drive, only when the phone read that the owner allowed it"
+    // spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram, Slack or Signal screen context with a chat turn, and changes Gmail, Calendar or Drive, only when the phone read that the owner allowed it"
     await tap("Telegram screen");
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && !Prefs.allows(s, "TelegramContext"));
     expect(JSON.parse(localStorage.getItem("alpha.preferences") ?? "{}")).toEqual({ askFirst: true, images: true, shares: ["AgentLocation", "GmailChanges", "CalendarEdits", "DriveChanges", "SlackContext", "SignalContext"] });
@@ -967,7 +974,7 @@ describe("Settings", () => {
   it("A consent the host refused after a read is told again at the next read (spec/app/settings/preferences.md, \"Story: Decide whether Alpha asks before it acts\")", async () => {
     // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer"
     localStorage.setItem("alpha.preferences", JSON.stringify({ askFirst: true, images: false, shares: ["CalendarEdits"] }));
-    const world = { ...scene(), phone: true };
+    const world = { ...scene(), phone: true, signedIn: false };
     world.settings.refusesConsent = true;
     const first = await open(world);
     await until(first.alpha, first.alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "CalendarEdits"));
@@ -979,7 +986,7 @@ describe("Settings", () => {
 
   it("The host ends on the Google consent Settings shows when a read and a save cross (spec/app/settings/preferences.md, \"Story: Decide whether Alpha asks before it acts\")", async () => {
     // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer"
-    const { alpha, world } = await settingsOpen();
+    const { alpha, world } = await settingsOpen({ ...scene(), phone: true, signedIn: false });
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "GmailChanges"));
     await vi.waitFor(() => expect(world.settings.consents).toEqual([{ gmailChanges: true, calendarEdits: true, driveChanges: true }]));
     await press("Privacy");
@@ -1021,7 +1028,7 @@ describe("Settings", () => {
 
   it('A phone updated from the previous Alpha keeps its choices (spec/app/settings/preferences.md, "The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, after a change the phone did not answer in time and when that recovery ends, with ten seconds to answer, never while a change or a recovery is in flight")', async () => {
     localStorage.setItem("alpha.browser.device.v1", JSON.stringify({ askBeforeAgentActions: false, agentLocationEnabled: false, autoLoadMailImages: true }));
-    const { alpha } = await open({ ...scene(), phone: true });
+    const { alpha } = await open({ ...scene(), phone: true, signedIn: false });
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded");
     const adopted = await alpha.runtime.runPromise(Prefs.Machine.use((prefs) => prefs.get()));
     expect([adopted.askFirst, adopted.images, adopted.shares]).toEqual([false, true, ["BrowserPage", "GmailChanges", "CalendarEdits", "DriveChanges", "TelegramContext", "SlackContext", "SignalContext"]]);
@@ -1208,6 +1215,8 @@ describe("Settings", () => {
     const unconfigured = { ...scene(), phone: true, image: true };
     unconfigured.telephony.carrier = "unconfigured";
     unconfigured.telephony.dialer = false;
+    unconfigured.telephony.defaultSms = false;
+    unconfigured.telephony.allowRoleChange = false;
     await settingsOpen(unconfigured);
     await press("General");
     await press("Phone");
@@ -1215,12 +1224,34 @@ describe("Settings", () => {
     expect(titled("Voicemail settings")).toBeUndefined();
     expect(document.querySelector('section[aria-label="Phone details"]')?.textContent).toContain("Not set up");
     // spec/app/phone/details.md, "Story: Keep Alpha as my phone and SMS app"
-    expect(titled("Set as default SMS app")).toBeUndefined();
-    await tap("Set as default phone app");
+    const details = () => document.querySelector('section[aria-label="Phone details"]')?.textContent;
+    expect(unconfigured.telephony.roleRequests).toEqual([]);
+    expect(details()).toContain("com.android.dialer");
+    expect(details()).toContain("com.android.messaging");
+    await press("Set as default phone app", "roleAsked");
     await vi.waitFor(() => {
+      expect(unconfigured.telephony.roleRequests).toEqual(["dialer"]);
+      expect(titled("Set as default phone app")).toBeDefined();
+    });
+    expect(unconfigured.telephony.dialer).toBe(false);
+    unconfigured.telephony.allowRoleChange = true;
+    await press("Set as default phone app", "roleAsked");
+    await vi.waitFor(() => {
+      expect(unconfigured.telephony.roleRequests).toEqual(["dialer", "dialer"]);
       expect(unconfigured.telephony.dialer).toBe(true);
+      expect(unconfigured.telephony.defaultSms).toBe(false);
       expect(titled("Set as default phone app")).toBeUndefined();
+      expect(titled("Set as default SMS app")).toBeDefined();
+      expect(details()).toContain("com.android.messaging");
+    });
+    await press("Set as default SMS app", "roleAsked");
+    await vi.waitFor(() => {
+      expect(unconfigured.telephony.roleRequests).toEqual(["dialer", "dialer", "sms"]);
+      expect(unconfigured.telephony.defaultSms).toBe(true);
+      expect(titled("Set as default phone app")).toBeUndefined();
+      expect(titled("Set as default SMS app")).toBeUndefined();
       expect(titled("Set up voicemail")).toBeDefined();
+      expect(details()).not.toContain("com.android.");
     });
     await tap("Set up voicemail");
     await vi.waitFor(() => expect(unconfigured.settings.opened).toEqual(["voicemail"]));
@@ -1235,6 +1266,7 @@ describe("Settings", () => {
     await press("General");
     await press("Phone");
     await vi.waitFor(() => expect(titled("Voicemail settings")).toBeDefined());
+    expect(titled("Set as default SMS app")).toBeUndefined();
     expect(titled("Set up voicemail")).toBeUndefined();
     expect(document.querySelector('section[aria-label="Phone details"]')?.textContent).toContain("Set up");
     await tap("Voicemail settings");
@@ -1245,14 +1277,21 @@ describe("Settings", () => {
     const world = { ...scene(), phone: true, signedIn: true };
     const { alpha } = await settingsOpen(world);
     const runtime = accountRuntime(alpha);
-    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "GmailChanges") && Prefs.allows(s, "CalendarEdits"));
     await until(alpha, runtime, Session.Machine, (s) => s.account > 0 && s.known);
-    await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && Access.shown(a).mail && Access.shown(a).calendar);
+    await until(alpha, runtime, Access.Machine, (a) => a.read.ticket > 1 && a.read.status === "Loaded");
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && !Prefs.allows(s, "GmailChanges") && !Prefs.allows(s, "CalendarEdits") && !Prefs.allows(s, "DriveChanges"));
+    const initial = await runtime.runPromise(Access.Machine.use((m) => m.get()));
+    expect(Access.shown(initial)).toEqual({ mail: false, calendar: false, drive: false });
+    for (const [which, field] of [["MailChanges", "mail"], ["CalendarEdits", "calendar"], ["DriveChanges", "drive"]] as const) {
+      await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which, on: true }, From.owner)));
+      await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && !a.saving && Access.shown(a)[field]);
+    }
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "GmailChanges") && Prefs.allows(s, "CalendarEdits") && Prefs.allows(s, "DriveChanges"));
 
     await press("Privacy");
     await tap("Gmail changes");
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && !Prefs.allows(s, "GmailChanges"));
-    await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && !Access.shown(a).mail && Access.shown(a).calendar);
+    await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && !Access.shown(a).mail && Access.shown(a).calendar && Access.shown(a).drive);
 
     await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "MailChanges", on: true }, From.owner)));
     await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && Access.shown(a).mail && !a.saving);

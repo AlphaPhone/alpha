@@ -72,15 +72,15 @@ fun SystemUpdatesScreen(
     if (state.rebootDialogVisible) {
         AlertDialog(
             onDismissRequest = onDismissReboot,
-            title = { Text("Restart device now?") },
+            title = { Text("Open Android settings?") },
             text = {
                 Text(
-                    "Active background tasks and calls will close while Android restarts to finish applying system and Alpha updates.",
+                    "Save your work and finish calls before restarting. You can review the update in Android and choose when to restart.",
                 )
             },
             confirmButton = {
                 TextButton(onClick = onConfirmReboot) {
-                    Text("Restart now")
+                    Text("Open settings")
                 }
             },
             dismissButton = {
@@ -249,7 +249,7 @@ fun SystemUpdatesScreen(
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Restart")
+                                    Text("Review restart")
                                 }
                             }
                         }
@@ -433,11 +433,11 @@ fun SystemUpdatesScreen(
                 }
                 item {
                     SettingsActionRow(
-                        title = "Restart device",
+                        title = "Restart options",
                         summary = if (state.rebootRecommended) {
                             "A staged update is ready for restart confirmation"
                         } else {
-                            "Confirm restart to apply pending system or runtime updates"
+                            "Review pending updates in Android settings"
                         },
                         leadingIcon = Icons.Rounded.RestartAlt,
                         showChevron = true,

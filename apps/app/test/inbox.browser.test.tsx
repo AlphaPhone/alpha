@@ -16,7 +16,7 @@ afterEach(closeAll);
 async function openInboxFromHome(world: Parameters<typeof open>[0], ...extraPlaces: Parameters<typeof only>) {
   const { alpha } = await open(world, only("home", "view:Inbox", ...extraPlaces, "assistant"));
   await coverLifted(alpha);
-  // spec/app/home/tiles.md, "Only Phone, Messages, Inbox, Telegram and Slack carry a badge, only when something waits there, and no tile does while Home is being edited": the tile's name is its app's, with what waits there said after it
+  // spec/app/home/tiles.md, "Only Phone, Messages, Inbox, Telegram, Slack and Signal show badges for waiting items, and editing hides all badges": the tile's name is its app's, with what waits there said after it
   await page.getByRole("navigation", { name: "Apps on Home" })
     .getByRole("button", { name: /^Inbox(?![A-Za-z])/ }).click();
   return alpha;

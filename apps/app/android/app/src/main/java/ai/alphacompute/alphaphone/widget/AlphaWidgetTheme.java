@@ -365,6 +365,9 @@ public final class AlphaWidgetTheme {
             intent.putExtra(AlphaVoiceInteractionService.EXTRA_ENTRY_SOURCE, target.launchSource());
         }
         if (target.startVoice()) {
+            if (NATIVE_OVERLAY_PACKAGE.equals(target.packageName()) || NATIVE_ASSISTANT_PACKAGE.equals(target.packageName())) {
+                intent.setClassName(target.packageName(), target.packageName() + ".AlphaTrustedAsk");
+            }
             intent.putExtra(EXTRA_START_VOICE, true);
             intent.putExtra(AlphaVoiceInteractionService.EXTRA_START_VOICE, true);
         }

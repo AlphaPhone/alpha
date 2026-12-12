@@ -1,4 +1,4 @@
-// spec/app/signal/index.md, "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone"; spec/app/signal/index.md, "The onboarding hub shows create-account, link-device, and migrate paths whenever Signal is offered and not yet authenticated"
+// spec/app/signal/index.md, "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone"; spec/app/signal/index.md, "The onboarding hub offers linking and shows which setup paths the current provider supports"
 import type { SignalStatus, TransferMethod, Transport } from "@elizaos/plugin-signal-client";
 import type { Effect } from "effect";
 import {
@@ -765,8 +765,9 @@ export function MigrateAccountFlow({
 
   const pinTriesLeft = auth?.pinTriesLeft ?? 10;
   const pinLocked = auth?.trouble === "PinLocked" || pinTriesLeft <= 0;
-  const sasCode = shown.status?.sasCode;
-  const sasPending = auth?.sasPending === true || (sasCode !== undefined && sasCode !== "");
+  const sasPending = auth?.sasPending === true && auth.stage === "MigrateDeviceTransfer";
+  const rawCode = shown.status?.sasCode;
+  const sasCode = sasPending && rawCode !== undefined && /^\d{3} ?\d{3}$/u.test(rawCode) ? rawCode : undefined;
   const transferUri = shown.status?.qrUri ?? "";
   const error = localError ?? shown.actionError ?? (auth ? signalTroubleMessage(auth.trouble) : undefined);
 
@@ -881,7 +882,7 @@ export function MigrateAccountFlow({
                 data-signal-sas-code=""
                 className="font-mono text-3xl font-semibold tracking-caps text-foreground tabular-nums"
               >
-                {sasCode ?? "000 000"}
+                {sasCode ?? "Waiting for a code"}
               </div>
               <p className="text-sm text-muted-foreground">Confirm both devices show this code.</p>
               <div className="flex w-full gap-2">
@@ -897,8 +898,8 @@ export function MigrateAccountFlow({
                   variant="primary"
                   className="min-h-12 flex-1"
                   loading={shown.asking}
-                  disabled={shown.asking}
-                  onClick={() => runDesk((desk) => desk.migrateVerify({ method: "DirectDeviceTransfer", matched: true }))}
+                  disabled={shown.asking || sasCode === undefined}
+                  onClick={() => runDesk((desk) => desk.migrateVerify({ method: "DirectDeviceTransfer", matched: true, displayedCode: sasCode }))}
                 >
                   Codes match
                 </Button>

@@ -1,0 +1,32 @@
+diff --git a/generate_java_binder.cpp b/generate_java_binder.cpp
+index fdd911aaa55d15520ef3f8dc988ad8c73c1cac82..87f7e600fa54a33834efdc5673d0ccacb61916d5 100644
+--- a/generate_java_binder.cpp
++++ b/generate_java_binder.cpp
+@@ -369,7 +369,16 @@
+   if (interfaceType->IsDeprecated()) {
+     this->annotations.push_back("@Deprecated");
+   }
+-  this->modifiers = PRIVATE | STATIC | FINAL;
++  const auto& name = interfaceType->GetCanonicalName();
++  const bool gmsCompatProxy = name == "android.app.IActivityManager" ||
++                              name == "android.content.pm.IPackageManager" ||
++                              name == "com.android.internal.telephony.ICarrierConfigLoader";
++  if (gmsCompatProxy) {
++    this->modifiers = PUBLIC | STATIC;
++    this->comment = "/** @hide */";
++  } else {
++    this->modifiers = PRIVATE | STATIC | FINAL;
++  }
+   this->what = Class::CLASS;
+   this->type = interfaceType->GetCanonicalName() + ".Stub.Proxy";
+   this->interfaces.push_back(interfaceType->GetCanonicalName());
+@@ -382,6 +391,9 @@
+   auto remote = std::make_shared<Variable>("android.os.IBinder", "remote");
+   auto ctor = std::make_shared<Method>();
+   ctor->name = "Proxy";
++  if (gmsCompatProxy) {
++    ctor->modifiers = PROTECTED;
++  }
+   ctor->statements = std::make_shared<StatementBlock>();
+   ctor->parameters.push_back(remote);
+   ctor->statements->Add(std::make_shared<Assignment>(mRemote, remote));

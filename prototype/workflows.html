@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Alpha — Workflows Prototype</title>
+  <link rel="stylesheet" href="./tokens.css" />
+  <link rel="stylesheet" href="./app.css" />
+  <link rel="stylesheet" href="./domains/shell-domains.css" />
+  <link rel="stylesheet" href="./domains/comms.css" />
+  <link rel="stylesheet" href="./domains/productivity.css" />
+  <link rel="stylesheet" href="./domains/media-web.css" />
+  <link rel="stylesheet" href="./domains/drive.css" />
+  <link rel="stylesheet" href="./domains/system.css" />
+</head>
+<body>
+  <div id="app">
+    <button type="button" data-proto-id="wf-stop-run-btn"
+      data-story='spec/app/workflows/runs.md, "Story: Stop a run"' data-quint="stopRun"></button>
+    <button type="button" data-proto-id="wf-dig-missed-btn"
+      data-story='spec/app/digests/schedules.md, "Story: Run a missed digest"' data-quint="reviewRunNow"></button>
+  </div>
+  <script src="./icons.js"></script>
+  <script src="./core/runtime.js"></script>
+  <script src="./domains/home.js"></script>
+  <script src="./domains/assistant.js"></script>
+  <script src="./domains/overlays.js"></script>
+  <script src="./domains/comms.js"></script>
+  <script src="./domains/inbox.js"></script>
+  <script src="./domains/messaging.js"></script>
+  <script src="./domains/calendar.js"></script>
+  <script src="./domains/clock-reminders.js"></script>
+  <script src="./domains/notes-workflows.js"></script>
+  <script src="./domains/browser-maps.js"></script>
+  <script src="./domains/camera-photos-files.js"></script>
+  <script src="./domains/drive.js"></script>
+  <script src="./domains/settings-account.js"></script>
+  <script src="./domains/wallet.js"></script>
+  <script>window.AlphaProto.bootPrototype({ pageFile: "workflows.html", initialHash: "#workflows" });</script>
+</body>
+</html>

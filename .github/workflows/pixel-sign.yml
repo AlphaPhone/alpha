@@ -103,10 +103,14 @@ jobs:
           if [[ "${PIXEL_NATIVE_UI:-false}" == true ]]; then
             jq -en --slurpfile build "$RUNNER_TEMP/build/build-receipt.json" --slurpfile suite "$RUNNER_TEMP/suite/suite-receipt.json" \
               '$suite[0].schema == "alpha-pixel-suite/v1" and ($suite[0].headlessCoreSha256 | test("^[a-f0-9]{64}$")) and $build[0].commit == env.PIXEL_SOURCE and ($build[0].purpose // "release") == env.PIXEL_PURPOSE and $build[0].nativeUi == true and $build[0].launcherSha256 == $suite[0].headlessCoreSha256'
+            checksums="$RUNNER_TEMP/suite/SHA256SUMS.txt"
+            test -s "$checksums"
+            test "$(sha256sum "$checksums" | cut -d ' ' -f 1)" = "$(jq -er .suiteChecksumsSha256 "$RUNNER_TEMP/suite/suite-receipt.json")"
+            jq -jer '.suiteChecksums | strings' "$RUNNER_TEMP/build/build-receipt.json" | cmp - "$checksums"
             echo "LAUNCHER_SHA=$(jq -er .headlessCoreSha256 "$RUNNER_TEMP/suite/suite-receipt.json")" >> "$GITHUB_ENV"
           else
             jq -en --slurpfile build "$RUNNER_TEMP/build/build-receipt.json" --slurpfile delivery "$RUNNER_TEMP/delivery/private-storage-receipt.json" \
-              '$build[0].commit == env.PIXEL_SOURCE and ($build[0].purpose // "release") == env.PIXEL_PURPOSE and $build[0].launcherSha256 == $delivery[0].sha256 and ($delivery[0].sha256 | test("^[a-f0-9]{64}$"))'
+              '$build[0].commit == env.PIXEL_SOURCE and ($build[0].purpose // "release") == env.PIXEL_PURPOSE and ($build[0] | has("nativeUi") | not) and $build[0].launcherSha256 == $delivery[0].sha256 and ($delivery[0].sha256 | test("^[a-f0-9]{64}$"))'
             echo "LAUNCHER_SHA=$(jq -er .sha256 "$RUNNER_TEMP/delivery/private-storage-receipt.json")" >> "$GITHUB_ENV"
           fi
           echo "BUILD_SHA=$(sha256sum "$RUNNER_TEMP/build/build-receipt.json" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"

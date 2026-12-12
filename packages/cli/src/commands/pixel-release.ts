@@ -10,7 +10,8 @@ import { defineCommand } from "../runner.ts";
 import { pixelPolicyImageLimit } from "./pixel-image-policy.ts";
 import { stableOsHosts, stableOsManifest as releaseManifestUrl } from "./pixel-stable.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources, type PixelReleaseMapping, type PixelSigningSources } from "./pixel-release-mapping.ts";
-import { readSingleApkSignerSha256, stagePixelNativeSuite } from "./pixel-native-suite.ts";
+import { nativeDependencies, stageNativeDependencies, verifyNativeDependencies } from "./pixel-native-dependencies.ts";
+import { readSingleApkSignerSha256, stagePixelNativeSuite, verifyPixelNativeApks } from "./pixel-native-suite.ts";
 
 const releaseBucket = "alpha-aosp-lab-20261024-private-apks";
 const qualificationBucket = "alpha-aosp-lab-20261024-pixel-qualification";
@@ -87,6 +88,7 @@ type BuildReceipt = {
   readonly mappingSha256: string;
   readonly nativeUi?: true;
   readonly suiteManifestSha256?: string;
+  readonly suiteChecksums?: string;
   readonly enrollment: { readonly qualificationSha256: string; readonly receipt: StoredArtifact };
 } & QualificationBinding;
 
@@ -689,6 +691,7 @@ async function build(
   work: string,
   nativeSuiteDir: string | undefined,
 ) {
+  const dependencies = nativeSuiteDir === undefined ? undefined : nativeDependencies(guest.root, guest.signingSources);
   const apk = path.join(work, "launcher.apk");
   await download(delivery, apk);
   const descriptor = path.join(work, "launcher-descriptor.json");
@@ -715,6 +718,7 @@ async function build(
   const effectiveLauncherSha256 = nativeStage?.headlessCoreSha256 ?? delivery.sha256;
   if (nativeStage !== undefined) {
     await assertProductionStage(productFile, guest, effectiveLauncherSha256);
+    stageNativeDependencies(guest.root, aospRoot, runCommand);
   }
   const dist = path.join(work, "dist");
   await mkdir(dist);
@@ -729,7 +733,9 @@ async function build(
     "--out", productOut, "--aapt2", path.join(aospRoot, "out/host/linux-x86/bin/aapt2")], guest.root);
   await verifyUpdaterEnrollment(targetFiles, work, guest, run);
   const mapping = pixelReleaseMapping(targetFiles, guest.signingSources);
+  if (dependencies) verifyNativeDependencies(targetFiles, dependencies, mapping, environment());
   await verifyPixelInputPackages(targetFiles, productOut);
+  if (nativeStage) verifyPixelNativeApks(guest.root, targetFiles, nativeStage.suiteChecksums, effectiveLauncherSha256, environment());
   const storedTargets = await upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`);
   const installedSymbols = path.join(productOut, "symbols/recovery/root/system/bin/update_engine_sideload");
   const moduleSymbols = existsSync(installedSymbols) ? [installedSymbols] : globSync(
@@ -746,7 +752,7 @@ async function build(
     buildAttempt: run.jobAttempt,
     ...qualificationBinding(guest),
     buildNumber: number, sourceLockSha256: guest.sourceLockSha256, launcherSha256: effectiveLauncherSha256,
-    ...(nativeStage === undefined ? {} : { nativeUi: true as const, suiteManifestSha256: nativeStage.suiteManifestSha256 }),
+    ...(nativeStage === undefined ? {} : { nativeUi: true as const, suiteManifestSha256: nativeStage.suiteManifestSha256, suiteChecksums: nativeStage.suiteChecksums }),
     mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
     targetFiles: storedTargets, inputDefaultsTargetFilesSha256: storedTargets.sha256,
     product: await upload(productFile, run.bucket, `${run.prefix}/build/physical-product.json`),
@@ -783,6 +789,10 @@ async function readBuild(file: string, request: Extract<Request, { readonly acti
     throw new Error("Build receipt purpose differs from this Pixel release attempt");
   }
   if (raw.launcherSha256 !== request.launcherSha256) throw new Error("Build receipt does not name the independently admitted launcher");
+  if (raw.nativeUi !== undefined && raw.nativeUi !== true ||
+      raw.nativeUi === undefined && (raw.suiteChecksums !== undefined || raw.suiteManifestSha256 !== undefined)) {
+    throw new Error("Inconsistent native suite receipt");
+  }
   const mapping = readMapping(raw.mapping);
   const mappingSha256 = stringFrom(raw.mappingSha256, sha256, "signing mapping digest");
   if (pixelReleaseMappingSha256(mapping) !== mappingSha256) throw new Error("Build receipt signing mapping digest mismatch");
@@ -799,6 +809,11 @@ async function readBuild(file: string, request: Extract<Request, { readonly acti
     ...qualification,
     sdkCommit: stringFrom(raw.sdkCommit, commitSha, "SDK commit"),
     launcherSha256: request.launcherSha256,
+    ...(raw.nativeUi === true ? {
+      nativeUi: true as const,
+      suiteManifestSha256: stringFrom(raw.suiteManifestSha256, sha256, "native suite manifest SHA-256"),
+      suiteChecksums: stringFrom(raw.suiteChecksums, /^[A-Za-z0-9_.* \t\r\n-]{1,65536}$/, "native suite checksums"),
+    } : {}),
     sourceLockSha256: stringFrom(raw.sourceLockSha256, sha256, "build source lock digest"),
     targetFiles: artifact(objectFrom(raw.targetFiles, "target-files receipt"), run.bucket, `${buildPrefix}/build/target-files.zip`),
     product: artifact(objectFrom(raw.product, "product receipt"), run.bucket, `${buildPrefix}/build/physical-product.json`),
@@ -961,6 +976,8 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
   await download(built.targetFiles, targetFiles);
   const mapping = pixelReleaseMapping(targetFiles, guest.signingSources);
   if (pixelReleaseMappingSha256(mapping) !== built.mappingSha256) throw new Error("Signing mapping differs from the reviewed build receipt");
+  const dependencies = built.nativeUi ? nativeDependencies(guest.root, guest.signingSources) : undefined;
+  if (dependencies) verifyNativeDependencies(targetFiles, dependencies, mapping, environment());
   await download(built.product, productFile);
   await assertProductionStage(productFile, guest, built.launcherSha256);
   const applied = path.join(work, "enrollment.json");
@@ -977,17 +994,22 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
     releasetools: path.join(tools, "bin"), targetFiles, targetFilesSha256: built.targetFiles.sha256, out: output,
     keyMap: mapping.keyMap, apexKeys: mapping.apexKeys,
   }), { flag: "wx", mode: 0o600 });
-  verifyPixelLauncher(targetFiles, built.launcherSha256, work);
+  if (built.suiteChecksums) verifyPixelNativeApks(guest.root, targetFiles, built.suiteChecksums, built.launcherSha256, environment());
+  else verifyPixelLauncher(targetFiles, built.launcherSha256, work);
   runPixelArchiveTool(process.execPath, [path.join(guest.app, "scripts/release.ts"), "pixel-sign", "--request", request,
     "--scratch", "/dev/shm", ...(signer ? ["--signal-ready"] : [])], guest.app, 0);
 
   const signedFiles = path.join(output, "signed-target_files.zip");
-  const launcherSha256 = verifyPixelLauncher(signedFiles, built.launcherSha256, work);
+  const { launcherSha256 } = built;
+  if (built.suiteChecksums) verifyPixelNativeApks(guest.root, signedFiles, built.suiteChecksums, launcherSha256, environment());
+  else verifyPixelLauncher(signedFiles, launcherSha256, work);
   const updaterApk = path.join(work, "signed-system-updater.apk");
   const entry = await verifyUpdaterEnrollment(signedFiles, work, guest, run, updaterApk);
   const updater = verifiedUpdaterPackage(updaterApk, work, guest.platformCertificateSha256);
   const signedRecordFile = path.join(output, "release-record.json");
   const release = await readJson(signedRecordFile, "signed Pixel release record");
+  if (dependencies) verifyNativeDependencies(signedFiles, dependencies, mapping, environment(),
+    objectFrom(release.certificates, "signed Pixel certificates"));
   const releaseBuild = objectFrom(release.build, "signed Pixel build");
   const fingerprint = stringFrom(releaseBuild.fingerprint, /^Alpha\/alpha_stallion_phone\/stallion:17\/\S+:user\/release-keys$/, "signed production fingerprint");
   if (releaseBuild.incremental !== built.buildNumber) throw new Error("Signed OS build number differs from the build receipt");
@@ -1031,6 +1053,10 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
     buildAttempt: built.buildAttempt, signAttempt: run.jobAttempt,
     ...qualificationBinding(guest),
     buildNumber: built.buildNumber, fingerprint, launcherSha256, finalImagePolicy,
+    ...(built.suiteChecksums ? {
+      suiteManifestSha256: built.suiteManifestSha256,
+      suiteChecksumsSha256: createHash("sha256").update(built.suiteChecksums).digest("hex"),
+    } : {}),
     enrollment: built.enrollment,
     systemUpdater: { ...updater, entry, targetFilesSha256, apk: await upload(updaterApk, run.bucket, `${run.prefix}/sign/system-updater.apk`) },
     targetFiles: targetArtifact,

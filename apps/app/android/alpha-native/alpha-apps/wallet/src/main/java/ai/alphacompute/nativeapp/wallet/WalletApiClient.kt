@@ -1,15 +1,14 @@
 package ai.alphacompute.nativeapp.wallet
 
-import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
-import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
+import org.json.JSONObject
 
 object WalletApiPaths {
     const val WALLET = "/api/wallet"
@@ -60,6 +59,7 @@ data class WalletAccount(
     val nativeDecimals: Int,
     val connected: Boolean,
     val canSend: Boolean,
+    val chainId: String = "",
 )
 
 data class WalletHolding(
@@ -82,6 +82,7 @@ data class WalletPendingRequest(
     val recipient: String,
     val amount: String,
     val isAgentAsked: Boolean,
+    val account: String? = null,
 )
 
 data class WalletReviewTerms(
@@ -99,12 +100,14 @@ data class WalletReviewTerms(
     val intentId: String,
     val commitment: String,
     val expiresAtMs: Long,
+    val chainId: String,
+    val asset: String,
 ) {
     val formattedAmount: String
-        get() = WalletUnits.formatAtomicUnits(atomicUnits, decimals)
+        get() = WalletUnits.formatAtomicUnits(atomicUnits, decimals, decimals)
 
     val formattedMaxFee: String
-        get() = WalletUnits.formatAtomicUnits(maximumFee, feeDecimals)
+        get() = WalletUnits.formatAtomicUnits(maximumFee, feeDecimals, feeDecimals)
 }
 
 data class WalletOperation(
@@ -178,11 +181,10 @@ interface WalletApiClient {
 
 class BinderWalletApiClient(
     private val probe: BinderBrokerProbe,
-    private val transport: AlphaAgentTransport,
 ) : WalletApiClient {
 
     override val isAgentLinked: Boolean
-        get() = transport.connectionState.value.mode == TransportMode.BINDER_LIVE || probe.isConnected
+        get() = probe.isConnected
 
     override suspend fun getStatus(): WalletApiResult<WalletStatusPayload> {
         val resp = send("GET", WalletApiPaths.WALLET) ?: return unlinked()
@@ -243,7 +245,13 @@ class BinderWalletApiClient(
         }
         val resp = send("POST", WalletApiPaths.decideRequest(requestId), body) ?: return unlinked()
         return parseResult(resp) { json ->
-            BinderJsonCodec.extractStringField(json, "status")
+            val reply = runCatching { JSONObject(json) }.getOrNull() ?: return@parseResult null
+            val status = reply.opt("status") as? String
+            val reference = reply.opt("operationRef") as? String
+            status?.takeIf {
+                if (approve) it in setOf("submitted", "unresolved") && !reference.isNullOrBlank()
+                else it == "declined"
+            }
         }
     }
 
@@ -261,7 +269,12 @@ class BinderWalletApiClient(
         val body = WalletJsonCodec.buildAgentApprovalResolveBody(revision, approve)
         val resp = send("POST", WalletApiPaths.resolveApproval(approvalId), body) ?: return unlinked()
         return parseResult(resp) { json ->
-            BinderJsonCodec.extractStringField(json, "kind", "decision") ?: decision
+            val reply = runCatching { JSONObject(json) }.getOrNull() ?: return@parseResult null
+            val expected = if (approve) "succeeded" else "rejected"
+            expected.takeIf {
+                reply.opt("decision") == decision && reply.opt("kind") == expected &&
+                    (!reply.has("requestId") || reply.opt("requestId") == approvalId)
+            }
         }
     }
 
@@ -273,7 +286,13 @@ class BinderWalletApiClient(
             path = path,
             bodyJson = bodyJson,
         )
-        return runCatching { probe.request(frame) }.getOrNull()
+        return try {
+            probe.request(frame)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) {
+            null
+        }
     }
 
     private fun <T> parseResult(
@@ -340,7 +359,7 @@ object WalletJsonCodec {
             val network = BinderJsonCodec.extractStringField(obj, "network") ?: family.displayName
             val symbol = BinderJsonCodec.extractStringField(obj, "nativeSymbol") ?: family.defaultSymbol
             val decimals = extractLongField(obj, "nativeDecimals")?.toInt() ?: return@mapNotNull null
-            val connected = extractBooleanField(obj, "connected") ?: true
+            val connected = extractBooleanField(obj, "connected") ?: false
             val canSend = extractBooleanField(obj, "canSend") ?: false
             WalletAccount(
                 family = family,
@@ -350,6 +369,7 @@ object WalletJsonCodec {
                 nativeDecimals = decimals,
                 connected = connected,
                 canSend = canSend,
+                chainId = BinderJsonCodec.extractStringField(obj, "chainId").orEmpty(),
             )
         }
         return WalletStatusPayload(custody = custody, canHold = canHold, accounts = accounts)
@@ -360,7 +380,7 @@ object WalletJsonCodec {
         val holdings = splitTopLevelObjects(holdingsBlock).mapNotNull { obj ->
             val family = WalletFamily.fromWire(BinderJsonCodec.extractStringField(obj, "family"))
                 ?: return@mapNotNull null
-            val asset = BinderJsonCodec.extractStringField(obj, "asset") ?: "native"
+            val asset = BinderJsonCodec.extractStringField(obj, "asset") ?: return@mapNotNull null
             val symbol = BinderJsonCodec.extractStringField(obj, "symbol") ?: family.defaultSymbol
             val decimals = extractLongField(obj, "decimals")?.toInt() ?: return@mapNotNull null
             val atomicUnits = BinderJsonCodec.extractStringField(obj, "atomicUnits") ?: return@mapNotNull null
@@ -400,41 +420,41 @@ object WalletJsonCodec {
             recipient = recipient,
             amount = amount,
             isAgentAsked = asker.equals("agent", ignoreCase = true),
+            account = BinderJsonCodec.extractStringField(obj, "account"),
         )
     }
 
-    fun parseReviewTerms(json: String): WalletReviewTerms? {
-        val requestId = extractLongField(json, "requestId") ?: return null
-        val family = WalletFamily.fromWire(BinderJsonCodec.extractStringField(json, "family")) ?: return null
-        val network = BinderJsonCodec.extractStringField(json, "network") ?: family.displayName
-        val account = BinderJsonCodec.extractStringField(json, "account") ?: return null
-        val recipient = BinderJsonCodec.extractStringField(json, "recipient") ?: return null
-        val symbol = BinderJsonCodec.extractStringField(json, "symbol") ?: family.defaultSymbol
-        val decimals = extractLongField(json, "decimals")?.toInt() ?: return null
-        val atomicUnits = BinderJsonCodec.extractStringField(json, "atomicUnits") ?: return null
-        val maximumFee = BinderJsonCodec.extractStringField(json, "maximumFee") ?: "0"
-        val feeSymbol = BinderJsonCodec.extractStringField(json, "feeSymbol") ?: family.defaultSymbol
-        val feeDecimals = extractLongField(json, "feeDecimals")?.toInt() ?: decimals
-        val intentId = BinderJsonCodec.extractStringField(json, "intentId") ?: return null
-        val commitment = BinderJsonCodec.extractStringField(json, "commitment") ?: return null
-        val expiresAt = extractLongField(json, "expiresAt") ?: return null
-        return WalletReviewTerms(
-            requestId = requestId,
+    fun parseReviewTerms(json: String): WalletReviewTerms? = runCatching {
+        val terms = JSONObject(json)
+        fun text(key: String) = (terms.get(key) as String).also { require(it.isNotBlank() && it.length <= 256) }
+        fun number(key: String): Long {
+            val value = terms.get(key)
+            require(value is Int || value is Long)
+            return (value as Number).toLong()
+        }
+        fun precision(key: String) = number(key).also { require(it in 0L..36L) }.toInt()
+        fun units(key: String) = text(key).also { require(it.matches(Regex("[0-9]{1,78}"))) }
+        val family = requireNotNull(WalletFamily.fromWire(text("family")))
+        fun address(key: String) = text(key).also { require(WalletUnits.isValidRecipient(family, it)) }
+        WalletReviewTerms(
+            requestId = number("requestId").also { require(it > 0) },
             family = family,
-            network = network,
-            account = account,
-            recipient = recipient,
-            symbol = symbol,
-            decimals = decimals,
-            atomicUnits = atomicUnits,
-            maximumFee = maximumFee,
-            feeSymbol = feeSymbol,
-            feeDecimals = feeDecimals,
-            intentId = intentId,
-            commitment = commitment,
-            expiresAtMs = expiresAt,
+            network = text("network"),
+            account = address("account"),
+            recipient = address("recipient"),
+            symbol = text("symbol"),
+            decimals = precision("decimals"),
+            atomicUnits = units("atomicUnits").also { require(it.any { digit -> digit != '0' }) },
+            maximumFee = units("maximumFee"),
+            feeSymbol = text("feeSymbol"),
+            feeDecimals = precision("feeDecimals"),
+            intentId = text("intentId"),
+            commitment = text("commitment"),
+            expiresAtMs = number("expiresAt"),
+            chainId = text("chainId"),
+            asset = text("asset"),
         )
-    }
+    }.getOrNull()
 
     fun parseActivity(json: String): List<WalletOperation>? {
         val block = extractArrayBlock(json, "operations") ?: return null

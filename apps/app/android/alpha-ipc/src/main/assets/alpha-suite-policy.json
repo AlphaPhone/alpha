@@ -653,7 +653,11 @@
         "/api/health",
         "/api/status"
       ],
-      "allowedCloudRoutePrefixes": [],
+      "allowedCloudRoutePrefixes": [
+        "/api/v1/eliza/google/accounts",
+        "/api/v1/eliza/google/status",
+        "/api/v1/eliza/google/drive/"
+      ],
       "allowedSecureStoreSlots": [],
       "imageOnly": false
     },

@@ -1,38 +1,30 @@
 package ai.alphacompute.nativeapp.inbox
 
+import ai.alphacompute.ipc.IAlphaPlatformBroker
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.requestPlatformCloud
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import org.json.JSONObject
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.os.Binder
 import android.os.IBinder
-import android.os.Parcel
-import android.os.ParcelFileDescriptor
-import android.os.RemoteException
-import java.io.ByteArrayOutputStream
-import java.io.FileInputStream
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 object AlphaCloudBrokerContract {
     const val CORE_PACKAGE = AlphaBinderContract.CORE_PACKAGE
     const val ACTION_PLATFORM_BROKER = "ai.alphacompute.ipc.ACTION_PLATFORM_BROKER"
-    const val PLATFORM_BROKER_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaPlatformBroker"
-    const val CLOUD_CALLBACK_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaCloudCallback"
-
-    const val TRANSACTION_CLOUD_REQUEST = IBinder.FIRST_CALL_TRANSACTION + 0
-    const val CALLBACK_ON_RESPONSE = IBinder.FIRST_CALL_TRANSACTION + 0
-    const val CALLBACK_ON_ERROR = IBinder.FIRST_CALL_TRANSACTION + 1
+    const val MAX_BYTES = 8 * 1024 * 1024
 
     const val DEFAULT_TIMEOUT_MS = 12_000L
     const val ATTACHMENT_TIMEOUT_MS = 25_000L
-    const val INLINE_LIMIT_BYTES = AlphaBinderContract.INLINE_BODY_LIMIT_BYTES
 
     const val PATH_GOOGLE_STATUS = "/api/v1/eliza/google/status"
     const val PATH_GOOGLE_ACCOUNTS = "/api/v1/eliza/google/accounts"
@@ -88,8 +80,10 @@ interface InboxCloudProbe {
 
 class AndroidPlatformCloudProbe(
     context: Context,
+    private val isCurrent: () -> Boolean,
 ) : InboxCloudProbe {
     private val appContext = context.applicationContext
+    @Volatile
     private var connection: ServiceConnection? = null
     @Volatile
     private var remoteBinder: IBinder? = null
@@ -97,31 +91,63 @@ class AndroidPlatformCloudProbe(
     private var bound = false
 
     override val isConnected: Boolean
-        get() = bound && remoteBinder?.isBinderAlive == true
+        get() = isCurrent() && bound && remoteBinder?.isBinderAlive == true
+
+    internal suspend fun notice(session: ResidentSession, method: String, token: String): JSONObject? {
+        val binder = remoteBinder ?: return null
+        if (!isConnected) return null
+        return withContext(Dispatchers.IO) {
+            if (!isCurrent()) return@withContext null
+            runCatching {
+                val key = when (method) {
+                    "claimNativeTap" -> "receipt"
+                    "status", "configure", "withdraw" -> "grantId"
+                    "consume", "releaseQuestion" -> "token"
+                    else -> return@withContext null
+                }
+                val args = JSONObject().put("epoch", session.epoch).put("ownerScope", session.ownerScope).put(key, token)
+                val broker = IAlphaPlatformBroker.Stub.asInterface(binder)
+                val result = JSONObject(broker.corePluginCall("AlphaInboxNotices", method, args.toString()))
+                if (isCurrent() && result.opt("ok") == true) result.optJSONObject("result") else null
+            }.getOrNull()
+        }
+    }
 
     override fun connect(onConnected: () -> Unit, onDisconnected: () -> Unit): Boolean {
+        if (!isCurrent() || !AlphaCrossAppIntents.hasTrustedCore(appContext)) return false
         if (isConnected) {
             onConnected()
             return true
         }
+        if (connection != null) return true
         val intent = Intent(AlphaCloudBrokerContract.ACTION_PLATFORM_BROKER).apply {
             setPackage(AlphaCloudBrokerContract.CORE_PACKAGE)
         }
         val serviceConn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                if (connection !== this || !isCurrent()) return
                 remoteBinder = service
+                bound = service != null
                 if (service != null) onConnected()
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
+                if (connection !== this) return
                 remoteBinder = null
                 bound = false
                 onDisconnected()
             }
 
             override fun onBindingDied(name: ComponentName?) {
-                remoteBinder = null
-                bound = false
+                if (connection !== this) return
+                disconnect()
+                onDisconnected()
+                if (isCurrent()) connect(onConnected, onDisconnected)
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                if (connection !== this) return
+                disconnect()
                 onDisconnected()
             }
         }
@@ -139,139 +165,22 @@ class AndroidPlatformCloudProbe(
 
     override fun disconnect() {
         val conn = connection ?: return
-        if (bound) {
-            runCatching { appContext.unbindService(conn) }
-        }
         bound = false
         remoteBinder = null
         connection = null
+        runCatching { appContext.unbindService(conn) }
     }
 
     override suspend fun cloudRequest(frame: CloudRequestFrame, timeoutMs: Long): CloudResponseFrame? {
+        val binding = connection ?: return null
         val binder = remoteBinder ?: return null
-        if (!binder.isBinderAlive) return null
-
-        val deferred = CompletableDeferred<CloudResponseFrame?>()
-        val callback = object : Binder() {
-            override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-                return when (code) {
-                    AlphaCloudBrokerContract.CALLBACK_ON_RESPONSE -> {
-                        data.enforceInterface(AlphaCloudBrokerContract.CLOUD_CALLBACK_DESCRIPTOR)
-                        val callId = data.readString().orEmpty()
-                        val status = data.readInt()
-                        data.readString()
-                        val inlineBytes = data.createByteArray()
-                        val pfd = if (data.readInt() != 0) {
-                            ParcelFileDescriptor.CREATOR.createFromParcel(data)
-                        } else {
-                            null
-                        }
-                        val bytes = when {
-                            pfd != null -> readPfd(pfd)
-                            inlineBytes != null -> inlineBytes
-                            else -> ByteArray(0)
-                        }
-                        deferred.complete(
-                            CloudResponseFrame(
-                                callId = callId,
-                                status = status,
-                                bodyJson = String(bytes, StandardCharsets.UTF_8),
-                            ),
-                        )
-                        true
-                    }
-                    AlphaCloudBrokerContract.CALLBACK_ON_ERROR -> {
-                        data.enforceInterface(AlphaCloudBrokerContract.CLOUD_CALLBACK_DESCRIPTOR)
-                        val callId = data.readString().orEmpty()
-                        val codeStr = data.readString().orEmpty()
-                        val msg = data.readString().orEmpty()
-                        deferred.complete(
-                            CloudResponseFrame(
-                                callId = callId,
-                                status = 0,
-                                bodyJson = "",
-                                errorCode = codeStr,
-                                errorMessage = msg,
-                            ),
-                        )
-                        true
-                    }
-                    else -> super.onTransact(code, data, reply, flags)
-                }
-            }
-        }
-
-        val dispatched = withContext(Dispatchers.IO) {
-            val data = Parcel.obtain()
-            val reply = Parcel.obtain()
-            var readPipe: ParcelFileDescriptor? = null
-            try {
-                val payload = frame.bodyJson?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
-                val usePfd = payload.size > AlphaCloudBrokerContract.INLINE_LIMIT_BYTES
-                data.writeInterfaceToken(AlphaCloudBrokerContract.PLATFORM_BROKER_DESCRIPTOR)
-                data.writeString(frame.callId)
-                data.writeString(frame.method)
-                data.writeString(frame.path)
-                data.writeString(InboxJsonCodec.encodeQueryMap(frame.queryParams))
-                data.writeString(frame.headersJson)
-                if (usePfd) {
-                    val pipe = ParcelFileDescriptor.createPipe()
-                    readPipe = pipe[0]
-                    val writeEnd = pipe[1]
-                    Thread(
-                        {
-                            runCatching {
-                                ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { out ->
-                                    out.write(payload)
-                                    out.flush()
-                                }
-                            }
-                        },
-                        "AlphaInboxCloudPfdWriter",
-                    ).apply { isDaemon = true }.start()
-                    data.writeByteArray(null)
-                    data.writeInt(1)
-                    readPipe.writeToParcel(data, 0)
-                } else {
-                    data.writeByteArray(if (frame.bodyJson == null) null else payload)
-                    data.writeInt(0)
-                }
-                data.writeString(null)
-                data.writeString(null)
-                data.writeStrongBinder(callback)
-                val ok = binder.transact(AlphaCloudBrokerContract.TRANSACTION_CLOUD_REQUEST, data, reply, 0)
-                if (ok) reply.readException()
-                ok
-            } catch (_: RemoteException) {
-                false
-            } catch (_: SecurityException) {
-                false
-            } catch (_: RuntimeException) {
-                false
-            } finally {
-                runCatching { readPipe?.close() }
-                data.recycle()
-                reply.recycle()
-            }
-        }
-        if (!dispatched) return null
-        return withTimeoutOrNull(timeoutMs) { deferred.await() }
-    }
-
-    private fun readPfd(pfd: ParcelFileDescriptor): ByteArray = pfd.use { descriptor ->
-        FileInputStream(descriptor.fileDescriptor).use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(8_192)
-            var total = 0
-            val maxBytes = 8 * 1024 * 1024
-            while (total < maxBytes) {
-                val n = input.read(buf)
-                if (n <= 0) break
-                out.write(buf, 0, n)
-                total += n
-            }
-            out.toByteArray()
-        }
+        val request = BrokerRequestFrame(frame.callId, frame.method, frame.path, frame.bodyJson, frame.headersJson)
+        val response = request.requestPlatformCloud(
+            binder, InboxJsonCodec.encodeQueryMap(frame.queryParams), timeoutMs, AlphaCloudBrokerContract.MAX_BYTES,
+        ) { connection === binding && remoteBinder === binder && isConnected } ?: return null
+        return CloudResponseFrame(
+            response.callId, response.status, response.bodyJson, response.errorCode, response.errorMessage,
+        )
     }
 }
 
@@ -388,7 +297,9 @@ class InboxCloudClient(
             if (threadResp.isReauthError) return CloudCallResult.ReauthRequired
             if (threadResp.isSuccess) {
                 val parsed = InboxJsonCodec.parseThreadMessages(threadResp.bodyJson)
-                if (parsed.isNotEmpty()) return CloudCallResult.Ok(parsed)
+                if (parsed.any { it.summary.id == messageId && it.summary.threadId == threadId }) {
+                    return CloudCallResult.Ok(parsed)
+                }
             }
         }
         val readResp = probe.cloudRequest(
@@ -490,7 +401,7 @@ class InboxCloudClient(
         kind: String,
         messageId: String,
         expectedHistoryId: String,
-        stillCurrent: () -> Boolean = { true },
+        isCurrent: () -> Boolean,
     ): CloudCallResult<Boolean> {
         if (!probe.isConnected) return CloudCallResult.Offline("Offline")
         val requestId = nextId("op-$kind")
@@ -506,11 +417,14 @@ class InboxCloudClient(
         if (!prepResp.isSuccess) return CloudCallResult.Failed("Prepare failed (${prepResp.status})")
         val prepared = InboxJsonCodec.parseOperationReceipt(prepResp.bodyJson)
             ?: return CloudCallResult.Failed("Invalid prepare receipt")
-        if (prepared.requestId != requestId || prepared.kind != kind || !stillCurrent()) {
-            return CloudCallResult.Failed("Mail operation changed")
+        if (prepared.requestId != requestId || prepared.kind != kind) {
+            return CloudCallResult.Failed("Mismatched operation receipt")
+        }
+        if (!isCurrent() || prepared.reviewDigest.isBlank()) {
+            return CloudCallResult.Failed("Review changed before dispatch")
         }
         if (prepared.state == "succeeded") return CloudCallResult.Ok(true)
-        if (prepared.state != "prepared" || prepared.reviewDigest.isBlank()) return CloudCallResult.Failed("Operation ${prepared.state}")
+        if (prepared.state != "prepared") return CloudCallResult.Failed("Operation ${prepared.state}")
 
         val dispResp = probe.cloudRequest(
             CloudRequestFrame(
@@ -530,7 +444,8 @@ class InboxCloudClient(
         if (dispResp.isReauthError) return CloudCallResult.ReauthRequired
         if (!dispResp.isSuccess) return CloudCallResult.Failed("Dispatch failed (${dispResp.status})")
         val ended = InboxJsonCodec.parseOperationReceipt(dispResp.bodyJson)
-        return if (ended?.state == "succeeded" && ended.requestId == requestId && ended.kind == kind) {
+        return if (ended?.state == "succeeded" && ended.requestId == requestId &&
+            ended.kind == prepared.kind && ended.reviewDigest == prepared.reviewDigest) {
             CloudCallResult.Ok(true)
         } else {
             CloudCallResult.Failed("Operation ${ended?.state ?: "unconfirmed"}")
@@ -549,6 +464,7 @@ class InboxCloudClient(
         draftId: String? = null,
         expectedDigest: String? = null,
         forwardAttachments: ForwardAttachments? = null,
+        isCurrent: () -> Boolean,
     ): CloudCallResult<Boolean> {
         if (!probe.isConnected) return CloudCallResult.Offline("Offline")
         val requestId = nextId("op-send")
@@ -576,6 +492,12 @@ class InboxCloudClient(
         if (!prepResp.isSuccess) return CloudCallResult.Failed("Send prepare refused (${prepResp.status})")
         val prepared = InboxJsonCodec.parseOperationReceipt(prepResp.bodyJson)
             ?: return CloudCallResult.Failed("Invalid send prepare receipt")
+        if (prepared.requestId != requestId || prepared.kind != "send") {
+            return CloudCallResult.Failed("Mismatched operation receipt")
+        }
+        if (!isCurrent() || prepared.reviewDigest.isBlank()) {
+            return CloudCallResult.Failed("Review changed before dispatch")
+        }
         if (prepared.state == "succeeded") return CloudCallResult.Ok(true)
         if (prepared.state != "prepared") return CloudCallResult.Failed("Send ${prepared.state}")
         val carried = forwardAttachments?.attachments.orEmpty()
@@ -599,12 +521,13 @@ class InboxCloudClient(
         if (dispResp.isReauthError) return CloudCallResult.ReauthRequired
         if (!dispResp.isSuccess) return CloudCallResult.Failed("Send failed (${dispResp.status})")
         val ended = InboxJsonCodec.parseOperationReceipt(dispResp.bodyJson)
-        return if (ended?.state == "succeeded") {
+        return if (ended?.state == "succeeded" && ended.requestId == requestId &&
+            ended.kind == prepared.kind && ended.reviewDigest == prepared.reviewDigest) {
             CloudCallResult.Ok(true)
         } else {
             CloudCallResult.Failed("Send ${ended?.state ?: "unconfirmed"}")
         }
     }
 
-    private fun nextId(prefix: String): String = "$prefix-${UUID.randomUUID().toString().take(8)}"
+    private fun nextId(prefix: String): String = "$prefix-${UUID.randomUUID()}"
 }

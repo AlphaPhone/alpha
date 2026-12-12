@@ -116,8 +116,8 @@ export function SignalAlphaPanel({
             <SignalProposalCard
               proposal={shown.proposal}
               compact
-              onApprove={() => runDesk((desk) => desk.approve())}
-              onDecline={() => runDesk((desk) => desk.decline())}
+              onApprove={() => runDesk((desk) => desk.approve(shown.proposal))}
+              onDecline={() => runDesk((desk) => desk.decline(shown.proposal))}
               onEdit={onEditProposal}
             />
           ) : null}

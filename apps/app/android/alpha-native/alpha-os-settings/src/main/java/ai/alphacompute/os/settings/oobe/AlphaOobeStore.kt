@@ -69,6 +69,7 @@ interface OobePreferences {
 }
 
 class AndroidOobePreferences(context: Context) : OobePreferences {
+    private val resolver = context.applicationContext.contentResolver
     private val prefs = context.applicationContext.getSharedPreferences(
         AlphaOobeContract.PREFS_NAME,
         Context.MODE_PRIVATE,
@@ -86,6 +87,7 @@ class AndroidOobePreferences(context: Context) : OobePreferences {
             }
             apply()
         }
+        runCatching { resolver.notifyChange(Uri.parse(AlphaOobeContract.STATUS_URI), null) }
     }
 
     override fun isDeviceConfiguredFlag(): Boolean =
@@ -93,6 +95,7 @@ class AndroidOobePreferences(context: Context) : OobePreferences {
 
     override fun setDeviceConfiguredFlag(configured: Boolean) {
         prefs.edit().putBoolean(AlphaOobeContract.KEY_DEVICE_CONFIGURED, configured).apply()
+        runCatching { resolver.notifyChange(Uri.parse(AlphaOobeContract.STATUS_URI), null) }
     }
 
     override fun preferredEngineId(): String? =

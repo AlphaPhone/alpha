@@ -10,6 +10,8 @@ import android.os.IBinder
 import android.os.RemoteException
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import androidx.core.service.quicksettings.PendingIntentActivityWrapper
+import androidx.core.service.quicksettings.TileServiceCompat
 import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.IAlphaPlatformBroker
 import kotlinx.coroutines.CompletableDeferred
@@ -49,9 +51,7 @@ class AlphaQuickSettingsTileService : TileService() {
         super.onStartListening()
         val tile = qsTile ?: return
         tile.label = getString(R.string.ask_alpha_label)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = getString(R.string.qs_tile_subtitle)
-        }
+        tile.subtitle = getString(R.string.qs_tile_subtitle)
         tile.state = Tile.STATE_INACTIVE
         tile.updateTile()
     }
@@ -59,11 +59,11 @@ class AlphaQuickSettingsTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val launch = Runnable {
-            if (opening?.isCompleted == false || isLocked) return@Runnable
+            if (opening?.isCompleted == false || isLocked || !AlphaIpcContract.isInteractiveAndUnlocked(this)) return@Runnable
             opening = scope.launch {
                 openQuickSettingsAssist(
                     openCore = ::openCoreAssist,
-                    openStandalone = { if (!isLocked) launchAssistSheet() },
+                    openStandalone = { if (!isLocked && AlphaIpcContract.isInteractiveAndUnlocked(this@AlphaQuickSettingsTileService)) launchAssistSheet() },
                 )
             }
         }
@@ -99,7 +99,7 @@ class AlphaQuickSettingsTileService : TileService() {
         try {
             if (!bindService(intent, connection, Context.BIND_AUTO_CREATE)) return false
             val binder = withTimeoutOrNull(CORE_BIND_TIMEOUT_MS) { connected.await() } ?: return false
-            if (isLocked) return false
+            if (isLocked || !AlphaIpcContract.isInteractiveAndUnlocked(this)) return false
             return withContext(Dispatchers.IO) {
                 IAlphaPlatformBroker.Stub.asInterface(binder).openAlphaQuickSettingsAssist()
             }
@@ -114,18 +114,8 @@ class AlphaQuickSettingsTileService : TileService() {
     private fun launchAssistSheet() {
         val contract = buildLaunchContract(packageName)
         val intent = contract.toAndroidIntent()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val pendingIntent = PendingIntent.getActivity(
-                this,
-                REQUEST_CODE_QS_LAUNCH,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            startActivityAndCollapse(pendingIntent)
-        } else {
-            @Suppress("DEPRECATION")
-            startActivityAndCollapse(intent)
-        }
+        val launch = PendingIntentActivityWrapper(this, REQUEST_CODE_QS_LAUNCH, intent, PendingIntent.FLAG_UPDATE_CURRENT, false)
+        TileServiceCompat.startActivityAndCollapse(this, launch)
     }
 
     companion object {

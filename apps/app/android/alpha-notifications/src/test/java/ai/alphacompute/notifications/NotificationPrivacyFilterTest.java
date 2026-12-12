@@ -13,6 +13,26 @@ public final class NotificationPrivacyFilterTest {
         }
     }
 
+    @Test
+    public void setupLinksAndExcludedPackagesRemainPrivateAtEveryVisibility() {
+        for (String body : new String[] {
+                "Scan sgnl://linkdevice?uuid=sample&pub_key=example",
+                "SGNL://TRANSFER?token=sample", "tg://login?token=sample",
+                "si\u200bgnalcaptcha://sample"}) {
+            check(NotificationPrivacyFilter.classifyText(body) == NotificationPrivacyFilter.Sensitivity.CREDENTIAL,
+                    "Setup links carry account authorization and must remain hidden");
+        }
+        for (boolean unlocked : new boolean[] {false, true}) {
+            for (int visibility : new int[] {-1, 0, 1}) {
+                var input = new NotificationPrivacyFilter.NotificationInput(
+                        "com.example.muted", "Title", "Text", "", "msg", visibility, true, unlocked);
+                var decision = NotificationPrivacyFilter.evaluate(input, Set.of("com.example.muted"));
+                check(!decision.allowed && decision.sensitivity == NotificationPrivacyFilter.Sensitivity.OPTED_OUT,
+                        "Even the presence of an excluded package must not be summarized");
+            }
+        }
+    }
+
     /** Verifies fail-closed privacy redaction across OTP, credentials, financial, lockscreen, and opt-out rules. */
     @Test
     public void testFailClosedPrivacyRedaction() {
@@ -177,6 +197,9 @@ public final class NotificationPrivacyFilterTest {
     @Test
     public void testUnicodeObfuscationRealWorldOtpAndFailClosedVisibility() {
         String[] otpSamples = new String[] {
+            "Verification code is 4 8 2 9 1 0",
+            "Security code 48-29-10",
+            "Ｖｅｒｉｆｉｃａｔｉｏｎ ｃｏｄｅ ｉｓ 𝟜𝟠𝟚𝟡𝟙𝟘",
             "G-482910 is your Google code",
             "Your Apple ID code is: 482910",
             "482910 is your WhatsApp code",
@@ -305,6 +328,14 @@ public final class NotificationPrivacyFilterTest {
                 !negativeVisibility.allowed
                         && negativeVisibility.sensitivity == NotificationPrivacyFilter.Sensitivity.LOCKSCREEN_PRIVATE,
                 "negative unknown visibility must fail closed");
+
+        check(!NotificationPrivacyFilter.evaluate(new NotificationPrivacyFilter.NotificationInput(
+                "com.example.chat", "Alex", "Hello", "", "msg", 2, false, true)).allowed,
+                "unknown positive visibility must fail closed");
+        for (String wallet : Set.of("ai.alphacompute.wallet", "ai.alphacompute.native.wallet")) {
+            check(NotificationPrivacyFilter.classifyPackage(wallet) == NotificationPrivacyFilter.Sensitivity.FINANCIAL,
+                    "wallet alerts must stay private across the suite migration");
+        }
 
         NotificationPrivacyFilter.FilterDecision trimmedOptOut = NotificationPrivacyFilter.evaluate(
                 new NotificationPrivacyFilter.NotificationInput(

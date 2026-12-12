@@ -104,6 +104,44 @@ class CalendarMeetingLinkTest {
     }
 
     @Test
+    fun joinsOnlyVerifiedMeetingFieldsAndKeepsProviderTokensIntact() {
+        listOf(
+            "https://@meet.google.com/join", "https://127.1/call", "https://my.localhost/call",
+            "https://[::1]/call", "https://example.org:99999/conf", "text https://example.org/",
+        ).forEach { assertNull(it, CalendarMeetingLinkExtractor.extract(sampleEvent(conferenceUrl = it))) }
+        listOf("xhttps://meet.google.com/test", "https://zoom.us.example.org/test",
+            "bad://host/?next=https://zoom.us/test").forEach {
+            assertNull(it, CalendarMeetingLinkExtractor.extract(sampleEvent(description = it)))
+        }
+        val link = CalendarMeetingLinkExtractor.extract(
+            sampleEvent(conferenceUrl = "HTTPS://example.org/x?a=123%2F!"),
+        )
+        assertEquals("https://example.org/x?a=123%2F!", link?.url)
+        assertEquals("Video meeting", link?.providerLabel)
+    }
+
+    @Test
+    fun parserRespectsReadOnlyAndAttendeeFlagsWithoutBorrowingNestedFields() {
+        val event = CalendarSyncJsonParser.parseLifeOpsFeed(
+            """{"events":[{
+                "metadata":{"id":"wrong", "conferenceUrl":"https://example.org/not-a-join-link"},
+                "id":"event-1", "startAt":"2026-12-08T15:00:00Z", "provider":"google",
+                "organizer":{"self": false}, "readOnly": true
+            }]}""",
+        ).single()
+        assertEquals("event-1", event.eventId)
+        assertEquals(false, event.editable)
+        assertEquals(CalendarEvent.DECLINE_CANCELLATION_MODE, event.cancellationMode)
+        assertNull(event.conferenceUrl)
+        val account = CalendarSyncJsonParser.parseLifeOpsCalendars(
+            """{"calendars":[{"id":"cal", "writable": false, "primary": true}]}""",
+        ).single()
+        assertEquals(false, account.writable)
+        assertEquals(true, account.isPrimary)
+        assertNull(CalendarSyncJsonParser.parseMutationId("""{"metadata":{"id":"other"}}"""))
+    }
+
+    @Test
     fun remoteParserExtractsHangoutLinkAndConferenceDataEntryPoint() {
         val cloudJson = """
             {

@@ -59,7 +59,7 @@ class SeedvaultModulePlanTest(unittest.TestCase):
                 )
 
         mk = (ROOT / "seedvault.mk").read_text(encoding="utf-8")
-        self.assertIn("ifneq ($(wildcard external/seedvault/Android.bp),)", mk)
+        self.assertIn("ifneq ($(wildcard packages/apps/Seedvault/Android.bp),)", mk)
         for pkg in (
             "Seedvault",
             "LocalContactsBackup",
@@ -132,12 +132,16 @@ class SeedvaultModulePlanTest(unittest.TestCase):
             plan["backupTransportService"],
             "com.stevesoltys.seedvault/.transport.ConfigurableBackupTransportService",
         )
-        self.assertEqual(plan["repositories"][0]["targetPath"], "/tmp/aosp-test/external/seedvault")
+        self.assertEqual(plan["repositories"][0]["targetPath"], "/tmp/aosp-test/packages/apps/Seedvault")
+        pin = json.loads((ROOT / "seedvault-pin.json").read_text(encoding="utf-8"))
+        paths = {item["path"] for item in pin["repositories"]["Seedvault"]["verifiedFiles"]}
+        self.assertIn("storage/lib/Android.bp", paths)
+        self.assertIn("storage/lib/schemas/org.calyxos.backup.storage.db.Db/1.json", paths)
 
         with tempfile.TemporaryDirectory(prefix="alpha-seedvault-test-") as tmp_dir:
             root = Path(tmp_dir)
             aosp_root = root / "aosp"
-            repo_dir = aosp_root / "external/seedvault"
+            repo_dir = aosp_root / "packages/apps/Seedvault"
             repo_dir.mkdir(parents=True)
 
             manifest_file = repo_dir / "app/src/main/AndroidManifest.xml"

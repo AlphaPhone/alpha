@@ -484,11 +484,19 @@ pure def sometimesNotesUnavailable(s: Contacts): bool = shown(s) and not(s.held.
 > As the owner, I want to add a contact or change one, with several numbers
 > and addresses, and to keep what I typed if the phone refuses it.
 
-The signed native Contacts activity offers only the fields drawn in its
-current writable draft. The native editor uses **Name**, **Phone**,
+In signed native Contacts, Ask Alpha can search, switch between **All**
+and **Favorites**, or open a fully visible contact by position. The offer
+uses the row's position in the filtered directory and omits the name. It
+includes up to eleven visible rows among the first sixty positions.
+With write access, Ask Alpha can open **New contact** or press **Edit
+contact** on the open card.
+
+The native editor offers the fully visible fields among **Name**, **Phone**,
 **Second phone (optional)**, **Email**, **Company**, **Job title**,
-**Address** and **Notes**. A fill confirms the same draft and the exact
-visible value. **Cancel** waits for the owner's review before discarding
+**Address** and **Notes**. The owner reviews the proposed text before each
+draft fill, including the first fill of an empty field. A search needs
+no draft review. A fill confirms only when the same draft displays the
+exact value. **Cancel** waits for the owner's review before discarding
 changes. The owner uses Contacts to save, select a phone or email type,
 or resolve a choice between multiple people.
 
@@ -497,8 +505,8 @@ or resolve a choice between multiple people.
 A contact is not opened for changes while a change to the address book is
 being written.
 
-In the standalone renderer Contacts, Ask Alpha can open the local Edit form of the
-current writable contact, fill First name and Last name, and fill the
+In the standalone Contacts renderer, Ask Alpha can open the local Edit
+form of the current writable contact, fill First name and Last name, and fill the
 default Phone or Email field when that label names one field. Notes can be
 filled where the form offers it. A change by the owner ends the current
 offer. Cancel returns to the same contact. The offer withholds all contact

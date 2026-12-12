@@ -3,6 +3,7 @@
 
     <uses-permission android:name="ai.alphacompute.permission.AGENT_IPC" />
     <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.RECEIVE_MMS" />
@@ -13,6 +14,8 @@
 
     <application
         android:allowBackup="true"
+        android:fullBackupContent="@xml/exclude_receipt_state_legacy"
+        android:dataExtractionRules="@xml/exclude_receipt_state"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
@@ -47,6 +50,11 @@
             </intent-filter>
         </activity>
 
+        <activity-alias
+            android:name="ai.alphacompute.nativeapp.messages.MessageNoticeEntry"
+            android:exported="false"
+            android:targetActivity=".MessagesActivity" />
+
         <activity
             android:name="ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity"
             android:excludeFromRecents="true"
@@ -57,10 +65,29 @@
             <intent-filter>
                 <action android:name="ai.alphacompute.action.AGENT_OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="alpha" android:host="messages" />
-                <data android:scheme="alpha" android:host="native_messages" />
+                <data android:scheme="alpha" />
+                <data android:host="messages" />
+                <data android:host="native_messages" />
             </intent-filter>
         </activity>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.mms"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/mms_paths" />
+        </provider>
+
+        <receiver
+            android:name=".MmsTransferReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".SmsPartSentReceiver"
+            android:exported="false" />
 
         <!-- ROLE_SMS: SMS_DELIVER receiver (passive receive only; never auto-sends) -->
         <receiver

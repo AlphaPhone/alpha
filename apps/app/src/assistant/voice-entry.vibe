@@ -193,6 +193,7 @@ export const overlayEvents = started(effect {
         try contained(shell.send({ type: "raise", detent: "Sheet" }), "raising overlay for initial query")
       }
     }
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
     if (detail.startVoice) {
       if (Shell.canRaise(try shell.get(), "Sheet")) {
         try contained(shell.send({ type: "raise", detent: "Sheet" }), "raising overlay for voice")

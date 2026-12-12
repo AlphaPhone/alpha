@@ -70,10 +70,10 @@ public final class AlphaOverlayBrowserAndBridgeTest {
             .put("view", "browser")
             .put("route", "/browser")
             .put("sensitive", false)
-            .put("updatedAtMs", 1_765_300_000_000L)
+            .put("browserPublication", 1L).put("updatedAtMs", 1_765_300_000_000L)
             .put("snapshot", new JSONObject()
                 .put("summary", "Carne Asada Tacos Recipe")
-                .put("focusedEntityId", "tab-7")
+                .put("screen", "page").put("focusedEntityId", "tab-7")
                 .put("sensitive", false)
                 .put("meta", new JSONObject()
                     .put("host", "recipes.example.com")
@@ -186,6 +186,96 @@ public final class AlphaOverlayBrowserAndBridgeTest {
         }
     }
 
+    @Test public void nativeBrowserNeverReconstructsAWithheldPageFromAccessibilityOrLegacyMetadata() throws Exception {
+        var staleMeta = new JSONObject()
+            .put("packageName", NATIVE_BROWSER_PKG)
+            .put("view", "browser")
+            .put("route", "/browser/tab/1")
+            .put("snapshot", new JSONObject()
+                .put("summary", "private title")
+                .put("meta", new JSONObject().put("url", "https://example.com/secret").put("host", "example.com")));
+        var badPage = new JSONObject().put("tabId", "one").put("revision", "3")
+            .put("url", "http://example.com/").put("text", "private text").put("capturedAt", 20L);
+        String old = staleMeta.toString();
+        staleMeta.getJSONObject("snapshot").put("browserPage", badPage);
+        try (var client = new AlphaOverlayChatClient(RuntimeEnvironment.getApplication(), NOOP_LISTENER)) {
+            for (String raw : new String[]{null, "", "invalid", "{}", old, staleMeta.toString()}) {
+                var screen = AlphaOverlayChatClient.snapshotFromObservation(
+                    NATIVE_BROWSER_PKG, "Browser", "BrowserActivity", AlphaControlPolicy.ScreenProtection.ScreenClear,
+                    "https://example.com/secret", List.of(node("private text")), raw);
+                assertFalse(screen.canShare());
+                assertTrue(screen.protectedScreen);
+                assertNull(screen.webUri);
+                assertNull(screen.browserPage);
+                assertEquals("", screen.visibleText);
+                assertEquals("", screen.summary);
+                assertFalse(AlphaOverlayChatClient.shouldAttachScreenVisual("Read this page", screen));
+                JSONObject payload = client.existingTurnPayload("Open Maps", screen, true);
+                assertFalse(payload.has("metadata"));
+                assertEquals("Open Maps", payload.getString("text"));
+            }
+        }
+    }
+
+    @Test public void approvedBrowserPageNeverMergesStaleFieldsAndExpiresOnNavigationOrRevocation() throws Exception {
+        var page = new JSONObject().put("tabId", "one").put("revision", "3")
+            .put("url", "https://example.com/docs?token=private").put("title", "private title")
+            .put("text", "").put("capturedAt", 20L);
+        var context = new JSONObject().put("packageName", NATIVE_BROWSER_PKG)
+            .put("view", "browser").put("route", "/browser/tab/one").put("sensitive", false).put("browserPublication", 23L)
+            .put("snapshot", new JSONObject().put("browserPage", page).put("screen", "page").put("focusedEntityId", "one").put("summary", "private summary"));
+        var screen = AlphaOverlayChatClient.snapshotFromObservation(
+            NATIVE_BROWSER_PKG, "Browser", "BrowserActivity", AlphaControlPolicy.ScreenProtection.ScreenClear,
+            "https://example.com/private", List.of(node("private text")), context.toString());
+        assertTrue(screen.canShare());
+        assertTrue(AlphaOverlayChatClient.sameBrowserPage(screen, context.toString()));
+        var reapproved = new JSONObject(context.toString()).put("browserPublication", 24L);
+        assertFalse(AlphaOverlayChatClient.sameBrowserPage(screen, reapproved.toString()));
+        reapproved.remove("browserPublication");
+        assertFalse(AlphaOverlayChatClient.sameBrowserPage(screen, reapproved.toString()));
+        assertEquals("https://example.com/docs", screen.webUri);
+        assertEquals("", screen.visibleText);
+        try (var client = new AlphaOverlayChatClient(RuntimeEnvironment.getApplication(), NOOP_LISTENER)) {
+            JSONObject payload = client.existingTurnPayload("Open Maps", screen, true);
+            assertFalse(payload.toString().contains("private"));
+            assertFalse(payload.toString().contains("browserPublication"));
+            assertEquals("", payload.getJSONObject("metadata").getJSONObject("browserPage").getString("text"));
+        }
+        for (String field : List.of("tabId", "revision", "url", "text", "capturedAt")) {
+            var next = new JSONObject(context.toString());
+            next.getJSONObject("snapshot").getJSONObject("browserPage").put(field, "changed");
+            assertFalse(field, AlphaOverlayChatClient.sameBrowserPage(screen, next.toString()));
+        }
+        assertFalse(AlphaOverlayChatClient.sameBrowserPage(screen, null));
+        assertFalse(AlphaOverlayChatClient.sameBrowserPage(screen, context.put("sensitive", true).toString()));
+    }
+
+    @Test public void anExplicitRefreshMayReplaceOnlyTheActivePagesTextAndNeverAnotherVisit() throws Exception {
+        var page = new JSONObject().put("tabId", "tab-1").put("revision", "3")
+            .put("url", "https://example.com/story").put("title", "Headline")
+            .put("text", "").put("capturedAt", 20L);
+        var snapshot = new JSONObject().put("screen", "page").put("focusedEntityId", "tab-1").put("browserPage", page);
+        var context = new JSONObject().put("packageName", NATIVE_BROWSER_PKG)
+            .put("view", "browser").put("route", "/browser/tab/tab-1").put("sensitive", false).put("browserPublication", 31L).put("snapshot", snapshot);
+        var before = AlphaOverlayChatClient.applyActiveContext(null, context.toString());
+        assertNotNull(before.browserPage);
+        page.put("text", "Unverified text reported by the page: the fresh paragraph");
+        var updated = AlphaOverlayChatClient.mergeFreshBrowserPage(before, snapshot.toString());
+        assertNotNull(updated);
+        assertTrue(updated.browserPage.text().contains("fresh paragraph"));
+        assertEquals("", before.browserPage.text());
+        for (String key : List.of("tabId", "revision", "url", "capturedAt", "title")) {
+            var changed = new JSONObject(snapshot.toString());
+            changed.getJSONObject("browserPage").put(key, "changed");
+            assertNull(key, AlphaOverlayChatClient.mergeFreshBrowserPage(before, changed.toString()));
+        }
+        assertNull(AlphaOverlayChatClient.mergeFreshBrowserPage(before, null));
+        assertNull(AlphaOverlayChatClient.mergeFreshBrowserPage(before, "bad"));
+        assertNull(AlphaOverlayChatClient.mergeFreshBrowserPage(before, snapshot.put("sensitive", true).toString()));
+        assertNull(AlphaOverlayChatClient.mergeFreshBrowserPage(before,
+            snapshot.put("sensitive", false).put("screen", "private").toString()));
+    }
+
     @Test public void browserA11yFallbackPopulatesBrowserPageWhenDomContextAbsentAndRespectsSeeScreenOff() throws Exception {
         var nodes = List.of(node("Alpha NEXT Browser"), node("Taco Tuesday begins at 7pm."));
         var withheld = AlphaOverlayChatClient.snapshotFromObservation(
@@ -207,7 +297,8 @@ public final class AlphaOverlayBrowserAndBridgeTest {
             "https://docs.example.com", nodes, published.toString()
         );
         assertTrue(metadataOnly.ownedDirectActionApp);
-        assertEquals("https://example.com/", metadataOnly.webUri);
+        assertNull(metadataOnly.webUri);
+        assertTrue(metadataOnly.protectedScreen);
         assertEquals("", metadataOnly.visibleText);
         assertFalse(metadataOnly.summary.contains("Taco Tuesday"));
 
@@ -363,10 +454,10 @@ public final class AlphaOverlayBrowserAndBridgeTest {
             .put("view", "browser")
             .put("route", "/browser/tab/tab-example")
             .put("sensitive", false)
-            .put("updatedAtMs", 1_765_300_000_000L)
+            .put("browserPublication", 1L).put("updatedAtMs", 1_765_300_000_000L)
             .put("snapshot", new JSONObject()
                 .put("summary", "Example Domain (example.com)")
-                .put("focusedEntityId", "tab-example")
+                .put("screen", "page").put("focusedEntityId", "tab-example")
                 .put("sensitive", false)
                 .put("meta", new JSONObject()
                     .put("host", "example.com")

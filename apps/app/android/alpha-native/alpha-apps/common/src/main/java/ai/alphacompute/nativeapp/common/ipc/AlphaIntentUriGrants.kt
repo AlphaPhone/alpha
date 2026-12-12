@@ -4,6 +4,9 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.core.content.FileProvider
+import java.io.File
+import java.util.UUID
 import androidx.activity.result.contract.ActivityResultContracts
 
 enum class UriGrantMode {
@@ -93,6 +96,96 @@ object AlphaIntentUriGrants {
             data = uri
         }
         return attachReadUri(intent, uri, label)
+    }
+
+    // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+    class PendingPicker {
+        private var scope: String? = null
+        private var epoch: Long = 0
+        private var deferred: (() -> Unit)? = null
+
+        fun begin(owner: ResidentSession?) {
+            scope = owner?.ownerScope
+            epoch = owner?.epoch ?: 0
+            deferred = null
+        }
+
+        fun save(state: android.os.Bundle) {
+            if (scope == null) return
+            state.putString("pickerOwner", scope)
+            state.putLong("pickerEpoch", epoch)
+        }
+
+        fun restore(state: android.os.Bundle?) {
+            scope = state?.getString("pickerOwner")
+            epoch = state?.getLong("pickerEpoch") ?: 0
+        }
+
+        fun deliver(owner: ResidentSession?, accept: () -> Unit) {
+            if (scope == null || deferred != null) return
+            deferred = accept
+            if (owner != null) ownerChanged(owner)
+        }
+
+        fun ownerChanged(owner: ResidentSession?): Boolean {
+            if (scope == null) return true
+            if (owner == null || owner.ownerScope != scope || owner.epoch != epoch) {
+                begin(null)
+                return false
+            }
+            val accept = deferred ?: return true
+            begin(null)
+            accept()
+            return true
+        }
+    }
+
+    class CameraCapture(
+        private val context: Context,
+        private val directory: String,
+        private val authority: String? = null,
+    ) {
+        private var pending: UUID? = null
+
+        fun save(state: android.os.Bundle) {
+            pending?.let { state.putString("pendingCapture", it.toString()) }
+        }
+
+        fun restore(state: android.os.Bundle?) {
+            pending = state?.getString("pendingCapture")?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+        }
+
+        private fun file(id: UUID) = File(File(context.cacheDir, directory), "capture_$id.jpg")
+
+        private fun uri(file: File) =
+            FileProvider.getUriForFile(context, authority ?: context.packageName + ".fileprovider", file)
+
+        fun launch(open: (Uri) -> Unit): Boolean {
+            if (pending != null) return false
+            val id = UUID.randomUUID()
+            val target = file(id)
+            target.parentFile?.mkdirs()
+            pending = id
+            return try {
+                open(uri(target))
+                true
+            } catch (_: RuntimeException) {
+                finish(false)
+                false
+            }
+        }
+
+        fun finish(saved: Boolean): Pair<Uri, File>? {
+            val capture = pending?.let(::file) ?: return null
+            pending = null
+            val target = runCatching { uri(capture) }.getOrNull()
+            if (target != null) {
+                runCatching { context.revokeUriPermission(target, FLAG_READ_WRITE) }
+                if (saved && capture.isFile && capture.length() > 0L) return target to capture
+            }
+            capture.delete()
+            return null
+        }
     }
 
     class ExplicitGrantTakePicture : ActivityResultContracts.TakePicture() {

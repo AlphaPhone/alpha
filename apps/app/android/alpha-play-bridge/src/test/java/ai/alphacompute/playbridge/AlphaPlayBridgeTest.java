@@ -1,5 +1,6 @@
 package ai.alphacompute.playbridge;
 
+import android.content.pm.ApplicationInfo;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -15,7 +16,6 @@ import org.junit.Test;
 public final class AlphaPlayBridgeTest {
     private static final String GOOGLE_CERT = SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_SHA256;
     private static final String FAKE_CERT = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    private static final String SHA_GSF = "1111111111111111111111111111111111111111111111111111111111111111";
     private static final String SHA_GMS = "2222222222222222222222222222222222222222222222222222222222222222";
     private static final String SHA_STORE = "3333333333333333333333333333333333333333333333333333333333333333";
 
@@ -31,13 +31,6 @@ public final class AlphaPlayBridgeTest {
             .put("channel", "stable")
             .put("releaseTimestampEpochSec", 1790000000L)
             .put("entries", new JSONArray()
-                .put(new JSONObject()
-                    .put("packageName", SandboxedPlayPolicy.PACKAGE_GSF)
-                    .put("versionCode", 37L)
-                    .put("apkFileName", "gsf-37.apk")
-                    .put("apkSha256", SHA_GSF)
-                    .put("signerSha256", GOOGLE_CERT)
-                    .put("sizeBytes", 4_194_304L))
                 .put(new JSONObject()
                     .put("packageName", SandboxedPlayPolicy.PACKAGE_GMS)
                     .put("versionCode", 2520L)
@@ -59,6 +52,9 @@ public final class AlphaPlayBridgeTest {
         boolean installerPresent = true;
         boolean failVerify = false;
         String failPackage = "";
+        boolean acknowledgeOnly;
+        boolean waitForRemoval;
+        String observedSigner;
         boolean injectPrivGrantOnGms = false;
         SandboxedPlayPolicy.InstallManifestSpec stagedManifest = null;
         final Map<String, SandboxedPlayPolicy.PackageInspection> installed = new HashMap<>();
@@ -97,6 +93,7 @@ public final class AlphaPlayBridgeTest {
                     SandboxedPlayPolicy.ManifestPackageSpec entry
                 ) {
                     installCalls.add(entry.packageName());
+                    if (acknowledgeOnly) return SandboxedPlayPolicy.ValidationOutcome.pass();
                     if (entry.packageName().equals(failPackage)) {
                         return SandboxedPlayPolicy.ValidationOutcome.fail("INSTALL_SESSION_FAILED", "Simulated session failure");
                     }
@@ -110,14 +107,14 @@ public final class AlphaPlayBridgeTest {
                         false,
                         privileged,
                         false,
-                        List.of(GOOGLE_CERT)
+                        List.of(observedSigner == null ? entry.signerSha256() : observedSigner)
                     ));
                     return SandboxedPlayPolicy.ValidationOutcome.pass();
                 }
 
                 @Override public SandboxedPlayPolicy.ValidationOutcome uninstallPackage(String packageName) {
                     uninstallCalls.add(packageName);
-                    installed.remove(packageName);
+                    if (!waitForRemoval) installed.remove(packageName);
                     return SandboxedPlayPolicy.ValidationOutcome.pass();
                 }
             };
@@ -125,7 +122,106 @@ public final class AlphaPlayBridgeTest {
         }
     }
 
-    /** Verifies 1-tap happy path installs strictly in GSF -> GMS -> Play Store order and uninstalls in reverse. */
+    @Test
+    public void testRequiresEveryEnabledSystemRuntimePackage() {
+        List<String> required = List.of(
+            "app.grapheneos.gmscompat", "app.grapheneos.gmscompat.config", "app.grapheneos.gmscompat.lib"
+        );
+        Map<String, AlphaPlayBridge.RuntimePackage> apps = new HashMap<>();
+        for (String name : required) {
+            apps.put(name, new AlphaPlayBridge.RuntimePackage(true, ApplicationInfo.FLAG_SYSTEM));
+        }
+        check(AlphaPlayBridge.hasGmsCompatRuntime(apps::get), "complete runtime");
+        for (String name : required) {
+            apps.remove(name);
+            check(!AlphaPlayBridge.hasGmsCompatRuntime(apps::get), "missing " + name);
+            apps.put(name, new AlphaPlayBridge.RuntimePackage(false, ApplicationInfo.FLAG_SYSTEM));
+            check(!AlphaPlayBridge.hasGmsCompatRuntime(apps::get), "disabled " + name);
+            apps.put(name, new AlphaPlayBridge.RuntimePackage(true, 0));
+            check(!AlphaPlayBridge.hasGmsCompatRuntime(apps::get), "non-system " + name);
+            apps.put(name, new AlphaPlayBridge.RuntimePackage(true, ApplicationInfo.FLAG_UPDATED_SYSTEM_APP));
+            check(AlphaPlayBridge.hasGmsCompatRuntime(apps::get), "updated system " + name);
+        }
+    }
+
+    @Test
+    public void testInstallRequiresObservedVersionAndPreservesUpgradeOrder() throws Exception {
+        FakeDevice device = new FakeDevice();
+        AlphaPlayBridge bridge = device.createBridge();
+        JSONObject manifest = validManifestJson();
+        device.acknowledgeOnly = true;
+        JSONObject noOp = bridge.installSuite(manifest, null);
+        check(!noOp.getBoolean("ok") && "POST_INSTALL_INCOMPLETE".equals(noOp.getString("failureCode")),
+            "an acknowledged but missing package cannot advance installation");
+        check(device.installCalls.equals(List.of(SandboxedPlayPolicy.PACKAGE_GMS)), "stop at first missing receipt");
+        device.acknowledgeOnly = false;
+        check(bridge.installSuite(manifest, null).getBoolean("ok"), "initial suite");
+        manifest.getJSONArray("entries").getJSONObject(0).put("versionCode", 2521L);
+        device.installCalls.clear();
+        device.acknowledgeOnly = true;
+        check(!bridge.installPackage(SandboxedPlayPolicy.PACKAGE_GMS, manifest).getBoolean("ok"), "no-op single update");
+        check(!bridge.installSuite(manifest, null).getBoolean("ok"), "installed but stale version");
+        check(device.installCalls.equals(List.of(SandboxedPlayPolicy.PACKAGE_GMS, SandboxedPlayPolicy.PACKAGE_GMS)),
+            "only the obsolete component is requested");
+        device.acknowledgeOnly = false;
+        check(bridge.installPackage(SandboxedPlayPolicy.PACKAGE_GMS, manifest).getBoolean("ok"), "single upgrade");
+        check(bridge.audit().gms().versionCode() == 2521L, "package manager confirmed the latest version");
+    }
+
+    @Test
+    public void testSinglePackageIpcAndReceiptAgreeWithVerifiedManifest() throws Exception {
+        FakeDevice device = new FakeDevice();
+        AlphaPlayBridge bridge = device.createBridge();
+        JSONObject manifest = validManifestJson();
+        JSONObject primary = manifest.getJSONArray("entries").getJSONObject(0);
+        JSONObject split = new JSONObject()
+            .put("apkFileName", primary.getString("apkFileName"))
+            .put("apkSha256", SHA_STORE)
+            .put("sizeBytes", primary.getLong("sizeBytes"));
+        primary.put("splits", new JSONArray().put(split));
+        JSONObject mismatch = bridge.installPackage(SandboxedPlayPolicy.PACKAGE_GMS, manifest);
+        check("PRIMARY_SPLIT_MISMATCH".equals(mismatch.getString("failureCode")), "different primary digest");
+        check(device.installCalls.isEmpty(), "mismatched metadata never sent");
+        split.put("apkSha256", primary.getString("apkSha256"));
+        device.observedSigner = SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_V3_SHA256;
+        JSONObject receipt = bridge.installPackage(SandboxedPlayPolicy.PACKAGE_GMS, manifest);
+        check(!receipt.getBoolean("ok") && "SIGNING_CERT_MISMATCH".equals(receipt.getString("failureCode")),
+            "even a trusted alternate certificate cannot confirm this exact request");
+    }
+
+    @Test
+    public void testOwnerCancellationStopsBeforeNextPackage() throws Exception {
+        FakeDevice device = new FakeDevice();
+        AlphaPlayBridge bridge = device.createBridge();
+        try {
+            bridge.installSuite(validManifestJson(), (phase, pkg, code) -> {
+                if ("installing_store".equals(phase)) throw new java.util.concurrent.CancellationException();
+            });
+            throw new AssertionError("Owner cancellation swallowed");
+        } catch (java.util.concurrent.CancellationException expected) {
+            check(device.installCalls.equals(List.of(SandboxedPlayPolicy.PACKAGE_GMS)), "no dispatch after cancellation");
+        }
+        check(bridge.installSuite(validManifestJson(), null).getBoolean("ok"), "owner can resume after cancellation");
+        check(device.installCalls.equals(SandboxedPlayPolicy.REQUIRED_INSTALL_ORDER), "verified prefix retained");
+    }
+
+    @Test
+    public void testUninstallPausesForAndroidOwnerConfirmation() throws Exception {
+        FakeDevice device = new FakeDevice();
+        AlphaPlayBridge bridge = device.createBridge();
+        check(bridge.installSuite(validManifestJson(), null).getBoolean("ok"), "initial suite");
+        device.waitForRemoval = true;
+        JSONObject pending = bridge.uninstallSuite();
+        check(!pending.getBoolean("ok") && "UNINSTALL_PENDING".equals(pending.getString("failureCode")),
+            "opening Android confirmation does not prove removal");
+        check(device.uninstallCalls.equals(List.of(SandboxedPlayPolicy.PACKAGE_VENDING)), "only one prompt");
+        device.installed.remove(SandboxedPlayPolicy.PACKAGE_VENDING);
+        device.waitForRemoval = false;
+        check(bridge.uninstallSuite().getBoolean("ok"), "continue after owner confirms");
+        check(device.uninstallCalls.equals(SandboxedPlayPolicy.REQUIRED_UNINSTALL_ORDER), "resumed in reverse order");
+    }
+
+    /** Verifies 1-tap happy path installs strictly in GMS -> Play Store order and uninstalls in reverse. */
     @Test
     public void testVerifiedInstallOrderAndReverseUninstall() throws Exception {
         FakeDevice device = new FakeDevice();
@@ -143,12 +239,12 @@ public final class AlphaPlayBridgeTest {
         check(result.getInt("googlePrivAppGrants") == 0, "zero priv-app grants after install");
         check(result.getBoolean("sandboxedInDataApp"), "all packages reside in /data/app");
         check(
-            List.of("verifying", "installing_gsf", "installing_gms", "installing_store", "installed").equals(phases),
+            List.of("verifying", "installing_gms", "installing_store", "installed").equals(phases),
             "exact state transitions emitted: " + phases
         );
         check(
             SandboxedPlayPolicy.REQUIRED_INSTALL_ORDER.equals(device.installCalls),
-            "packages installed strictly in GSF -> GMS -> Play Store order"
+            "packages installed strictly in GMS -> Play Store order"
         );
 
         JSONObject removed = bridge.uninstallSuite();
@@ -156,7 +252,7 @@ public final class AlphaPlayBridgeTest {
         check("idle".equals(removed.getString("phase")), "phase returns to idle after uninstall");
         check(
             SandboxedPlayPolicy.REQUIRED_UNINSTALL_ORDER.equals(device.uninstallCalls),
-            "uninstall runs strictly in Play Store -> GMS -> GSF order"
+            "uninstall runs strictly in Play Store -> GMS order"
         );
     }
 
@@ -166,6 +262,11 @@ public final class AlphaPlayBridgeTest {
         FakeDevice device = new FakeDevice();
         AlphaPlayBridge bridge = device.createBridge();
 
+        JSONObject legacy = validManifestJson();
+        legacy.getJSONArray("entries").getJSONObject(0).put("packageName", "com.google.android.gsf");
+        check(!bridge.installSuite(legacy, null).getBoolean("ok"), "unsupported framework package rejected");
+        check(device.installCalls.isEmpty(), "legacy package never sent to installer");
+
         JSONObject swapped = validManifestJson();
         JSONArray entries = swapped.getJSONArray("entries");
         JSONObject first = entries.getJSONObject(0);
@@ -173,7 +274,7 @@ public final class AlphaPlayBridgeTest {
         entries.put(0, second);
         entries.put(1, first);
         JSONObject wrongOrder = bridge.installSuite(swapped, null);
-        check(!wrongOrder.getBoolean("ok"), "GMS before GSF rejected");
+        check(!wrongOrder.getBoolean("ok"), "Play Store before GMS rejected");
         check("INVALID_INSTALL_ORDER".equals(wrongOrder.getString("failureCode")), "wrong order code");
         check(device.installCalls.isEmpty(), "zero packages installed when manifest order invalid");
 
@@ -190,7 +291,7 @@ public final class AlphaPlayBridgeTest {
         check("UNSAFE_FILENAME".equals(traversalRejected.getString("failureCode")), "unsafe filename code");
 
         JSONObject outOfOrderSingle = bridge.installPackage(SandboxedPlayPolicy.PACKAGE_VENDING, validManifestJson());
-        check(!outOfOrderSingle.getBoolean("ok"), "direct Play Store install before GSF rejected");
+        check(!outOfOrderSingle.getBoolean("ok"), "direct Play Store install before GMS rejected");
         check("ORDER_INVARIANT_BROKEN".equals(outOfOrderSingle.getString("failureCode")), "step order invariant code");
 
         device.gmsCompatPresent = false;
@@ -208,7 +309,7 @@ public final class AlphaPlayBridgeTest {
         JSONObject midResult = failBridge.installSuite(validManifestJson(), null);
         check(!midResult.getBoolean("ok"), "GMS failure halts suite");
         check(
-            List.of(SandboxedPlayPolicy.PACKAGE_GSF, SandboxedPlayPolicy.PACKAGE_GMS).equals(failMid.installCalls),
+            List.of(SandboxedPlayPolicy.PACKAGE_GMS).equals(failMid.installCalls),
             "Play Store never attempted after GMS failure"
         );
 
@@ -220,7 +321,7 @@ public final class AlphaPlayBridgeTest {
         check("PRIVILEGED_GRANT_DETECTED".equals(privResult.getString("failureCode")), "priv-app failure code");
         check(privResult.getInt("googlePrivAppGrants") == 1, "priv grant count reported");
         check(
-            List.of(SandboxedPlayPolicy.PACKAGE_GSF, SandboxedPlayPolicy.PACKAGE_GMS).equals(privDevice.installCalls),
+            List.of(SandboxedPlayPolicy.PACKAGE_GMS).equals(privDevice.installCalls),
             "Play Store blocked once privileged grant detected"
         );
 
@@ -243,9 +344,9 @@ public final class AlphaPlayBridgeTest {
         JSONObject verified = bridge.verifyRelease(new JSONObject());
         check(verified.getBoolean("ok"), "staged manifest resolves and verifies cleanly");
 
-        JSONObject gsfStep = bridge.installPackage(SandboxedPlayPolicy.PACKAGE_GSF, null);
-        check(gsfStep.getBoolean("ok"), "stepwise GSF install resolves staged manifest");
-        check(List.of(SandboxedPlayPolicy.PACKAGE_GSF).equals(device.installCalls), "GSF installed via staged manifest");
+        JSONObject gmsStep = bridge.installPackage(SandboxedPlayPolicy.PACKAGE_GMS, null);
+        check(gmsStep.getBoolean("ok"), "stepwise GMS install resolves staged manifest");
+        check(List.of(SandboxedPlayPolicy.PACKAGE_GMS).equals(device.installCalls), "GMS installed via staged manifest");
     }
 
     /** Verifies staged APK path containment refuses missing files, path escapes, and symlinks, and IPC metadata matches service. */
@@ -263,9 +364,9 @@ public final class AlphaPlayBridgeTest {
         Path staging = Files.createTempDirectory("alpha-play-bridge-stage-");
         Path outside = Files.createTempFile("alpha-play-outside-", ".apk");
         try {
-            Path validApk = staging.resolve("gsf-37.apk");
-            Files.write(validApk, "staged-gsf".getBytes(StandardCharsets.UTF_8));
-            Path resolved = AlphaPlayBridge.resolveStagedApkPath(staging, "gsf-37.apk");
+            Path validApk = staging.resolve("gms-2520.apk");
+            Files.write(validApk, "staged-gms".getBytes(StandardCharsets.UTF_8));
+            Path resolved = AlphaPlayBridge.resolveStagedApkPath(staging, "gms-2520.apk");
             check(validApk.toAbsolutePath().normalize().equals(resolved), "regular staged APK resolves cleanly");
             check(AlphaPlayBridge.resolveStagedApkPath(staging, "missing.apk") == null, "missing APK fails closed");
             check(AlphaPlayBridge.resolveStagedApkPath(staging, "../evil.apk") == null, "path traversal fails closed");
@@ -277,7 +378,7 @@ public final class AlphaPlayBridgeTest {
             check(AlphaPlayBridge.resolveStagedApkPath(staging, "notes.txt") == null, "non-apk filename fails closed");
         } finally {
             Files.deleteIfExists(staging.resolve("link.apk"));
-            Files.deleteIfExists(staging.resolve("gsf-37.apk"));
+            Files.deleteIfExists(staging.resolve("gms-2520.apk"));
             Files.deleteIfExists(staging);
             Files.deleteIfExists(outside);
         }
@@ -295,10 +396,8 @@ public final class AlphaPlayBridgeTest {
 
         Path staging = Files.createTempDirectory("alpha-play-verify-");
         try {
-            byte[] gsfBytes = "gsf-binary-payload".getBytes(StandardCharsets.UTF_8);
             byte[] gmsBytes = "gms-binary-payload-v2".getBytes(StandardCharsets.UTF_8);
             byte[] storeBytes = "store-binary-payload-v3".getBytes(StandardCharsets.UTF_8);
-            Files.write(staging.resolve("gsf-37.apk"), gsfBytes);
             Files.write(staging.resolve("gms-2520.apk"), gmsBytes);
             Files.write(staging.resolve("vending-4600.apk"), storeBytes);
 
@@ -307,10 +406,6 @@ public final class AlphaPlayBridgeTest {
                 "stable",
                 1790000000L,
                 List.of(
-                    new SandboxedPlayPolicy.ManifestPackageSpec(
-                        SandboxedPlayPolicy.PACKAGE_GSF, 37L, "gsf-37.apk",
-                        SandboxedPlayPolicy.sha256Hex(gsfBytes), GOOGLE_CERT, gsfBytes.length
-                    ),
                     new SandboxedPlayPolicy.ManifestPackageSpec(
                         SandboxedPlayPolicy.PACKAGE_GMS, 2520L, "gms-2520.apk",
                         SandboxedPlayPolicy.sha256Hex(gmsBytes), GOOGLE_CERT, gmsBytes.length
@@ -338,7 +433,6 @@ public final class AlphaPlayBridgeTest {
                 "truncated APK fails size verification"
             );
         } finally {
-            Files.deleteIfExists(staging.resolve("gsf-37.apk"));
             Files.deleteIfExists(staging.resolve("gms-2520.apk"));
             Files.deleteIfExists(staging.resolve("vending-4600.apk"));
             Files.deleteIfExists(staging);
@@ -346,12 +440,12 @@ public final class AlphaPlayBridgeTest {
 
         FakeDevice spoofedDevice = new FakeDevice();
         spoofedDevice.installed.put(
-            SandboxedPlayPolicy.PACKAGE_GSF,
+            SandboxedPlayPolicy.PACKAGE_GMS,
             new SandboxedPlayPolicy.PackageInspection(
-                SandboxedPlayPolicy.PACKAGE_GSF,
+                SandboxedPlayPolicy.PACKAGE_GMS,
                 true,
-                37L,
-                "/data/app/~~spoof/gsf-37.apk",
+                2520L,
+                "/data/app/~~spoof/gms-2520.apk",
                 false,
                 false,
                 false,
@@ -370,6 +464,8 @@ public final class AlphaPlayBridgeTest {
             !suiteBlocked.getBoolean("ok") && "SIGNING_CERT_MISMATCH".equals(suiteBlocked.getString("failureCode")),
             "installSuite refuses when existing installed Google package has untrusted signer"
         );
+        check(!spoofedBridge.uninstallSuite().getBoolean("ok") && spoofedDevice.uninstallCalls.isEmpty(),
+            "uninstall refuses untrusted signers");
         check(spoofedDevice.installCalls.isEmpty(), "no packages installed when pre-existing signer is untrusted");
 
         FakeDevice listenerCrashDevice = new FakeDevice();
@@ -448,12 +544,10 @@ public final class AlphaPlayBridgeTest {
 
         Path staging = Files.createTempDirectory("alpha-play-multisplit-");
         try {
-            byte[] gsfBytes = "gsf-v34-base".getBytes(StandardCharsets.UTF_8);
             byte[] gmsBaseBytes = "gms-v263234035-base".getBytes(StandardCharsets.UTF_8);
             byte[] gmsEnBytes = "gms-v263234035-en".getBytes(StandardCharsets.UTF_8);
             byte[] storeBaseBytes = "vending-v85312740-base".getBytes(StandardCharsets.UTF_8);
             byte[] storeAbiBytes = "vending-v85312740-arm64".getBytes(StandardCharsets.UTF_8);
-            Files.write(staging.resolve("gsf__base.apk"), gsfBytes);
             Files.write(staging.resolve("gms__base.apk"), gmsBaseBytes);
             Files.write(staging.resolve("gms__split_config.en.apk"), gmsEnBytes);
             Files.write(staging.resolve("vending__base.apk"), storeBaseBytes);
@@ -464,18 +558,6 @@ public final class AlphaPlayBridgeTest {
                 .put("channel", "stable")
                 .put("releaseTimestampEpochSec", 1796837189L)
                 .put("entries", new JSONArray()
-                    .put(new JSONObject()
-                        .put("packageName", SandboxedPlayPolicy.PACKAGE_GSF)
-                        .put("versionCode", 34L)
-                        .put("apkFileName", "gsf__base.apk")
-                        .put("apkSha256", SandboxedPlayPolicy.sha256Hex(gsfBytes))
-                        .put("signerSha256", SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_V3_SHA256)
-                        .put("sizeBytes", gsfBytes.length)
-                        .put("splits", new JSONArray()
-                            .put(new JSONObject()
-                                .put("apkFileName", "gsf__base.apk")
-                                .put("apkSha256", SandboxedPlayPolicy.sha256Hex(gsfBytes))
-                                .put("sizeBytes", gsfBytes.length))))
                     .put(new JSONObject()
                         .put("packageName", SandboxedPlayPolicy.PACKAGE_GMS)
                         .put("versionCode", 263234035L)
@@ -510,8 +592,8 @@ public final class AlphaPlayBridgeTest {
                                 .put("sizeBytes", storeAbiBytes.length)))));
 
             SandboxedPlayPolicy.InstallManifestSpec parsed = AlphaPlayBridge.parseManifest(multiJson);
-            check(parsed.entries().get(1).isMultiSplit(), "GMS parsed as multi-split");
-            check(parsed.entries().get(1).effectiveSplits().size() == 2, "GMS has 2 splits");
+            check(parsed.entries().get(0).isMultiSplit(), "GMS parsed as multi-split");
+            check(parsed.entries().get(0).effectiveSplits().size() == 2, "GMS has 2 splits");
             check(AlphaPlayBridge.verifyStagedArtifacts(staging, parsed).ok(), "multi-split staged artifacts pass");
 
             byte[] corruptedEn = "gms-v263234035-XX".getBytes(StandardCharsets.UTF_8);
@@ -532,28 +614,27 @@ public final class AlphaPlayBridgeTest {
 
             FakeDevice resumeDevice = new FakeDevice();
             resumeDevice.installed.put(
-                SandboxedPlayPolicy.PACKAGE_GSF,
+                SandboxedPlayPolicy.PACKAGE_GMS,
                 new SandboxedPlayPolicy.PackageInspection(
-                    SandboxedPlayPolicy.PACKAGE_GSF,
+                    SandboxedPlayPolicy.PACKAGE_GMS,
                     true,
-                    34L,
-                    "/data/app/~~gsf/base.apk",
+                    263234035L,
+                    "/data/app/~~gms/base.apk",
                     false,
                     false,
                     false,
                     false,
-                    List.of(SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_V3_SHA256)
+                    List.of(SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_GMS_V3_SHA256)
                 )
             );
             AlphaPlayBridge resumeBridge = resumeDevice.createBridge();
             JSONObject resumed = resumeBridge.installSuite(multiJson, null);
-            check(resumed.getBoolean("ok"), "partial suite resumes cleanly from GMS");
+            check(resumed.getBoolean("ok"), "partial suite resumes cleanly from Play Store");
             check(
-                List.of(SandboxedPlayPolicy.PACKAGE_GMS, SandboxedPlayPolicy.PACKAGE_VENDING).equals(resumeDevice.installCalls),
-                "already-installed verified GSF skipped on resume"
+                List.of(SandboxedPlayPolicy.PACKAGE_VENDING).equals(resumeDevice.installCalls),
+                "already-installed verified GMS skipped on resume"
             );
         } finally {
-            Files.deleteIfExists(staging.resolve("gsf__base.apk"));
             Files.deleteIfExists(staging.resolve("gms__base.apk"));
             Files.deleteIfExists(staging.resolve("gms__split_config.en.apk"));
             Files.deleteIfExists(staging.resolve("vending__base.apk"));
@@ -565,6 +646,10 @@ public final class AlphaPlayBridgeTest {
     /** Standalone JVM entry point for fast verification without Gradle overhead. */
     public static void main(String[] args) throws Exception {
         AlphaPlayBridgeTest suite = new AlphaPlayBridgeTest();
+        suite.testInstallRequiresObservedVersionAndPreservesUpgradeOrder();
+        suite.testSinglePackageIpcAndReceiptAgreeWithVerifiedManifest();
+        suite.testOwnerCancellationStopsBeforeNextPackage();
+        suite.testUninstallPausesForAndroidOwnerConfirmation();
         suite.testVerifiedInstallOrderAndReverseUninstall();
         suite.testFailClosedManifestAndEnvironmentChecks();
         suite.testMidInstallFailureAndPrivilegedGrantRefusal();

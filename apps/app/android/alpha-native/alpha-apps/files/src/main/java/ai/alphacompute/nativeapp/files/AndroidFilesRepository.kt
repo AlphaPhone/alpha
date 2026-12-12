@@ -106,6 +106,26 @@ object AndroidFilesRepository {
         }
     }
 
+    internal suspend fun reviewEntry(path: String): FilesReviewedEntry? = withContext(Dispatchers.IO) {
+        val entry = requestedEntry(path) ?: return@withContext null
+        val stat = android.system.Os.lstat(path)
+        if (!android.system.OsConstants.S_ISREG(stat.st_mode) && !android.system.OsConstants.S_ISDIR(stat.st_mode)) {
+            return@withContext null
+        }
+        FilesReviewedEntry(path, entry, FilesEntryIdentity(
+            stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec,
+            stat.st_ctim.tv_sec, stat.st_ctim.tv_nsec,
+        ))
+    }
+
+    internal suspend fun requestedEntry(path: String): FileEntry? = withContext(Dispatchers.IO) {
+        val file = File(path)
+        val root = externalRootPath()
+        if ((path != root && !path.startsWith("$root/")) || file.canonicalPath != file.absolutePath ||
+            !file.exists() || !file.canRead()
+        ) null else fileToEntry(file)
+    }
+
     suspend fun resolveUriToEntry(
         context: Context,
         uri: Uri,
@@ -199,24 +219,19 @@ object AndroidFilesRepository {
         maxEdgePx: Int = 1600,
     ): ImagePreviewLoaded? = withContext(Dispatchers.IO) {
         runCatching {
-            val bytes = openInputStream(context, entry)?.use { input ->
-                ByteArrayOutputStream().apply { input.copyTo(this) }.toByteArray()
-            } ?: return@runCatching null
+            require(maxEdgePx > 0)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            openInputStream(context, entry)?.use { BitmapFactory.decodeStream(it, null, bounds) }
             val w = bounds.outWidth
             val h = bounds.outHeight
             if (w <= 0 || h <= 0) return@runCatching null
             var sample = 1
-            while ((w / sample) > maxEdgePx * 2 || (h / sample) > maxEdgePx * 2) {
+            while (maxOf(w, h) / sample > maxEdgePx && sample <= Int.MAX_VALUE / 2) {
                 sample *= 2
             }
-            val bitmap = BitmapFactory.decodeByteArray(
-                bytes,
-                0,
-                bytes.size,
-                BitmapFactory.Options().apply { inSampleSize = sample },
-            ) ?: return@runCatching null
+            val bitmap = openInputStream(context, entry)?.use {
+                BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+            } ?: return@runCatching null
             ImagePreviewLoaded(bitmap = bitmap, width = w, height = h)
         }.getOrNull()
     }
@@ -235,10 +250,7 @@ object AndroidFilesRepository {
                     if (count <= 0) return@runCatching null
                     val safeIndex = requestedPage.coerceIn(0, count - 1)
                     renderer.openPage(safeIndex).use { page ->
-                        val scale = (maxWidthPx.toFloat() / page.width.coerceAtLeast(1).toFloat())
-                            .coerceIn(1f, 3f)
-                        val renderW = (page.width * scale).toInt().coerceAtLeast(1)
-                        val renderH = (page.height * scale).toInt().coerceAtLeast(1)
+                        val (renderW, renderH) = pdfPreviewSize(page.width, page.height, maxWidthPx)
                         val bitmap = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
                         bitmap.eraseColor(Color.WHITE)
                         page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -331,7 +343,7 @@ object AndroidFilesRepository {
             DeleteOutcome.Failed("Unable to delete ${entry.name}")
         }
 
-    suspend fun createFolder(parentPath: String, folderName: String): Result<FileEntry> =
+    suspend fun createFolder(parentPath: String, folderName: String, authorized: (() -> Boolean)? = null): Result<FileEntry> =
         withContext(Dispatchers.IO) {
             val clean = folderName.trim()
             val error = FilesOrganizer.validateFileName(clean)
@@ -343,6 +355,9 @@ object AndroidFilesRepository {
             val created = File(parent, clean)
             if (created.exists()) {
                 return@withContext Result.failure(IllegalStateException("Folder already exists"))
+            }
+            if (authorized != null && (parent.canonicalPath != parent.absolutePath || !authorized())) {
+                return@withContext Result.failure(IllegalStateException("The folder changed"))
             }
             if (!created.mkdir()) {
                 return@withContext Result.failure(IllegalStateException("Unable to create folder"))

@@ -1,9 +1,8 @@
 package ai.alphacompute.os.overlay.ui.components
 
+import ai.alphacompute.nativeapp.common.ui.rememberChatAttachmentPreview
 import ai.alphacompute.os.overlay.model.ScreenshotAttachment
 import ai.alphacompute.os.overlay.ui.theme.LocalAlphaOverlayDockTokens
-import android.graphics.BitmapFactory
-import android.util.Base64
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,12 +27,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -74,9 +70,6 @@ private fun ScreenshotThumbnailChip(
     onRemove: (() -> Unit)?,
 ) {
     val tokens = LocalAlphaOverlayDockTokens.current
-    val previewBitmap = remember(attachment.id, attachment.base64Data, attachment.isImage) {
-        if (attachment.isImage) decodePreviewImageBitmap(attachment.base64Data) else null
-    }
     val chipShape = RoundedCornerShape(16.dp)
 
     if (!attachment.isImage) {
@@ -123,12 +116,12 @@ private fun ScreenshotThumbnailChip(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(4.dp)
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(tokens.dockSurface.copy(alpha = 0.92f))
+                        .size(48.dp)
                         .semantics { contentDescription = "Remove ${attachment.displayName}" }
-                        .clickable(role = Role.Button, onClick = onRemove),
+                        .clickable(role = Role.Button, onClick = onRemove)
+                        .padding(start = 22.dp, top = 4.dp, end = 4.dp, bottom = 22.dp)
+                        .clip(CircleShape)
+                        .background(tokens.dockSurface.copy(alpha = 0.92f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -143,6 +136,7 @@ private fun ScreenshotThumbnailChip(
         return
     }
 
+    val previewBitmap = rememberChatAttachmentPreview(attachment.id, attachment.base64Data)
     Box(
         modifier = Modifier.size(thumbnailSize),
     ) {
@@ -180,12 +174,12 @@ private fun ScreenshotThumbnailChip(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(tokens.dockSurface.copy(alpha = 0.92f))
+                    .size(48.dp)
                     .semantics { contentDescription = "Remove ${attachment.displayName}" }
-                    .clickable(role = Role.Button, onClick = onRemove),
+                    .clickable(role = Role.Button, onClick = onRemove)
+                    .padding(start = 22.dp, top = 4.dp, end = 4.dp, bottom = 22.dp)
+                    .clip(CircleShape)
+                    .background(tokens.dockSurface.copy(alpha = 0.92f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -198,10 +192,3 @@ private fun ScreenshotThumbnailChip(
         }
     }
 }
-
-private fun decodePreviewImageBitmap(base64Data: String): ImageBitmap? = runCatching {
-    if (base64Data.isBlank()) return null
-    val bytes = Base64.decode(base64Data, Base64.DEFAULT)
-    if (bytes.isEmpty()) return null
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-}.getOrNull()

@@ -124,6 +124,20 @@ pure def lawEveryDataOrWriteActionRequiresOwnerApproval(act: DriveAction, pref: 
 > without `acknowledgeAbuse`, and every Change to handle revision conflicts
 > and read-back verification honestly.
 
+The resident gates the bundled Drive actions at the phone boundary. Background
+providers return no Drive data. A running Drive step in the overlay can prepare
+one card on the native-only `POST /api/alpha-runtime/drive-review` route.
+When an action needs approval and the chat has no native reviewer,
+as in classic launcher chat, Alpha directs the owner to open Drive and
+complete the action there. It neither queues an approval nor reads or
+changes any Drive data.
+The phone verifies the conversation, turn, action, account, full arguments,
+expiry and digest. An explicit tap settles that exact card once. Spoken replies,
+model arguments, metadata and page requests cannot approve a card. Closing the
+turn withdraws the offer. The resident checks live grants again and returns
+bounded, untrusted read results only to the originating turn. When the result
+of a change cannot be checked, Alpha tells the owner to check it in Drive.
+
 ### The agent Drive state tracks account consent, phone-verified card preparation, bounded read results and read-back verification
 
 ```quint

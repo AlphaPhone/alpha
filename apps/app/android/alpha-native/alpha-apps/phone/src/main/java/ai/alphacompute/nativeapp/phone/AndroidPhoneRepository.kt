@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.phone
 
 import android.Manifest
+import android.app.role.RoleManager
 import android.annotation.SuppressLint
 import android.content.ContentProviderOperation
 import android.content.ContentUris
@@ -16,6 +17,9 @@ import android.provider.ContactsContract
 import android.provider.VoicemailContract
 import android.telecom.Call
 import android.telecom.CallAudioState
+import android.telecom.CallEndpoint
+import android.telecom.CallEndpointException
+import android.os.OutcomeReceiver
 import android.telecom.InCallService
 import android.telecom.TelecomManager
 import android.telecom.VideoProfile
@@ -62,8 +66,7 @@ data class PhonePermissionsSnapshot(
 
 enum class CallPlaceOutcome {
     TELECOM_PLACED,
-    DIALER_OPENED,
-    IN_APP_FALLBACK,
+    FAILED,
 }
 
 /**
@@ -144,15 +147,16 @@ object PhoneProviderMappers {
         contacts: List<ContactEntry>,
         nowEpochMs: Long,
     ): List<CallLogEntry> {
+        val contactIndex = ContactsOrganizer.contactIndex(contacts)
         val todayStart = startOfDayEpochMs(nowEpochMs)
-        val yesterdayStart = todayStart - 86_400_000L
+        val yesterdayStart = startOfDayEpochMs(nowEpochMs, days = -1)
         val timeFmt = SimpleDateFormat("h:mm a", Locale.US)
         val dateFmt = SimpleDateFormat("MMM d", Locale.US)
 
         return rows
             .sortedByDescending { it.dateEpochMs }
             .map { row ->
-                val resolved = ContactsOrganizer.resolveContactByNumber(row.number, contacts)
+                val resolved = contactIndex[PhoneBlockingUtils.normalizeDigits(row.number)]
                 val formattedNumber = T9DialMatcher.formatDialNumber(row.number.trim())
                 val groupLabel = when {
                     row.dateEpochMs >= todayStart -> "Today"
@@ -196,15 +200,16 @@ object PhoneProviderMappers {
         contacts: List<ContactEntry>,
         nowEpochMs: Long,
     ): List<VoicemailEntry> {
+        val contactIndex = ContactsOrganizer.contactIndex(contacts)
         val todayStart = startOfDayEpochMs(nowEpochMs)
-        val yesterdayStart = todayStart - 86_400_000L
+        val yesterdayStart = startOfDayEpochMs(nowEpochMs, days = -1)
         val timeFmt = SimpleDateFormat("h:mm a", Locale.US)
         val dateFmt = SimpleDateFormat("MMM d", Locale.US)
 
         return rows
             .sortedByDescending { it.dateEpochMs }
             .map { row ->
-                val resolved = ContactsOrganizer.resolveContactByNumber(row.number, contacts)
+                val resolved = contactIndex[PhoneBlockingUtils.normalizeDigits(row.number)]
                 val formattedNumber = T9DialMatcher.formatDialNumber(row.number.trim())
                 val groupLabel = when {
                     row.dateEpochMs >= todayStart -> "Today"
@@ -241,9 +246,10 @@ object PhoneProviderMappers {
             }
     }
 
-    private fun startOfDayEpochMs(epochMs: Long): Long {
+    private fun startOfDayEpochMs(epochMs: Long, days: Int = 0): Long {
         val cal = Calendar.getInstance()
         cal.timeInMillis = epochMs
+        cal.add(Calendar.DAY_OF_MONTH, days)
         cal.set(Calendar.HOUR_OF_DAY, 0)
         cal.set(Calendar.MINUTE, 0)
         cal.set(Calendar.SECOND, 0)
@@ -262,6 +268,7 @@ interface PhoneSystemProvider {
     fun readSystemCallLogs(contacts: List<ContactEntry>): List<CallLogEntry>?
     fun insertSystemContact(name: String, phoneNumber: String, role: String?, isFavorite: Boolean): Boolean
     fun setContactStarred(contactId: String, starred: Boolean): Boolean = false
+    fun canReadVoicemail(): Boolean = true
     fun readSystemVoicemails(contacts: List<ContactEntry>): List<VoicemailEntry>? = emptyList()
     fun markVoicemailRead(voicemailId: String): Boolean = false
     fun deleteSystemVoicemail(voicemailId: String): Boolean = false
@@ -274,7 +281,7 @@ class NoOpPhoneSystemProvider : PhoneSystemProvider {
     override fun readSystemCallLogs(contacts: List<ContactEntry>): List<CallLogEntry>? = null
     override fun readSystemVoicemails(contacts: List<ContactEntry>): List<VoicemailEntry>? = null
     override fun insertSystemContact(name: String, phoneNumber: String, role: String?, isFavorite: Boolean): Boolean = false
-    override fun placeSystemCall(phoneNumber: String): CallPlaceOutcome = CallPlaceOutcome.IN_APP_FALLBACK
+    override fun placeSystemCall(phoneNumber: String): CallPlaceOutcome = CallPlaceOutcome.FAILED
 }
 
 /**
@@ -372,7 +379,7 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
         var row: RawContactPhoneRow? = null
         runCatching {
             appContext.contentResolver.query(lookupUri, projection, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
+                if (cursor.count == 1 && cursor.moveToFirst()) {
                     val idIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.CONTACT_ID)
                     val nameIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.DISPLAY_NAME)
                     val numIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.NUMBER)
@@ -404,7 +411,8 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
                 }
             }
         }
-        return row?.let { PhoneProviderMappers.mapContacts(listOf(it)).firstOrNull() }
+        return row?.takeIf { PhoneBlockingUtils.numbersMatch(it.number, cleaned) }
+            ?.let { PhoneProviderMappers.mapContacts(listOf(it)).firstOrNull() }
     }
 
     private fun readOrganizationForContact(contactId: String): String? {
@@ -609,8 +617,8 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
             )
         }
         return runCatching {
-            appContext.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
-            true
+            val result = appContext.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+            result.size == ops.size && result.all { it.uri != null }
         }.getOrDefault(false)
     }
 
@@ -628,6 +636,7 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
 
     @SuppressLint("MissingPermission")
     override fun readSystemVoicemails(contacts: List<ContactEntry>): List<VoicemailEntry>? {
+        if (!canReadVoicemail()) return null
         val rows = mutableListOf<RawVoicemailRow>()
         val projection = arrayOf(
             VoicemailContract.Voicemails._ID,
@@ -685,6 +694,7 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
 
     @SuppressLint("MissingPermission")
     override fun markVoicemailRead(voicemailId: String): Boolean {
+        if (!hasVoicemailAccess("com.android.voicemail.permission.WRITE_VOICEMAIL")) return false
         val numericId = voicemailId.removePrefix("vm-").toLongOrNull() ?: return false
         val uri = ContentUris.withAppendedId(VoicemailContract.Voicemails.CONTENT_URI, numericId)
         val values = ContentValues().apply {
@@ -697,6 +707,7 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
 
     @SuppressLint("MissingPermission")
     override fun deleteSystemVoicemail(voicemailId: String): Boolean {
+        if (!hasVoicemailAccess("com.android.voicemail.permission.WRITE_VOICEMAIL")) return false
         val numericId = voicemailId.removePrefix("vm-").toLongOrNull() ?: return false
         val uri = ContentUris.withAppendedId(VoicemailContract.Voicemails.CONTENT_URI, numericId)
         return runCatching {
@@ -707,7 +718,7 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
     @SuppressLint("MissingPermission")
     override fun placeSystemCall(phoneNumber: String): CallPlaceOutcome {
         val dialable = phoneNumber.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
-        if (dialable.isEmpty()) return CallPlaceOutcome.IN_APP_FALLBACK
+        if (dialable.isEmpty()) return CallPlaceOutcome.FAILED
         val uri = Uri.fromParts("tel", dialable, null)
 
         if (isGranted(Manifest.permission.CALL_PHONE)) {
@@ -723,7 +734,15 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
             if (placed) return CallPlaceOutcome.TELECOM_PLACED
         }
 
-        return CallPlaceOutcome.IN_APP_FALLBACK
+        return CallPlaceOutcome.FAILED
+    }
+
+    override fun canReadVoicemail() = hasVoicemailAccess("com.android.voicemail.permission.READ_VOICEMAIL")
+
+    private fun hasVoicemailAccess(permission: String): Boolean {
+        val roles = appContext.getSystemService(RoleManager::class.java) ?: return false
+        return roles.isRoleHeld(RoleManager.ROLE_DIALER) &&
+            (Build.VERSION.SDK_INT < 31 || isGranted(permission))
     }
 
     private fun isGranted(permission: String): Boolean {
@@ -738,64 +757,95 @@ object TelecomCallBridge {
     private val _liveCall = MutableStateFlow<ActiveCallState?>(null)
     val liveCall: StateFlow<ActiveCallState?> = _liveCall.asStateFlow()
 
-    @Volatile
+    private data class TrackedCall(val callback: Call.Callback, var state: Int, val token: Long)
+
+    private val calls = linkedMapOf<Call, TrackedCall>()
+    private var nextToken = 0L
     private var currentCall: Call? = null
-
-    @Volatile
-    private var currentCallback: Call.Callback? = null
-
-    @Volatile
     private var serviceRef: AlphaInCallService? = null
+    private var muted = false
+    private var speaker = false
 
     internal fun isRingingCallState(state: Int): Boolean = state == Call.STATE_RINGING
 
-    internal fun attachService(service: AlphaInCallService?) {
+    internal fun <T> selectCall(states: Map<T, Int>): T? =
+        states.entries.filterNot { it.value == Call.STATE_DISCONNECTED || it.value == Call.STATE_DISCONNECTING }
+            .maxByOrNull {
+                when (it.value) {
+                    Call.STATE_RINGING -> 5
+                    Call.STATE_DIALING, Call.STATE_CONNECTING -> 4
+                    Call.STATE_ACTIVE -> 3
+                    Call.STATE_HOLDING -> 2
+                    else -> 1
+                }
+            }?.key
+
+    internal fun attachService(service: AlphaInCallService) {
         serviceRef = service
     }
 
+    internal fun detachService(service: AlphaInCallService) {
+        if (serviceRef !== service) return
+        calls.forEach { (call, tracked) -> runCatching { call.unregisterCallback(tracked.callback) } }
+        calls.clear()
+        serviceRef = null
+        muted = false
+        speaker = false
+        publish()
+    }
+
     internal fun onCallAdded(call: Call) {
-        unregisterCurrentCallback()
-        currentCall = call
-        val handle = call.details?.handle?.schemeSpecificPart.orEmpty()
-        val display = call.details?.callerDisplayName?.takeIf { it.isNotBlank() }
-            ?: T9DialMatcher.formatDialNumber(handle).ifBlank { "Active call" }
-        val ringing = isRingingCallState(readCallState(call))
-        _liveCall.value = ActiveCallState(
-            displayName = display,
-            phoneNumber = T9DialMatcher.formatDialNumber(handle),
-            isIncomingRinging = ringing,
-        )
+        if (call in calls) return
         val callback = object : Call.Callback() {
             override fun onStateChanged(updatedCall: Call, state: Int) {
-                if (currentCall !== updatedCall) return
-                if (state == Call.STATE_DISCONNECTED) {
-                    _liveCall.value = null
-                    return
-                }
-                _liveCall.value = _liveCall.value?.copy(
-                    isIncomingRinging = isRingingCallState(state),
-                )
+                val tracked = calls[updatedCall] ?: return
+                if (tracked.callback !== this) return
+                tracked.state = state
+                publish()
+            }
+
+            override fun onDetailsChanged(updatedCall: Call, details: Call.Details) {
+                if (calls[updatedCall]?.callback === this) publish()
             }
         }
-        currentCallback = callback
-        runCatching { call.registerCallback(callback) }
+        calls[call] = TrackedCall(callback, readCallState(call), ++nextToken)
+        call.registerCallback(callback)
+        publish()
     }
 
     internal fun onCallRemoved(call: Call) {
-        if (currentCall == call) {
-            unregisterCurrentCallback()
-            currentCall = null
-            _liveCall.value = null
-        }
+        val tracked = calls.remove(call) ?: return
+        runCatching { call.unregisterCallback(tracked.callback) }
+        publish()
     }
 
-    private fun unregisterCurrentCallback() {
-        val call = currentCall
-        val cb = currentCallback
-        currentCallback = null
-        if (call != null && cb != null) {
-            runCatching { call.unregisterCallback(cb) }
+    internal fun onAudioChanged(service: AlphaInCallService, isMuted: Boolean? = null, isSpeaker: Boolean? = null) {
+        if (service !== serviceRef) return
+        if (isMuted != null) muted = isMuted
+        if (isSpeaker != null) speaker = isSpeaker
+        _liveCall.value = _liveCall.value?.copy(isMuted = muted, isSpeakerOn = speaker)
+    }
+
+    private fun publish() {
+        val call = selectCall(calls.mapValues { it.value.state })
+        currentCall = call
+        if (call == null) {
+            _liveCall.value = null
+            return
         }
+        val tracked = calls.getValue(call)
+        val number = T9DialMatcher.formatDialNumber(call.details?.handle?.schemeSpecificPart.orEmpty())
+        val display = call.details?.callerDisplayName?.takeIf { it.isNotBlank() } ?: number.ifBlank { "Active call" }
+        _liveCall.value = ActiveCallState(
+            token = tracked.token,
+            displayName = display,
+            phoneNumber = number,
+            isIncomingRinging = isRingingCallState(tracked.state),
+            isHeld = tracked.state == Call.STATE_HOLDING,
+            connectedAtMs = call.details?.connectTimeMillis?.takeIf { tracked.state == Call.STATE_ACTIVE && it > 0L },
+            isMuted = muted,
+            isSpeakerOn = speaker,
+        )
     }
 
     @Suppress("DEPRECATION")
@@ -810,54 +860,31 @@ object TelecomCallBridge {
     fun answerActiveCall(): Boolean {
         val call = currentCall ?: return false
         return runCatching {
-            call.answer(VideoProfile.STATE_AUDIO_ONLY)
-            _liveCall.value = _liveCall.value?.copy(isIncomingRinging = false)
+            when (readCallState(call)) {
+                Call.STATE_RINGING -> call.answer(VideoProfile.STATE_AUDIO_ONLY)
+                Call.STATE_HOLDING -> call.unhold()
+                else -> return false
+            }
             true
         }.getOrDefault(false)
     }
 
     fun endOrRejectActiveCall(): Boolean {
         val call = currentCall ?: return false
-        val ringing = isRingingCallState(readCallState(call))
         return runCatching {
-            if (ringing) {
-                call.reject(false, null)
-            } else {
-                call.disconnect()
-            }
-            true
-        }.getOrDefault(false)
-    }
-
-    fun disconnectActiveCall(): Boolean = endOrRejectActiveCall()
-
-    fun setMuted(muted: Boolean) {
-        _liveCall.value = _liveCall.value?.copy(isMuted = muted)
-        runCatching { serviceRef?.setMuted(muted) }
+            if (isRingingCallState(readCallState(call))) call.reject(false, null) else call.disconnect()
+        }.isSuccess
     }
 
     fun toggleMuted(): Boolean {
         val current = _liveCall.value ?: return false
-        setMuted(!current.isMuted)
-        return true
-    }
-
-    @Suppress("DEPRECATION")
-    fun setSpeaker(enabled: Boolean) {
-        _liveCall.value = _liveCall.value?.copy(isSpeakerOn = enabled)
-        val service = serviceRef ?: return
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val route = if (enabled) CallAudioState.ROUTE_SPEAKER else CallAudioState.ROUTE_EARPIECE
-                service.setAudioRoute(route)
-            }
-        }
+        val service = serviceRef ?: return false
+        return runCatching { service.setMuted(!current.isMuted) }.isSuccess
     }
 
     fun toggleSpeaker(): Boolean {
         val current = _liveCall.value ?: return false
-        setSpeaker(!current.isSpeakerOn)
-        return true
+        return serviceRef?.requestSpeaker(!current.isSpeakerOn) == true
     }
 }
 
@@ -865,13 +892,57 @@ object TelecomCallBridge {
  * Real Android `InCallService` enabling `AlphaNativePhone` as a `ROLE_DIALER` default phone app.
  */
 class AlphaInCallService : InCallService() {
+    private var availableEndpoints: List<CallEndpoint> = emptyList()
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onCallAudioStateChanged(audioState: CallAudioState) {
+        super.onCallAudioStateChanged(audioState)
+        if (Build.VERSION.SDK_INT < 34) {
+            TelecomCallBridge.onAudioChanged(this, audioState.isMuted, audioState.route == CallAudioState.ROUTE_SPEAKER)
+        }
+    }
+
+    override fun onAvailableCallEndpointsChanged(availableEndpoints: MutableList<CallEndpoint>) {
+        this.availableEndpoints = availableEndpoints.toList()
+    }
+
+    @androidx.annotation.RequiresApi(34)
+    override fun onCallEndpointChanged(callEndpoint: CallEndpoint) {
+        TelecomCallBridge.onAudioChanged(this, isSpeaker = callEndpoint.endpointType == CallEndpoint.TYPE_SPEAKER)
+    }
+
+    override fun onMuteStateChanged(isMuted: Boolean) {
+        TelecomCallBridge.onAudioChanged(this, isMuted = isMuted)
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun requestSpeaker(enabled: Boolean): Boolean {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= 34) {
+                val endpoint = if (enabled) {
+                    availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_SPEAKER }
+                } else {
+                    availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_EARPIECE }
+                        ?: availableEndpoints.firstOrNull { it.endpointType != CallEndpoint.TYPE_SPEAKER }
+                } ?: return false
+                requestCallEndpointChange(endpoint, mainExecutor, object : OutcomeReceiver<Void?, CallEndpointException> {
+                    override fun onResult(result: Void?) = Unit
+                    override fun onError(error: CallEndpointException) = Unit
+                })
+            } else {
+                setAudioRoute(if (enabled) CallAudioState.ROUTE_SPEAKER else CallAudioState.ROUTE_WIRED_OR_EARPIECE)
+            }
+        }.isSuccess
+    }
+
     override fun onBind(intent: Intent?): android.os.IBinder? {
         TelecomCallBridge.attachService(this)
         return super.onBind(intent)
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        TelecomCallBridge.attachService(null)
+        availableEndpoints = emptyList()
+        TelecomCallBridge.detachService(this)
         return super.onUnbind(intent)
     }
 

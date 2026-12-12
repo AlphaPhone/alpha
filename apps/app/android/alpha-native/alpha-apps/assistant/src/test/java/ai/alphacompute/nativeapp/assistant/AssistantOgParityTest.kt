@@ -258,6 +258,12 @@ class AssistantOgParityTest {
         assertFalse(store.uiState.value.isVoiceMicMuted)
         assertFalse(store.uiState.value.isSpeakerMuted)
 
+        voice.rmsCallback?.invoke(1.5f)
+        assertEquals(1f, store.uiState.value.voiceRmsLevel, 0.001f)
+        for (invalid in listOf(Float.NaN, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY, -0.1f)) {
+            voice.rmsCallback?.invoke(invalid)
+            assertEquals(0f, store.uiState.value.voiceRmsLevel, 0.001f)
+        }
         voice.rmsCallback?.invoke(0.75f)
         assertEquals(0.75f, store.uiState.value.voiceRmsLevel, 0.001f)
 
@@ -296,6 +302,66 @@ class AssistantOgParityTest {
         store.closeVoiceSheet()
         assertFalse(store.uiState.value.isVoiceSheetOpen)
         assertEquals(VoiceUiPhase.IDLE, store.uiState.value.voicePhase)
+    }
+
+    @Test
+    fun micMuteDiscardsUnsentWordsAndIgnoresThePreviousRecognizerAfterRestart() {
+        val voice = LevelFakeVoiceBridge()
+        val store = AssistantStore(RecordingTransport(), voiceBridge = voice)
+        store.openVoiceSheet { _, _ -> error("retired final cannot send") }
+        val retired = voice.finalCallback
+        val partial = voice.partialCallback
+        val level = voice.rmsCallback
+        partial?.invoke("Discard this")
+        store.toggleVoiceMicMuted()
+        assertEquals("", store.uiState.value.voiceTranscript)
+        store.toggleVoiceMicMuted()
+        partial?.invoke("Stale partial")
+        level?.invoke(0.88f)
+        retired?.invoke("Stale final")
+        assertEquals(0f, store.uiState.value.voiceRmsLevel, 0.001f)
+        assertEquals(VoiceUiPhase.LISTENING, store.uiState.value.voicePhase)
+        assertEquals(AssistantVoiceHandoff("", false), store.handOffVoice {})
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aNonDuplexMicWaitsForTheActualReplyEndAndResumesOnlyOnce() = runTest {
+        val gate = CompletableDeferred<AssistantAgentReply>()
+        val voice = LevelFakeVoiceBridge()
+        val speech = FakeSpeechOutput()
+        val store = AssistantStore(RecordingTransport { _, _ -> gate.await() }, voiceBridge = voice, speechOutput = speech)
+        store.openVoiceSheet()
+        val sending = launch { store.submitPrompt("Test", fromVoice = true) }
+        advanceUntilIdle()
+        store.toggleVoiceMicMuted()
+        assertEquals(VoiceUiPhase.THINKING, store.uiState.value.voicePhase)
+        gate.complete(AssistantAgentReply(text = "This is my reply."))
+        sending.join()
+        store.toggleVoiceMicMuted()
+        store.toggleVoiceMicMuted()
+        assertEquals(VoiceUiPhase.SPEAKING, store.uiState.value.voicePhase)
+        assertEquals(1, voice.beginCalls)
+        speech.lastOnDone?.invoke()
+        assertEquals(VoiceUiPhase.LISTENING, store.uiState.value.voicePhase)
+        speech.lastOnError?.invoke()
+        assertEquals(2, voice.beginCalls)
+    }
+
+    @Test
+    fun aFailedVoiceTurnRemainsMutedUntilTheOwnerResumes() = runTest {
+        val voice = LevelFakeVoiceBridge()
+        val store = AssistantStore(RecordingTransport { _, _ -> error("offline") }, voiceBridge = voice)
+        store.openVoiceSheet()
+        store.submitPrompt("Test", fromVoice = true)
+        assertEquals("offline", store.uiState.value.lastError)
+        assertEquals(VoiceUiPhase.MUTED, store.uiState.value.voicePhase)
+        assertTrue(store.uiState.value.isVoiceMicMuted)
+        assertNull(store.handOffVoice {})
+        assertEquals(1, voice.beginCalls)
+        store.toggleVoiceMicMuted()
+        assertEquals(2, voice.beginCalls)
+        assertEquals(VoiceUiPhase.LISTENING, store.uiState.value.voicePhase)
     }
 
     @Test

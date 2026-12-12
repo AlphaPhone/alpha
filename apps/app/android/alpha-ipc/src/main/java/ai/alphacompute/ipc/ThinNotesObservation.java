@@ -1511,7 +1511,8 @@ public final class ThinNotesObservation {
     }
 
     private static boolean workflowClockDraft(List<Control> controls) {
-        Set<String> seen = new HashSet<>(controls.stream().map(Control::label).toList());
+        Set<String> seen = new HashSet<>();
+        for (Control control : controls) seen.add(control.label());
         boolean alarmFields = seen.contains("Alarm time") || seen.contains("Alarm label")
             || WORKFLOWS_REPEAT_DAYS.stream().anyMatch(seen::contains);
         boolean snoozeField = seen.contains("Snooze minutes");
@@ -1688,7 +1689,8 @@ public final class ThinNotesObservation {
             case "reminders" -> {
                 if (!APP_ACTION.equals(profile.carrier()) || !"reminders-list-draft".equals(offer.layer())) yield null;
                 var actions = offer.controls().stream().map(Control::label)
-                    .filter(name -> "Save list".equals(name) || "Create list".equals(name)).toList();
+                    .filter(name -> "Save list".equals(name) || "Create list".equals(name))
+                    .collect(java.util.stream.Collectors.toList());
                 yield actions.size() == 1 ? actions.get(0) : null;
             }
             default -> null;

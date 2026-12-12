@@ -3,7 +3,8 @@
     <queries>
         <package android:name="ai.alphacompute.playinstaller" />
         <package android:name="app.grapheneos.gmscompat" />
-        <package android:name="com.google.android.gsf" />
+        <package android:name="app.grapheneos.gmscompat.config" />
+        <package android:name="app.grapheneos.gmscompat.lib" />
         <package android:name="com.google.android.gms" />
         <package android:name="com.android.vending" />
         <intent>

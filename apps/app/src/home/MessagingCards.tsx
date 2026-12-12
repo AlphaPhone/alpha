@@ -1,4 +1,4 @@
-// spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"; spec/app/home/cards.md, "A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed"
+// spec/app/home/cards.md, "Telegram, Slack and Signal show unread counts and up to two previews only for connected accounts with unread rows, and label stale data"; spec/app/home/cards.md, "Cards open their own apps, including Signal, with Calendar for agenda, Inbox for mail and Workflows for the brief. Only agenda retries a failed calendar read"
 import { HomeCard, HomeCardFoot, type HomeCardMeta, HomeCardLines } from "@repo/ui";
 import { Hash, MessageCircle, Send } from "lucide-react";
 import type { ReactNode } from "react";

@@ -318,6 +318,7 @@ effect function pinned(at: Point): Ev!!Atlas {
 }
 
 // spec/app/maps/index.md, "Routes are asked for the place on screen, under the trip's newest ticket"
+// spec/app/maps/navigation.md, "Story: Reroute"
 effect function planned(ticket: number, origin: Origin, travel: Travel, place: number, start: Point): Ev!!(Cloud | Time | Screen.Machine | Atlas) {
   const store = try Atlas
   const from = origin === "MyLocation" ? store.snapshot().here?.at : origin === "Unset" ? undefined : start
@@ -335,8 +336,13 @@ effect function planned(ticket: number, origin: Origin, travel: Travel, place: n
       }))
     const first = ways[0]
     if (first === undefined) throw new Unanswered({ cause: "the provider returned no route" })
+    const turns = Math.max(1, first.turns.length)
+    const current = try (try Screen.Machine).get()
+    if (!Screen.canAnswerRoute(current, ticket, true, turns, ways.length)) {
+      return { type: "answerRoute", ticket, ok: false, turns: 0, routes: 0 }
+    }
     store.routed(ticket, ways)
-    return { type: "answerRoute", ticket, ok: true, turns: Math.max(1, first.turns.length), routes: ways.length }
+    return { type: "answerRoute", ticket, ok: true, turns, routes: ways.length }
   } catch () => ({ type: "answerRoute", ticket, ok: false, turns: 0, routes: 0 })
 }
 
@@ -610,6 +616,7 @@ function carry(fx: Out): Job<Ev, Cloud | Time | Location | NetworkLocation | Nav
 }
 
 // spec/app/maps/index.md, "Cloud's wait holds the screen's requests until it ends, and its end lets them go again"; spec/app/maps/index.md, "A finger held still on the map for half a second drops a pin there, never during guidance"
+// spec/app/maps/index.md, "Story: Keep the trip's and the connection's rules"
 const screen = reacting(Screen, {
   carry,
   open: restored(),

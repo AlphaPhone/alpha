@@ -8,6 +8,7 @@ import ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider;
+import ai.alphacompute.alphaphone.widget.AlphaWidgetTheme;
 import ai.eliza.os.agent.AgentService;
 import ai.eliza.os.agent.ChannelPolicy.CallerKind;
 import ai.eliza.plugins.signin.CloudRequestPolicy;
@@ -15,6 +16,9 @@ import ai.eliza.plugins.signin.CloudRequests;
 import ai.eliza.plugins.signin.DeviceCustody;
 import ai.eliza.plugins.signin.LargeBodyGrant;
 import android.Manifest;
+import android.appwidget.AppWidgetManager;
+import android.appwidget.AppWidgetProvider;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -46,6 +50,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -101,7 +106,10 @@ public final class AlphaHeadlessWidgetSync {
     private final IntSupplier unreadSmsCounter;
     private final LongSupplier clockMs;
     private final AtomicBoolean started = new AtomicBoolean(false);
-    private final AtomicBoolean syncInFlight = new AtomicBoolean(false);
+    private static final SyncReport NO_UPDATES = new SyncReport(false, false, false, false, false);
+    private final AtomicBoolean syncQueued = new AtomicBoolean(false);
+    private final Object publication = new Object();
+    private volatile long revision;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(task -> {
         Thread thread = new Thread(task, "AlphaHeadlessWidgetSync");
         thread.setDaemon(true);
@@ -122,7 +130,7 @@ public final class AlphaHeadlessWidgetSync {
                     appCtx,
                     AlphaHeadlessWidgetSync::defaultAgentRequest,
                     new DefaultCloudRequester(appCtx),
-                    () -> AgentService.channel().policy().serving(),
+                    () -> AlphaAgentService.servingSession(appCtx) != null,
                     () -> readUnreadSmsCount(appCtx),
                     System::currentTimeMillis
                 );
@@ -160,6 +168,7 @@ public final class AlphaHeadlessWidgetSync {
     public void start() {
         if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
         if (!started.compareAndSet(false, true)) return;
+        custodyChanged();
         readySub = AlphaAgentService.onReady(this::triggerSyncAsync);
         try {
             mailChangeSub = InboxNoticeDelivery.subscribeChanges(appContext, this::triggerSyncAsync);
@@ -172,13 +181,27 @@ public final class AlphaHeadlessWidgetSync {
             SYNC_INTERVAL_MS,
             TimeUnit.MILLISECONDS
         );
-        if (isServing.getAsBoolean()) {
-            triggerSyncAsync();
+    }
+
+    public void custodyChanged() {
+        synchronized (publication) {
+            revision++;
+            var cache = appContext.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+            cache.edit().clear().apply();
+            try {
+                AlphaWidgetTheme.refreshAllWidgets(appContext);
+            } catch (RuntimeException unavailable) {
+                Log.w(TAG, "Widget host unavailable while retiring old summaries");
+            }
         }
+        triggerSyncAsync();
     }
 
     public void stop() {
         if (!started.compareAndSet(true, false)) return;
+        synchronized (publication) {
+            revision++;
+        }
         if (readySub != null) {
             try {
                 readySub.close();
@@ -199,46 +222,70 @@ public final class AlphaHeadlessWidgetSync {
         }
     }
 
+    public static void onWidgetUpdate(Context context) {
+        if (BuildConfig.ALPHA_CORE_HEADLESS) shared(context).triggerSyncAsync();
+    }
+
     public void triggerSyncAsync() {
-        if (scheduler.isShutdown()) return;
-        scheduler.execute(this::syncOnceSafe);
+        if (!started.get() || !syncQueued.compareAndSet(false, true)) return;
+        scheduler.execute(() -> {
+            syncQueued.set(false);
+            syncOnceSafe();
+        });
     }
 
     private void syncOnceSafe() {
-        if (!isServing.getAsBoolean()) return;
-        if (!syncInFlight.compareAndSet(false, true)) return;
+        if (!started.get()) return;
         try {
-            syncOnce();
+            var manager = AppWidgetManager.getInstance(appContext);
+            if (manager == null) return;
+            syncOnce(provider -> {
+                int[] ids = manager.getAppWidgetIds(new ComponentName(appContext, provider));
+                return ids != null && ids.length > 0;
+            });
         } catch (RuntimeException failure) {
             Log.w(TAG, "Headless widget sync failed: " + failure.getMessage());
-        } finally {
-            syncInFlight.set(false);
         }
     }
 
     public SyncReport syncOnce() {
-        if (!isServing.getAsBoolean()) {
-            return new SyncReport(false, false, false, false, false);
-        }
-        JSONObject calendarJson = getJson("/api/lifeops/calendar/feed");
-        JSONObject remindersJson = getJson("/api/alpha/reminders");
-        JSONObject notesJson = getJson("/api/notes/state");
-        JSONObject clockJson = getJson("/api/alpha/clock");
-        JSONObject slackJson = getJson("/api/slack/accounts");
-        ChannelSummary slackSummary = fetchSlackSummary(slackJson);
-        JSONObject telegramJson = getJson("/api/telegram/account/chats?limit=20");
-        JSONObject signalJson = getJson("/api/signal/account/chats?limit=20");
-        MailSummary cloudMail = fetchCloudMailSummary();
-        JSONObject notificationsJson = cloudMail == null
+        return syncOnce(provider -> true);
+    }
+
+    SyncReport syncOnce(Predicate<Class<? extends AppWidgetProvider>> placed) {
+        boolean day = placed.test(AlphaDayWidgetProvider.class);
+        boolean brief = placed.test(AlphaBriefWidgetProvider.class);
+        boolean comms = placed.test(AlphaCommsWidgetProvider.class);
+        boolean mail = placed.test(AlphaMailWidgetProvider.class);
+        boolean clock = placed.test(AlphaClockWidgetProvider.class);
+        if (!day && !brief && !comms && !mail && !clock) return NO_UPDATES;
+        long requested = revision;
+        long epoch = AgentService.channel().policy().servingEpoch();
+        if (!isServing.getAsBoolean()) return NO_UPDATES;
+        JSONObject calendarJson = day ? getJson("/api/lifeops/calendar/feed") : null;
+        JSONObject remindersJson = day || brief ? getJson("/api/alpha/reminders") : null;
+        JSONObject notesJson = brief ? getJson("/api/notes/state") : null;
+        JSONObject clockJson = clock ? getJson("/api/alpha/clock") : null;
+        ChannelSummary slackSummary = comms ? fetchSlackSummary(getJson("/api/slack/accounts")) : null;
+        JSONObject telegramJson = comms ? getJson("/api/telegram/account/chats?limit=20") : null;
+        JSONObject signalJson = comms ? getJson("/api/signal/account/chats?limit=20") : null;
+        MailSummary cloudMail = mail ? fetchCloudMailSummary() : null;
+        JSONObject notificationsJson = mail && cloudMail == null
             ? getJson("/api/notifications?nativeTransport=true&limit=30")
             : null;
 
-        boolean dayUpdated = updateDayWidget(calendarJson, remindersJson);
-        boolean briefUpdated = updateBriefWidget(notesJson, remindersJson);
-        boolean commsUpdated = updateCommsWidget(slackSummary, telegramJson, signalJson);
-        boolean mailUpdated = updateMailWidget(cloudMail, notificationsJson);
-        boolean clockUpdated = updateClockWidget(clockJson);
-        return new SyncReport(dayUpdated, briefUpdated, commsUpdated, mailUpdated, clockUpdated);
+        int smsUnread = comms ? Math.max(0, unreadSmsCounter.getAsInt()) : 0;
+        if (!isServing.getAsBoolean()) return NO_UPDATES;
+        synchronized (publication) {
+            if (revision != requested || AgentService.channel().policy().servingEpoch() != epoch) return NO_UPDATES;
+            return new SyncReport(
+                day && updateDayWidget(calendarJson, remindersJson),
+                brief && updateBriefWidget(notesJson, remindersJson),
+                comms && updateCommsWidget(slackSummary, telegramJson, signalJson, smsUnread),
+                mail && updateMailWidget(cloudMail, notificationsJson),
+                clock && updateClockWidget(clockJson)
+            );
+        }
     }
 
     private boolean updateDayWidget(JSONObject calendarJson, JSONObject remindersJson) {
@@ -308,8 +355,7 @@ public final class AlphaHeadlessWidgetSync {
         return true;
     }
 
-    private boolean updateCommsWidget(ChannelSummary slack, JSONObject telegramJson, JSONObject signalJson) {
-        int smsUnread = Math.max(0, unreadSmsCounter.getAsInt());
+    private boolean updateCommsWidget(ChannelSummary slack, JSONObject telegramJson, JSONObject signalJson, int smsUnread) {
         if (!slack.available() && telegramJson == null && signalJson == null && smsUnread == 0) {
             return false;
         }

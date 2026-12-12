@@ -17,11 +17,15 @@ const bound = "15 seconds"
 /** Ask the agent to warm its model, if its status says it can answer and no sensitive screen shows, with the enrolled device's headers. */
 effect function warmUp(trigger: WarmTrigger): void!!(Agent | MediaReview | Conversation) {
   const answering = ask(Agent, HttpClientRequest.get("/api/status"), Answering) catch () => ({ canRespond: false })
-  const { context } = try (try Conversation).get()
+  const conversation = try Conversation
+  const { context } = try conversation.get()
   if (!asksWarmUp(trigger, answering.canRespond, context.sensitive)) return
-  const enrolled = try (try MediaReview).session()
   const { runtime } = try Agent
-  try ignore(tryPromise(() => runtime.request("/api/turns/warm", {}, enrolled?.headers)))
+  const headers = try (try MediaReview).warmHeaders()
+  if (headers === undefined) return
+  const current = (try conversation.get()).context
+  if (current.revision !== context.revision || !asksWarmUp(trigger, answering.canRespond, current.sensitive)) return
+  try ignore(tryPromise(() => runtime.request("/api/turns/warm", {}, headers)))
 }
 
 /** One warm-up of the agent and of the locator, each detached and bounded as a whole: no trigger and no screen waits for them, and neither outlives its bound. */

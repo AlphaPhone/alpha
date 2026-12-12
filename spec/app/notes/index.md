@@ -25,7 +25,9 @@ over an empty list, never a blank screen.
 
 > As the owner, I want my notes listed with the pinned ones first, narrowed
 > to a folder when I ask, my unsaved draft on top, and to be told plainly
-> when they cannot be reached or there are none.
+> when they cannot be reached or there are none. From the lock screen
+> I can start a quick note. I must unlock before the phone opens my
+> notes, lists their contents or opens a previous draft.
 
 ### The list holds the owner it shows, the notes and folders it last read with the store's revision, the folder it is narrowed to, and the folder numbers that are gone
 

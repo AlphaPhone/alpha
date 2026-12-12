@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.alphaphone.AlphaLocalSpeechPlugin.Storage;
 import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
@@ -36,18 +37,31 @@ public final class AlphaCoreSpeechHost implements AutoCloseable {
     private volatile boolean closed;
 
     public AlphaCoreSpeechHost(Context context, EventSink sink) {
-        this(context, sink, on -> {});
+        this(context, sink, on -> {}, Storage.BROKER);
+    }
+
+    public static AlphaCoreSpeechHost forOverlay(Context context, EventSink sink) {
+        return new AlphaCoreSpeechHost(context, sink, on -> {}, Storage.OVERLAY);
     }
 
     /** {@code keepScreenOn} keeps the window that shows this host's speech awake while Talk holds the engine. */
     public AlphaCoreSpeechHost(Context context, EventSink sink, Consumer<Boolean> keepScreenOn) {
+        this(context, sink, keepScreenOn, Storage.SHEET);
+    }
+
+    private AlphaCoreSpeechHost(Context context, EventSink sink, Consumer<Boolean> keepScreenOn, Storage storage) {
         Context appContext = context.getApplicationContext();
-        this.localSpeech = new HeadlessLocalSpeech(appContext, (event, data) -> sink.emit("AlphaVoiceCloud", event, data), keepScreenOn);
+        this.localSpeech = new HeadlessLocalSpeech(appContext, (event, data) -> sink.emit("AlphaVoiceCloud", event, data), keepScreenOn, storage);
         this.cloudSpeech = new HeadlessCloudSpeech(appContext, (event, data) -> sink.emit("ElizaCloudSpeech", event, data));
-        this.localMethods = indexPluginMethods(AlphaLocalSpeechPlugin.class);
+        this.localMethods = indexPluginMethods(storage == Storage.OVERLAY ? HeadlessLocalSpeech.class : AlphaLocalSpeechPlugin.class);
         this.cloudMethods = indexPluginMethods(AlphaCloudSpeechPlugin.class);
-        this.localSpeech.load();
-        this.cloudSpeech.load();
+        try {
+            this.localSpeech.load();
+            this.cloudSpeech.load();
+        } catch (RuntimeException unavailable) {
+            close();
+            throw unavailable;
+        }
     }
 
     /** Invokes a {@code AlphaVoiceCloud} or {@code ElizaCloudSpeech} method headlessly. */
@@ -166,15 +180,26 @@ public final class AlphaCoreSpeechHost implements AutoCloseable {
             : PermissionState.DENIED;
     }
 
-    private static final class HeadlessLocalSpeech extends AlphaLocalSpeechPlugin {
+    static final class HeadlessLocalSpeech extends AlphaLocalSpeechPlugin {
         private final Context appContext;
         private final BiConsumer<String, JSONObject> events;
         private final Consumer<Boolean> screen;
 
-        HeadlessLocalSpeech(Context appContext, BiConsumer<String, JSONObject> events, Consumer<Boolean> screen) {
+        HeadlessLocalSpeech(Context appContext, BiConsumer<String, JSONObject> events, Consumer<Boolean> screen, Storage storage) {
+            super(storage);
             this.appContext = appContext;
             this.events = events;
             this.screen = screen;
+        }
+
+        @PluginMethod public void discardRecording(PluginCall call) {
+            String id = call.getString("recordingId");
+            if (id == null || id.isBlank()) {
+                call.reject("Missing recording ID");
+                return;
+            }
+            if (recording().selected(id) != null) recording().discard(id);
+            call.resolve();
         }
 
         @Override protected void keepScreenOn(boolean on) {

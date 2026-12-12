@@ -1,5 +1,6 @@
 (() => {
 const P = (window.AlphaProto = window.AlphaProto || {});
+P.nativeSuite = new URLSearchParams(window.location.search).get("build") === "native";
 
 /** Exact 20 canonical Alpha built-in views */
 const VIEW_ORDER = [
@@ -109,6 +110,8 @@ const SCENARIOS = [
   ["voice", "Voice Session"],
   ["dictation", "Voice Dictation"],
   ["startup", "Startup Access"],
+  ["assistant-only", "Assistant entry"],
+  ["text-ask", "Ask Alpha from Android"],
   ["startup-failure", "Startup Failure"],
   ["update", "System Update"],
   ["field-updater", "Enable system updates"],
@@ -221,7 +224,7 @@ function drawsAppBack(view, isDetail = false) {
 function askAlphaDrawn(S) {
   if (!S) return true;
   if (S.startupFailure || S.startupSignInOpen || S.startupAccessOpen || S.updateHolding) return false;
-  if (S.assistantDetent === "Bar" && S.view === "Signal") return false;
+  if (!P.nativeSuite && S.assistantDetent === "Bar" && S.view === "Signal") return false;
   return true;
 }
 
@@ -232,10 +235,14 @@ const ui = {
   icon: (name, cls = "ico") => (P.icon ? P.icon(name, cls) : ""),
   alphaMark: (cls = "") => (P.alphaMark ? P.alphaMark(cls) : ""),
 
-  header({ title, detail = false, back, backAct = "back", backLabel = "Back", leading = "", titleControl = "", actions = "", view, id }) {
+  native(label, review = false) {
+    return P.nativeSuite && label ? { "data-native-control": label, "data-native-review": review ? "true" : undefined } : {};
+  },
+
+  header({ title, detail = false, back, backAct = "back", backLabel = "Back", backAttrs, leading = "", titleControl = "", actions = "", view, id }) {
     const showBack = back !== undefined ? back : drawsAppBack(view, detail);
     const leadHtml = leading || (showBack
-      ? `<button type="button" class="icon-btn" data-act="${esc(backAct)}" aria-label="${esc(backLabel)}"${id ? ` data-proto-id="${esc(id)}-back"` : ""}>${ui.icon("chevronLeft")}</button>`
+      ? `<button type="button" class="icon-btn" data-act="${esc(backAct)}" aria-label="${esc(backLabel)}"${attrStr(backAttrs)}${id ? ` data-proto-id="${esc(id)}-back"` : ""}>${ui.icon("chevronLeft")}</button>`
       : "");
     const firstNoBack = !detail && !leadHtml && !titleControl;
     return `<header class="app-header${detail ? " detail" : ""}${firstNoBack ? " first-no-back" : ""}${titleControl ? " has-title-control" : ""}"${id ? ` data-proto-id="${esc(id)}"` : ""}>
@@ -337,7 +344,7 @@ const ui = {
         const label = Array.isArray(item) ? item[1] : item.label;
         const ico = Array.isArray(item) ? item[2] : item.icon;
         const isActive = val === active;
-        return `<button type="button" class="tab-trigger${isActive ? " active" : ""}" role="tab" aria-selected="${isActive}" data-act="${esc(act)}" data-${esc(attrKey)}="${esc(val)}"${id ? ` data-proto-id="${esc(id)}-${esc(String(val).toLowerCase().replace(/[^a-z0-9]+/g, "-"))}"` : ""}>${ico ? ui.icon(ico, "ico-sm") : ""}${esc(label)}</button>`;
+        return `<button type="button" class="tab-trigger${isActive ? " active" : ""}" role="tab" aria-selected="${isActive}" data-act="${esc(act)}" data-${esc(attrKey)}="${esc(val)}"${attrStr(Array.isArray(item) ? item[3] : item.attrs)}${id ? ` data-proto-id="${esc(id)}-${esc(String(val).toLowerCase().replace(/[^a-z0-9]+/g, "-"))}"` : ""}>${ico ? ui.icon(ico, "ico-sm") : ""}${esc(label)}</button>`;
       }).join("")}
     </div>`;
   },
@@ -383,12 +390,12 @@ const ui = {
     return `<div class="progress-track" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"${label ? ` aria-label="${esc(label)}"` : ""}${id ? ` data-proto-id="${esc(id)}"` : ""}><div class="progress-fill" style="width:${pct}%"></div></div>`;
   },
 
-  sheet({ title, description = "", body = "", actions = "", closeAct = "", scrimAct = "", aboveDock = true, id }) {
+  sheet({ title, description = "", body = "", actions = "", closeAct = "", closeAttrs, scrimAct = "", aboveDock = true, id }) {
     return `<div class="modal-scrim${aboveDock ? " above-dock" : ""}"${scrimAct ? ` data-act="${esc(scrimAct)}"` : ""}${id ? ` data-proto-id="${esc(id)}-scrim"` : ""}>
       <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}" data-stop="1"${id ? ` data-proto-id="${esc(id)}"` : ""}>
         <div class="modal-sheet-head">
           <h2 class="modal-sheet-title">${esc(title)}</h2>
-          ${closeAct ? ui.iconBtn({ icon: "x", ariaLabel: `Close ${title}`, act: closeAct, id: id ? `${id}-close` : undefined }) : ""}
+          ${closeAct ? ui.iconBtn({ icon: "x", ariaLabel: `Close ${title}`, act: closeAct, attrs: closeAttrs, id: id ? `${id}-close` : undefined }) : ""}
         </div>
         ${description ? `<p class="modal-sheet-desc">${esc(description)}</p>` : ""}
         ${body}
@@ -523,8 +530,8 @@ function renderConfirmDialog(S) {
     description: c.description || "",
     scrimAct: "shell-confirm-cancel",
     actions: [
-      ui.button({ label: c.cancelLabel || "Cancel", variant: "secondary", act: "shell-confirm-cancel", id: "confirm-cancel-btn" }),
-      ui.button({ label: c.confirmLabel || "Confirm", variant: c.danger ? "destructive" : "primary", act: "shell-confirm-ok", id: "confirm-ok-btn" }),
+      ui.button({ label: c.cancelLabel || "Cancel", variant: "secondary", act: "shell-confirm-cancel", id: c.cancelId || "confirm-cancel-btn" }),
+      ui.button({ label: c.confirmLabel || "Confirm", variant: c.danger ? "destructive" : "primary", act: "shell-confirm-ok", id: c.confirmId || "confirm-ok-btn" }),
     ].join(""),
   });
 }
@@ -591,11 +598,13 @@ function bootPrototype(config = {}) {
       return;
     }
     if (!VIEWS[view]) return;
+    if (S.confirmDialog?.id === "screen-review") S.confirmDialog = null;
     if (S.view !== view) {
       const nextTrail = [...S.trail.filter((v) => v !== view), view];
       S.trail = nextTrail.slice(-MAX_TRAIL);
     }
     S.view = view;
+    if (S.home) S.home.options = false;
     S.drawerOpen = false;
     S.shadeOpen = false;
     S.dockPill = view !== "Home" && view !== "Browser";
@@ -707,42 +716,72 @@ function bootPrototype(config = {}) {
     if (match.scenario) applyScenario(match.scenario);
   }
 
+  function fullyPlaced(el, viewport, bounds) {
+    if (bounds.width < 1 || bounds.height < 1) return false;
+    const fits = (clip, x, y) =>
+      (!x || (bounds.left + 1 >= clip.left && bounds.right - 1 <= clip.right)) &&
+      (!y || (bounds.top + 1 >= clip.top && bounds.bottom - 1 <= clip.bottom));
+    if (!fits(viewport, true, true)) return false;
+    for (let parent = el; parent && !parent.classList.contains("phone-main"); parent = parent.parentElement) {
+      const css = getComputedStyle(parent);
+      if (css.visibility !== "visible" || css.opacity === "0" || (css.pointerEvents === "none" &&
+          !(parent === el && el.matches("[data-native-control]:disabled,[data-native-control][aria-disabled=true]")))) return false;
+      if (parent !== el && (css.overflowX !== "visible" || css.overflowY !== "visible") &&
+          !fits(parent.getBoundingClientRect(), css.overflowX !== "visible", css.overflowY !== "visible")) return false;
+    }
+    return true;
+  }
+
+  const signedViews = new Set(["Calendar", "Clock", "Contacts", "Reminders", "Wallet", "Browser", "Camera", "Photos", "Files", "Notes", "Maps", "Workflows", "Signal", "Phone", "Messages", "Slack", "Telegram", "Inbox", "Home", "Settings"]);
   function screenControls() {
+    if (S.view === "Drive") return;
+    const native = P.nativeSuite && signedViews.has(S.view);
     const phone = root.querySelector(".phone-main");
     if (!phone || S.shadeOpen || S.sharePanel || S.confirmDialog || S.assistant.composerMode === "sensitive" ||
-        S.view === "Signal" || !askAlphaDrawn(S)) return;
+        (S.view === "Signal" && !native) || !askAlphaDrawn(S)) return;
     const front = [...phone.querySelectorAll('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]')]
       .filter(el => !el.closest('.asst-sheet-scrim,.asst-typing-scrim,[data-proto-id="screen-review"],[hidden],[inert],[aria-hidden="true"]') && el.getClientRects().length).at(-1);
-    const page = front || phone.querySelector(".view-layer");
+    const page = front || phone.querySelector(native ? ".view-layer, .full-overlay-pane[data-native-title]" : ".view-layer");
     if (!page || page.closest('[data-proto-id^="asst-"],[data-proto-id^="pw-"],[data-proto-id^="approval"]') ||
         page.querySelector('[type="password"],[autocomplete="one-time-code"],[data-input^="pw-"],[data-input*="signin"],[data-input*="stepup"],[data-proto-id="approvals-body"]') ||
-        (S.view === "Wallet" && front)) return;
+        (S.view === "Wallet" && front && !native)) return;
+    if (native && page.hasAttribute("data-screen-withheld")) return;
     const controls = [];
+    let contactRows = 0;
     const candidates = page.querySelectorAll('button[data-act],[role="button"][data-act],[role="tab"][data-act],[role="switch"][data-act],input[data-input],textarea[data-input],select[data-change]');
     const viewport = phone.getBoundingClientRect();
+    const fixedTitle = page.dataset.nativeTitle || page.querySelector("[data-native-title]")?.dataset.nativeTitle;
+    const limit = { Notes: 60, Photos: 16, Messages: 16, Phone: fixedTitle === "Keypad" ? 18 : 17 }[S.view];
     for (const el of candidates) {
       const field = el.matches("input,textarea,select");
       const action = el.dataset.act || el.dataset.input || el.dataset.change || "";
       if (!action || action === "noop" || /^(?:asst|voice|dictation|pw|startup|approval|proto|signal-alpha)-/.test(action)) continue;
-      if (S.view === "Wallet" && !["wallet-tab", "wallet-open-receive"].includes(action)) continue;
+      if (native && !el.dataset.nativeControl) continue;
+      if (!native && S.view === "Wallet" && !["wallet-tab", "wallet-open-receive"].includes(action)) continue;
       if (el.closest('[inert],[hidden],[aria-hidden="true"],[data-secret],[data-screen-withheld]') ||
           el.matches('[type="hidden"],[type="file"],[type="password"],[type="checkbox"],[type="radio"]') ||
           !el.getClientRects().length || getComputedStyle(el).visibility !== "visible") continue;
       const bounds = el.getBoundingClientRect();
-      if (bounds.width <= 0 || bounds.height <= 0 || bounds.bottom <= viewport.top || bounds.top >= viewport.bottom ||
-          bounds.right <= viewport.left || bounds.left >= viewport.right) continue;
+      if (!fullyPlaced(el, viewport, bounds)) continue;
+      if (native && S.view === "Contacts" && el.dataset.nativeControl.startsWith("Open contact in position ") &&
+          (!/^Open contact in position (?:[1-9]|[1-5][0-9]|60)$/.test(el.dataset.nativeControl) || ++contactRows > 11)) continue;
       const labelled = (el.getAttribute("aria-labelledby") || "").split(/\s+/).map(id => document.getElementById(id)?.textContent).join(" ").trim();
-      const name = (el.getAttribute("aria-label") || labelled || el.labels?.[0]?.innerText ||
+      const name = native ? el.dataset.nativeControl : (el.getAttribute("aria-label") || labelled || el.labels?.[0]?.innerText ||
         el.querySelector(".home-tile-label,.list-row-title")?.innerText || el.placeholder || el.innerText || el.title || "").replace(/\s+/g, " ").trim();
       if (!name || name.length > 120 || (field && /password|passcode|recovery|verification code|one.time code|secret|private key|card number|security code|\bpin\b|token|api key/i.test(name + " " + action))) continue;
       const disabled = el.matches(':disabled,[readonly],[aria-disabled="true"]');
-      controls.push({ el, name, field, disabled });
+      if (native && controls.length >= limit) break;
+      const choice = native && !field && (S.view === "Settings" || S.view === "Workflows");
+      const detail = choice ? el.getAttribute("aria-checked") === "true" ? "on" : el.getAttribute("aria-checked") === "false" ? "off"
+        : el.getAttribute("aria-pressed") === "true" ? "selected" : "" : "";
+      controls.push({ el, name, field, disabled, detail });
     }
     const names = new Set(controls.map(control => control.name.toLowerCase()));
     const assigned = new Set();
     for (const control of controls) {
       let label = control.name;
       if (assigned.has(label.toLowerCase())) {
+        if (native) return;
         let i = 2;
         do label = control.name + " (" + i++ + ")";
         while (names.has(label.toLowerCase()) || assigned.has(label.toLowerCase()));
@@ -750,8 +789,10 @@ function bootPrototype(config = {}) {
       assigned.add(label.toLowerCase());
       control.label = label;
     }
-    const title = S.view === "Wallet" ? "Wallet sections" : front?.getAttribute("aria-label") || page.querySelector("h1")?.innerText || S.view;
-    return { page, title, controls };
+    const title = native ? fixedTitle || (S.view === "Wallet" && !front ? "Wallet sections" : S.view)
+      : S.view === "Wallet" ? "Wallet sections" : front?.getAttribute("aria-label") || page.querySelector("h1")?.innerText || S.view;
+    if (native && !controls.length && !fixedTitle) return;
+    return { page, title, controls, native };
   }
 
   function screenReply(text) {
@@ -762,7 +803,8 @@ function bootPrototype(config = {}) {
     const seen = screenControls();
     if (!seen) return "I can’t use this screen.";
     if (read) {
-      const labels = seen.controls.map(({ label, field, disabled }) => label + (field ? " (field)" : "") + (disabled ? " (disabled)" : ""));
+      const labels = seen.controls.map(({ label, field, disabled, detail }) =>
+        label + (field ? " (field)" : "") + (detail ? " (" + detail + ")" : "") + (disabled ? " (disabled)" : ""));
       return seen.title + (labels.length ? "\n\n" + labels.join(", ") : "\n\nNo controls are available.");
     }
     const requested = (press || fill)[1].trim().toLowerCase();
@@ -770,10 +812,25 @@ function bootPrototype(config = {}) {
     const target = find(seen);
     if (!target) return "I couldn’t find that available control on this screen.";
     const value = fill?.[2];
+    if (seen.native && S.view === "Wallet" && fill && !P.acceptWalletFill?.(target.label, value)) {
+      return "That value isn’t available for this pass field.";
+    }
+    if (seen.native && S.view === "Browser" && fill && !P.acceptBrowserFill?.(target.label, value)) {
+      return "That value isn’t available for this Browser field.";
+    }
+    if (seen.native && S.view === "Workflows" && fill && !P.acceptWorkflowFill?.(target.label, value)) {
+      return "That value isn’t available for this workflow field.";
+    }
     const apply = ({ el, label, field }) => {
       S.assistantDetent = "Bar";
       if (!field) {
+        const before = seen.page.innerHTML;
+        const view = S.view;
         el.click();
+        const after = screenControls();
+        const handoff = seen.native && view === "Files" && S.view === view && !after &&
+          P.confirmFilesHandoff?.(label, root.querySelector(".phone-main"));
+        if (view === S.view && !handoff && (!after || before === after.page.innerHTML)) return "I couldn’t confirm that action.";
         return "Pressed “" + label + "”.";
       }
       const select = el.tagName === "SELECT";
@@ -785,19 +842,38 @@ function bootPrototype(config = {}) {
       el.value = next;
       el.dispatchEvent(new Event(select ? "change" : "input", { bubbles: true }));
       render();
-      return find(screenControls())?.el.value === next ? "Filled “" + label + "”." : "I couldn’t confirm that edit.";
+      const after = screenControls();
+      const id = el.dataset.protoId;
+      const pageId = seen.page.dataset.protoId;
+      const currentPage = after?.page || (seen.native && pageId
+        ? root.querySelector('[role="dialog"][data-proto-id="' + CSS.escape(pageId) + '"]') : null);
+      const fieldNow = currentPage && id ? currentPage.querySelector('[data-proto-id="' + CSS.escape(id) + '"]') : find(after)?.el;
+      const reminderSearch = seen.native && S.view === "Reminders" && label === "Search reminders"
+        && after?.title === "Search reminders";
+      const mapSearch = seen.native && S.view === "Maps" && label === "Search" && after?.title === "Maps";
+      const sameLayer = currentPage && currentPage.dataset.protoId === pageId && (!after || after.title === seen.title || reminderSearch || mapSearch);
+      return sameLayer && fieldNow?.value === next ? "Filled “" + label + "”." : "I couldn’t confirm that edit.";
     };
     const { el, label } = target;
-    const review = fill ? el.value !== "" && !/search|filter/i.test(label) :
-      /\b(?:delete|remove|save|send|share|post|publish|call|pay|buy|transfer|schedule|sign out|discard|record|capture|start recording|take photo|run now|unsubscribe|block|archive)\b/i.test(label + " " + el.dataset.act);
+    const unreviewedField = (S.view === "Notes" && seen.title === "Note editor") ||
+      ["Phone", "Messages", "Telegram", "Slack"].includes(S.view);
+    const review = seen.native ? el.dataset.nativeReview === "true" || (fill && !unreviewedField && !/^(search|filter)\b/i.test(label))
+      : fill ? el.value !== "" && !/search|filter/i.test(label) :
+      /\b(?:delete|remove|save|send|share|post|publish|call|pay|buy|transfer|schedule|sign out|discard|record|capture|start recording|take photo|run now|stop run|unsubscribe|block|archive)\b/i.test(label + " " + el.dataset.act);
     if (!review) return apply(target);
-    const identity = (view, control) => JSON.stringify([S.view, view.page.dataset.protoId, view.title, control.label, control.el.dataset, control.el.value]);
+    const identity = (view, control) => JSON.stringify([S.view, S.scenario, view.page.dataset.protoId,
+      S.account?.signedIn, S.account?.email,
+      S.view === "Messages" ? [S.comms.smsOpenThreadId, S.comms.smsDrafts?.[S.comms.smsOpenThreadId], S.comms.smsNewQuery,
+        S.comms.smsNewNumber, S.comms.smsNewBody, S.comms.smsAttachments, S.comms.smsVisit] : null,
+      S.view === "Inbox" ? [S.inbox.selectedAccount, S.inbox.openId, S.inbox.folder, S.inbox.composeOpen && S.inbox.draft] : null,
+      view.title, control.label, control.el.dataset, control.el.value, view.controls.map(c => c.label)]);
     const original = identity(seen, target);
     S.assistantDetent = "Bar";
     openConfirm({
       id: "screen-review",
       title: (fill ? "Fill" : "Press") + " “" + label + "”?",
-      description: fill ? seen.title + " · " + value : seen.title,
+      description: fill ? seen.title + " · " + value : seen.native && label === "Back to chats"
+        ? seen.title + " · Going back can discard your unsent draft." : seen.title,
       confirmLabel: "Approve",
       onConfirm: () => {
         const current = screenControls();
@@ -836,6 +912,9 @@ function bootPrototype(config = {}) {
     findReply,
   };
 
+  const scrollSelector = ".screen-scroll, .assistant-transcript, .home-cards-row, [data-keep-scroll]" +
+    (P.nativeSuite ? ", .modal-sheet, .dialog-box, .chip-row, .tab-list" : "");
+
   function captureFocusAndScroll() {
     const snap = { focus: null, scrolls: [] };
     const active = document.activeElement;
@@ -856,7 +935,7 @@ function bootPrototype(config = {}) {
       }
     }
     if (root) {
-      const scrollers = root.querySelectorAll(".screen-scroll, .assistant-transcript, .home-cards-row, [data-keep-scroll]");
+      const scrollers = root.querySelectorAll(scrollSelector);
       scrollers.forEach((el, idx) => {
         if (el.scrollTop > 0 || el.scrollLeft > 0) {
           const key = el.dataset && el.dataset.protoId
@@ -872,7 +951,7 @@ function bootPrototype(config = {}) {
   function restoreFocusAndScroll(snap) {
     if (!root || !snap) return;
     if (snap.scrolls.length) {
-      const scrollers = root.querySelectorAll(".screen-scroll, .assistant-transcript, .home-cards-row, [data-keep-scroll]");
+      const scrollers = root.querySelectorAll(scrollSelector);
       for (const item of snap.scrolls) {
         const el = item.key.startsWith("idx:")
           ? scrollers[Number(item.key.slice(4))]
@@ -929,9 +1008,10 @@ function bootPrototype(config = {}) {
         <span class="proto-bar-brand"><span class="proto-bar-mark">${ui.alphaMark()}</span>Alpha</span>
         <span class="proto-bar-sep"></span>
         <span class="proto-bar-group" data-proto-id="proto-page-links">
-          ${PAGES.map(([href, label]) => `<a class="proto-pill${currentFile === href ? " active" : ""}" href="${href}" data-proto-id="proto-link-${esc(href.replace(".html", ""))}">${esc(label)}</a>`).join("")}
+          ${PAGES.map(([href, label]) => `<a class="proto-pill${currentFile === href ? " active" : ""}" href="${href}${P.nativeSuite ? "?build=native" : ""}" data-proto-id="proto-link-${esc(href.replace(".html", ""))}">${esc(label)}</a>`).join("")}
         </span>
         <span class="proto-bar-sep"></span>
+        <a class="proto-pill" data-proto-id="proto-build" href="${P.nativeSuite ? currentFile : "?build=native"}" aria-label="${P.nativeSuite ? "Switch to launcher prototype" : "Switch to native prototype"}">${P.nativeSuite ? "Native apps" : "Launcher"}</a>
         <label class="sr-only" for="proto-view-select">Jump to app</label>
         <select id="proto-view-select" class="proto-select" data-change="jump-view" data-proto-id="proto-view-select" aria-label="Jump to app">
           <option value="Home"${S.view === "Home" ? " selected" : ""}>App: Home</option>
@@ -951,14 +1031,14 @@ function bootPrototype(config = {}) {
         </select>
         ${renderSlot("toolbar/extra", S, ctx)}
         <span class="proto-bar-spacer"></span>
-        ${askAlphaDrawn(S) && S.view !== "Signal" && !S.confirmDialog && !S.sharePanel && !S.shadeOpen ? '<button type="button" class="proto-pill" data-act="asst-open-typing" data-proto-id="proto-ask-alpha">Ask Alpha</button>' : ""}
+        ${askAlphaDrawn(S) && (P.nativeSuite || S.view !== "Signal") && !S.confirmDialog && !S.sharePanel && !S.shadeOpen ? '<button type="button" class="proto-pill" data-act="asst-open-typing" data-proto-id="proto-ask-alpha">Ask Alpha</button>' : ""}
         <button type="button" class="proto-pill${S.shadeOpen ? " active" : ""}" data-act="shade-toggle" data-proto-id="proto-shade-toggle" aria-label="Toggle notification shade">
           ${ui.icon("bell", "ico-sm")} Shade
         </button>
       </nav>
 
       <div class="phone-frame" data-alpha-launcher="" data-alpha-view="${esc(S.view)}"${sizeObj.scale >= 1.5 ? ' data-alpha-title-row=""' : ""} style="font-size:${(sizeObj.scale * 100).toFixed(0)}%" data-proto-id="phone-frame">
-        <main class="phone-main" data-proto-id="phone-main">
+        <main class="phone-main" data-proto-id="phone-main"${P.nativeSuite ? " data-native-suite" : ""}>
           ${commsStageHtml}
           ${renderCurrentView()}
           ${drawerHtml}
@@ -1163,9 +1243,10 @@ function bootPrototype(config = {}) {
         render();
         return;
       case "shell-confirm-ok": {
-        const fn = S.confirmDialog && S.confirmDialog.onConfirm;
+        const review = S.confirmDialog;
         S.confirmDialog = null;
-        if (typeof fn === "function") fn();
+        if (review?.id === "screen-review") render();
+        if (typeof review?.onConfirm === "function") review.onConfirm();
         render();
         return;
       }

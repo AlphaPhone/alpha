@@ -364,7 +364,7 @@ function renderMentionText(text, directory, prefix, msgId) {
   return esc(text).replace(/@([a-z0-9_.-]+)/gi, (full, handle) => {
     const user = byHandle.get(handle.toLowerCase());
     if (!user) return full;
-    return `<button type="button" class="mention-pill" data-act="sl-open-profile" data-uid="${esc(user.id)}" data-proto-id="${esc(prefix)}-mention-${esc(msgId)}-${esc(user.id)}">@${esc(user.handle)}</button>`;
+    return `<button type="button" class="mention-pill"${P.nativeSuite ? ' style="position:relative"' : ""} data-act="sl-open-profile" data-uid="${esc(user.id)}" data-proto-id="${esc(prefix)}-mention-${esc(msgId)}-${esc(user.id)}">@${esc(user.handle)}</button>`;
   });
 }
 
@@ -403,14 +403,14 @@ function renderChatTimeline({
 
     const quote = m.replyTo && replyLookup ? replyLookup(m.replyTo) : null;
     const quoteHtml = quote
-      ? `<button type="button" class="msg-quote-box" data-act="${esc(jumpAct)}" data-id="${esc(quote.id)}" data-proto-id="${esc(prefix)}-quote-${esc(m.id)}" style="text-align:left;width:100%;border:0;cursor:pointer;font:inherit;color:inherit">
+      ? `<button type="button" class="msg-quote-box" data-act="${esc(jumpAct)}" data-id="${esc(quote.id)}" data-proto-id="${esc(prefix)}-quote-${esc(m.id)}" style="text-align:left;width:100%;border:0;cursor:pointer;font:inherit;color:inherit${P.nativeSuite && selectAct === "tg-select-msg" ? ";position:relative" : ""}">
           <div style="font-weight:var(--weight-medium)">${esc(quote.sender || "Message")}</div>
           <div class="truncate">${esc(quote.text || "")}</div>
         </button>`
       : "";
 
     const docHtml = m.doc
-      ? `<button type="button" class="btn btn-outline btn-sm" style="margin-top:0.35rem;justify-content:flex-start" data-act="${esc(docAct || "toast-msg")}" data-id="${esc(m.id)}" data-text="${esc(m.doc.name)}" data-proto-id="${esc(prefix)}-doc-${esc(m.id)}">
+      ? `<button type="button" class="btn btn-outline btn-sm" style="margin-top:0.35rem;justify-content:flex-start${P.nativeSuite && ["tg-select-msg", "sl-select-msg"].includes(selectAct) ? ";position:relative" : ""}" data-act="${esc(docAct || "toast-msg")}" data-id="${esc(m.id)}" data-text="${esc(m.doc.name)}" data-proto-id="${esc(prefix)}-doc-${esc(m.id)}">
           ${icon("fileText", "ico-sm")}
           <span class="truncate">${esc(m.doc.name)} · ${esc(m.doc.size)}</span>
         </button>`
@@ -429,16 +429,22 @@ function renderChatTimeline({
 
     const bodyText = directory ? renderMentionText(m.text || "", directory, prefix, m.id) : esc(m.text || "");
     const editedTag = m.edited ? ` · edited` : "";
-
-    return `${dateDiv}
-      <div class="msg-wrap ${m.dir === "out" ? "out" : "in"}${highlighted ? " highlighted" : ""}" style="${grouped ? "margin-top:-0.25rem;" : ""}">
-        ${!grouped && m.dir === "in" && displaySender ? `<div class="msg-sender">${esc(displaySender)}${senderUser && senderUser.bot ? ' · Bot' : ""}</div>` : ""}
-        <button type="button" class="msg-bubble-btn ${m.dir === "out" ? "out" : "in"}" data-act="${esc(selectAct)}" data-id="${esc(m.id)}" data-proto-id="${esc(prefix)}-msg-${esc(m.id)}">
+    const select = `data-act="${esc(selectAct)}" data-id="${esc(m.id)}" data-proto-id="${esc(prefix)}-msg-${esc(m.id)}"`;
+    const bubble = `msg-bubble-btn ${m.dir === "out" ? "out" : "in"}`;
+    const separateActions = P.nativeSuite && (selectAct === "sl-select-msg" || selectAct === "tg-select-msg");
+    const message = separateActions
+      ? `<div class="${bubble}" style="position:relative"><button type="button" style="position:absolute;inset:0;border-radius:inherit" ${select} aria-label="Message options"></button>${quoteHtml}<div>${bodyText}</div>${docHtml}${mediaHtml}</div>`
+      : `<button type="button" class="${bubble}" ${select}>
           ${quoteHtml}
           <div>${bodyText}</div>
           ${docHtml}
           ${mediaHtml}
-        </button>
+        </button>`;
+
+    return `${dateDiv}
+      <div class="msg-wrap ${m.dir === "out" ? "out" : "in"}${highlighted ? " highlighted" : ""}" style="${grouped ? "margin-top:-0.25rem;" : ""}">
+        ${!grouped && m.dir === "in" && displaySender ? `<div class="msg-sender">${esc(displaySender)}${senderUser && senderUser.bot ? ' · Bot' : ""}</div>` : ""}
+        ${message}
         ${reactionsHtml}
         ${renderExtras ? `<div class="msg-accessories">${renderExtras(m)}</div>` : ""}
         <div class="msg-meta">${esc(m.time)}${editedTag}</div>
@@ -449,8 +455,49 @@ function renderChatTimeline({
   return `<div class="chat-timeline" data-proto-id="${esc(prefix)}-timeline">${items}</div>`;
 }
 
+let chatVisit = 0;
+
+function enterChat(owner) {
+  if (P.nativeSuite) owner.visit = ++chatVisit;
+}
+
+function safeChatMessages(id, messages) {
+  if (!id || id === "user:777000" || !Array.isArray(messages)) return false;
+  return messages.every(message => {
+    if (message.dir === "out") return true;
+    const body = message.text || "";
+    if (/(?:sgnl:\/\/(?:linkdevice|transfer)\?|signalcaptcha:\/\/|tg:\/\/login\?)/i.test(body)) return false;
+    const code = /(?<!\p{Nd})(?:\p{Nd}{3}[-\p{Zs}]\p{Nd}{3}|\p{Nd}{4,8})(?!\p{Nd})/u;
+    return !code.test(body) || !/code|verification|verify|otp|2fa|one[- ]time|sign-in|auth/i.test(body);
+  });
+}
+
+function chatReady(S, owner) {
+  return P.nativeSuite && owner.phase === "Ready" && !["offline", "signed-out", "loading"].includes(S.scenario) &&
+    !owner.selectedMsgId && !owner.editingMsgId;
+}
+
+function telegramReady(S, tg) {
+  return chatReady(S, tg) && !tg.replyToId && !tg.chatMenuOpen && !tg.proposal;
+}
+
+function leaveTelegramChat(tg) {
+  if (P.nativeSuite) {
+    delete tg.composerDrafts[tg.openChatId];
+    tg.inChatQuery = "";
+    enterChat(tg);
+  }
+  tg.openChatId = null;
+  tg.selectedMsgId = null;
+  tg.replyToId = null;
+  tg.editingMsgId = null;
+  tg.chatMenuOpen = false;
+  tg.inChatSearchOpen = false;
+}
+
 function renderChatComposer({
   prefix,
+  nativeVisit,
   placeholder,
   value,
   replyBanner,
@@ -483,7 +530,9 @@ function renderChatComposer({
     ${ctxBanner}
     <div class="chat-composer-bar">
       ${attachAct ? ui.iconBtn({ icon: "plus", ariaLabel: "Attach", act: attachAct, id: `${prefix}-attach-btn` }) : ""}
-      <input class="chat-composer-input" type="text" aria-label="${esc(placeholder)}" placeholder="${esc(placeholder)}" value="${esc(value || "")}" data-input="${esc(inputKey)}" data-enter="${esc(sendAct)}" data-proto-id="${esc(prefix)}-composer-input" />
+      ${nativeVisit
+        ? `<textarea class="chat-composer-input" rows="1" aria-label="Message" placeholder="${esc(placeholder)}" data-input="${esc(inputKey)}" data-proto-id="${esc(prefix)}-composer-input" data-native-control="Message" data-native-review="true" data-native-visit="${nativeVisit}">${esc(value || "")}</textarea>`
+        : `<input class="chat-composer-input" type="text" aria-label="${esc(placeholder)}" placeholder="${esc(placeholder)}" value="${esc(value || "")}" data-input="${esc(inputKey)}" data-enter="${esc(sendAct)}" data-proto-id="${esc(prefix)}-composer-input" />`}
       ${alphaAct ? ui.iconBtn({ icon: "sparkles", ariaLabel: "Ask Alpha", act: alphaAct, id: `${prefix}-alpha-btn` }) : ""}
       ${ui.iconBtn({ icon: editBanner ? "check" : "arrowUp", ariaLabel: editBanner ? "Save edit" : "Send", act: sendAct, variant: "primary", disabled: !canSend, id: `${prefix}-send-btn` })}
     </div>
@@ -649,18 +698,21 @@ function renderTelegram(S) {
   if (tg.openChatId) {
     const chat = tg.chats.find((c) => c.id === tg.openChatId);
     if (chat) {
+      const active = telegramReady(S, tg) && !isEmpty && !tg.sheet && !tg.menuOpen &&
+        safeChatMessages(chat.id, chat.messages) && tg.visit;
       const q = tg.inChatSearchOpen ? tg.inChatQuery.trim().toLowerCase() : "";
       const visibleMsgs = q ? chat.messages.filter((m) => (m.text || "").toLowerCase().includes(q)) : chat.messages;
       const pinnedMsg = chat.pinnedMsgId ? chat.messages.find((m) => m.id === chat.pinnedMsgId) : null;
       const replyTarget = tg.replyToId ? chat.messages.find((m) => m.id === tg.replyToId) : null;
       const editTarget = tg.editingMsgId ? chat.messages.find((m) => m.id === tg.editingMsgId) : null;
 
-      return `<div class="view-layer" data-proto-id="view-telegram-chat">
+      return `<div class="view-layer" data-proto-id="view-telegram-chat"${active ? ' data-native-title="Telegram conversation"' : ""}>
         ${ui.header({
           title: chat.title,
           detail: true,
           back: true,
           backAct: "tg-close-chat",
+          backAttrs: active ? { ...ui.native("Back to chats", true), "data-native-visit": tg.visit } : {},
           backLabel: "Back to Telegram",
           titleControl: `<button type="button" style="display:flex;align-items:center;gap:0.55rem;min-width:0;width:100%;text-align:left;background:transparent;border:0;padding:0.15rem;cursor:pointer;color:var(--foreground)" data-act="tg-open-peer" data-proto-id="tg-chat-peer-btn">
             ${chat.kind === "saved" ? `<span class="saved-badge">${icon("bookmark", "ico-sm")}</span>` : svgAvatar(initialsOf(chat.title), chat.hue)}
@@ -669,7 +721,9 @@ function renderTelegram(S) {
               <span class="truncate" style="font-size:var(--text-xs);color:var(--muted-foreground)">${esc(chat.subtitle || (chat.muted ? "muted" : "Telegram"))}</span>
             </span>
           </button>`,
-          actions: ui.iconBtn({ icon: "more", ariaLabel: "Chat options", act: "tg-toggle-chat-menu", id: "tg-chat-menu-btn" }),
+          actions: (active ? ui.iconBtn({ icon: "search", ariaLabel: "Search in chat", act: "tg-toggle-inchat-search",
+            attrs: ui.native("Search in chat"), id: "tg-search-chat" }) : "") +
+            ui.iconBtn({ icon: "more", ariaLabel: "Chat options", act: "tg-toggle-chat-menu", id: "tg-chat-menu-btn" }),
           id: "tg-chat-header",
         })}
 
@@ -690,7 +744,7 @@ function renderTelegram(S) {
 
         ${tg.inChatSearchOpen ? `<div style="padding:0.4rem 1rem;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:0.45rem" data-proto-id="tg-inchat-search-bar">
           ${icon("search", "ico-sm")}
-          <input class="field" style="flex:1;height:2.1rem" type="search" aria-label="Search in chat" placeholder="Search in ${esc(chat.title)}" value="${esc(tg.inChatQuery)}" data-input="tg-inchat-query" data-proto-id="tg-inchat-query-input" />
+          <input class="field" style="flex:1;height:2.1rem" type="search" aria-label="Search in chat" placeholder="Search in ${esc(chat.title)}" value="${esc(tg.inChatQuery)}" data-input="tg-inchat-query"${active ? ' data-native-control="Search messages in chat"' : ""} data-proto-id="tg-inchat-query-input" />
           <span style="font-size:var(--text-xs);color:var(--muted-foreground)">${visibleMsgs.length}</span>
           ${ui.iconBtn({ icon: "x", iconCls: "ico-xs", ariaLabel: "Close search", act: "tg-toggle-inchat-search", id: "tg-inchat-close" })}
         </div>` : ""}
@@ -733,6 +787,7 @@ function renderTelegram(S) {
           alphaAct: "tg-ask-alpha",
           sendAct: "tg-send-msg",
           inputKey: "tg-composer",
+          nativeVisit: active,
           readOnlyHtml: chat.readOnly
             ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;padding:0.25rem 0.25rem">
                 <span style="font-size:var(--text-xs);color:var(--muted-foreground)">Broadcast channel — only admins can post</span>
@@ -747,6 +802,8 @@ function renderTelegram(S) {
   }
 
   // ─── READY: CHAT LIST ───
+  const ready = telegramReady(S, tg) && !tg.openChatId && !tg.sheet;
+  const chats = ready && !tg.menuOpen;
   const q = tg.query.trim().toLowerCase();
   const baseChats = isEmpty ? [] : tg.chats;
   const filteredChats = baseChats.filter((c) => {
@@ -763,7 +820,7 @@ function renderTelegram(S) {
     ? baseChats.flatMap((c) => c.messages.filter((m) => (m.text || "").toLowerCase().includes(q)).map((m) => ({ chat: c, msg: m }))).slice(0, 6)
     : [];
 
-  return `<div class="view-layer" data-proto-id="view-telegram">
+  return `<div class="view-layer" data-proto-id="view-telegram"${chats ? ' data-native-title="Telegram chats"' : ""}>
     ${ui.header({
       title: "Telegram",
       view: "Telegram",
@@ -771,13 +828,14 @@ function renderTelegram(S) {
         ${svgAvatar(initialsOf(`${tg.owner.firstName} ${tg.owner.lastName}`), tg.owner.hue)}
       </button>`,
       actions: `<div style="display:flex;align-items:center;gap:0.25rem">
-        ${ui.iconBtn({ icon: "plus", ariaLabel: "New chat", act: "tg-open-new-chat", id: "tg-new-chat-btn" })}
-        ${ui.iconBtn({ icon: "more", ariaLabel: "Telegram options", act: "tg-toggle-menu", id: "tg-options-btn" })}
+        ${ui.iconBtn({ icon: "plus", ariaLabel: "New chat", act: "tg-open-new-chat", id: "tg-new-chat-btn", attrs: ui.native(chats && "New chat") })}
+        ${ui.iconBtn({ icon: "more", ariaLabel: "Telegram options", act: "tg-toggle-menu", attrs: ui.native(chats && "More Telegram options"), id: "tg-options-btn" })}
       </div>`,
       id: "tg-header",
     })}
 
-    ${tg.menuOpen ? `<div class="mail-options-menu" data-proto-id="tg-options-menu">
+    ${tg.menuOpen ? `<div class="mail-options-menu" data-proto-id="tg-options-menu"${ready ? ' role="menu" data-native-title="Telegram options"' : ""}>
+      ${ready ? `<button type="button" class="mail-menu-item" data-act="tg-refresh" data-native-control="Refresh">${icon("refresh", "ico-sm")}<span>Refresh</span></button>` : ""}
       <button type="button" class="mail-menu-item" data-act="tg-open-profile" data-proto-id="tg-opt-profile">${icon("pencil", "ico-sm")}<span>Edit profile</span></button>
       <button type="button" class="mail-menu-item" data-act="tg-open-new-chat" data-proto-id="tg-opt-new">${icon("plus", "ico-sm")}<span>New chat</span></button>
       <button type="button" class="mail-menu-item danger" data-act="tg-sign-out" data-proto-id="tg-opt-signout">${icon("logOut", "ico-sm")}<span>Sign out</span></button>
@@ -790,12 +848,12 @@ function renderTelegram(S) {
 
         <div class="search-wrap" data-proto-id="tg-search-wrap">
           <span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span>
-          <input class="search-input" type="search" aria-label="Search Telegram" placeholder="Search Telegram" value="${esc(tg.query)}" data-input="tg-query" data-proto-id="tg-search-input" />
+          <input class="search-input" type="search" aria-label="Search Telegram" placeholder="Search Telegram" value="${esc(tg.query)}" data-input="tg-query"${chats ? ' data-native-control="Search Telegram"' : ""} data-proto-id="tg-search-input" />
         </div>
 
         <div class="chip-row" data-proto-id="tg-filters">
-          ${["All", "Unread", "Personal", "Groups", "Channels", "Archived"].map((f) =>
-            ui.chip({ label: f, active: tg.filter === f, act: "tg-set-filter", attrs: { "data-filter": f }, id: `tg-filter-${f.toLowerCase()}` })
+          ${(P.nativeSuite ? ["All", "Unread", "Archived"] : ["All", "Unread", "Personal", "Groups", "Channels", "Archived"]).map((f) =>
+            ui.chip({ label: f, active: tg.filter === f, act: "tg-set-filter", attrs: { "data-filter": f, ...ui.native(chats && tg.filter !== f && f) }, id: `tg-filter-${f.toLowerCase()}` })
           ).join("")}
         </div>
 
@@ -882,15 +940,17 @@ function renderTelegramSheets(S, chat) {
   }
 
   if (tg.sheet === "new-chat") {
+    const open = telegramReady(S, tg) && !tg.openChatId && !tg.menuOpen;
     return ui.sheet({
       id: "tg-new-chat-sheet",
       title: "New chat",
+      closeAttrs: ui.native(open && "Cancel"),
       closeAct: "tg-close-sheet",
       scrimAct: "tg-close-sheet",
       body: `<div style="display:flex;flex-direction:column;gap:0.75rem">
         <div style="display:flex;flex-direction:column;gap:0.25rem">
-          <label style="font-size:var(--text-xs);color:var(--muted-foreground)">Username or phone number</label>
-          <input class="field" type="text" placeholder="@username or +1..." value="${esc(tg.newChatInput)}" data-input="tg-new-chat-input" data-enter="tg-start-new-chat" data-proto-id="tg-new-chat-field" />
+          <label style="font-size:var(--text-xs);color:var(--muted-foreground)">${P.nativeSuite ? "Username (e.g. @alex)" : "Username or phone number"}</label>
+          <input class="field" type="text" placeholder="${P.nativeSuite ? "@alex" : "@username or +1..."}" value="${esc(tg.newChatInput)}" data-input="tg-new-chat-input"${open ? ' data-native-title="New Telegram chat" data-native-control="Username (e.g. @alex)"' : ""} data-enter="tg-start-new-chat" data-proto-id="tg-new-chat-field" />
         </div>
         ${ui.button({ label: "Open", variant: "primary", full: true, disabled: !tg.newChatInput.trim(), act: "tg-start-new-chat", id: "tg-new-chat-open" })}
       </div>`,
@@ -1044,6 +1104,30 @@ function renderSlackDraftsList(sl, idPrefix, filterWsId) {
   }).join("");
 }
 
+function slackListReady(S, sl, ws) {
+  return chatReady(S, sl) && ws?.id === sl.activeWsId && !sl.openChannelId && !sl.openThreadMsgId &&
+    !sl.editingDraftId && !sl.drafts.some(draft => draft.wsId === ws.id);
+}
+
+function slackVisit(S, ws, ch) {
+  const sl = S.messaging.sl;
+  return chatReady(S, sl) && ws.id === sl.activeWsId && S.scenario !== "empty" && !sl.sheet &&
+    !sl.menuOpen && safeChatMessages(ch.id, ch.messages) && sl.visit;
+}
+
+function slackDraftKey(sl, id, thread = false) {
+  if (!P.nativeSuite) return id;
+  return JSON.stringify([sl.activeWsId, thread ? sl.openChannelId : id, thread ? id : null]);
+}
+
+function writeSlackDraft(sl, el, thread = false) {
+  if (el.dataset.nativeVisit && el.dataset.nativeVisit !== String(sl.visit)) return false;
+  const id = thread ? sl.openThreadMsgId : sl.openChannelId;
+  const drafts = thread ? sl.threadDrafts : sl.composerDrafts;
+  if (id) drafts[slackDraftKey(sl, id, thread)] = el.value;
+  return true;
+}
+
 function renderSlack(S) {
   syncMessagingBadges(S);
   const sl = S.messaging.sl;
@@ -1117,12 +1201,15 @@ function renderSlack(S) {
         tsMin: 600,
         reactions: r.reactions || [],
       }));
-      return `<div class="view-layer" data-proto-id="view-slack-thread">
+      const active = safeChatMessages(ch.id, threadMsgs) && slackVisit(S, ws, ch);
+      const draft = sl.threadDrafts[slackDraftKey(sl, parent.id, true)] || "";
+      return `<div class="view-layer" data-proto-id="view-slack-thread"${active ? ' data-native-title="Slack thread"' : ""}>
         ${ui.header({
           title: "Thread",
           detail: true,
           back: true,
           backAct: "sl-close-thread",
+          backAttrs: ui.native(active && !draft && "Back to channel"),
           backLabel: `Back to ${chLabel}`,
           titleControl: `<div style="display:flex;flex-direction:column;min-width:0">
             <span style="font-size:var(--text-base);font-weight:var(--weight-medium)">Thread</span>
@@ -1155,7 +1242,8 @@ function renderSlack(S) {
         ${renderChatComposer({
           prefix: "sl-thread",
           placeholder: "Reply in thread…",
-          value: sl.threadDrafts[parent.id] || "",
+          value: draft,
+          nativeVisit: active,
           alphaAct: "sl-ask-alpha",
           sendAct: "sl-send-thread",
           inputKey: "sl-thread-composer",
@@ -1172,12 +1260,15 @@ function renderSlack(S) {
       const dmUser = ch.kind === "dm" ? ws.directory.find((u) => u.id === ch.userId) : null;
       const chTitle = ch.kind === "channel" ? `${ch.isPrivate ? "" : "#"}${ch.name}` : ch.name;
       const editTarget = sl.editingMsgId ? ch.messages.find((m) => m.id === sl.editingMsgId) : null;
-      return `<div class="view-layer" data-proto-id="view-slack-channel">
+      const active = !sl.openThreadMsgId && slackVisit(S, ws, ch);
+      const draft = sl.composerDrafts[slackDraftKey(sl, ch.id)] || "";
+      return `<div class="view-layer" data-proto-id="view-slack-channel"${active ? ' data-native-title="Slack conversation"' : ""}>
         ${ui.header({
           title: chTitle,
           detail: true,
           back: true,
           backAct: "sl-close-channel",
+          backAttrs: ui.native(active && !draft && "Back to channels"),
           backLabel: "Back to Slack",
           titleControl: `<button type="button" style="display:flex;align-items:center;gap:0.5rem;min-width:0;width:100%;text-align:left;background:transparent;border:0;padding:0.15rem;cursor:pointer;color:var(--foreground)" data-act="sl-open-ch-info" data-proto-id="sl-ch-title-btn">
             ${dmUser ? svgAvatar(initialsOf(dmUser.name), dmUser.hue) : (ch.isPrivate ? icon("lock", "ico-sm") : "")}
@@ -1227,7 +1318,8 @@ function renderSlack(S) {
         ${renderChatComposer({
           prefix: "sl-ch",
           placeholder: `Message ${chTitle} (or /status …)`,
-          value: sl.composerDrafts[ch.id] || "",
+          value: draft,
+          nativeVisit: active,
           editBanner: editTarget ? editTarget.text : null,
           cancelContextAct: "sl-cancel-edit",
           attachAct: "sl-open-attach",
@@ -1242,6 +1334,8 @@ function renderSlack(S) {
   }
 
   // ─── WORKSPACE LIST ───
+  const ready = slackListReady(S, sl, ws) && !sl.sheet;
+  const channels = ready && !sl.menuOpen;
   const q = sl.query.trim().toLowerCase();
   const allChannels = isEmpty ? [] : ws.channels;
   const matchesFilter = (c) => {
@@ -1276,7 +1370,7 @@ function renderSlack(S) {
     });
   };
 
-  return `<div class="view-layer" data-proto-id="view-slack">
+  return `<div class="view-layer" data-proto-id="view-slack"${channels ? ' data-native-title="Slack conversations"' : ""}>
     ${ui.header({
       title: ws.teamName,
       view: "Slack",
@@ -1285,13 +1379,14 @@ function renderSlack(S) {
         ${icon("chevronDown", "ico-sm")}
       </button>`,
       actions: `<div style="display:flex;align-items:center;gap:0.25rem">
-        ${ui.iconBtn({ icon: "plus", ariaLabel: "New message", act: "sl-open-new-dm", id: "sl-new-dm-btn" })}
-        ${ui.iconBtn({ icon: "more", ariaLabel: "Slack options", act: "sl-toggle-menu", id: "sl-options-btn" })}
+        ${ui.iconBtn({ icon: "plus", ariaLabel: "New message", act: "sl-open-new-dm", id: "sl-new-dm-btn", attrs: ui.native(channels && "New message") })}
+        ${ui.iconBtn({ icon: "more", ariaLabel: "Slack options", act: "sl-toggle-menu", attrs: ui.native(channels && "More Slack options"), id: "sl-options-btn" })}
       </div>`,
       id: "sl-header",
     })}
 
-    ${sl.menuOpen ? `<div class="mail-options-menu" data-proto-id="sl-options-menu">
+    ${sl.menuOpen ? `<div class="mail-options-menu" data-proto-id="sl-options-menu"${ready ? ' role="menu" data-native-title="Slack options"' : ""}>
+      ${ready ? `<button type="button" class="mail-menu-item" data-act="sl-refresh" data-native-control="Refresh">${icon("refresh", "ico-sm")}<span>Refresh</span></button>` : ""}
       <button type="button" class="mail-menu-item" data-act="sl-open-new-dm" data-proto-id="sl-opt-new">${icon("plus", "ico-sm")}<span>New message</span></button>
       <button type="button" class="mail-menu-item" data-act="sl-open-workspaces" data-proto-id="sl-opt-ws">${icon("users", "ico-sm")}<span>Workspaces</span></button>
       <button type="button" class="mail-menu-item" data-act="sl-add-workspace" data-proto-id="sl-opt-addws">${icon("logIn", "ico-sm")}<span>Add workspace</span></button>
@@ -1305,13 +1400,16 @@ function renderSlack(S) {
 
         <div class="search-wrap" data-proto-id="sl-search-wrap">
           <span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span>
-          <input class="search-input" type="search" aria-label="Search Slack" placeholder="Search Slack" value="${esc(sl.query)}" data-input="sl-query" data-proto-id="sl-search-input" />
+          <input class="search-input" type="search" aria-label="Search Slack" placeholder="Search Slack" value="${esc(sl.query)}" data-input="sl-query"${channels ? ' data-native-control="Search Slack"' : ""} data-proto-id="sl-search-input" />
+          ${channels && sl.query ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "sl-clear-search", attrs: ui.native("Clear search") }) : ""}
         </div>
 
         <div class="chip-row" data-proto-id="sl-tabs">
-          ${["All", "Unread", "Mentions", "Channels", "DMs"].map((t) =>
-            ui.chip({ label: t, active: sl.tab === t, act: "sl-set-tab", attrs: { "data-tab": t }, id: `sl-tab-${t.toLowerCase()}` })
-          ).join("")}
+          ${["All", "Unread", "Mentions", "Channels", "DMs"].map(t => {
+            const label = P.nativeSuite && t === "DMs" ? "Direct" : t;
+            return ui.chip({ label, active: sl.tab === t, act: "sl-set-tab",
+              attrs: { "data-tab": t, ...ui.native(channels && sl.tab !== t && label) }, id: `sl-tab-${t.toLowerCase()}` });
+          }).join("")}
         </div>
 
         ${chRows.length ? ui.listGroup({ heading: "Channels", id: "sl-channels-list", rows: chRows.map(renderChannelRow) }) : ""}
@@ -1365,15 +1463,17 @@ function renderSlackSheets(S, ws, ch) {
   }
 
   if (sl.sheet === "new-dm") {
+    const open = slackListReady(S, sl, ws) && !sl.menuOpen;
     const q = sl.newDmQuery.trim().toLowerCase();
     const people = ws.directory.filter((u) => !u.bot && u.handle !== "alex" && (!q || u.name.toLowerCase().includes(q) || u.handle.toLowerCase().includes(q)));
     return ui.sheet({
       id: "sl-new-dm-sheet",
       title: "New message",
+      closeAttrs: ui.native(open && "Close"),
       closeAct: "sl-close-sheet",
       scrimAct: "sl-close-sheet",
       body: `<div style="display:flex;flex-direction:column;gap:0.75rem">
-        <input class="field" type="search" aria-label="Find a person" placeholder="Find a person" value="${esc(sl.newDmQuery)}" data-input="sl-new-dm-query" data-proto-id="sl-new-dm-input" />
+        <input class="field" type="search" aria-label="Find a person" placeholder="Find a person" value="${esc(sl.newDmQuery)}" data-input="sl-new-dm-query"${open ? ' data-native-title="New direct message" data-native-control="Find a person"' : ""} data-proto-id="sl-new-dm-input" />
         ${ui.listGroup({
           id: "sl-new-dm-people",
           rows: people.map((u) => ui.listRow({
@@ -1811,6 +1911,10 @@ P.registerDomain("messaging", {
 
     // ── Telegram List & Options ──
     "tg-set-filter": (S, el) => { S.messaging.tg.filter = el.dataset.filter || "All"; },
+    "tg-refresh": (S) => {
+      S.messaging.tg.menuOpen = false;
+      syncMessagingBadges(S);
+    },
     "tg-toggle-menu": (S) => { S.messaging.tg.menuOpen = !S.messaging.tg.menuOpen; },
     "tg-toggle-chat-menu": (S) => { S.messaging.tg.chatMenuOpen = !S.messaging.tg.chatMenuOpen; },
     "tg-open-profile": (S) => {
@@ -1848,6 +1952,7 @@ P.registerDomain("messaging", {
       }
       tg.sheet = null;
       tg.openChatId = chat.id;
+      enterChat(tg);
     },
     "tg-demo-expired": (S) => { S.messaging.tg.menuOpen = false; S.messaging.tg.phase = "SessionExpired"; syncMessagingBadges(S); },
     "tg-demo-absent": (S) => { S.messaging.tg.menuOpen = false; S.messaging.tg.phase = "absent"; syncMessagingBadges(S); },
@@ -1861,6 +1966,13 @@ P.registerDomain("messaging", {
         danger: true,
         onConfirm: () => {
           S.messaging.tg.phase = "SignedOut";
+          if (P.nativeSuite) {
+            leaveTelegramChat(S.messaging.tg);
+            S.messaging.tg.composerDrafts = {};
+            S.messaging.tg.proposal = null;
+            S.messaging.tg.query = "";
+            S.messaging.tg.newChatInput = "";
+          }
           S.messaging.tg.openChatId = null;
           syncMessagingBadges(S);
         },
@@ -1874,20 +1986,13 @@ P.registerDomain("messaging", {
       chat.unread = 0;
       chat.mentions = 0;
       tg.openChatId = chat.id;
+      enterChat(tg);
       tg.selectedMsgId = null;
       tg.inChatSearchOpen = false;
       tg.inChatQuery = "";
       syncMessagingBadges(S);
     },
-    "tg-close-chat": (S) => {
-      const tg = S.messaging.tg;
-      tg.openChatId = null;
-      tg.selectedMsgId = null;
-      tg.replyToId = null;
-      tg.editingMsgId = null;
-      tg.chatMenuOpen = false;
-      tg.inChatSearchOpen = false;
-    },
+    "tg-close-chat": (S) => { leaveTelegramChat(S.messaging.tg); },
     "tg-close-sheet": (S) => { S.messaging.tg.sheet = null; },
 
     // ── Telegram Chat Actions ──
@@ -2090,12 +2195,27 @@ P.registerDomain("messaging", {
       syncMessagingBadges(S);
       ctx.showToast("Slack workspace connected");
     },
+    "sl-refresh": (S) => {
+      S.messaging.sl.menuOpen = false;
+      syncMessagingBadges(S);
+    },
+    "sl-clear-search": (S) => { S.messaging.sl.query = ""; },
     "sl-toggle-menu": (S) => { S.messaging.sl.menuOpen = !S.messaging.sl.menuOpen; },
     "sl-open-workspaces": (S) => { S.messaging.sl.menuOpen = false; S.messaging.sl.sheet = "workspaces"; },
     "sl-open-new-dm": (S) => { S.messaging.sl.menuOpen = false; S.messaging.sl.newDmQuery = ""; S.messaging.sl.sheet = "new-dm"; },
     "sl-add-workspace": (S) => { S.messaging.sl.menuOpen = false; S.messaging.sl.sheet = null; S.messaging.sl.phase = "Connect"; },
     "sl-switch-ws": (S, el) => {
       const sl = S.messaging.sl;
+      if (P.nativeSuite) {
+        if (!sl.workspaces.some(ws => ws.id === el.dataset.id)) return;
+        enterChat(sl);
+        sl.editingMsgId = null;
+        sl.editingDraftId = null;
+        sl.selectedMsgId = null;
+        sl.newDmQuery = "";
+        sl.query = "";
+        sl.slashFeedback = null;
+      }
       sl.activeWsId = el.dataset.id;
       sl.openChannelId = null;
       sl.openThreadMsgId = null;
@@ -2114,6 +2234,16 @@ P.registerDomain("messaging", {
         confirmLabel: "Sign out",
         danger: true,
         onConfirm: () => {
+          if (P.nativeSuite) {
+            enterChat(sl);
+            sl.composerDrafts = {};
+            sl.threadDrafts = {};
+            sl.openThreadMsgId = null;
+            sl.editingDraftId = null;
+            sl.drafts = sl.drafts.filter(draft => draft.wsId !== ws.id);
+            sl.newDmQuery = "";
+            sl.query = "";
+          }
           sl.sheet = null;
           sl.openChannelId = null;
           sl.phase = "Connect";
@@ -2128,22 +2258,25 @@ P.registerDomain("messaging", {
       if (!ch) return;
       ch.unread = 0;
       ch.mentions = 0;
+      enterChat(S.messaging.sl);
       S.messaging.sl.openChannelId = ch.id;
       S.messaging.sl.openThreadMsgId = null;
       S.messaging.sl.selectedMsgId = null;
       syncMessagingBadges(S);
     },
     "sl-close-channel": (S) => {
+      enterChat(S.messaging.sl);
       S.messaging.sl.openChannelId = null;
       S.messaging.sl.openThreadMsgId = null;
       S.messaging.sl.editingMsgId = null;
       S.messaging.sl.selectedMsgId = null;
     },
     "sl-open-thread": (S, el) => {
+      enterChat(S.messaging.sl);
       S.messaging.sl.openThreadMsgId = el.dataset.id;
       S.messaging.sl.selectedMsgId = null;
     },
-    "sl-close-thread": (S) => { S.messaging.sl.openThreadMsgId = null; S.messaging.sl.selectedMsgId = null; },
+    "sl-close-thread": (S) => { enterChat(S.messaging.sl); S.messaging.sl.openThreadMsgId = null; S.messaging.sl.selectedMsgId = null; },
     "sl-open-ch-info": (S) => { S.messaging.sl.sheet = "channel-info"; },
     "sl-open-profile": (S, el) => {
       S.messaging.sl.profileUserId = el.dataset.uid;
@@ -2164,6 +2297,7 @@ P.registerDomain("messaging", {
         ws.channels.push(dm);
       }
       S.messaging.sl.sheet = null;
+      enterChat(S.messaging.sl);
       S.messaging.sl.openChannelId = dm.id;
       S.messaging.sl.openThreadMsgId = null;
     },
@@ -2186,11 +2320,11 @@ P.registerDomain("messaging", {
       const msg = ch && ch.messages.find((m) => m.id === el.dataset.id);
       if (!msg) return;
       S.messaging.sl.editingMsgId = msg.id;
-      S.messaging.sl.composerDrafts[ch.id] = msg.text;
+      S.messaging.sl.composerDrafts[slackDraftKey(S.messaging.sl, ch.id)] = msg.text;
       S.messaging.sl.selectedMsgId = null;
     },
     "sl-cancel-edit": (S) => {
-      if (S.messaging.sl.openChannelId) S.messaging.sl.composerDrafts[S.messaging.sl.openChannelId] = "";
+      if (S.messaging.sl.openChannelId) S.messaging.sl.composerDrafts[slackDraftKey(S.messaging.sl, S.messaging.sl.openChannelId)] = "";
       S.messaging.sl.editingMsgId = null;
     },
     "sl-react-msg": (S, el) => {
@@ -2241,14 +2375,14 @@ P.registerDomain("messaging", {
       const ws = currentSlackWs(S);
       const ch = ws && ws.channels.find((c) => c.id === sl.openChannelId);
       if (!ch) return;
-      const text = (sl.composerDrafts[ch.id] || "").trim();
+      const text = (sl.composerDrafts[slackDraftKey(sl, ch.id)] || "").trim();
       if (!text) return;
       if (text.startsWith("/status")) {
         const nextStatus = text.replace(/^\/status\s*/i, "").trim() || "Cleared";
         ws.ownerStatus = nextStatus;
         if (ws.directory[0]) ws.directory[0].status = nextStatus === "Cleared" ? "" : nextStatus;
         sl.slashFeedback = `Slack status updated: ${nextStatus}`;
-        sl.composerDrafts[ch.id] = "";
+        sl.composerDrafts[slackDraftKey(sl, ch.id)] = "";
         return;
       }
       if (sl.editingMsgId) {
@@ -2261,7 +2395,7 @@ P.registerDomain("messaging", {
           time: "Now", date: "Today", tsMin: 580, text, reactions: [], replies: [],
         });
       }
-      sl.composerDrafts[ch.id] = "";
+      sl.composerDrafts[slackDraftKey(sl, ch.id)] = "";
     },
     "sl-send-thread": (S) => {
       const sl = S.messaging.sl;
@@ -2269,11 +2403,11 @@ P.registerDomain("messaging", {
       const ch = ws && ws.channels.find((c) => c.id === sl.openChannelId);
       const parent = ch && ch.messages.find((m) => m.id === sl.openThreadMsgId);
       if (!parent) return;
-      const text = (sl.threadDrafts[parent.id] || "").trim();
+      const text = (sl.threadDrafts[slackDraftKey(sl, parent.id, true)] || "").trim();
       if (!text) return;
       parent.replies = parent.replies || [];
       parent.replies.push({ id: `slr-${Date.now()}`, userId: ws.directory[0].id, dir: "out", time: "Now", text });
-      sl.threadDrafts[parent.id] = "";
+      sl.threadDrafts[slackDraftKey(sl, parent.id, true)] = "";
     },
     "sl-draft-toggle-edit": (S, el) => {
       const id = el.dataset.id;
@@ -2311,7 +2445,12 @@ P.registerDomain("messaging", {
     "tg-password": (S, el) => { S.messaging.tg.passwordInput = el.value; S.messaging.tg.authError = null; return false; },
     "tg-query": (S, el) => { S.messaging.tg.query = el.value; return true; },
     "tg-inchat-query": (S, el) => { S.messaging.tg.inChatQuery = el.value; return true; },
-    "tg-composer": (S, el) => { if (S.messaging.tg.openChatId) S.messaging.tg.composerDrafts[S.messaging.tg.openChatId] = el.value; return true; },
+    "tg-composer": (S, el) => {
+      const tg = S.messaging.tg;
+      if (el.dataset.nativeVisit && el.dataset.nativeVisit !== String(tg.visit)) return false;
+      if (tg.openChatId) tg.composerDrafts[tg.openChatId] = el.value;
+      return true;
+    },
     "tg-new-chat-input": (S, el) => { S.messaging.tg.newChatInput = el.value; return true; },
     "tg-ep-first": (S, el) => { S.messaging.tg.editProfile.firstName = el.value; return false; },
     "tg-ep-last": (S, el) => { S.messaging.tg.editProfile.lastName = el.value; return false; },
@@ -2320,8 +2459,8 @@ P.registerDomain("messaging", {
 
     "sl-query": (S, el) => { S.messaging.sl.query = el.value; return true; },
     "sl-new-dm-query": (S, el) => { S.messaging.sl.newDmQuery = el.value; return true; },
-    "sl-composer": (S, el) => { if (S.messaging.sl.openChannelId) S.messaging.sl.composerDrafts[S.messaging.sl.openChannelId] = el.value; return true; },
-    "sl-thread-composer": (S, el) => { if (S.messaging.sl.openThreadMsgId) S.messaging.sl.threadDrafts[S.messaging.sl.openThreadMsgId] = el.value; return true; },
+    "sl-composer": (S, el) => writeSlackDraft(S.messaging.sl, el),
+    "sl-thread-composer": (S, el) => writeSlackDraft(S.messaging.sl, el, true),
     "sl-draft-text": (S, el) => {
       const d = S.messaging.sl.drafts.find((x) => x.id === el.dataset.id);
       if (d) d.text = el.value;
@@ -2342,6 +2481,10 @@ P.registerDomain("messaging", {
       M.sl.menuOpen = false;
       M.sl.sheet = null;
       M.sig.menuOpen = false;
+      if (P.nativeSuite) {
+        enterChat(M.tg);
+        enterChat(M.sl);
+      }
       if (S.scenario === "happy" || S.scenario === "offline") {
         M.tg.phase = "Ready";
         M.sl.phase = "Ready";
@@ -2357,11 +2500,17 @@ P.registerDomain("messaging", {
       if (M.tg.sheet) { M.tg.sheet = null; return true; }
       if (M.tg.menuOpen || M.tg.chatMenuOpen) { M.tg.menuOpen = false; M.tg.chatMenuOpen = false; return true; }
       if (M.tg.inChatSearchOpen) { M.tg.inChatSearchOpen = false; M.tg.inChatQuery = ""; return true; }
+      if (P.nativeSuite && M.tg.openChatId) { leaveTelegramChat(M.tg); return true; }
       if (M.tg.openChatId) { M.tg.openChatId = null; M.tg.selectedMsgId = null; return true; }
     }
     if (S.view === "Slack") {
       if (M.sl.sheet) { M.sl.sheet = null; return true; }
       if (M.sl.menuOpen) { M.sl.menuOpen = false; return true; }
+      if (P.nativeSuite && M.sl.openChannelId) {
+        enterChat(M.sl);
+        M.sl.selectedMsgId = null;
+        M.sl.editingMsgId = null;
+      }
       if (M.sl.openThreadMsgId) { M.sl.openThreadMsgId = null; return true; }
       if (M.sl.openChannelId) { M.sl.openChannelId = null; return true; }
     }

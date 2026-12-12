@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { NOT_DISPATCHED } from "@elizaos/agent";
 import { type Context, Effect, type ManagedRuntime, Option, type Stream } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -295,6 +296,13 @@ describe("Calendar story specifications", () => {
     expect(world.calendar.phoneEvents).toHaveLength(1);
 
     world.calendar.review = "applied";
+    const revoked = await runtime.runPromise(executeCalendar(
+      { type: "calendar_named", action: "delete", name: "Piano lesson" },
+      { ...call, operationId: "op-del-revoked" }, () => Promise.resolve(false),
+    ));
+    expect(revoked).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+    expect(world.calendar.reviewed).not.toContain("calendar_delete op-del-revoked");
+    expect(world.calendar.phoneEvents).toHaveLength(1);
     const ownerSaidYes = await runtime.runPromise(
       executeCalendar({ type: "calendar_named", action: "delete", name: "Piano lesson" }, { ...call, operationId: "op-del-4" }, current),
     );

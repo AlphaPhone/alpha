@@ -1,5 +1,6 @@
 import { defineCommand, type CliContext, type CommandResult } from "../runner.ts";
 import { runEmulatorE2e } from "./alpha-next-emulator.ts";
+import { runOverlayLab } from "./alpha-next-overlay-lab.ts";
 import {
   isGcpAospAction,
   isGcpAospTarget,
@@ -29,6 +30,7 @@ interface AlphaNextFlags {
   readonly "with-fonts": boolean;
   readonly aapt2: boolean;
   readonly "dry-run": boolean;
+  readonly "overlay-lab": boolean;
   readonly spot: boolean;
   readonly execute: boolean;
   readonly target: string | undefined;
@@ -43,8 +45,18 @@ interface AlphaNextFlags {
   readonly timeout: string | undefined;
   readonly project: string | undefined;
   readonly zone: string | undefined;
+  readonly "native-plan": boolean;
+  readonly "disk-type": string | undefined;
   readonly machine: string | undefined;
   readonly bucket: string | undefined;
+  readonly instance: string | undefined;
+  readonly "builder-image": string | undefined;
+  readonly "builder-image-id": string | undefined;
+  readonly "service-account": string | undefined;
+  readonly "launcher-apk": string | undefined;
+  readonly "launcher-manifest": string | undefined;
+  readonly development: boolean;
+  readonly receipt: string | undefined;
 }
 
 interface SubcommandSlot {
@@ -101,13 +113,15 @@ const SUBCOMMANDS: Readonly<Record<AlphaNextSubcommand, SubcommandSlot>> = {
   "emulator-e2e": {
     name: "emulator-e2e",
     summary: "Run or plan Tier-1 headless Android emulator end-to-end verification",
-    run: (flags, _positionals, ctx) => runEmulatorE2e({
-      dryRun: flags["dry-run"],
-      apkDir: flags["apk-dir"],
-      avd: flags.avd,
-      serial: flags.serial,
-      timeout: flags.timeout,
-    }, ctx),
+    run: (flags, _positionals, ctx) => flags["overlay-lab"]
+      ? runOverlayLab({ dryRun: flags["dry-run"], serial: flags.serial, avd: flags.avd, target: flags.target })
+      : runEmulatorE2e({
+          dryRun: flags["dry-run"],
+          apkDir: flags["apk-dir"],
+          avd: flags.avd,
+          serial: flags.serial,
+          timeout: flags.timeout,
+        }, ctx),
   },
   walkthrough: {
     name: "walkthrough",
@@ -136,7 +150,7 @@ const SUBCOMMANDS: Readonly<Record<AlphaNextSubcommand, SubcommandSlot>> = {
   },
   "gcp-aosp": {
     name: "gcp-aosp",
-    summary: "Find the enrolled Pixel release workflow or tear down a legacy GCP AOSP VM",
+    summary: "Find the enrolled Pixel release workflow, preview native inputs or tear down an owned GCP AOSP VM",
     run: (flags, positionals, ctx) => {
       const rawAction = positionals[1] ?? "plan";
       if (!isGcpAospAction(rawAction)) {
@@ -164,7 +178,18 @@ const SUBCOMMANDS: Readonly<Record<AlphaNextSubcommand, SubcommandSlot>> = {
         project: flags.project,
         zone: flags.zone,
         machine: flags.machine,
+        nativePlan: flags["native-plan"],
+        diskType: flags["disk-type"],
         bucket: flags.bucket,
+        instance: flags.instance,
+        builderImage: flags["builder-image"],
+        builderImageId: flags["builder-image-id"],
+        serviceAccount: flags["service-account"],
+        launcherApk: flags["launcher-apk"],
+        launcherManifest: flags["launcher-manifest"],
+        development: flags.development,
+        apkDir: flags["apk-dir"],
+        receipt: flags.receipt,
         spot: flags.spot,
         dryRun: flags["dry-run"],
       }, ctx);
@@ -210,6 +235,10 @@ export const alphaNextCommand = defineCommand({
       kind: "boolean",
       description: "Run Android SDK aapt2 compile on Launcher3 overlay resources during validate",
     },
+    "overlay-lab": {
+      kind: "boolean",
+      description: "Exercise Back, See screen and voice on the disposable debug AVD specified by --avd and --serial. Use --target all for every native app and three Android hosts.",
+    },
     "dry-run": {
       kind: "boolean",
       description: "Inspect toolchain and plan without booting an AVD, provisioning cloud VMs, or mutating devices",
@@ -246,7 +275,7 @@ export const alphaNextCommand = defineCommand({
     },
     "apk-dir": {
       kind: "string",
-      description: "Directory containing built AlphaCore and thin Alpha APKs for emulator-e2e, walkthrough, or pixel-deploy",
+      description: "Built APKs for emulator-e2e, walkthrough or pixel-deploy, or signed suite-apks directory for gcp-aosp",
     },
     "models-dir": {
       kind: "string",
@@ -270,11 +299,51 @@ export const alphaNextCommand = defineCommand({
     },
     zone: {
       kind: "string",
-      description: "GCP compute zone for gcp-aosp (default: us-central1-a)",
+      description: "GCP compute zone for gcp-aosp, required for live teardown",
+    },
+    "native-plan": {
+      kind: "boolean",
+      description: "Preview native sizing and pins with gcp-aosp plan. Add --apk-dir for local package verification only",
+    },
+    "disk-type": {
+      kind: "string",
+      description: "GCP builder disk type (pd-ssd by default, pd-standard available for N2)",
     },
     machine: {
       kind: "string",
-      description: "GCP machine type for gcp-aosp (default: c3-standard-44)",
+      description: "GCP machine type for gcp-aosp (native plan default: n2-highmem-64, smaller: n2-highmem-32)",
+    },
+    instance: {
+      kind: "string",
+      description: "Name of a prior native builder, required with --project and --zone for teardown",
+    },
+    "builder-image": {
+      kind: "string",
+      description: "Full HTTPS image URL of the prepared alpha-pixel-builder from pixel-host",
+    },
+    "builder-image-id": {
+      kind: "string",
+      description: "Pinned numeric image ID returned by pixel-host",
+    },
+    "service-account": {
+      kind: "string",
+      description: "Dedicated gcp-aosp build service account with access to the private input and output prefix",
+    },
+    development: {
+      kind: "boolean",
+      description: "Cuttlefish userdebug only. Supply a flat --apk-dir with app-core-debug.apk and 21 matching Gradle debug APKs",
+    },
+    "launcher-manifest": {
+      kind: "string",
+      description: "Previously published alpha-update-stable.json matching the signed --launcher-apk (Pixel only)",
+    },
+    "launcher-apk": {
+      kind: "string",
+      description: "Signed base launcher APK for Pixel product composition before Headless Core replacement",
+    },
+    receipt: {
+      kind: "string",
+      description: "Prior native build ownership receipt required for live teardown (default: INSTANCE.alpha-next.json)",
     },
     bucket: {
       kind: "string",

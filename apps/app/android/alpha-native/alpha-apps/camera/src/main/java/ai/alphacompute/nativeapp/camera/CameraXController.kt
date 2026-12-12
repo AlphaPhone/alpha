@@ -9,7 +9,6 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Build
 import android.provider.MediaStore
 import android.util.Size
 import androidx.camera.core.Camera
@@ -39,7 +38,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
@@ -124,14 +122,10 @@ class CameraXController(
         val preview = Preview.Builder().build().also {
             it.surfaceProvider = previewView.surfaceProvider
         }
-        previewUseCase = preview
-
         try {
             clearZoomObserver()
-            activeCamera = null
-            provider.unbindAll()
-            imageAnalysis?.clearAnalyzer()
-            imageAnalysis = null
+            unbindOwnedUseCases()
+            previewUseCase = preview
 
             val boundCamera = when (mode) {
                 CameraMode.PHOTO -> {
@@ -164,7 +158,7 @@ class CameraXController(
                         } catch (_: Throwable) {
                             analysis.clearAnalyzer()
                             imageAnalysis = null
-                            provider.unbindAll()
+                            provider.unbind(preview, capture, analysis)
                             provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
                         }
                     } else {
@@ -330,9 +324,9 @@ class CameraXController(
                 mainExecutor,
                 object : ImageCapture.OnImageSavedCallback {
                     override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                        runCatching {
-                            stream.flush()
-                            stream.close()
+                        if (runCatching { stream.use { it.flush() } }.isFailure) {
+                            onError("Unable to finalize photo at destination")
+                            return
                         }
                         val thumb = if (includeInlineThumbnail) {
                             decodeSmallThumbnail(context, externalOutputUri)
@@ -368,7 +362,11 @@ class CameraXController(
             mainExecutor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                    val savedUri = outputFileResults.savedUri ?: MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    val savedUri = outputFileResults.savedUri
+                    if (savedUri == null || savedUri == Uri.EMPTY) {
+                        onError("Photo saved without a usable media reference")
+                        return
+                    }
                     val thumb = if (includeInlineThumbnail) {
                         decodeSmallThumbnail(context, savedUri)
                     } else {
@@ -408,6 +406,10 @@ class CameraXController(
             runCatching { context.contentResolver.openFileDescriptor(uri, "w") }.getOrNull()
         }
 
+        if (externalOutputUri != null && externalPfd == null) {
+            onError("Unable to open destination output URI")
+            return
+        }
         try {
             val pending = if (externalPfd != null) {
                 val fdOptions = FileDescriptorOutputOptions.Builder(externalPfd).build()
@@ -442,7 +444,11 @@ class CameraXController(
                             onError(event.cause?.message ?: "Video recording failed (${event.error})")
                         } else {
                             val savedUri = externalOutputUri ?: event.outputResults.outputUri
-                            onFinished(savedUri)
+                            if (savedUri == Uri.EMPTY) {
+                                onError("Video saved without a usable media reference")
+                            } else {
+                                onFinished(savedUri)
+                            }
                         }
                     }
                 }
@@ -463,14 +469,20 @@ class CameraXController(
         clearZoomObserver()
         runCatching { activeRecording?.stop() }
         activeRecording = null
-        runCatching { imageAnalysis?.clearAnalyzer() }
-        imageAnalysis = null
-        runCatching { cameraProvider?.unbindAll() }
+        runCatching { unbindOwnedUseCases() }
+        activePreviewView = null
+        runCatching { analysisExecutor.shutdown() }
+    }
+
+    private fun unbindOwnedUseCases() {
+        val owned = listOfNotNull(previewUseCase, imageCapture, imageAnalysis, videoCapture)
+        imageAnalysis?.clearAnalyzer()
+        if (owned.isNotEmpty()) cameraProvider?.unbind(*owned.toTypedArray())
         activeCamera = null
+        imageAnalysis = null
         imageCapture = null
         videoCapture = null
         previewUseCase = null
-        runCatching { analysisExecutor.shutdown() }
     }
 
     private fun clearZoomObserver() {
@@ -490,29 +502,18 @@ class CameraXController(
     }
 
     private fun decodeSmallThumbnail(context: Context, uri: Uri): Bitmap? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val loaded = runCatching {
-                context.contentResolver.loadThumbnail(uri, Size(512, 512), null)
-            }.getOrNull()
-            if (loaded != null) return loaded
-        }
+        val resolver = context.contentResolver
+        runCatching { resolver.loadThumbnail(uri, Size(512, 512), null) }.getOrNull()?.let { return it }
         return runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                val bytes = ByteArrayOutputStream().apply { input.copyTo(this) }.toByteArray()
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
-                var sample = 1
-                while (maxDim / sample > 512) {
-                    sample *= 2
-                }
-                BitmapFactory.decodeByteArray(
-                    bytes,
-                    0,
-                    bytes.size,
-                    BitmapFactory.Options().apply { inSampleSize = sample },
-                )
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = 1
+                while (maxDim / inSampleSize > 512) inSampleSize *= 2
             }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
         }.getOrNull()
     }
 }

@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.VoiceFinalizer
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -41,7 +42,10 @@ enum class VoiceUiPhase {
     TRANSCRIBING,
     THINKING,
     SPEAKING,
-    MUTED,
+    MUTED;
+
+    internal val microphoneHeld: Boolean
+        get() = this == TRANSCRIBING || this == THINKING || this == SPEAKING
 }
 
 interface AssistantVoiceBridge {
@@ -59,6 +63,10 @@ interface AssistantVoiceBridge {
         onRmsLevel: (Float) -> Unit,
     ): VoiceCaptureMode = beginCapture(onPartial, onFinal, onEnded)
     fun endCapture()
+    fun finishForHandoff(): VoiceFinalizer.Ticket? {
+        endCapture()
+        return null
+    }
     fun release()
 }
 
@@ -107,6 +115,8 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
 
     private val appContext = context.applicationContext
     private var recognizer: SpeechRecognizer? = null
+    private var finalizer: VoiceFinalizer? = null
+    private var outgoing: VoiceFinalizer.Ticket? = null
 
     override fun hasMicPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
@@ -136,23 +146,35 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
         onEnded: () -> Unit,
         onRmsLevel: (Float) -> Unit,
     ): VoiceCaptureMode {
+        endCapture()
         if (!hasMicPermission() || !isRecognizerAvailable()) {
             return captureHistory.preflightRefusal()
         }
-        endCapture()
         captureHistory.recordAttempt()
         val active = runCatching {
-            val instance = recognizer ?: SpeechRecognizer.createSpeechRecognizer(appContext).also {
-                recognizer = it
-            }
-            instance.setRecognitionListener(
+            val instance = SpeechRecognizer.createSpeechRecognizer(appContext)
+            recognizer = instance
+            val capture = VoiceFinalizer(
+                instance,
                 SpeechResultAdapter(
-                    onPartial = onPartial,
-                    onFinal = onFinal,
-                    onEnded = onEnded,
-                    onRmsLevel = onRmsLevel,
+                    onPartial = { if (recognizer === instance) onPartial(it) },
+                    onFinal = {
+                        if (recognizer === instance) {
+                            endCapture()
+                            onFinal(it)
+                        }
+                    },
+                    onEnded = {
+                        if (recognizer === instance) {
+                            endCapture()
+                            onEnded()
+                        }
+                    },
+                    onRmsLevel = { if (recognizer === instance) onRmsLevel(it) },
                 ),
             )
+            finalizer = capture
+            instance.setRecognitionListener(capture)
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
@@ -161,27 +183,34 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
             instance.startListening(intent)
             true
         }.getOrElse {
-            destroyRecognizer()
+            endCapture()
             false
         }
 
         return if (active) VoiceCaptureMode.LISTENING_SPEECH_API else VoiceCaptureMode.MANUAL_FALLBACK
     }
 
+    override fun finishForHandoff(): VoiceFinalizer.Ticket? {
+        val capture = finalizer ?: return null
+        recognizer = null
+        finalizer = null
+        return capture.detach().also { outgoing = it }
+    }
+
     override fun endCapture() {
+        outgoing?.close()
+        outgoing = null
+        finalizer = null
         val current = recognizer ?: return
-        runCatching { current.stopListening() }
+        recognizer = null
         runCatching { current.cancel() }
+        runCatching { current.destroy() }
     }
 
     override fun release() {
+        outgoing?.releaseHost()
+        outgoing = null
         endCapture()
-        destroyRecognizer()
-    }
-
-    private fun destroyRecognizer() {
-        val current = recognizer ?: return
-        if (runCatching { current.destroy() }.isSuccess) recognizer = null
     }
 }
 

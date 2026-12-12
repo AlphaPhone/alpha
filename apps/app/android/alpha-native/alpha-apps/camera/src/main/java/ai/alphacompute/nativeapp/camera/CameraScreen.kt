@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -286,7 +287,7 @@ fun CameraScreen(
                         )
                     }
                     val savedPdf = uiState.lastSavedPdfUri
-                    if (savedPdf != null && !uiState.launchMode.isExternalCapture) {
+                    if (savedPdf != null && !uiState.launchMode.isExternalCapture && !uiState.launchMode.isSecure) {
                         Surface(
                             onClick = { onOpenSavedPdf(savedPdf) },
                             shape = CircleShape,
@@ -341,7 +342,7 @@ fun CameraScreen(
                 if (uiState.mode == CameraMode.SCAN && uiState.scannedPages.isNotEmpty()) {
                     ScannedPagesTray(
                         pages = uiState.scannedPages,
-                        isSavingPdf = uiState.isSavingPdf,
+                        isSavingPdf = uiState.isSavingPdf || uiState.isCapturingPhoto,
                         onRemovePage = onRemoveScannedPage,
                         onClearPages = onClearScannedPages,
                         onSavePdf = onSaveScannedPdf,
@@ -392,7 +393,8 @@ private fun CameraTopChromeBar(
             if (uiState.launchMode.isExternalCapture) {
                 IconButton(
                     onClick = onCancelExternalCapture,
-                    modifier = Modifier.size(44.dp),
+                    enabled = !uiState.isSavingPdf,
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -464,7 +466,7 @@ private fun CameraTopChromeBar(
                 IconButton(
                     onClick = onCycleTimer,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .semantics {
                             contentDescription = cameraTimerButtonLabel(uiState.timerOption)
                             role = Role.Button
@@ -519,7 +521,7 @@ private fun CameraTopChromeBar(
                     onClick = onSwitchLens,
                     modifier = Modifier
                         .cameraControl(CAMERA_SWITCH_LENS_LABEL)
-                        .size(44.dp)
+                        .size(48.dp)
                         .semantics {
                             contentDescription = CAMERA_SWITCH_LENS_LABEL
                             role = Role.Button
@@ -539,7 +541,7 @@ private fun CameraTopChromeBar(
                     onClick = onCycleFlash,
                     modifier = Modifier
                         .cameraControl(description)
-                        .size(44.dp)
+                        .size(48.dp)
                         .semantics {
                             contentDescription = description
                             role = Role.Button
@@ -697,7 +699,7 @@ private fun CameraOgControlDeck(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!uiState.launchMode.isExternalCapture && uiState.mode != CameraMode.SCAN) {
+            if (!uiState.launchMode.isExternalCapture && !uiState.launchMode.isSecure && uiState.mode != CameraMode.SCAN) {
                 Box(
                     modifier = Modifier
                         .size(52.dp)
@@ -922,16 +924,16 @@ private fun DetectedCodePill(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${code.kind.badgeLabel}  |  ${code.subtitle}",
+                        text = if (code.isSignalPairing) code.subtitle else "${code.kind.badgeLabel}  |  ${code.subtitle}",
                         color = CameraMuted,
                         fontSize = 12.sp,
-                        maxLines = 1,
+                        maxLines = if (code.isSignalPairing) Int.MAX_VALUE else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -957,7 +959,7 @@ private fun DetectedCodePill(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(40.dp),
+                        .heightIn(min = 48.dp),
                 ) {
                     Text(
                         text = code.primaryActionLabel,
@@ -967,20 +969,22 @@ private fun DetectedCodePill(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Surface(
-                    onClick = onCopy,
-                    shape = CircleShape,
-                    color = CameraBlack,
-                    border = BorderStroke(1.dp, CameraBorder),
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.ContentCopy,
-                            contentDescription = "Copy scanned content",
-                            tint = CameraForeground,
-                            modifier = Modifier.size(18.dp),
-                        )
+                if (!code.isSignalPairing) {
+                    Surface(
+                        onClick = onCopy,
+                        shape = CircleShape,
+                        color = CameraBlack,
+                        border = BorderStroke(1.dp, CameraBorder),
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy scanned content",
+                                tint = CameraForeground,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }

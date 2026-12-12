@@ -80,7 +80,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await fill("Password", "hunter2");
     await press("Unlock");
     await vi.waitFor(() => expect(shownText()).toContain("Dinner at 7?"));
-    // spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
+    // spec/app/home/cards.md, "Telegram, Slack and Signal show unread counts and up to two previews only for connected accounts with unread rows, and label stale data"
     const card = () => alpha.runtime.runSync(Effect.map(MessagingBridge, (bridge) => bridge.snapshot().cards.Telegram));
     await vi.waitFor(() => expect(card()).toEqual({ connected: true, unread: 2, mentions: 0, rows: [{ title: "Alex", detail: "Dinner at 7?" }], current: true }));
     expect(waiting.snapshot().get("Telegram")).toBe("2 unread");

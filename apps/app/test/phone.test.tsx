@@ -538,6 +538,14 @@ describe("Phone on an Alpha image", () => {
     const signed = [...document.querySelectorAll('[aria-label="Ask Alpha"] article')].filter((row) => row.textContent?.includes("You have 1 new voicemail."));
     expect(signed).toHaveLength(0);
 
+    world.telephony.live = [{ id: "incoming", state: "ringing", connectedAt: null }];
+    world.telephony.report();
+    await until(alpha, alpha.runtime, Comms, (state) => state.height === "SheetOpen" && state.ring === "incoming");
+    expect(button("End call")).toBeUndefined();
+    world.telephony.live = [];
+    world.telephony.report();
+    await until(alpha, alpha.runtime, Comms, (state) => state.height === "SheetOpen" && state.ring === "");
+
     // spec/app/phone/index.md, "The Voicemail tab is offered only while the carrier's visual voicemail is ready"
     world.telephony.carrier = "unconfigured";
     await hardware("home");
@@ -648,6 +656,11 @@ describe("Phone on an Alpha image", () => {
     } }]);
     expect(transcribe).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(document.body.textContent).toContain("The reviewed read answered the original request."));
+    const receipts = Array.from(document.querySelectorAll("[data-alpha-device-receipt]"));
+    const offered = receipts.map((node) => node.closest("[data-alpha-message-id]")?.getAttribute("data-alpha-message-id"));
+    expect(receipts.map((node) => node.textContent)).toContain("That review expired. Ask again from the current screen.");
+    expect(receipts.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(offered).size).toBe(receipts.length);
   });
 
   it(`Deletes the reviewed voicemail only after Phone confirms the same provider row (spec/app/phone/voicemail.md, "Story: Delete a voicemail")`, async () => {
@@ -793,6 +806,39 @@ describe("Phone on an Alpha image", () => {
 });
 
 describe("The call strip on an Alpha image", () => {
+  it('Responds to only the current ring over an unchanged Alpha draft (spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha")', async () => {
+    const { alpha, world } = await enterPhone();
+    await press("Open Alpha");
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+    const text = "Remind me to return this call";
+    await fill("Ask Alpha", text);
+    const kept = () => until(alpha, alpha.runtime, Comms, (s) => s.requests.some((entry) => entry.request === text));
+    await kept();
+    const incoming = async (id: string) => {
+      world.telephony.live = [{ id, state: "ringing", connectedAt: null }];
+      world.telephony.report();
+      await until(alpha, alpha.runtime, Comms, (s) => s.ring === id && s.callLive && !s.emergency);
+      await vi.waitFor(() => expect(button("Answer")?.disabled).toBe(false));
+      expect(button("End call")).toBeUndefined();
+    };
+    await incoming("first");
+    await press("Decline", "ringChosen");
+    await until(alpha, alpha.runtime, Strip, (s) => s.calls.length === 0);
+    expect(world.telephony.live).toEqual([]);
+    await kept();
+    await incoming("second");
+    world.telephony.live = [{ id: "second", state: "active", connectedAt: world.now }];
+    await press("Decline", "ringChosen");
+    expect(world.telephony.live.map((call) => call.state)).toEqual(["active"]);
+    world.telephony.report();
+    await until(alpha, alpha.runtime, Strip, (s) => s.calls[0]?.phase === "Active");
+    await incoming("third");
+    await press("Answer", "ringChosen");
+    await until(alpha, alpha.runtime, Strip, (s) => s.calls[0]?.id === "third" && s.calls[0].phase === "Active");
+    await kept();
+    expect([world.telephony.ended, world.telephony.live.map((call) => call.state)]).toEqual([[], ["active"]]);
+  });
+
   it("See my live call over every view, and end it (spec/app/phone/call.md, \"Story: See my live call over every view\"; spec/app/phone/index.md, \"Story: Know when a call is live\")", async () => {
     const world = image();
     const alpha = await mountedImage(world);

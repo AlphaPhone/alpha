@@ -893,15 +893,11 @@ export function canonicalDriveApprovalDigest(binding: DriveApprovalBinding): str
   }));
 }
 
-/** Check whether `recipientEmail` belongs to a different domain than `accountEmail`. @throws {never} */
+/** Require review unless both addresses identify the same private domain. @throws {never} */
 export function isExternalEmailForAccount(recipientEmail: string | undefined, accountEmail: string | null | undefined): boolean {
-  if (!recipientEmail || !accountEmail) return false;
-  const recipientAt = recipientEmail.lastIndexOf("@");
-  const accountAt = accountEmail.lastIndexOf("@");
-  if (recipientAt < 1 || accountAt < 1) return false;
-  const recipientDomain = recipientEmail.slice(recipientAt + 1).trim().toLowerCase();
-  const accountDomain = accountEmail.slice(accountAt + 1).trim().toLowerCase();
-  return recipientDomain !== "" && accountDomain !== "" && recipientDomain !== accountDomain;
+  const domain = (address: string | undefined | null) => /^[^@\s]+@([^@\s]+\.[^@\s]+)$/u.exec(address ?? "")?.[1]?.toLowerCase();
+  const recipient = domain(recipientEmail);
+  return !recipient || recipient !== domain(accountEmail) || ["gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "icloud.com", "yahoo.com"].includes(recipient);
 }
 
 /** Truncate text at a valid UTF-8 code-point and UTF-16 surrogate-pair boundary within `maxBytes`. @throws {never} */

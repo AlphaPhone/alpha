@@ -60,10 +60,9 @@ class SystemUpdatesControllerTest {
     }
 
     private class FakeDeviceAdapter(
-        var rebootOutcome: RebootOutcome = RebootOutcome.OPENED_SYSTEM_UPDATE,
+        var canOpenSystemUpdate: Boolean = true,
     ) : SystemUpdatesDeviceAdapter {
         var openedSystemUpdateCount = 0
-        var rebootReasons = mutableListOf<String>()
 
         override fun readLocalBuildInfo() = LocalDeviceBuildInfo(
             settingsVersionName = "1.0.0",
@@ -77,12 +76,7 @@ class SystemUpdatesControllerTest {
 
         override fun openAndroidSystemUpdateSettings(): Boolean {
             openedSystemUpdateCount += 1
-            return true
-        }
-
-        override fun performReboot(reason: String): RebootOutcome {
-            rebootReasons.add(reason)
-            return rebootOutcome
+            return canOpenSystemUpdate
         }
     }
 
@@ -175,7 +169,7 @@ class SystemUpdatesControllerTest {
                 }
             }
         }
-        val adapter = FakeDeviceAdapter(RebootOutcome.REBOOT_INITIATED)
+        val adapter = FakeDeviceAdapter()
         val controller = SystemUpdatesController(bridge, adapter, dispatcher) { 1_700_000_000_000L }
 
         controller.refresh()
@@ -291,12 +285,20 @@ class SystemUpdatesControllerTest {
         advanceUntilIdle()
         assertTrue(bridge.calls.any { it.second == "openSettings" && it.third.contains("system-update") })
 
+        val opensBefore = adapter.openedSystemUpdateCount
         controller.requestRebootConfirmation()
         assertTrue(controller.state.value.rebootDialogVisible)
         controller.confirmReboot()
         assertFalse(controller.state.value.rebootDialogVisible)
-        assertEquals(listOf("alpha_ota_update"), adapter.rebootReasons)
-        assertTrue(controller.state.value.statusMessage.orEmpty().contains("Restarting"))
+        assertEquals(opensBefore + 1, adapter.openedSystemUpdateCount)
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("Opened Android settings"))
+        controller.confirmReboot()
+        assertEquals(opensBefore + 1, adapter.openedSystemUpdateCount)
+        adapter.canOpenSystemUpdate = false
+        controller.requestRebootConfirmation()
+        controller.confirmReboot()
+        assertEquals(opensBefore + 2, adapter.openedSystemUpdateCount)
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("Power + Volume Up"))
         controller.close()
     }
 

@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.workflows
 
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
@@ -44,9 +45,9 @@ class InMemoryWorkflowsCachePersistence : WorkflowsCachePersistence {
     }
 }
 
-class AlphaWorkflowsCacheDatabase(context: Context) : SQLiteOpenHelper(
+class AlphaWorkflowsCacheDatabase(context: Context, session: ResidentSession) : SQLiteOpenHelper(
     context.applicationContext,
-    WorkflowsCacheSchema.DB_NAME,
+    "${session.ownerScope}_${WorkflowsCacheSchema.DB_NAME}",
     null,
     WorkflowsCacheSchema.DB_VERSION,
 ) {

@@ -262,7 +262,7 @@ export effect function openRoutedCard(kind: Kind, route: number, beside: boolean
   }
 }
 
-// spec/app/home/cards.md, "A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed"
+// spec/app/home/cards.md, "Cards open their own apps, including Signal, with Calendar for agenda, Inbox for mail and Workflows for the brief. Only agenda retries a failed calendar read"
 /** Open `view` from a card as `visit` admits: whether it opened. */
 effect function go(view: View, visit: CardVisit) {
   const shell = try Shell.Machine

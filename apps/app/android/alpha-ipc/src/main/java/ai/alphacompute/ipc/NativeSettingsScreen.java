@@ -3,11 +3,20 @@ package ai.alphacompute.ipc;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public final class NativeSettingsScreen {
     public static final String HUB_LAYER = "settings-os-hub";
     public static final String HUB_TITLE = "Alpha OS";
+    public static final Map<String, String> OWNER_PAGES = Map.of(
+        "settings-os-account", "Account",
+        "settings-os-passwords", "Passwords & autofill",
+        "settings-os-updates", "System updates",
+        "settings-os-provider-keys", "AI engine & API keys",
+        "settings-os-device-privacy", "Device & privacy"
+    );
+    public static final String PLAY_BUTTON = "Sandboxed Google Play";
     public static final String RESIDENT_AGENT = "Resident Agent";
     public static final String LOCAL_AI_LAYER = "settings-os-local-ai";
     public static final String LOCAL_AI_TITLE = "Local AI";
@@ -28,6 +37,7 @@ public final class NativeSettingsScreen {
     public static final String CANCEL_PREVIEW = "Cancel";
     public static final String INSTALL_PLAY = "Install Play services";
     public static final String INSTALLING_PLAY = "Installing…";
+    public static final String REMOVING_PLAY = "Removing…";
     public static final String INSTALLED_PLAY = "Installed in /data/app";
     public static final String REMOVE_PLAY = "Remove";
 
@@ -42,7 +52,7 @@ public final class NativeSettingsScreen {
 
     private static final Set<String> EXECUTION_MODES = Set.of("Foreground display", "Background VirtualDisplay");
     private static final Set<String> PROFILE_PREVIEWS = Set.of(PREVIEW_FOCUS, PREVIEW_RECORDING);
-    private static final Set<String> PLAY_CONTROLS = Set.of(INSTALL_PLAY, INSTALLING_PLAY, INSTALLED_PLAY, REMOVE_PLAY);
+    private static final Set<String> PLAY_CONTROLS = Set.of(INSTALL_PLAY, INSTALLING_PLAY, REMOVING_PLAY, INSTALLED_PLAY, REMOVE_PLAY);
 
     public record Choice(String label, boolean selected) {}
 

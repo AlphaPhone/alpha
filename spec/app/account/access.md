@@ -49,7 +49,7 @@ pure val weight_accessRead = 10
 
 ### Each switch is shown as the phone last read it back, and one saved but not yet read back is shown off
 
-Before the phone has answered, both are off.
+Before the phone has answered, all three are off.
 
 ```quint
 pure def shown(a: AgentAccess): Access =
@@ -115,6 +115,9 @@ pure def stepEverySaveIsReadBack(before: AgentAccess, via: str, after: AgentAcce
 
 ### The agent may change mail, calendar or Drive only when both the grant and the switch allow it, and switching off never touches what it may read
 
+The Calendar and Drive switches report the owner's choice alone. The
+service must also check the linked account's grant before changing anything.
+
 ```quint
 type MailRights = { read: bool, modify: bool, send: bool }
 type DriveRights = { read: bool, write: bool }
@@ -161,11 +164,27 @@ pure def sometimesNotSaved(a: AgentAccess): bool = a.trouble == NotSaved and a.r
 
 > As the owner, I want the switches read again for a new sign-in and
 > after Alpha restarts, a save cut short shown off until it is read back,
-> and both off after I erase Alpha.
+> and all three off after I erase Alpha.
 
 ### A new sign-in, or signing out, shows all switches off until they are read again for it
 
+Settings and Account use the same decisions. The phone binds a saved
+decision to the exact organization and user, and binds each save to
+the credential whose switches the owner reviewed. A sign-in change
+during a save cannot copy those choices to the new sign-in. A renewed
+credential for the same owner may restore the owner's previous decisions.
+A missing Drive decision stays off when restoring older mail and calendar
+decisions. Device defaults, an unverified legacy record or a matching
+display number alone grant no permission.
+
 ```quint
+pure def readForOwner(sameOwner: bool, verified: bool, saved: Access): Access =
+  if (sameOwner and verified) saved else off
+
+pure def lawOnlyTheVerifiedOwnerMayRestoreSwitches(known: bool): bool =
+  val granted = { mail: true, calendar: true, drive: true }
+  readForOwner(false, known, granted) == off and readForOwner(known, false, granted) == off
+
 pure def canReset(a: AgentAccess, signIn: int, by: Sender): bool = answers(by) and signIn >= 0
 
 pure def reset(a: AgentAccess, signIn: int, by: Sender): Moved =
@@ -185,13 +204,20 @@ pure def sometimesReadAgainForANewSignIn(a: AgentAccess): bool =
 
 ### A restart reads the switches again and keeps a save cut short unconfirmed
 
+All three switches stay off until this sign-in's readback. An interrupted
+save cannot make a switch appear confirmed on restart.
+
 ```quint
 pure def canRestart(a: AgentAccess, by: Sender): bool = answers(by)
 
-pure def restart(a: AgentAccess, by: Sender): Moved = readAccess({ ...a, saving: false, read: O::retire(a.read) }, by)
+pure def restart(a: AgentAccess, by: Sender): Moved =
+  readAccess({ ...a, saving: false, unsure: { mail: true, calendar: true, drive: true }, read: O::retire(a.read) }, by)
+
+pure def stepRestartExposesNoSavedPermissionBeforeReadback(before: AgentAccess, via: str, after: AgentAccess): bool =
+  via == "restart" implies shown(after) == off
 ```
 
-### Erasing Alpha turns both switches off and refuses every answer still in flight
+### Erasing Alpha turns all three switches off and refuses every answer still in flight
 
 ```quint
 pure def canErase(a: AgentAccess, by: Sender): bool = answers(by)

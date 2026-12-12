@@ -31,8 +31,6 @@
             android:name=".ClockActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:showWhenLocked="true"
-            android:turnScreenOn="true"
             android:windowSoftInputMode="adjustResize|stateHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -57,8 +55,9 @@
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="alpha" android:host="clock" />
-                <data android:scheme="alpha" android:host="native_clock" />
+                <data android:scheme="alpha" />
+                <data android:host="clock" />
+                <data android:host="native_clock" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.DISMISS_ALARM" />
@@ -80,8 +79,9 @@
             <intent-filter>
                 <action android:name="ai.alphacompute.action.AGENT_OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="alpha" android:host="clock" />
-                <data android:scheme="alpha" android:host="native_clock" />
+                <data android:scheme="alpha" />
+                <data android:host="clock" />
+                <data android:host="native_clock" />
             </intent-filter>
         </activity>
 

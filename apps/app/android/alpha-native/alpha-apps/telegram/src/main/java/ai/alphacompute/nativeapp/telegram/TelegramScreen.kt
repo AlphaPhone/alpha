@@ -849,8 +849,8 @@ private fun TelegramPillInput(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
-    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     modifier: Modifier = Modifier,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -1317,7 +1317,7 @@ private fun TelegramConversationScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var fullscreenPhoto by remember(chat.chat, uiState.status?.user?.peerKey) { mutableStateOf<Pair<ImageBitmap, String>?>(null) }
+    var fullscreenPhoto by remember(mediaLoader, chat.chat, uiState.status?.user?.peerKey) { mutableStateOf<Pair<ImageBitmap, String>?>(null) }
     val listState = rememberLazyListState()
     val isSavedMessages = uiState.isSavedMessages(chat)
     val headerAvatar = if (isSavedMessages) null else rememberTelegramAvatar(mediaLoader, chat.chat, chat.photoVersion)

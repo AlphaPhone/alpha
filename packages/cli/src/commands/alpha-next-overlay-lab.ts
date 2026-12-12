@@ -1,0 +1,358 @@
+// spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+// spec/app/voice/index.md, "Story: Go where the conversation takes me"
+import { execFileSync } from "node:child_process";
+import path from "node:path";
+import { sleepMs } from "../lib/sleep.ts";
+import type { CommandResult } from "../runner.ts";
+import { resolveAndroidSdkRoot } from "./alpha-next-validate.ts";
+import { PIXEL_NATIVE_SUITE_ENTRIES } from "./pixel-native-suite.ts";
+import { ALPHA_PACKAGE as CORE } from "./qa/device-adb.ts";
+
+const SETTINGS = "ai.alphacompute.os.settings";
+const ASSISTANT = "ai.alphacompute.native.assistant";
+const NOTES = "ai.alphacompute.native.notes";
+const CLOCK = "com.android.deskclock";
+const SHEET = "AskAlphaOverlaySheet";
+const STEPS = ["preflight", "rapid-back-restore", "screen-denied", "screen-handoff", "restore-consent", "voice-cross-app"] as const;
+
+type Stage = typeof STEPS[number];
+type Evidence = { stage: Stage; status: "passed" | "blocked" | "failed"; detail: string };
+type Readout = Readonly<Record<string, string>>;
+type Adb = (...args: string[]) => string;
+interface Flags { dryRun: boolean; avd?: string; serial?: string; target?: string }
+interface HostEvidence { packageName: string; openMs: number[]; restored: number; failure?: string }
+
+class LabFailure extends Error {}
+class MissingPrerequisite extends LabFailure {}
+
+function requireEvidence(ok: boolean, message: string): void {
+  if (!ok) throw new LabFailure(message);
+}
+
+function center(bounds: string): [number, number] {
+  const rect = /^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$/.exec(bounds);
+  if (rect === null) throw new LabFailure("Missing control bounds");
+  const [left, top, right, bottom] = rect.slice(1).map(Number);
+  requireEvidence(left < right && top < bottom, "Empty control bounds");
+  return [Math.floor((left + right) / 2), Math.floor((top + bottom) / 2)];
+}
+
+function fields(raw: string): Readout {
+  const state = Object.fromEntries(Array.from(raw.matchAll(/(?:^|\s)(\w+)=(\S+)/g), match => [match[1], match[2]]));
+  if (!["true", "false"].includes(state.seeScreen) || !state.mode || !state.composerBusy) {
+    throw new MissingPrerequisite("Install the debug Core overlay and verify its foreground service");
+  }
+  return state;
+}
+
+function findControl(xml: string, pkg: string, name: string) {
+  const nodes = Array.from(xml.matchAll(/<node\s+[^>]*>/g), ([tag]) =>
+    Object.fromEntries(Array.from(tag.matchAll(/([\w-]+)="([^"]*)"/g), match => [match[1], match[2]])),
+  ).filter(node => node.package === pkg && node.enabled === "true");
+  const labels = nodes.filter(node => node["content-desc"] === name || node.text?.split(/&#10;|\n/)[0] === name);
+  if (labels.length !== 1) throw new LabFailure("Missing or ambiguous " + name);
+  const [x, y] = center(labels[0].bounds);
+  const targets = nodes.filter(node => {
+    if (node.clickable !== "true" || (name === "See screen" && node.checkable !== "true")) return false;
+    const rect = node.bounds?.match(/\d+/g)?.map(Number);
+    return rect?.length === 4 && x >= rect[0] && x < rect[2] && y >= rect[1] && y < rect[3];
+  });
+  if (targets.length !== 1) throw new LabFailure("Missing or ambiguous action for " + name);
+  return targets[0];
+}
+
+async function waitFor<T>(read: () => T, accept: (value: T) => boolean, failure: string, timeoutMs = 5500): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  do {
+    const value = read();
+    if (accept(value)) return value;
+    await sleepMs(100);
+  } while (Date.now() < deadline);
+  throw new LabFailure(failure);
+}
+
+function recording(state: Readout) {
+  return state.voiceListening === "true" && state.recorderStarted === "true" && state.recorderReleased === "false";
+}
+
+function labHosts(all: boolean) {
+  const hosts = new Set([CLOCK, NOTES]);
+  if (all) {
+    for (const app of PIXEL_NATIVE_SUITE_ENTRIES) {
+      if (app.launcherActivity) hosts.add(app.applicationId);
+    }
+    hosts.add("com.android.calendar");
+    hosts.add("com.android.gallery3d");
+  }
+  return hosts;
+}
+
+function verifyEmulator(adb: Adb, shell: Adb, avd: string) {
+  requireEvidence(shell("getprop", "ro.kernel.qemu") === "1" || shell("getprop", "ro.boot.qemu") === "1",
+    "Target is not an emulator");
+  const property = shell("getprop", "ro.boot.qemu.avd_name");
+  const remote = process.env.ADB_SERVER_SOCKET || process.env.ANDROID_ADB_SERVER_ADDRESS || process.env.ANDROID_ADB_SERVER_PORT;
+  const name = property || (remote ? "" : adb("emu", "avd", "name").trim().split(/\r?\n/)[0]);
+  requireEvidence(name === avd, "Missing or mismatched AVD identity");
+  requireEvidence(shell("am", "get-current-user") === "0", "Primary Android user required");
+  const holders = shell("cmd", "role", "get-role-holders", "--user", "0", "android.app.role.ASSISTANT");
+  if (!holders.split(/\r?\n/).includes(CORE)) throw new MissingPrerequisite("Select Core as the Android assistant");
+}
+
+function findLaunchers(dump: string, hosts: Set<string>, components: Map<string, string>) {
+  for (const row of dump.split(/\r?\n/)) {
+    const component = row.trim();
+    const pkg = /^([\w.]+)\/[\w.]+$/.exec(component)?.[1];
+    if (!pkg || !(hosts.has(pkg) || pkg === SETTINGS || pkg === ASSISTANT)) continue;
+    requireEvidence(!components.has(pkg) || components.get(pkg) === component, "Ambiguous launcher for " + pkg);
+    components.set(pkg, component);
+  }
+}
+
+export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<CommandResult> {
+  const { serial, avd } = flags;
+  if (!serial || !/^emulator-\d{4,5}$/.test(serial) || !avd || !/^[\w.-]+$/.test(avd)) {
+    return { ok: false, exitCode: 2, message: "Supply the disposable --avd name and exact --serial emulator-PORT" };
+  }
+  if (flags.target !== undefined && flags.target !== "all") {
+    return { ok: false, exitCode: 2, message: "Use --target all or omit --target for Clock and Notes" };
+  }
+  const hosts = labHosts(flags.target === "all");
+  const plan = { serial, avd, subcommand: "emulator-e2e", overlayLab: true, hosts: [...hosts] };
+  if (flags.dryRun) return { ok: true, data: { ...plan, stages: STEPS }, lines: STEPS.map(step => "[planned] " + step) };
+
+  const adb = execute ?? ((...args) => execFileSync(path.join(resolveAndroidSdkRoot(), "platform-tools/adb"),
+    ["-s", serial, ...args], { encoding: "utf8", timeout: 20_000, maxBuffer: 4_194_304, stdio: ["ignore", "pipe", "pipe"] }));
+  const shell = (...args: string[]) => adb("shell", ...args).trim();
+  const key = (code: string) => shell("input", "keyevent", "KEYCODE_" + code);
+  const focus = () => shell("dumpsys", "window", "displays").match(/mCurrentFocus=Window\{\S+ u0 ([^}]+)\}/)?.[1] ?? "";
+  const live = () => fields(shell("dumpsys", "activity", "service", CORE + "/.overlay.AlphaFloatingOverlayService"));
+  const on = (window: string, host: string) => host === SHEET ? window === SHEET : window.startsWith(host + "/");
+  async function focused(host: string) {
+    let last = "";
+    try {
+      return await waitFor(focus, window => {
+        last = window;
+        return on(window, host);
+      }, "Focus timeout", 10_000);
+    } catch (error) {
+      if (!(error instanceof LabFailure)) throw error;
+      const known = [...hosts, SETTINGS, ASSISTANT, SHEET, "ai.alphacompute.os.overlay"].find(pkg => on(last, pkg));
+      const observed = known ?? (last.includes("VoiceInteractionSession") ? "system voice session"
+        : last.includes("permissioncontroller") ? "permission prompt" : last ? "another window" : "no focused window");
+      throw new LabFailure("Focus did not reach " + host + ". Last focused surface was " + observed);
+    }
+  }
+  const launcher = ["-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"];
+  const components = new Map<string, string>();
+  async function launch(host: string, phoneUse = false) {
+    const component = components.get(host);
+    if (!component) throw new MissingPrerequisite("Missing launcher for " + host);
+    const route = phoneUse ? ["--es", SETTINGS + ".EXTRA_ROUTE", "phone-use"] : [];
+    shell("am", "start", "-W", "-n", component, ...launcher, ...route);
+    await sleepMs(400);
+    return focused(host);
+  }
+  function tap(host: string, bounds: string) {
+    const [x, y] = center(bounds);
+    requireEvidence(on(focus(), host), "Window changed before tap");
+    shell("input", "tap", String(x), String(y));
+  }
+  function control(host: string, label: string) {
+    const xml = shell('f=$(mktemp /data/local/tmp/alpha-overlay.XXXXXX) || exit 1; trap \'rm -f "$f"\' EXIT; uiautomator dump "$f" >/dev/null && cat "$f"');
+    return findControl(xml, host, label);
+  }
+  async function tapOverlay(key: "attach" | "capture" | "remove" | "stop", host = SHEET) {
+    let previous = "";
+    const settled = await waitFor(live, state => {
+      const bounds = state[key];
+      const ready = previous === bounds && bounds?.startsWith("[") && !bounds.endsWith("[0,0]");
+      previous = bounds;
+      return ready;
+    }, "Overlay control did not settle (" + key + ")");
+    if (key === "stop") requireEvidence(settled.voiceListening === "true", "Microphone ended before Stop");
+    if (key === "capture") requireEvidence(settled.captureEnabled === "true" && settled.screenCurrent === "true", "Screen changed before capture");
+    tap(host, settled[key]);
+  }
+  async function open(host: string) {
+    await launch(host);
+    key("ASSIST");
+    await focused(SHEET);
+  }
+  async function closeIdleSheet() {
+    for (let attempt = 0; attempt < 3 && on(focus(), SHEET); attempt++) {
+      const sheet = live();
+      if (sheet.mode !== "SHEET") break;
+      if (sheet.composerBusy !== "false" || sheet.turnInFlight !== "false" || sheet.attachments !== "0") {
+        throw new MissingPrerequisite("A previous draft, active turn or voice session is still present");
+      }
+      if (!on(focus(), SHEET)) break;
+      key("BACK");
+      await sleepMs(400);
+    }
+    requireEvidence(!on(focus(), SHEET), "Assistant sheet stayed open after Back");
+  }
+  async function dismiss(host: string) {
+    requireEvidence(on(focus(), SHEET), "Sheet lost focus before Back");
+    await closeIdleSheet();
+    await focused(host);
+    await waitFor(live, state => state.mode !== "SHEET" && state.sheet === "none", "Sheet remained mounted after Back");
+  }
+  const steps: Evidence[] = [];
+  async function check(stage: Stage, run: () => string | Promise<string>) {
+    try {
+      steps.push({ stage, status: "passed", detail: await run() });
+      return true;
+    } catch (error) {
+      steps.push({
+        stage,
+        status: error instanceof MissingPrerequisite ? "blocked" : "failed",
+        detail: error instanceof LabFailure ? error.message : "ADB command failed or timed out",
+      });
+      return false;
+    }
+  }
+
+  const preflight = await check("preflight", async () => {
+    verifyEmulator(adb, shell, avd);
+    findLaunchers(shell("cmd", "package", "query-activities", "--brief", ...launcher), hosts, components);
+    await closeIdleSheet();
+    return "Verified named emulator, primary user and assistant role";
+  });
+
+  let original: boolean | undefined;
+  const entries: HostEvidence[] = [];
+  const ready = preflight && await check("rapid-back-restore", async () => {
+    for (const host of hosts) {
+      const entry: HostEvidence = { packageName: host, openMs: [], restored: 0 };
+      entries.push(entry);
+      try {
+        const activity = await launch(host);
+        const cycles = host === CLOCK || host === NOTES ? 2 : 1;
+        for (let cycle = 0; cycle < cycles; cycle++) {
+          const start = Date.now();
+          key("ASSIST");
+          await focused(SHEET);
+          entry.openMs.push(Date.now() - start);
+          const state = live();
+          requireEvidence(state.mode === "SHEET" && state.composerBusy === "false", "Busy or unexpected assistant state");
+          original ??= state.seeScreen === "true";
+          await dismiss(host);
+          requireEvidence(focus() === activity, "Back did not return to the original activity");
+          entry.restored++;
+        }
+      } catch (error) {
+        entry.failure = error instanceof LabFailure ? error.message : "ADB command failed or timed out";
+        if (error instanceof MissingPrerequisite || on(focus(), SHEET)) throw error;
+      }
+    }
+    const failed = entries.filter(entry => entry.failure !== undefined);
+    requireEvidence(failed.length === 0, "Failed hosts " + failed.map(entry => entry.packageName).join(", "));
+    const restored = entries.reduce((count, entry) => count + entry.restored, 0);
+    return String(entries.length) + " host activities restored across " + String(restored) + " assistant entries";
+  });
+
+  let changed = false;
+  async function consent(enabled: boolean) {
+    await launch(SETTINGS, true);
+    const row = control(SETTINGS, "See screen");
+    requireEvidence(["true", "false"].includes(row.checked), "See screen must expose its checked state");
+    if (!changed) requireEvidence(row.checked === String(original), "Settings and the overlay disagree on initial consent");
+    if (row.checked !== String(enabled)) {
+      changed = true;
+      tap(SETTINGS, row.bounds);
+      await sleepMs(250);
+      requireEvidence(control(SETTINGS, "See screen").checked === String(enabled), "See screen did not change");
+    }
+  }
+  async function verifyScreen(host: string, enabled: boolean) {
+    await open(host);
+    const sheet = await waitFor(live, state => state.seeScreen === String(enabled) && state.attach !== "none", "Screen consent did not reach the sheet");
+    requireEvidence(sheet.composerBusy === "false" && sheet.attachments === "0", "Unexpected existing draft");
+    if (enabled && sheet.accessibility !== "true") throw new MissingPrerequisite("Enable Core accessibility in the lab");
+    if (enabled) {
+      await waitFor(live, state => state.screenCurrent === "true" && state.screenOwned === String(host === NOTES), "Underlying app window did not match the live screen");
+    } else {
+      requireEvidence(sheet.screenReady === "false" && sheet.screenCurrent === "false", "Screen retained after consent was disabled");
+    }
+    await tapOverlay("attach");
+    const tray = await waitFor(live, state => state.capture !== "none", "Screen tile unavailable");
+    requireEvidence(tray.captureEnabled === String(enabled), "Screen tile disagrees with consent");
+    if (enabled && host === CLOCK) {
+      await tapOverlay("capture");
+      const attachment = await waitFor(live, state => state.attachments === "1" && state.remove !== "none", "Explicit screenshot missing");
+      requireEvidence(attachment.turnInFlight === "false", "Attachment started an unexpected turn");
+      await tapOverlay("remove");
+      await waitFor(live, state => state.attachments === "0" && state.composerBusy === "false", "Attachment remained after removal");
+    } else {
+      await tapOverlay("attach");
+    }
+    await dismiss(host);
+  }
+
+  if (ready && original !== undefined) {
+    try {
+      const denied = await check("screen-denied", async () => {
+        await consent(false);
+        await verifyScreen(CLOCK, false);
+        return "Disabled consent blocked screen context and the Screen tile";
+      });
+      if (denied) await check("screen-handoff", async () => {
+        await consent(true);
+        await verifyScreen(NOTES, true);
+        await verifyScreen(CLOCK, true);
+        return "Owned and external windows matched, explicit attachment staged and removed without sending";
+      });
+    } finally {
+      const restore = original;
+      await check("restore-consent", async () => {
+        await closeIdleSheet();
+        if (changed) await consent(restore);
+        return "Original See screen choice restored";
+      });
+    }
+    if (steps.find(step => step.stage === "restore-consent")?.status === "passed"
+        && !steps.some(step => step.status === "failed")) await check("voice-cross-app", async () => {
+      if (live().residentServing !== "true") throw new MissingPrerequisite("Resident agent is not serving");
+      for (const pkg of [ASSISTANT, CORE]) {
+        if (!/android\.permission\.RECORD_AUDIO: granted=true/.test(shell("dumpsys", "package", pkg))) {
+          throw new MissingPrerequisite("Microphone permission required for " + pkg);
+        }
+      }
+      await launch(ASSISTANT);
+      const talk = control(ASSISTANT, "Talk");
+      let stopped = false;
+      tap(ASSISTANT, talk.bounds);
+      try {
+        await sleepMs(300);
+        await launch(CLOCK);
+        await waitFor(live, recording, "Core did not confirm microphone acquisition");
+        await waitFor(live, state => recording(state) && state.handoffConfirmed === "true",
+          "The previous recognizer did not confirm the handoff", 20_500);
+        await launch(NOTES);
+        await sleepMs(300);
+        const active = live();
+        requireEvidence(recording(active) && active.handoffConfirmed === "true",
+          "Microphone did not survive the second activity switch");
+      } finally {
+        const state = live();
+        if (state.voiceListening === "true") {
+          const host = on(focus(), SHEET) ? SHEET : on(focus(), NOTES) ? NOTES : CLOCK;
+          await tapOverlay("stop", host);
+          await waitFor(live, value => value.voiceListening === "false" && value.voiceSpeaking === "false"
+            && value.recorderStarted === "false" && value.recorderReleased === "true", "Stop did not release microphone");
+          stopped = true;
+        }
+      }
+      requireEvidence(stopped, "Microphone ended before Stop");
+      return "Core received the previous recognizer’s final result, recorded over Clock and Notes, and confirmed release on Stop";
+    });
+  }
+  for (const stage of STEPS) {
+    if (!steps.some(step => step.stage === stage)) steps.push({ stage, status: "blocked", detail: "Previous prerequisite failed" });
+  }
+  const data = { ...plan, entries, stages: steps };
+  if (steps.some(step => step.status !== "passed")) return { ok: false, data, message: steps.filter(step => step.status !== "passed").map(step => step.stage + " " + step.status + " (" + step.detail + ")").join(", ") };
+  return { ok: true, data, lines: steps.map(step => "[passed] " + step.stage + " " + step.detail) };
+}

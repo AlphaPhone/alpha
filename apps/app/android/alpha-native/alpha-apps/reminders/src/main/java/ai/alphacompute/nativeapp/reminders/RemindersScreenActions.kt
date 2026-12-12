@@ -36,7 +36,7 @@ internal fun ReminderEditorDraft.withDate(on: Boolean, today: String) = if (on) 
 }
 
 internal fun ReminderEditorDraft.withTime(on: Boolean, today: String) = if (on) {
-    copy(dueDate = dueDate ?: today, dueMinute = DEFAULT_MORNING_MINUTE, alertMinutes = alertMinutes ?: 0)
+    copy(dueDate = dueDate ?: today, dueMinute = DEFAULT_MORNING_MINUTE, alertMinutes = if (dueDate == null) 0 else alertMinutes)
 } else {
     copy(dueMinute = null)
 }
@@ -100,6 +100,7 @@ internal fun RemindersStore.remindersScreenSurface(
     confirm: suspend ((RemindersScreenFrame) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
     val state = frame.state
+    if (!sourceCurrent() || uiState.value !== state) return null
     val controls = mutableListOf<ScreenControl>()
     fun button(label: String, press: suspend () -> Boolean?) {
         if (label in frame.visibleControls) controls += ScreenControl.Button(label, press)
@@ -138,7 +139,7 @@ internal fun RemindersStore.remindersScreenSurface(
                     if (uiState.value !== state || frame.today != editorToday()) return@button false
                     updateEditorDraft { if (it === draft) next else it }
                     val expected = uiState.value
-                    if (expected.editorDraft !== next) return@button false
+                    if (expected.editorDraft != next.copy(changed = true, error = null)) return@button false
                     confirm { it.state === expected && it.today == frame.today && label in it.visibleControls }
                 }
             }

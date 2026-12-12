@@ -7,6 +7,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Reply } from "../gen/app__assistant__reply.effect.vibe";
 import { Machine as Screen, type Maps as ScreenState } from "../gen/app__maps.effect.vibe";
+import { alwaysTheConnectionKeepsItsRules, alwaysTheTripKeepsItsRules, canAnswerRoute } from "../gen/app__maps.ts";
 import { Machine as Credits } from "../gen/app__maps__credits.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
@@ -117,6 +118,53 @@ async function startHarbourGuidance(world: ReturnType<typeof scene>, ready: (s: 
 }
 
 describe("Maps on a phone", () => {
+  // spec/app/maps/navigation.md, "Story: Reroute"
+  // spec/app/maps/index.md, "Story: Keep the trip's and the connection's rules"
+  it("Keeps directions on screen while rerouting and refuses the old journey's late route", async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime } = await startHarbourGuidance(world, (s) => s.trip.guidance === "Going" && s.link.locator === "Guide" && s.trip.service === "Running");
+    const snapshot = async () => {
+      const state = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+      expect(alwaysTheTripKeepsItsRules(state)).toBe(true);
+      expect(alwaysTheConnectionKeepsItsRules(state)).toBe(true);
+      return state;
+    };
+    const previous = (await snapshot()).trip;
+    const delayed = Promise.withResolvers<void>();
+    onTestFinished(() => delayed.resolve());
+    world.maps.routeAnswer = delayed.promise;
+    const from = { latitude: 43.735, longitude: 7.415 };
+    world.maps.routes = [cloudRoute("detour", from, harbour.coordinate, 950, 5)];
+    move(world.maps, from.latitude, from.longitude, 8, world.now);
+    await until(alpha, runtime, Screen, (s) => s.trip.rerouting);
+    await vi.waitFor(() => expect(world.maps.asked.filter((r) => r.path.endsWith("/routes"))).toHaveLength(2));
+    expect(document.body.textContent).toContain("Rerouting");
+    const pending = (await snapshot()).trip;
+    expect([pending.route, pending.turns, pending.journey]).toEqual([previous.route, previous.turns, previous.journey]);
+    delayed.resolve();
+    await until(alpha, runtime, Screen, (s) => !s.trip.rerouting && s.trip.route === pending.plan.ticket && s.trip.turns === 5);
+    expect(document.body.textContent).not.toContain("Rerouting");
+    const replacement = (await snapshot()).trip;
+    expect(replacement.route).not.toBe(previous.route);
+    const late = Promise.withResolvers<void>();
+    onTestFinished(() => late.resolve());
+    world.maps.routeAnswer = late.promise;
+    move(world.maps, 43.724, 7.433, 8, world.now);
+    await until(alpha, runtime, Screen, (s) => s.trip.rerouting);
+    await vi.waitFor(() => expect(world.maps.asked.filter((r) => r.path.endsWith("/routes"))).toHaveLength(3));
+    const stale = (await snapshot()).trip.plan.ticket;
+    await press("End navigation");
+    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Stopped");
+    world.maps.here = { ...from, accuracy: 8 };
+    await press("Start");
+    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going" && s.trip.journey > previous.journey);
+    late.resolve();
+    await drawn(() => undefined);
+    const restarted = await snapshot();
+    expect(canAnswerRoute(restarted, stale, true, 5, 1)).toBe(false);
+    expect(restarted.trip.route).toBe(replacement.route);
+  });
+
   it.each(["completed reply", "card tap"])('Passes the directions to the nearest Starbucks to standalone Maps via %s (spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows")', async (opensFrom) => {
     const world = { ...scene(), phone: true };
     const originalUrl = window.location.href;
@@ -330,11 +378,19 @@ describe("Maps on a phone", () => {
 
     // spec/app/maps/index.md, "Start guides along the route shown, with location allowed"
     await press("Start");
+    // spec/app/maps/index.md, "Story: Keep the trip's and the connection's rules"
+    const assertTripAndConnection = async () => {
+      const state = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+      expect(alwaysTheTripKeepsItsRules(state)).toBe(true);
+      expect(alwaysTheConnectionKeepsItsRules(state)).toBe(true);
+    };
     await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going" && s.link.locator === "Guide");
+    await assertTripAndConnection();
 
     // spec/app/maps/navigation.md, "A fix moves guidance only when it is precise, fresh and close: arrival within 25 meters, a turn passed within 40 meters or after two fixes beyond 60, the route left beyond 75"
     move(world.maps, harbour.coordinate.latitude, harbour.coordinate.longitude, 8, world.now);
     await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Arrived" && s.link.locator === "Nobody");
+    await assertTripAndConnection();
     await until(alpha, runtime, Screen, () => world.maps.watches.size === 0);
 
     // spec/app/maps/index.md, "End stops guidance and its location and goes back to the directions"
@@ -977,6 +1033,43 @@ describe("Maps in a browser", () => {
       await second.runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.send({ type: "cloudWaits", wait: "AllowanceSpent", seconds: 86_400 * 3, now: googleWorld.now, account })));
     });
     expect(document.body.textContent).toContain("Maps limit reached · resets in 3d");
+  });
+
+  it('Keeps the active route while a replacement is pending, then rejects a late reroute after End (spec/app/maps/navigation.md, "Story: Reroute")', async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime } = await startHarbourGuidance(world, (s) => s.trip.service === "Running");
+    const trip = async () => (await runtime.runPromise(Screen.use((m) => m.get()))).trip;
+    const atlas = runtime.runSync(Atlas);
+    const asked = () => world.maps.asked.filter((entry) => entry.path === "/api/v1/maps/routes");
+    const original = await trip();
+    const first = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<void>();
+    onTestFinished(() => { first.resolve(); late.resolve(); });
+    world.maps.routeAnswer = first.promise;
+    const from = { latitude: 43.74, longitude: 7.41 };
+    world.maps.routes = [cloudRoute("detour", from, harbour.coordinate, 1800, 5)];
+    move(world.maps, from.latitude, from.longitude, 8, world.now);
+    await until(alpha, runtime, Screen, (s) => s.trip.rerouting);
+    await vi.waitFor(() => expect(asked().at(-1)?.body).toMatchObject({ from, to: harbour.coordinate }));
+    expect(await trip()).toMatchObject({ route: original.route, turns: 3, guidance: "Going" });
+    expect(atlas.way(original.route, 0)?.meters).toBe(600);
+    first.resolve();
+    await until(alpha, runtime, Screen, (s) => !s.trip.rerouting && s.trip.route !== original.route);
+    const replacement = await trip();
+    expect(atlas.way(replacement.route, 0)?.meters).toBe(1800);
+    world.maps.routeAnswer = late.promise;
+    const before = asked().length;
+    await drawn(async () => {
+      expect(await runtime.runPromise(navigated({ kind: "reroute" }))).toEqual({ status: { state: "navigating" } });
+    });
+    await vi.waitFor(() => expect(asked()).toHaveLength(before + 1));
+    const pending = (await trip()).plan.ticket;
+    await press("End navigation");
+    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Stopped");
+    late.resolve();
+    await later(alpha, 100);
+    expect(await trip()).toMatchObject({ guidance: "Stopped", rerouting: false, route: replacement.route });
+    expect(atlas.way(pending, 0)).toBeUndefined();
   });
 
   it(`Shows imprecise notice on stale fix, updates remaining guidance distance, and offers Share arrival in Guidance (spec/app/maps/navigation.md, "A fix moves guidance only when it is precise, fresh and close: arrival within 25 meters, a turn passed within 40 meters or after two fixes beyond 60, the route left beyond 75"; spec/app/maps/navigation.md, "Something remains ahead while going, and nothing once guidance stops or arrives"; spec/app/maps/index.md, "The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app")`, async () => {

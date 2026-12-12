@@ -24,7 +24,9 @@ holds, never more than was read.
 ## Story: See my mail
 
 > As the owner, I want the mail of the account, folder and search I chose,
-> and never a list that was read for another.
+> and never a list that was read for another. Changing the mailbox or
+> losing its grant retires its open message and pending send review.
+> A late response cannot replace a newer list or clear a new draft.
 
 ### Only a card with a positive attachment hint shows a paperclip
 

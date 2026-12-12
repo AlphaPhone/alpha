@@ -22,7 +22,7 @@
       "url": "https://github.com/seedvault-app/seedvault.git",
       "branch": "android17",
       "commit": "a5e321fe18ded8142c97dcfd23cb9ef5f657e549",
-      "targetPath": "external/seedvault",
+      "targetPath": "packages/apps/Seedvault",
       "license": "Apache-2.0",
       "expectedModules": [
         "Seedvault",
@@ -44,6 +44,14 @@
         {
           "path": "default-permissions_com.stevesoltys.seedvault.xml",
           "sha256": "71990ea92b64466254b59f8ebf9de3d61b7b3cc94f4d2e64d03b1bb1b3ef9b52"
+        },
+        {
+          "path": "storage/lib/Android.bp",
+          "sha256": "f77db7cc6d2603fc9c383800a44c31762c25910693321a700f6dedba0d87306b"
+        },
+        {
+          "path": "storage/lib/schemas/org.calyxos.backup.storage.db.Db/1.json",
+          "sha256": "91105df9c1ca7469c0cc61899cb8f69eac26412c901660bb829a7ba0f3787cc2"
         },
         {
           "path": "contactsbackup/Android.bp",

@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.wallet
 
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -58,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -106,6 +109,7 @@ private fun resolvePassCardColors(pass: WalletPassRecord, palette: WalletOgPalet
 
 @Composable
 internal fun WalletPassesDeck(
+    placements: ScreenPlacements<WalletSheet>,
     uiState: WalletUiState,
     palette: WalletOgPalette,
     onImportPkpassClick: () -> Unit,
@@ -187,7 +191,7 @@ internal fun WalletPassesDeck(
                         contentColor = Color.White,
                     ),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    modifier = Modifier.height(40.dp),
+                    modifier = Modifier.height(48.dp),
                 ) {
                     if (uiState.isImportingPass) {
                         CircularProgressIndicator(
@@ -208,7 +212,8 @@ internal fun WalletPassesDeck(
 
                 PassSecondaryActionPill(
                     icon = Icons.Rounded.Add,
-                    label = "Add pass",
+                    label = WALLET_ADD_PASS,
+                    modifier = Modifier.screenPlacement(placements, WalletSheet.NONE, WALLET_ADD_PASS),
                     palette = palette,
                     onClick = { onOpenAddPass(AddPassMode.MANUAL) },
                 )
@@ -300,6 +305,7 @@ internal fun WalletPassesDeck(
                             }
                             Surface(
                                 onClick = { onOpenAddPass(AddPassMode.MANUAL) },
+                                modifier = Modifier.screenPlacement(placements, WalletSheet.NONE, WALLET_ADD_PASS_EMPTY),
                                 shape = CircleShape,
                                 color = palette.bg,
                                 border = BorderStroke(1.dp, palette.border),
@@ -475,6 +481,7 @@ private fun PassSecondaryActionPill(
     icon: ImageVector,
     label: String,
     palette: WalletOgPalette,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -482,7 +489,7 @@ private fun PassSecondaryActionPill(
         shape = CircleShape,
         color = palette.secondary,
         border = BorderStroke(1.dp, palette.border),
-        modifier = Modifier.height(40.dp),
+        modifier = modifier.height(40.dp),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp),
@@ -510,12 +517,14 @@ private fun PassFilterChip(
     label: String,
     selected: Boolean,
     palette: WalletOgPalette,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     Surface(
         onClick = onClick,
         shape = CircleShape,
         color = if (selected) palette.fg else palette.secondary,
+        modifier = modifier,
         border = if (selected) null else BorderStroke(1.dp, palette.border),
     ) {
         Text(
@@ -671,7 +680,12 @@ private fun PassDeckCard(
 
 @Composable
 internal fun AddPassSheetContent(
+    placements: ScreenPlacements<WalletSheet>,
     initialMode: AddPassMode,
+    editor: PassEditor,
+    isSaving: Boolean,
+    onUpdate: ((PassEditor) -> PassEditor) -> Unit,
+    onClose: () -> Unit,
     isImporting: Boolean,
     errorMessage: String?,
     palette: WalletOgPalette,
@@ -680,17 +694,9 @@ internal fun AddPassSheetContent(
     onSaveManualPass: (ManualPassDraft) -> Unit,
     onSaveBankLink: (String, String, String) -> Unit,
 ) {
-    var kind by remember { mutableStateOf(PassKind.LOYALTY_CARD) }
-    var title by remember { mutableStateOf("") }
-    var organization by remember { mutableStateOf("") }
-    var subtitle by remember { mutableStateOf("") }
-    var barcodeFormat by remember { mutableStateOf(PassBarcodeFormat.QR) }
-    var barcodeValue by remember { mutableStateOf("") }
-    var detailLabel by remember { mutableStateOf("") }
-    var detailValue by remember { mutableStateOf("") }
-    var notes by remember { mutableStateOf("") }
-    var bankName by remember { mutableStateOf("") }
-    var bankUrl by remember { mutableStateOf("") }
+    val draft = editor.manual
+    fun changeDraft(change: (ManualPassDraft) -> ManualPassDraft) =
+        onUpdate { it.copy(manual = change(it.manual)) }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = palette.fg,
@@ -712,11 +718,20 @@ internal fun AddPassSheetContent(
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text(
-            text = "Add to Passes",
-            style = WalletSheetTitleStyle,
-            color = palette.fg,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "Add to Passes",
+                style = WalletSheetTitleStyle,
+                color = palette.fg,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.screenPlacement(placements, WalletSheet.ADD_PASS, "Close add pass"),
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = "Close add pass", tint = palette.fg)
+            }
+        }
 
         Row(
             modifier = Modifier
@@ -769,7 +784,7 @@ internal fun AddPassSheetContent(
                             lineHeight = 20.sp,
                         )
                         Text(
-                            text = "Archives are parsed locally on device (max 2 MB). Raw payment card numbers are always refused.",
+                            text = "Files up to 2 MB are read on this device. Issuer signatures are not verified. Only import passes you trust. NFC tap is unavailable.",
                             color = palette.muted,
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
@@ -816,22 +831,23 @@ internal fun AddPassSheetContent(
                     PassKind.manualKinds.forEach { candidate ->
                         PassFilterChip(
                             label = candidate.label,
-                            selected = kind == candidate,
+                            selected = draft.kind == candidate,
+                            modifier = Modifier.screenPlacement(placements, WalletSheet.ADD_PASS, candidate.label),
                             palette = palette,
-                            onClick = { kind = candidate },
+                            onClick = { changeDraft { it.copy(kind = candidate) } },
                         )
                     }
                 }
 
                 OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it.take(WalletPassSecurity.MAX_TITLE_LENGTH) },
+                    value = draft.title,
+                    onValueChange = { value -> changeDraft { it.copy(title = value.take(WalletPassSecurity.MAX_TITLE_LENGTH)) } },
                     label = { Text("Pass title") },
                     placeholder = { Text("e.g. Blue Bottle Rewards or SFO to NRT") },
                     singleLine = true,
                     colors = fieldColors,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().screenPlacement(placements, WalletSheet.ADD_PASS, "Pass title"),
                 )
 
                 Row(
@@ -839,24 +855,24 @@ internal fun AddPassSheetContent(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     OutlinedTextField(
-                        value = organization,
-                        onValueChange = { organization = it.take(WalletPassSecurity.MAX_ORG_LENGTH) },
+                        value = draft.organization,
+                        onValueChange = { value -> changeDraft { it.copy(organization = value.take(WalletPassSecurity.MAX_ORG_LENGTH)) } },
                         label = { Text("Issuer") },
                         placeholder = { Text("e.g. United") },
                         singleLine = true,
                         colors = fieldColors,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).screenPlacement(placements, WalletSheet.ADD_PASS, "Issuer"),
                     )
                     OutlinedTextField(
-                        value = subtitle,
-                        onValueChange = { subtitle = it.take(WalletPassSecurity.MAX_SUBTITLE_LENGTH) },
+                        value = draft.subtitle,
+                        onValueChange = { value -> changeDraft { it.copy(subtitle = value.take(WalletPassSecurity.MAX_SUBTITLE_LENGTH)) } },
                         label = { Text("Subtitle") },
                         placeholder = { Text("Gate G12 / Seat 4A") },
                         singleLine = true,
                         colors = fieldColors,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).screenPlacement(placements, WalletSheet.ADD_PASS, "Subtitle"),
                     )
                 }
 
@@ -875,17 +891,17 @@ internal fun AddPassSheetContent(
                     PassBarcodeFormat.selectableFormats.forEach { format ->
                         PassFilterChip(
                             label = format.label,
-                            selected = barcodeFormat == format,
+                            selected = draft.barcodeFormat == format,
                             palette = palette,
-                            onClick = { barcodeFormat = format },
+                            onClick = { changeDraft { it.copy(barcodeFormat = format) } },
                         )
                     }
                 }
 
-                if (barcodeFormat != PassBarcodeFormat.NONE) {
+                if (draft.barcodeFormat != PassBarcodeFormat.NONE) {
                     OutlinedTextField(
-                        value = barcodeValue,
-                        onValueChange = { barcodeValue = it.take(WalletPassSecurity.MAX_BARCODE_LENGTH) },
+                        value = draft.barcodeValue,
+                        onValueChange = { value -> changeDraft { it.copy(barcodeValue = value.take(WalletPassSecurity.MAX_BARCODE_LENGTH + 1)) } },
                         label = { Text("Barcode or member code") },
                         placeholder = { Text("Member ID, ticket code, or boarding payload") },
                         singleLine = true,
@@ -900,8 +916,8 @@ internal fun AddPassSheetContent(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     OutlinedTextField(
-                        value = detailLabel,
-                        onValueChange = { detailLabel = it.take(48) },
+                        value = draft.detailLabel,
+                        onValueChange = { value -> changeDraft { it.copy(detailLabel = value.take(48)) } },
                         label = { Text("Detail label") },
                         placeholder = { Text("Seat / Points") },
                         singleLine = true,
@@ -910,8 +926,8 @@ internal fun AddPassSheetContent(
                         modifier = Modifier.weight(1f),
                     )
                     OutlinedTextField(
-                        value = detailValue,
-                        onValueChange = { detailValue = it.take(80) },
+                        value = draft.detailValue,
+                        onValueChange = { value -> changeDraft { it.copy(detailValue = value.take(80)) } },
                         label = { Text("Detail value") },
                         placeholder = { Text("14A / 2,450") },
                         singleLine = true,
@@ -922,8 +938,8 @@ internal fun AddPassSheetContent(
                 }
 
                 OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it.take(WalletPassSecurity.MAX_NOTES_LENGTH) },
+                    value = draft.notes,
+                    onValueChange = { value -> changeDraft { it.copy(notes = value.take(WalletPassSecurity.MAX_NOTES_LENGTH)) } },
                     label = { Text("Notes (optional)") },
                     maxLines = 3,
                     colors = fieldColors,
@@ -932,22 +948,8 @@ internal fun AddPassSheetContent(
                 )
 
                 Button(
-                    onClick = {
-                        onSaveManualPass(
-                            ManualPassDraft(
-                                kind = kind,
-                                title = title,
-                                organization = organization,
-                                subtitle = subtitle,
-                                barcodeFormat = barcodeFormat,
-                                barcodeValue = barcodeValue,
-                                detailLabel = detailLabel,
-                                detailValue = detailValue,
-                                notes = notes,
-                            ),
-                        )
-                    },
-                    enabled = title.isNotBlank(),
+                    onClick = { onSaveManualPass(draft) },
+                    enabled = draft.title.isNotBlank() && !isSaving && !isImporting,
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = WalletAlphaBlue,
@@ -991,8 +993,8 @@ internal fun AddPassSheetContent(
                 }
 
                 OutlinedTextField(
-                    value = bankName,
-                    onValueChange = { bankName = it.take(WalletPassSecurity.MAX_TITLE_LENGTH) },
+                    value = editor.bankName,
+                    onValueChange = { value -> onUpdate { it.copy(bankName = value.take(WalletPassSecurity.MAX_TITLE_LENGTH)) } },
                     label = { Text("Bank name") },
                     placeholder = { Text("e.g. Mercury") },
                     singleLine = true,
@@ -1002,8 +1004,8 @@ internal fun AddPassSheetContent(
                 )
 
                 OutlinedTextField(
-                    value = bankUrl,
-                    onValueChange = { bankUrl = it.take(512) },
+                    value = editor.bankUrl,
+                    onValueChange = { value -> onUpdate { it.copy(bankUrl = value.take(512 + 1)) } },
                     label = { Text("HTTPS portal URL") },
                     placeholder = { Text("https://app.mercury.com") },
                     singleLine = true,
@@ -1013,8 +1015,8 @@ internal fun AddPassSheetContent(
                 )
 
                 Button(
-                    onClick = { onSaveBankLink(bankName, bankUrl, "") },
-                    enabled = bankUrl.isNotBlank(),
+                    onClick = { onSaveBankLink(editor.bankName, editor.bankUrl, "") },
+                    enabled = editor.bankUrl.isNotBlank() && !isSaving && !isImporting,
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = WalletAlphaBlue,
@@ -1060,6 +1062,7 @@ internal fun AddPassSheetContent(
                             }
                             Surface(
                                 onClick = { onSaveBankLink(preset.name, preset.url, preset.accent) },
+                                enabled = !isSaving && !isImporting,
                                 shape = CircleShape,
                                 color = palette.bg,
                                 border = BorderStroke(1.dp, palette.border),
@@ -1082,8 +1085,12 @@ internal fun AddPassSheetContent(
 
 @Composable
 internal fun PassDetailSheetContent(
+    placements: ScreenPlacements<WalletSheet>,
     pass: WalletPassRecord,
     brightnessBoosted: Boolean,
+    onClose: () -> Unit,
+    errorMessage: String?,
+    onCoverChanged: (Any, Boolean) -> Unit,
     copiedCode: String?,
     palette: WalletOgPalette,
     onToggleBrightness: () -> Unit,
@@ -1105,6 +1112,16 @@ internal fun PassDetailSheetContent(
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Pass details", style = WalletSheetTitleStyle, color = palette.fg, modifier = Modifier.weight(1f))
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.screenPlacement(placements, WalletSheet.PASS_DETAIL, "Close pass"),
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = "Close pass", tint = palette.fg)
+            }
+        }
+        if (!errorMessage.isNullOrBlank()) Text(errorMessage, color = WalletErrorRed)
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
@@ -1184,6 +1201,7 @@ internal fun PassDetailSheetContent(
                     )
                     Button(
                         onClick = { onOpenBankLink(pass.bankUrl) },
+                        enabled = !pass.archived,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = WalletAlphaBlue,
@@ -1435,6 +1453,11 @@ internal fun PassDetailSheetContent(
     }
 
     if (confirmDelete) {
+        DisposableEffect(pass.id) {
+            val token = Any()
+            onCoverChanged(token, true)
+            onDispose { onCoverChanged(token, false) }
+        }
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             containerColor = palette.sheetBg,

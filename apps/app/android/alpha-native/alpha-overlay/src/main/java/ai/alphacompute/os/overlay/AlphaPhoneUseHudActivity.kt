@@ -1,9 +1,12 @@
 package ai.alphacompute.os.overlay
 
 import android.content.Intent
+import android.database.ContentObserver
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Display
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -11,7 +14,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.lifecycleScope
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
+import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayAgentClient
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
@@ -22,8 +29,10 @@ import ai.alphacompute.os.overlay.ui.hud.PhoneUseHudScreen
 import ai.alphacompute.os.overlay.ui.theme.AlphaOverlayTheme
 import java.util.Locale
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
@@ -38,7 +47,16 @@ class AlphaPhoneUseHudActivity : ScreenActionActivity<HudScreenFrame>() {
     private val navigation = HudScreenNavigation(::paneForActions, ::toggleSheetExpanded, ::selectTab, ::screenRendered)
     private lateinit var agentClient: AlphaOverlayAgentClient
     private var brokerPollJob: Job? = null
-    private var connectionObserverJob: Job? = null
+    private var screenOff: AutoCloseable? = null
+    private var digestVersion = 0L
+    private val digestPolicyObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            digestVersion++
+            updateHud(PhoneUseHudReducer.clearDigest(hudState))
+        }
+    }
+    private var owner: ResidentSession? = null
+    private var actionSequence = 0L
     private var actionJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,16 +71,21 @@ class AlphaPhoneUseHudActivity : ScreenActionActivity<HudScreenFrame>() {
 
         setContent {
             AlphaOverlayTheme {
+                val shown = hudState
                 PhoneUseHudScreen(
-                    state = hudState,
-                    onInstantStop = { dispatchControlStop() },
+                    state = shown,
+                    onInstantStop = { dispatchControl(stop = true) },
                     onToggleSheetExpanded = ::toggleSheetExpanded,
                     onSelectTab = ::selectTab,
                     onHudRendered = navigation::rendered,
                     onOwnerTakeOver = {
-                        updateHud(PhoneUseHudReducer.ownerTakeOver(hudState))
+                        if (shown.canTakeOver && hudState.canTakeOver && shown.takeoverId == hudState.takeoverId) {
+                            updateHud(PhoneUseHudReducer.ownerTakeOver(hudState))
+                        }
                     },
-                    onReconcileAndResume = { dispatchControlResume() },
+                    onReconcileAndResume = {
+                        if (shown.canResume) dispatchControl(stop = false, takeoverId = shown.takeoverId)
+                    },
                     onDismiss = { finish() },
                 )
             }
@@ -82,6 +105,7 @@ class AlphaPhoneUseHudActivity : ScreenActionActivity<HudScreenFrame>() {
     private fun updateHud(next: PhoneUseHudState) {
         val nextPane = next.navigationPane()
         val changesPane = hudState.navigationPane() != nextPane
+        if (hudState.digestVisible != next.digestVisible) digestVersion++
         hudState = next
         if (changesPane) {
             if (nextPane == null) navigation.hide()
@@ -99,24 +123,65 @@ class AlphaPhoneUseHudActivity : ScreenActionActivity<HudScreenFrame>() {
 
     override fun onStart() {
         super.onStart()
-        observeBrokerConnection()
-        if (agentClient.bind()) {
-            startBrokerPolling()
-        } else {
-            updateHud(PhoneUseHudReducer.setBrokerConnected(hudState, false))
+        agentClient.bind()
+        runCatching { contentResolver.registerContentObserver(NotificationDigestPolicy.uri, false, digestPolicyObserver) }
+        screenOff = AlphaCrossAppIntents.onScreenOff(this) {
+            leaveHud()
+            finish()
         }
     }
 
-    override fun onPause() {
+    override fun onResume() {
+        super.onResume()
+        brokerPollJob = lifecycleScope.launch {
+            agentClient.ownerSession.collectLatest { session ->
+                owner = session
+                actionJob?.cancel()
+                navigation.retire()
+                updateHud(PhoneUseHudState.idleState(hudState.activeTab, session != null)
+                    .copy(sheetExpanded = hudState.sheetExpanded))
+                if (session == null) return@collectLatest
+                coroutineScope {
+                    launch {
+                        snapshotFlow { hudState.digestVisible }.collectLatest digest@{ visible ->
+                            if (!visible) return@digest
+                            while (isActive && isCurrent(session)) {
+                                val version = digestVersion
+                                PhoneUseHudReducer.refreshNotificationsDigest(agentClient) { reduce ->
+                                    if (isActive && version == digestVersion && isCurrent(session)) updateHud(reduce(hudState))
+                                }
+                                delay(CONTROL_POLL_INTERVAL_MS)
+                            }
+                        }
+                    }
+                    while (isActive && isCurrent(session)) {
+                        refreshFromBroker(session)
+                        delay(CONTROL_POLL_INTERVAL_MS)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun leaveHud() {
+        brokerPollJob?.cancel()
+        brokerPollJob = null
+        owner = null
+        digestVersion++
+        actionSequence++
         navigation.retire()
+        updateHud(PhoneUseHudState.idleState(hudState.activeTab).copy(sheetExpanded = hudState.sheetExpanded))
+    }
+
+    override fun onPause() {
+        leaveHud()
         super.onPause()
     }
 
     override fun onStop() {
-        brokerPollJob?.cancel()
-        brokerPollJob = null
-        connectionObserverJob?.cancel()
-        connectionObserverJob = null
+        runCatching { contentResolver.unregisterContentObserver(digestPolicyObserver) }
+        screenOff?.close()
+        screenOff = null
         actionJob?.cancel()
         actionJob = null
         agentClient.unbind()
@@ -130,69 +195,38 @@ class AlphaPhoneUseHudActivity : ScreenActionActivity<HudScreenFrame>() {
         applyIntentExtras(intent)
     }
 
-    private fun observeBrokerConnection() {
-        connectionObserverJob?.cancel()
-        connectionObserverJob = lifecycleScope.launch {
-            agentClient.connected.collect { connected ->
-                updateHud(PhoneUseHudReducer.setBrokerConnected(hudState, connected))
-                if (connected) {
-                    refreshFromBroker()
-                }
-            }
-        }
-    }
-
-    private fun startBrokerPolling() {
-        brokerPollJob?.cancel()
-        brokerPollJob = lifecycleScope.launch {
-            while (isActive) {
-                delay(CONTROL_POLL_INTERVAL_MS)
-                if (agentClient.connected.value) {
-                    refreshFromBroker()
-                }
-            }
-        }
-    }
-
-    private suspend fun refreshFromBroker() {
-        PhoneUseHudReducer.refreshControlState(
-            transport = agentClient,
-            resolveAppLabel = agentClient::resolveInstalledAppLabel,
-        ) { reduce ->
-            if (agentClient.connected.value) {
-                updateHud(reduce(hudState))
-            }
-        }
-        PhoneUseHudReducer.refreshNotificationsDigest(
-            transport = agentClient,
-        ) { reduce ->
-            if (agentClient.connected.value) {
-                updateHud(reduce(hudState))
-            }
-        }
-    }
-
-    private fun dispatchControlStop() {
-        actionJob?.cancel()
-        actionJob = lifecycleScope.launch {
-            PhoneUseHudReducer.executeControlStop(
-                transport = agentClient,
-                reason = AlphaOverlayBrokerProtocol.DEFAULT_STOP_REASON,
-                resolveAppLabel = agentClient::resolveInstalledAppLabel,
-            ) { reduce ->
-                updateHud(reduce(hudState))
-            }
-        }
-    }
-
-    private fun dispatchControlResume() {
-        actionJob?.cancel()
-        actionJob = lifecycleScope.launch {
-            PhoneUseHudReducer.executeControlResume(
+    private suspend fun refreshFromBroker(session: ResidentSession) {
+        val sequence = actionSequence
+        if (actionJob?.isActive != true) {
+            PhoneUseHudReducer.refreshControlState(
                 transport = agentClient,
                 resolveAppLabel = agentClient::resolveInstalledAppLabel,
             ) { reduce ->
-                updateHud(reduce(hudState))
+                if (isCurrent(session) && sequence == actionSequence) updateHud(reduce(hudState))
+            }
+        }
+    }
+
+    private fun isCurrent(session: ResidentSession) = session === owner && session === agentClient.ownerSession.value &&
+        !isFinishing && AlphaCrossAppIntents.isUnlocked(this)
+
+    private fun dispatchControl(stop: Boolean, takeoverId: String? = null) {
+        if (!stop && (actionJob?.isActive == true || !hudState.canResume || takeoverId != hudState.takeoverId)) return
+        val session = owner?.takeIf(::isCurrent) ?: return
+        val sequence = ++actionSequence
+        actionJob?.cancel()
+        actionJob = lifecycleScope.launch {
+            val update: ((PhoneUseHudState) -> PhoneUseHudState) -> Unit = { reduce ->
+                if (isCurrent(session) && sequence == actionSequence) updateHud(reduce(hudState))
+            }
+            if (stop) {
+                PhoneUseHudReducer.executeControlStop(
+                    transport = agentClient,
+                    resolveAppLabel = agentClient::resolveInstalledAppLabel,
+                    updateState = update,
+                )
+            } else if (takeoverId != null) {
+                PhoneUseHudReducer.executeControlResume(agentClient, takeoverId, agentClient::resolveInstalledAppLabel, update)
             }
         }
     }

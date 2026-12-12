@@ -113,6 +113,40 @@ public final class AlphaLinuxLoopbackBridgeTest {
     }
 
     @Test
+    public void rotatedBearerCannotReceiveAnInFlightScreenReply() throws Exception {
+        bridge = new AlphaLinuxLoopbackBridge(new AlphaLinuxLoopbackBridge.HostCapabilities() {
+            @Override public AlphaLinuxLoopbackBridge.HttpResponse version(int port) { throw new AssertionError(); }
+            @Override public AlphaLinuxLoopbackBridge.HttpResponse battery() { throw new AssertionError(); }
+            @Override public AlphaLinuxLoopbackBridge.HttpResponse share(String text, String title) { throw new AssertionError(); }
+            @Override public AlphaLinuxLoopbackBridge.HttpResponse notify(String title, String body, String tag) { throw new AssertionError(); }
+            @Override public AlphaLinuxLoopbackBridge.HttpResponse screen() throws org.json.JSONException {
+                bridge.rotateToken();
+                return AlphaLinuxLoopbackBridge.HttpResponse.ok(new JSONObject().put("snapshot", "private"));
+            }
+        });
+        var session = bridge.startSession();
+        var result = sendRaw(session.port(), buildRequest("GET", "/v1/screen", "127.0.0.1:" + session.port(),
+            "Bearer " + session.bearerToken(), null, null));
+        assertEquals(401, result.status);
+        assertFalse(result.body.contains("private"));
+    }
+
+    @Test
+    public void residentReplacementAndClockRollbackRetireScreenSnapshots() throws Exception {
+        String pkg = "ai.alphacompute.os.notes";
+        publishActiveContext(pkg, "notes", "/notes/42", "{}", false);
+        ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "foregroundRegisteredPackage", pkg);
+        ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "foregroundRegisteredView", "notes");
+        assertNotNull(AlphaContextRegistryService.currentActiveContextJson());
+        AlphaContextRegistryService.clearResident();
+        assertNull(AlphaContextRegistryService.currentActiveContextJson());
+        assertEquals("", AlphaContextRegistryService.currentForegroundRegisteredPackage());
+        assertEquals("", AlphaContextRegistryService.currentForegroundRegisteredView());
+        publishActiveContext(pkg, "notes", "/notes/42", "{}", false, System.currentTimeMillis() + 60_000L);
+        assertNull(AlphaContextRegistryService.currentActiveContextJson());
+    }
+
+    @Test
     public void bridgeRejectsMissingAuthOriginHeadersBadHostsAndOversizedBodies() throws Exception {
         int port = bridge.start();
         String token = bridge.bearerToken();
@@ -413,8 +447,12 @@ public final class AlphaLinuxLoopbackBridgeTest {
 
     private void publishActiveContext(String pkg, String view, String route, String snapshotJson, boolean sensitive)
         throws Exception {
+        publishActiveContext(pkg, view, route, snapshotJson, sensitive, System.currentTimeMillis());
+    }
+
+    private void publishActiveContext(String pkg, String view, String route, String snapshotJson, boolean sensitive, long now)
+        throws Exception {
         Class<?> recordClass = Class.forName(AlphaContextRegistryService.class.getName() + "$ActiveContext");
-        long now = System.currentTimeMillis();
         Object active = ReflectionHelpers.callConstructor(
             recordClass,
             ReflectionHelpers.ClassParameter.from(String.class, pkg),

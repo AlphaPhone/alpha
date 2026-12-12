@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 
 import ai.alphacompute.alphaphone.ipc.AlphaPlatformBrokerService;
@@ -12,6 +13,7 @@ import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.eliza.os.agent.AgentCredentials;
 import ai.eliza.os.agent.LaunchFrame;
 import android.app.Application;
 import android.content.Intent;
@@ -72,6 +74,53 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud");
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "cloud");
         BillingReturn.consumeCheckoutCaller();
+    }
+
+    @Test
+    public void unreadableExistingCredentialsAreNeverReplacedOrErasedByAnotherProvider() throws Exception {
+        AlphaDirectConfigStore.saveLlm(app, new JSONObject().put("provider", "custom")
+            .put("baseUrl", "https://one.example/v1").put("model", "small").put("apiKey", "first"));
+        var file = app.getNoBackupFilesDir().toPath().resolve("direct-config/config.enc");
+        byte[] original = Files.readAllBytes(file);
+        SecretKey previous = testKey;
+        testKey = new SecretKeySpec(new byte[32], "AES");
+        try {
+            assertThrows(GeneralSecurityException.class, () -> AlphaDirectConfigStore.saveVoice(app,
+                new JSONObject().put("provider", "cartesia").put("apiKey", "other")));
+            assertThrows(GeneralSecurityException.class, () -> AlphaDirectConfigStore.clearVoice(app));
+            org.junit.Assert.assertArrayEquals(original, Files.readAllBytes(file));
+        } finally {
+            testKey = previous;
+        }
+        assertEquals("first", AlphaDirectConfigStore.loadActiveLlm(app).apiKey());
+    }
+
+    @Test
+    public void implicitKeyReuseRequiresAnUnchangedProviderAndEndpoint() throws Exception {
+        AlphaDirectConfigStore.saveLlm(app, new JSONObject().put("provider", "custom")
+            .put("baseUrl", "https://one.example/v1").put("model", "small").put("apiKey", "first"));
+        AlphaDirectConfigStore.saveLlm(app, new JSONObject().put("baseUrl", "https://one.example/v1/").put("model", "large"));
+        assertThrows(IllegalArgumentException.class, () -> AlphaDirectConfigStore.saveLlm(app,
+            new JSONObject().put("baseUrl", "https://two.example/v1").put("apiKey", "")));
+        assertThrows(IllegalArgumentException.class, () -> AlphaDirectConfigStore.saveLlm(app,
+            new JSONObject().put("enabled", false).put("baseUrl", "https://one.example/v2")));
+        assertThrows(IllegalArgumentException.class, () -> AlphaDirectConfigStore.saveLlm(app,
+            new JSONObject().put("provider", "openai")));
+        assertThrows(IllegalArgumentException.class, () -> AlphaDirectConfigStore.saveLlm(app,
+            new JSONObject().put("provider", "openai").put("apiKey", "second")));
+        assertEquals("first", AlphaDirectConfigStore.loadActiveLlm(app).apiKey());
+        AlphaDirectConfigStore.saveLlm(app, new JSONObject().put("baseUrl", "https://two.example/v1").put("apiKey", "second"));
+        assertEquals("second", AlphaDirectConfigStore.loadActiveLlm(app).apiKey());
+
+        AlphaDirectConfigStore.saveVoice(app, new JSONObject().put("provider", "cartesia").put("apiKey", "voice-one"));
+        AlphaDirectConfigStore.saveVoice(app, new JSONObject().put("voiceId", "new-voice"));
+        assertThrows(IllegalArgumentException.class, () -> AlphaDirectConfigStore.saveVoice(app,
+            new JSONObject().put("provider", "elevenlabs")));
+        assertThrows(IllegalArgumentException.class, () -> AlphaDirectConfigStore.saveVoice(app,
+            new JSONObject().put("provider", "unsupported").put("apiKey", "voice-two")));
+        assertEquals("voice-one", AlphaDirectConfigStore.loadActiveVoice(app).apiKey());
+        AlphaDirectConfigStore.saveVoice(app, new JSONObject().put("provider", "elevenlabs").put("apiKey", "voice-two"));
+        assertEquals("voice-two", AlphaDirectConfigStore.loadActiveVoice(app).apiKey());
     }
 
     @Test
@@ -336,12 +385,18 @@ public final class AlphaDirectConfigAndByokLaunchTest {
             policyJson,
             Optional.empty(),
             variables,
-            null,
-            directLlm
+            new ai.eliza.os.agent.AgentConfig.GoogleConsent(true, false, true),
+            directLlm,
+            new AgentCredentials.Account("alice", "org")
         );
         assertFalse(launchJson.contains("sk-byok-launch-secret-7788"));
         assertFalse(launchJson.contains("sk_car_voice_launch_secret_3344"));
         JSONObject parsedDoc = new JSONObject(launchJson);
+        assertTrue(parsedDoc.getJSONObject("google").getBoolean("gmailChanges"));
+        assertFalse(parsedDoc.getJSONObject("google").getBoolean("calendarEdits"));
+        assertTrue(parsedDoc.getJSONObject("google").getBoolean("driveChanges"));
+        assertEquals("alice", parsedDoc.getJSONObject("account").getString("userId"));
+        assertEquals("org", parsedDoc.getJSONObject("account").getString("organizationId"));
         JSONObject model = parsedDoc.getJSONObject("model");
         assertEquals("own-key", model.getString("backend"));
         assertEquals("https://api.openai.com/v1", model.getString("ownKeyBaseUrl"));
@@ -355,8 +410,10 @@ public final class AlphaDirectConfigAndByokLaunchTest {
             Optional.empty(),
             Map.of(),
             null,
+            null,
             null
         );
+        assertFalse(new JSONObject(localLaunchJson).has("account"));
         assertEquals("none", new JSONObject(localLaunchJson).getJSONObject("model").getString("backend"));
 
         AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);

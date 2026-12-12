@@ -154,7 +154,7 @@ pure val proposalsValues = Set(Set(), Set(1))
 
 ```quint
 pure def canOpenPanel(s: Sharing, account: int, grant: DriveGrant, online: bool, itemId: int, inTrash: bool, isSharedDrive: bool, canShareCap: bool, canDeleteCap: bool, canDeleteChildrenCap: bool, trashCount: int, by: Actor): bool =
-  by == Owner and account > 0 and itemId >= 0 and (itemId > 0 or inTrash) and trashCount >= 0 and not(A::inFlight(s.actionAttempt))
+  by == Owner and account > 0 and online and allowsDrive(grant, DriveRead) and itemId >= 0 and (itemId > 0 or inTrash) and trashCount >= 0 and not(A::inFlight(s.actionAttempt))
 
 pure def openPanel(s: Sharing, account: int, grant: DriveGrant, online: bool, itemId: int, inTrash: bool, isSharedDrive: bool, canShareCap: bool, canDeleteCap: bool, canDeleteChildrenCap: bool, trashCount: int, by: Actor): Moved =
   val shouldLoad = itemId > 0 and online and allowsDrive(grant, DriveRead)
@@ -199,6 +199,7 @@ pure def syncAccess(s: Sharing, signedIn: bool, account: int, grant: DriveGrant,
   val switched = not(signedIn) or account != s.account
   val canWriteNow = signedIn and online and account > 0 and allowsDrive(grant, DriveWrite)
   val canReadNow = signedIn and online and account > 0 and allowsDrive(grant, DriveRead)
+  val forget = switched or not(canReadNow)
   val keepFlight = not(switched) and canWriteNow and A::inFlight(s.actionAttempt)
   val keepPending = not(switched) and canWriteNow and s.confirmReview.showing
   {
@@ -206,45 +207,45 @@ pure def syncAccess(s: Sharing, signedIn: bool, account: int, grant: DriveGrant,
     account: if (signedIn) account else 0,
     grant: if (signedIn) grant else noDriveAccess,
     online: online,
-    itemId: if (switched) 0 else s.itemId,
-    inTrash: if (switched) false else s.inTrash,
-    secret: if (switched) false else (s.itemId > 0 or keepPending),
-    permissionsRead: if (switched or not(canReadNow)) R::retire(s.permissionsRead) else s.permissionsRead,
-    collaborators: if (switched) Set() else s.collaborators,
-    pendingProposals: if (switched) Set() else s.pendingProposals,
-    generalAccess: if (switched) Restricted else s.generalAccess,
+    itemId: if (forget) 0 else s.itemId,
+    inTrash: if (forget) false else s.inTrash,
+    secret: if (forget) false else (s.itemId > 0 or keepPending),
+    permissionsRead: if (forget) R::drop(s.permissionsRead) else s.permissionsRead,
+    collaborators: if (forget) Set() else s.collaborators,
+    pendingProposals: if (forget) Set() else s.pendingProposals,
+    generalAccess: if (forget) Restricted else s.generalAccess,
+    linkRole: if (forget) RoleReader else s.linkRole,
+    trashCount: if (forget) 0 else s.trashCount,
+    isSharedDrive: if (forget) false else s.isSharedDrive,
+    canShareCap: if (forget) false else s.canShareCap,
+    canDeleteCap: if (forget) false else s.canDeleteCap,
+    canDeleteChildrenCap: if (forget) false else s.canDeleteChildrenCap,
     pending: if (keepPending) s.pending else NoDanger,
+    pendingRole: if (keepPending) s.pendingRole else RoleReader,
+    pendingNotify: if (keepPending) s.pendingNotify else true,
     pendingPerson: if (keepPending) s.pendingPerson else 0,
     pendingItem: if (keepPending) s.pendingItem else 0,
     confirmReview: if (keepPending) s.confirmReview else V::dismiss(s.confirmReview),
     actionAttempt: if (keepFlight) s.actionAttempt else A::cutOff(s.actionAttempt),
     inFlightKind: if (keepFlight) s.inFlightKind else NoInFlight,
+    inFlightRole: if (keepFlight) s.inFlightRole else RoleReader,
     inFlightPerson: if (keepFlight) s.inFlightPerson else 0,
     inFlightItem: if (keepFlight) s.inFlightItem else 0,
   }
 
 pure def restart(s: Sharing): Sharing =
   {
-    ...s,
-    itemId: 0,
-    inTrash: false,
-    secret: false,
-    permissionsRead: R::retire(s.permissionsRead),
-    collaborators: Set(),
-    pendingProposals: Set(),
-    generalAccess: Restricted,
-    pending: NoDanger,
-    pendingPerson: 0,
-    pendingItem: 0,
+    ...initial,
+    account: s.account,
+    grant: s.grant,
+    online: s.online,
+    permissionsRead: R::drop(s.permissionsRead),
     confirmReview: V::dismiss(s.confirmReview),
     actionAttempt: A::cutOff(s.actionAttempt),
-    inFlightKind: NoInFlight,
-    inFlightPerson: 0,
-    inFlightItem: 0,
   }
 
 pure def canPermissionsLoaded(s: Sharing, ticket: int): bool =
-  s.itemId > 0 and R::canAnswer(s.permissionsRead, ticket)
+  s.itemId > 0 and s.online and allowsDrive(s.grant, DriveRead) and R::canAnswer(s.permissionsRead, ticket)
 
 pure def permissionsLoaded(s: Sharing, ticket: int, ok: bool, collaborators: Set[int], proposals: Set[int], generalAccess: GeneralAccess, linkRole: ShareRole): Sharing =
   {
@@ -259,6 +260,12 @@ pure def permissionsLoaded(s: Sharing, ticket: int, ok: bool, collaborators: Set
 ```
 
 ### Direct owner sharing actions and access-proposal denials require canShareCap and record in-flight intent without mutating live ACL state before confirmation
+
+The shell checks the receiving address against the active account before
+dispatch. Unknown recipients require review. Membership is keyed by the
+provider permission ID, not an email address or access proposal ID. New grants
+and accepted proposals therefore require a fresh permission read. Per-person
+roles come from that read.
 
 ```quint
 pure def canAddInternalCollaborator(s: Sharing, person: int, role: ShareRole, notify: bool, by: Actor): bool =
@@ -452,7 +459,7 @@ pure def stageDeleteForever(s: Sharing, itemId: int, by: Actor): Sharing =
 
 pure def canStageEmptyTrash(s: Sharing, by: Actor): bool =
   by == Owner and hasWriteAccess(s) and idleForAction(s)
-    and s.inTrash and (not(s.isSharedDrive) or s.canDeleteChildrenCap) and s.trashCount > 0
+    and s.itemId == 0 and s.inTrash and (not(s.isSharedDrive) or s.canDeleteChildrenCap) and s.trashCount > 0
 
 pure def stageEmptyTrash(s: Sharing, by: Actor): Sharing =
   {
@@ -535,12 +542,10 @@ pure def dismissPending(s: Sharing, by: Actor): Sharing =
 pure def canActionEnded(s: Sharing, attemptId: int): bool =
   A::canConclude(s.actionAttempt, attemptId)
 
-pure def actionEnded(s: Sharing, attemptId: int, confirmed: bool, known: bool): Sharing =
+pure def actionEnded(s: Sharing, attemptId: int, confirmed: bool, known: bool): Moved =
   val ok = confirmed and known
   val nextCollab =
     if (not(ok)) s.collaborators
-    else if (s.inFlightKind == InFlightAddInternal or s.inFlightKind == InFlightAddExternal or s.inFlightKind == InFlightAcceptProposal)
-      s.collaborators.union(Set(s.inFlightPerson))
     else if (s.inFlightKind == InFlightRevoke) s.collaborators.exclude(Set(s.inFlightPerson))
     else if (s.inFlightKind == InFlightDeleteForever) Set()
     else s.collaborators
@@ -561,10 +566,21 @@ pure def actionEnded(s: Sharing, attemptId: int, confirmed: bool, known: bool): 
     else s.linkRole
   val nextItem = if (ok and s.inFlightKind == InFlightDeleteForever) 0 else s.itemId
   val nextInTrash = if (ok and s.inFlightKind == InFlightDeleteForever) false else s.inTrash
-  val nextTrashCount = if (ok and s.inFlightKind == InFlightEmptyTrash) 0 else s.trashCount
-  {
+  val nextTrashCount =
+    if (ok and s.inFlightKind == InFlightEmptyTrash) 0
+    else if (ok and s.inFlightKind == InFlightDeleteForever and s.trashCount > 0) s.trashCount - 1
+    else s.trashCount
+  val refresh = ok and nextItem > 0 and (
+    s.inFlightKind == InFlightAddInternal or s.inFlightKind == InFlightAddExternal or s.inFlightKind == InFlightAcceptProposal
+  )
+  val nextRead =
+    if (refresh) R::ask(s.permissionsRead)
+    else if (nextItem == 0) R::drop(s.permissionsRead)
+    else s.permissionsRead
+  val completed = {
     ...s,
     itemId: nextItem,
+    permissionsRead: nextRead,
     inTrash: nextInTrash,
     secret: nextItem > 0,
     trashCount: nextTrashCount,
@@ -578,6 +594,9 @@ pure def actionEnded(s: Sharing, attemptId: int, confirmed: bool, known: bool): 
     inFlightRole: RoleReader,
     inFlightItem: 0,
   }
+  if (refresh)
+    { state: completed, out: List(LoadPermissions({ ticket: nextRead.ticket, account: s.account, itemId: nextItem })) }
+  else { state: completed, out: List() }
 ```
 
 ### Security invariants prove no optimistic ACL mutation, two-step confirmation, Shared Drive EmptyTrash capability gating, access-proposal safety, privacy, and total agent refusal
@@ -588,7 +607,7 @@ pure def alwaysConfirmationAndFlightIntegrityHold(s: Sharing): bool =
     and (A::inFlight(s.actionAttempt) iff (s.inFlightKind != NoInFlight))
     and not(s.confirmReview.showing and A::inFlight(s.actionAttempt))
     and ((s.itemId > 0 or s.confirmReview.showing) implies s.secret)
-    and (s.pending == ConfirmEmptyTrash implies (s.inTrash and (not(s.isSharedDrive) or s.canDeleteChildrenCap) and s.trashCount > 0))
+    and (s.pending == ConfirmEmptyTrash implies (s.itemId == 0 and s.inTrash and (not(s.isSharedDrive) or s.canDeleteChildrenCap) and s.trashCount > 0))
     and (s.pending == ConfirmDeleteForever implies (s.inTrash and s.canDeleteCap and s.pendingItem > 0))
     and (s.pending == ConfirmExternalShare implies (s.canShareCap and s.pendingPerson > 0 and s.pendingItem > 0 and not(s.inTrash)))
     and (s.pending == ConfirmExternalUpgrade implies (s.canShareCap and s.pendingPerson > 0 and s.pendingItem > 0 and not(s.inTrash)))
@@ -622,7 +641,7 @@ pure def stepHighRiskConfirmationAndNoOptimisticAclMutation(before: Sharing, via
       | RunDeleteForever(d) =>
           via == "confirmPending" and before.pending == ConfirmDeleteForever and V::canConfirm(before.confirmReview) and before.inTrash and before.canDeleteCap
       | RunEmptyTrash(t) =>
-          via == "confirmPending" and before.pending == ConfirmEmptyTrash and V::canConfirm(before.confirmReview) and (not(before.isSharedDrive) or before.canDeleteChildrenCap)
+          via == "confirmPending" and before.pending == ConfirmEmptyTrash and V::canConfirm(before.confirmReview) and before.itemId == 0 and (not(before.isSharedDrive) or before.canDeleteChildrenCap)
       | _ => true
     })
 
@@ -638,6 +657,7 @@ pure def lawUnapprovedAgentCannotSharePubliclyExternallyOrDelete(s: Sharing, rol
     and not(canAddInternalCollaborator(s, person, role, notify, Agent))
     and not(canUpdateInternalCollaboratorRole(s, person, role, Agent))
     and not(canRevokeCollaborator(s, person, Agent))
+    and not(canRestrictGeneralAccess(s, Agent))
 
 pure val eval_refuse_canStagePublicLink = { role: RoleReader, by: Agent }
 pure val eval_refuse_canStageExternalShare = { person: 1, role: RoleWriter, notify: true, by: Agent }
@@ -655,7 +675,7 @@ pure val eval_refuse_canAddInternalCollaborator = { person: 1, role: RoleReader,
 ```quint
 pure def sometimesPublicLinkGranted(s: Sharing): bool = s.generalAccess == AnyoneWithLink and s.actionAttempt.outcome == A::Confirmed
 pure def sometimesFailedRevokeKeepsCollaborator(s: Sharing): bool = s.collaborators.contains(1) and s.actionAttempt.outcome == A::Refused
-pure def sometimesAccessProposalAccepted(s: Sharing): bool = s.collaborators.contains(1) and not(s.pendingProposals.contains(1)) and s.actionAttempt.outcome == A::Confirmed
+pure def sometimesAccessProposalAccepted(s: Sharing): bool = s.collaborators.contains(1) and not(s.pendingProposals.contains(2)) and s.permissionsRead.status == R::Loaded and s.actionAttempt.outcome == A::Confirmed
 pure def sometimesDeleteForeverConfirmed(s: Sharing): bool = s.itemId == 0 and s.actionAttempt.outcome == A::Confirmed
 pure def sometimesSharedDriveEmptyTrashConfirmed(s: Sharing): bool = s.isSharedDrive and s.canDeleteChildrenCap and s.trashCount == 0 and s.actionAttempt.outcome == A::Confirmed
 pure def sometimesPendingDismissed(s: Sharing): bool = not(s.confirmReview.showing) and s.confirmReview.revision > 0 and s.actionAttempt.id == 0
@@ -677,10 +697,11 @@ pure val eval_witness_sometimesFailedRevokeKeepsCollaborator = (
 
 pure val eval_witness_sometimesAccessProposalAccepted = (
   ("openPanel", 1, { read: true, write: true }, true, 1, false, false, true, true, true, 0, Owner),
-  ("permissionsLoaded", 1, true, Set(), Set(1), Restricted, RoleReader, Owner),
-  ("stageAcceptProposal", 1, RoleCommenter, Owner),
+  ("permissionsLoaded", 1, true, Set(), Set(2), Restricted, RoleReader, Owner),
+  ("stageAcceptProposal", 2, RoleCommenter, Owner),
   ("confirmPending", Owner),
   ("actionEnded", 1, true, true, Owner),
+  ("permissionsLoaded", 2, true, Set(1), Set(), Restricted, RoleReader, Owner),
 )
 
 pure val eval_witness_sometimesSharedDriveEmptyTrashConfirmed = (

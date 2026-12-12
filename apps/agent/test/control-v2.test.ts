@@ -19,6 +19,7 @@ async function callControlRoute(
   method: "GET" | "POST",
   path: string,
   body?: unknown,
+  signal = new AbortController().signal,
 ) {
   const route = routes.find((candidate) => candidate.method === method && candidate.path === path);
   if (route === undefined) throw new Error(`missing route ${method} ${path}`);
@@ -27,7 +28,7 @@ async function callControlRoute(
     query: new Map(),
     headers: new Map(),
     body,
-    signal: new AbortController().signal,
+    signal,
   });
   if (Symbol.asyncIterator in result) throw new Error(`unexpected streaming route ${method} ${path}`);
   return result;
@@ -178,10 +179,11 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
       needsReconcile: true,
       lease: { status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 },
     });
-    expect(coordinator.resumeAfterTakeover()).toMatchObject({ ok: false, code: "RECONCILIATION_REQUIRED" });
+    const takeoverId = coordinator.readState().takeoverId;
+    expect(coordinator.resumeAfterTakeover(takeoverId)).toMatchObject({ ok: false, code: "RECONCILIATION_REQUIRED" });
 
     const reconciled = observeFirefox(coordinator, [autoplaySwitch("Autoplay: Off")], clock.now + 100);
-    expect(coordinator.resumeAfterTakeover().ok).toBe(true);
+    expect(coordinator.resumeAfterTakeover(takeoverId).ok).toBe(true);
     expect(await action.handler(fakeRuntime, emptyMessage("scroll"), emptyState, {
       parameters: { op: { type: "ui_scroll", snapshotId: reconciled, expectedPackage: FIREFOX, direction: "down" } },
     })).toMatchObject({ success: false, data: { code: "LEASE_REQUIRED" } });
@@ -251,6 +253,7 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
   });
 
   // spec/app/control/profile.md, "Story: Apply and restore reversible OS profiles while preserving manual edits"
+  // spec/app/control/profile.md, "Story: Enforce reversible profile invariants"
   it("routes profile_preview, profile_apply, and profile_restore through the native bridge and honors phone receipts", async () => {
     const { routes, action } = await startLeasedFirefoxSession(20_000);
 
@@ -287,6 +290,10 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
       data: { status: "refused", code: "PROFILE_WRITE_DENIED", result: { failedKeys: ["dnd_mode", "notification_silence"] } },
     });
 
+    const summary = await callControlRoute(routes, "GET", "/api/alpha/control/state");
+    expect(summary.body).toMatchObject({ recentReceipts: [{ outcome: "done" }, { outcome: "refused" }] });
+    expect(JSON.stringify(summary.body)).not.toContain("dnd_mode");
+
     const appliedCall = action.handler(fakeRuntime, emptyMessage("apply focus"), emptyState, {
       parameters: { op: { type: "profile_apply", profileId: "focus", settings: { dnd_mode: "priority" } } },
     });
@@ -317,6 +324,17 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
       success: true,
       data: { status: "done", result: { ok: true, receiptId: "profile-1", restoredKeys: ["dnd_mode"] } },
     });
+
+    const replay = action.handler(fakeRuntime, emptyMessage("restore focus again"), emptyState, {
+      parameters: { op: { type: "profile_restore", receiptId: "profile-1" } },
+    });
+    const repeated = await callControlRoute(routes, "GET", "/api/alpha-control/next");
+    const request = (repeated.body as { op: typeof restoreOp }).op;
+    expect(request.op).toEqual(restoreOp.op);
+    expect(request.opId).not.toBe(restoreOp.opId);
+    const receipt = { ok: true, receiptId: "profile-1", alreadyRestored: true, restoredKeys: ["dnd_mode"], preservedManualEdits: [] };
+    await callControlRoute(routes, "POST", "/api/alpha-control/receipt", { opId: request.opId, outcome: "done", result: receipt });
+    expect(await replay).toMatchObject({ success: true, data: { status: "done", result: receipt } });
 
     expect(await action.handler(fakeRuntime, emptyMessage("bad setting key"), emptyState, {
       parameters: { op: { type: "profile_apply", profileId: "focus", settings: { unknown_key: "1" } } },
@@ -359,8 +377,10 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
       lease: { status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 },
     });
 
+    const takeoverId = coordinator.readState().takeoverId;
+    expect(takeoverId).toMatch(/^[a-f0-9]{32}$/);
     const prematureResume = await callControlRoute(routes, "POST", "/api/alpha/control/lease", {
-      resumeTakeover: true,
+      resumeTakeover: true, takeoverId,
     });
     expect(prematureResume.status).toBe(409);
     expect(prematureResume.body).toEqual({ error: "RECONCILIATION_REQUIRED" });
@@ -375,7 +395,7 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
     expect(reconciled.status).toBe(200);
 
     const resumed = await callControlRoute(routes, "POST", "/api/alpha/control/lease", {
-      resumeTakeover: true,
+      resumeTakeover: true, takeoverId,
     });
     expect(resumed.status).toBe(200);
     expect(resumed.body).toMatchObject({
@@ -384,8 +404,116 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
     });
   });
 
+  it("binds owner Resume to the exact pause and invalidates it on Stop and interruption", async () => {
+    const { coordinator, routes, clock } = await startLeasedFirefoxSession(31_000);
+    const resume = (body: unknown) => callControlRoute(routes, "POST", "/api/alpha/control/lease", body);
+    const pause = () => {
+      expect(coordinator.pauseForTakeover("TakeoverAuth", clock.now)).toMatchObject({ ok: true });
+      const takeoverId = coordinator.readState().takeoverId;
+      observeFirefox(coordinator, [], clock.now);
+      return { resumeTakeover: true, takeoverId };
+    };
+    const first = pause();
+    const next = pause();
+    expect(first.takeoverId).not.toBe(next.takeoverId);
+    expect(await resume({ resumeTakeover: true })).toMatchObject({ status: 400 });
+    expect(await resume({ ...next, maxOps: 20 })).toMatchObject({ status: 400 });
+    expect(await resume(first)).toMatchObject({ status: 409, body: { error: "TAKEOVER_CHANGED" } });
+    expect(coordinator.readState().takeoverId).toBe(next.takeoverId);
+    expect(await resume(next)).toMatchObject({ status: 200, body: { takeoverId: null } });
+    expect(await resume(next)).toMatchObject({ status: 409 });
+    const interrupted = pause();
+    coordinator.interrupt("touch", FIREFOX, clock.now);
+    expect(await resume(interrupted)).toMatchObject({ status: 409 });
+    expect(coordinator.grantLease({ packageName: FIREFOX, maxOps: 3, durationMs: 30_000 }, clock.now).ok).toBe(true);
+    const stopped = pause();
+    expect(await callControlRoute(routes, "POST", "/api/alpha/control/stop", { reason: "owner" }))
+      .toMatchObject({ status: 200, body: { killed: true, takeover: "TakeoverNone", takeoverId: null } });
+    expect(await resume(stopped)).toMatchObject({ status: 409 });
+  });
+
+  it("retires a virtual operation on a privilege downgrade and clears all screen data when accessibility disconnects", async () => {
+    const { coordinator, routes, clock } = await startLeasedFirefoxSession(30_000);
+    const screen = {
+      tier: "TierAccessibility", packageName: FIREFOX, nodes: [autoplaySwitch("Private page")],
+      webUri: "https://example.org/private", screenshotBase64: "private-image",
+    };
+    await callControlRoute(routes, "POST", "/api/alpha/control/lease", {
+      packageName: FIREFOX, maxOps: 3, durationMs: 30_000, mode: "ModeVirtualDisplay", displayId: 7,
+    });
+    expect(coordinator.dispatch({ type: "ui_click", snapshotId: 1, expectedPackage: FIREFOX, displayId: 7, x: 120, y: 80 }, clock.now).ok).toBe(true);
+    expect(await callControlRoute(routes, "POST", "/api/alpha-control/observe", screen)).toMatchObject({
+      body: { pendingOp: null, lease: { status: "LeaseRevoked", displayId: 0 } },
+    });
+    expect((await callControlRoute(routes, "GET", "/api/alpha-control/next")).body).toEqual({ op: null });
+    expect(coordinator.readState().foreground.nodes).toHaveLength(1);
+    const shown = await callControlRoute(routes, "GET", "/api/alpha/control/state");
+    expect(shown.body).toMatchObject({ foreground: { nodes: [], webUri: null, screenshotBase64: null, packageName: FIREFOX } });
+    expect(JSON.stringify(shown.body)).not.toContain("Private page");
+    const disconnect = await callControlRoute(routes, "POST", "/api/alpha-control/interrupt", { reason: "service_disabled" });
+    expect(disconnect.body).toMatchObject({ tier: "TierNone", foreground: { nodes: [], webUri: null, screenshotBase64: null } });
+    expect(coordinator.readState().foreground.nodes).toHaveLength(0);
+    expect((await callControlRoute(routes, "POST", "/api/alpha/control/lease", {
+      packageName: FIREFOX, maxOps: 1, durationMs: 1_000,
+    })).status).toBe(409);
+  });
+
+  it("refuses late native completion even when no client polled for expiry", async () => {
+    for (const via of ["readback", "receipt"]) {
+      const { coordinator, routes, clock } = await startLeasedFirefoxSession(10_000);
+      expect(coordinator.dispatch({ type: "ui_scroll", snapshotId: 1, expectedPackage: FIREFOX, direction: "down" }, clock.now).ok).toBe(true);
+      clock.now += 60_000;
+      if (via === "readback") {
+        const observed = await callControlRoute(routes, "POST", "/api/alpha-control/observe", {
+          tier: "TierPrivileged", packageName: FIREFOX, readbackOpId: 1,
+        });
+        expect(observed.body).toMatchObject({ pendingOp: null, lease: { status: "LeaseRevoked" } });
+      } else {
+        const late = await callControlRoute(routes, "POST", "/api/alpha-control/receipt", {
+          opId: 1, outcome: "done", postSnapshotId: 2,
+        });
+        expect(late.status).toBe(409);
+      }
+      expect(coordinator.readState()).toMatchObject({
+        pending: null, lease: { status: "LeaseRevoked" }, recentReceipts: [{ outcome: "preempted", refusalCode: "lease_expired" }],
+      });
+    }
+  });
+
+  it("withdraws only the canceled named press and requires a new observation before retry", async () => {
+    const { coordinator, routes, clock } = await startLeasedFirefoxSession(10_000);
+    const snapshotId = observeFirefox(coordinator, [autoplaySwitch("Autoplay")], clock.now);
+    const target = { kind: "press", label: "Autoplay", packageName: FIREFOX, snapshotId };
+    const path = "/api/alpha-control/named";
+    expect((await callControlRoute(routes, "POST", path, { ...target, phase: "probe" })).body).toMatchObject({ status: "ready" });
+    const canceled = new AbortController();
+    const answer = callControlRoute(routes, "POST", path, {
+      ...target, phase: "act", leaseId: 1, nodeId: "autoplay_toggle",
+    }, canceled.signal);
+    expect(coordinator.readState().pending?.opId).toBe(1);
+    canceled.abort();
+    expect(coordinator.readState()).toMatchObject({ pending: null, needsReconcile: true });
+    expect((await answer).body).toMatchObject({ status: "refused" });
+    expect((await callControlRoute(routes, "GET", "/api/alpha-control/next")).body).toEqual({ op: null });
+    expect((await callControlRoute(routes, "POST", path, { ...target, phase: "probe" })).body)
+      .toMatchObject({ code: "RECONCILIATION_REQUIRED" });
+    observeFirefox(coordinator, [autoplaySwitch("Autoplay")], clock.now + 1);
+    expect(coordinator.readState().needsReconcile).toBe(false);
+    clock.now += 59_998;
+    const retry = { ...target, snapshotId: snapshotId + 1 };
+    await callControlRoute(routes, "POST", path, { ...retry, phase: "probe" });
+    const timedOut = await callControlRoute(routes, "POST", path, {
+      ...retry, phase: "act", leaseId: 1, nodeId: "autoplay_toggle",
+    });
+    expect(timedOut.body).toEqual({ status: "refused", code: "NAMED_PRESS_UNCONFIRMED" });
+    expect(coordinator.readState()).toMatchObject({ pending: null, needsReconcile: true });
+  });
+
   it("blocks expanded security packages and matches restricted activity substrings case-insensitively", () => {
     const expandedBlocked = [
+      "ai.alphacompute.native.calendar",
+      "ai.alphacompute.native.wallet",
+      "ai.alphacompute.native.workflows",
       "com.android.credentialmanager",
       "com.android.vpndialogs",
       "com.android.certinstaller",

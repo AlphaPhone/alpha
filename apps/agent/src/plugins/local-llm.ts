@@ -829,7 +829,8 @@ async function screenTarget(
 async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unknown>, roomId?: string) {
   if (params.toolChoice !== "auto" || params.responseSchema !== undefined || !Array.isArray(params.tools)
     || !Array.isArray(params.messages) || (Array.isArray(params.attachments) && params.attachments.length)) return;
-  const latest = asRecord(params.messages.at(-1));
+  const messages: readonly unknown[] = params.messages;
+  const latest = asRecord(messages.at(-1));
   const request = ownerPrefix(latest);
   const signal = params.signal instanceof AbortSignal ? params.signal : undefined;
   const owner = request ? latest : params.messages.map(asRecord).findLast((message) => ownerPrefix(message) !== "");
@@ -895,7 +896,7 @@ async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unk
       : "Call PROPOSE_DEVICE_ACTION with screen_press for the named control.";
   }
   const note = "Only a tool call can perform this request. " + instruction + " Set cue to an empty string. Do not write a reply before the result.";
-  params.messages = [...params.messages.slice(0, -1), { ...latest, content: String(latest.content) + "\n" + note }];
+  params.messages = [...messages.slice(0, -1), { ...latest, content: String(latest.content) + "\n" + note }];
   params.tools = [{ ...tool, parameters: { ...schema, properties: narrowed } }];
   params.toolChoice = "required";
   const budget = 256 + Buffer.byteLength(JSON.stringify(request));
@@ -1215,13 +1216,14 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
       : ((panel === "Themes & navigation" || notifications || phoneUse) && role === "option"
         || panel === "Wallet sections" && role === "tab") ? value === "selected" ? "selected" : "not selected" : undefined;
     if (!disabled) return state === undefined ? label : `${label} (${state})`;
-    if (sandboxedPlay && (label === "Installing…" || label === "Installed in /data/app")) return label;
+    if (sandboxedPlay && (label === "Installing…" || label === "Removing…" || label === "Installed in /data/app")) return label;
     if (phoneUse || sandboxedPlay) return `${label} (${state === undefined ? "" : `${state}, `}owner control)`;
     return `${label} (disabled)`;
   });
   const scene = album ? "A photo album is open in Photos."
     : fileMenu === undefined ? `The current view is ${view}.` : `I can see the ${fileMenu} menu in ${view}.`;
-  const listed = labels.length > 0 ? `I can see ${controlList.format(labels)}.` : undefined;
+  const controls = controlList.format(labels);
+  const listed = labels.length > 0 ? `I can see ${controls}${controls.endsWith("…") ? "" : "."}` : undefined;
   const visible = panel === undefined ? listed === undefined ? scene : `In ${view}, ${listed}`
     : `${panel} is open${panel === view ? "" : " in " + view}.${listed === undefined ? "" : ` ${listed}`}`;
   return screen.truncated ? `${visible} The screen description is partial.` : visible;
@@ -1266,7 +1268,7 @@ function screenFacts(screen: ScreenDescription): string[] {
 
 function selectedFacts(answer: string, facts: readonly string[]): string | undefined {
   const ids = answer.trim().replace(/^\[([^\]]+)\]$/u, "$1");
-  if (!/^\d+(?:[, ]+\d+)*$/u.test(ids)) return undefined;
+  if (!/^[1-9]\d*(?:(?: *, *| +)[1-9]\d*)*$/u.test(ids)) return undefined;
   const chosen = [...new Set(ids.split(/[, ]+/u))].map((id) => facts[Number(id) - 1]);
   return chosen.every((fact) => fact !== undefined) ? chosen.join(" ") : undefined;
 }
@@ -1610,6 +1612,11 @@ function parseUsageRecord(raw: unknown): LocalTokenUsage | undefined {
   return { promptTokens: prompt, completionTokens: completion, totalTokens: total };
 }
 
+function withDeadline(caller: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  return caller === undefined ? deadline : AbortSignal.any([caller, deadline]);
+}
+
 /** Coordinates local LLM state, UDS/loopback inference calls, and Settings routes inside {@code apps/agent}. */
 export class AlphaLocalLlmController {
   private readonly stateFile: string | undefined;
@@ -1617,6 +1624,7 @@ export class AlphaLocalLlmController {
   private readonly loopbackUrl: string | undefined;
   private readonly exactScreenCalls = new WeakMap<DeviceTurn, ExactScreenCall>();
   private readonly exactScreenTurns: ExactScreenTurnTracker = { ids: new Set(), texts: new Map() };
+  private selection = 0;
   private currentMode: LocalAiMode;
   private currentModelId: string;
   private currentStatus: "idle" | "ready" | "failed";
@@ -1698,17 +1706,31 @@ export class AlphaLocalLlmController {
   }
 
   /** Returns the current status snapshot, probing the UDS host when configured. */
-  async status(): Promise<LocalLlmStatus> {
+  async status(signal?: AbortSignal): Promise<LocalLlmStatus> {
     let engineReady = this.loopbackUrl !== undefined;
+    let activeStatus = this.currentStatus;
     if (this.socketPath !== undefined) {
-      const probe = await this.udsExchange({ id: randomUUID(), op: "status" }).catch(() => undefined);
-      engineReady = probe !== undefined && probe.ok === true;
+      const selection = this.selection;
+      const probe = await this.udsExchange({ id: randomUUID(), op: "status" }, signal).catch(() => undefined);
+      engineReady = probe?.ok === true && probe.engineAvailable !== false;
+      activeStatus = this.currentStatus;
+      if (this.currentMode === "local" && this.selection === selection) {
+        if (!engineReady) activeStatus = "failed";
+        else if (probe?.loadedModelId === this.currentModelId) activeStatus = "ready";
+        else if (activeStatus === "ready") activeStatus = "idle";
+      }
+    } else if (!engineReady && this.currentMode === "local") {
+      activeStatus = "failed";
     }
+    return this.snapshot(engineReady, activeStatus);
+  }
+
+  private snapshot(engineReady: boolean, activeStatus: LocalLlmStatus["activeStatus"]): LocalLlmStatus {
     return {
       mode: this.currentMode,
       llmMode: this.currentMode,
       activeModelId: this.currentModelId,
-      activeStatus: this.currentStatus,
+      activeStatus,
       transport: this.socketPath !== undefined ? "uds" : this.loopbackUrl !== undefined ? "loopback-http" : "none",
       engineReady,
       localScopeActive: this.currentMode === "local",
@@ -1724,36 +1746,32 @@ export class AlphaLocalLlmController {
       if (entry === undefined) throw new Error(`Unknown model: ${modelId}`);
       this.currentModelId = entry.id;
     }
+    this.selection++;
     this.currentMode = mode;
-    this.currentStatus = mode === "local" && this.hasLocalTransport() ? "ready" : "idle";
+    this.currentStatus = mode === "local" && this.loopbackUrl !== undefined ? "ready" : "idle";
     this.lastErrorMessage = null;
     this.persistState();
     this.syncBrainProvider();
-    return {
-      mode: this.currentMode,
-      llmMode: this.currentMode,
-      activeModelId: this.currentModelId,
-      activeStatus: this.currentStatus,
-      transport: this.socketPath !== undefined ? "uds" : this.loopbackUrl !== undefined ? "loopback-http" : "none",
-      engineReady: this.hasLocalTransport(),
-      localScopeActive: this.currentMode === "local",
-      lastError: this.lastErrorMessage,
-      models: LOCAL_LLM_CATALOG,
-    };
+    return this.snapshot(this.loopbackUrl !== undefined, this.currentStatus);
   }
 
   /** Activates {@code modelId}, asking the local UDS inference host to load it when present. */
-  async activate(modelId: string): Promise<{ readonly ok: boolean; readonly activeModelId: string; readonly activeStatus: "idle" | "ready" | "failed" }> {
+  async activate(modelId: string, signal?: AbortSignal): Promise<{ readonly ok: boolean; readonly activeModelId: string; readonly activeStatus: "idle" | "ready" | "failed" }> {
     const entry = catalogEntryById(modelId);
     if (entry === undefined) throw new Error(`Unknown model: ${modelId}`);
-    if (this.socketPath !== undefined) {
-      const reply = await this.udsExchange({ id: randomUUID(), op: "load", modelId: entry.id });
-      if (reply.ok !== true) {
-        this.currentStatus = "failed";
-        this.lastErrorMessage = typeof reply.error === "string" ? reply.error : "LOAD_FAILED";
-        this.persistState();
-        return { ok: false, activeModelId: this.currentModelId, activeStatus: this.currentStatus };
-      }
+    const selection = ++this.selection;
+    const reply = this.socketPath === undefined ? undefined
+      : await this.udsExchange({ id: randomUUID(), op: "load", modelId: entry.id }, signal).catch(() => undefined);
+    if (selection !== this.selection || signal?.aborted) {
+      return { ok: false, activeModelId: this.currentModelId, activeStatus: this.currentStatus };
+    }
+    const loaded = this.socketPath === undefined ? this.loopbackUrl !== undefined
+      : reply?.ok === true && reply.modelId === entry.id && reply.loaded !== false;
+    if (!loaded) {
+      this.currentStatus = "failed";
+      this.lastErrorMessage = this.hasLocalTransport() ? "LOAD_FAILED" : "TRANSPORT_UNAVAILABLE";
+      this.persistState();
+      return { ok: false, activeModelId: this.currentModelId, activeStatus: this.currentStatus };
     }
     this.currentMode = "local";
     this.currentModelId = entry.id;
@@ -1765,14 +1783,17 @@ export class AlphaLocalLlmController {
   }
 
   /** Unloads and clears active state for {@code modelId}. */
-  async deleteModel(modelId: string): Promise<{ readonly ok: boolean; readonly deletedModelId: string; readonly activeModelId: string }> {
+  async deleteModel(modelId: string, signal?: AbortSignal) {
     const entry = catalogEntryById(modelId);
     if (entry === undefined) throw new Error(`Unknown model: ${modelId}`);
-    if (this.socketPath !== undefined && this.currentModelId === entry.id) {
-      await this.udsExchange({ id: randomUUID(), op: "unload", modelId: entry.id }).catch(() => undefined);
-    }
+    const selection = ++this.selection;
+    const unavailable = () => ({ ok: false, error: "UNLOAD_UNCONFIRMED", activeModelId: this.currentModelId });
+    if (this.socketPath === undefined || signal?.aborted) return unavailable();
     if (this.currentModelId === entry.id) {
+      const reply = await this.udsExchange({ id: randomUUID(), op: "unload", modelId: entry.id }, signal).catch(() => undefined);
+      if (selection !== this.selection || signal?.aborted || reply?.ok !== true) return unavailable();
       this.currentStatus = "idle";
+      this.lastErrorMessage = null;
       this.persistState();
     }
     return { ok: true, deletedModelId: entry.id, activeModelId: this.currentModelId };
@@ -1867,6 +1888,7 @@ export class AlphaLocalLlmController {
       return Promise.reject(new Error("The local model call was aborted"));
     }
 
+    const signal = withDeadline(params.signal, 120_000);
     return new Promise<LocalGenerateResult>((resolve, reject) => {
       const conn = net.createConnection(socket);
       let buffer = "";
@@ -1879,17 +1901,17 @@ export class AlphaLocalLlmController {
         settled = true;
         conn.destroy();
         if (requestSent) {
-          this.sendCancelOverUds(reqId);
+          void this.udsExchange({ id: randomUUID(), op: "cancel", targetId: reqId }).catch(() => undefined);
         }
-        reject(new Error("The local model call was aborted"));
+        reject(new Error(params.signal?.aborted ? "The local model call was aborted" : "The local model call timed out"));
       };
-      params.signal?.addEventListener("abort", onAbort, { once: true });
+      signal.addEventListener("abort", onAbort, { once: true });
 
       const finish = (fn: () => void) => {
         if (settled) return;
         settled = true;
-        params.signal?.removeEventListener("abort", onAbort);
-        conn.end();
+        signal.removeEventListener("abort", onAbort);
+        conn.destroy();
         fn();
       };
 
@@ -1900,6 +1922,9 @@ export class AlphaLocalLlmController {
           buffer = buffer.slice(idx + 1);
           if (line === "") continue;
           const frame = asRecord(JSON.parse(line) as unknown);
+          if (frame.id !== reqId || (frame.modelId !== undefined && frame.modelId !== request.modelId)) {
+            throw new Error("Unexpected local model reply");
+          }
           const event = readString(frame, "event");
           if (event === "delta") {
             const delta = typeof frame.text === "string" ? frame.text : "";
@@ -1952,7 +1977,12 @@ export class AlphaLocalLlmController {
         conn.write(`${JSON.stringify(request)}\n`);
       });
       conn.on("data", (chunk: string) => {
+        if (settled) return;
         buffer += chunk;
+        if (buffer.length + accumulated.length > 1_048_576) {
+          finish(() => reject(new Error("Local model reply too large")));
+          return;
+        }
         queue = queue.then(() => processLines()).catch((err: unknown) => {
           finish(() => reject(err instanceof Error ? err : new Error(String(err))));
         });
@@ -1990,6 +2020,7 @@ export class AlphaLocalLlmController {
       ...(params.temperature === undefined ? {} : { temperature: params.temperature }),
     });
 
+    const signal = withDeadline(params.signal, 120_000);
     return new Promise<LocalGenerateResult>((resolve, reject) => {
       let settled = false;
       let activeRes: http.IncomingMessage | undefined;
@@ -1999,12 +2030,12 @@ export class AlphaLocalLlmController {
         settled = true;
         activeRes?.destroy();
         req.destroy();
-        reject(new Error("The local model call was aborted"));
+        reject(new Error(params.signal?.aborted ? "The local model call was aborted" : "The local model call timed out"));
       };
       const finish = (fn: () => void) => {
         if (settled) return;
         settled = true;
-        params.signal?.removeEventListener("abort", onAbort);
+        signal.removeEventListener("abort", onAbort);
         fn();
       };
       const fail = (err: unknown) => {
@@ -2019,7 +2050,7 @@ export class AlphaLocalLlmController {
             "content-type": "application/json",
             "content-length": String(Buffer.byteLength(payload)),
           },
-          signal: params.signal,
+          signal,
         },
         (res) => {
           activeRes = res;
@@ -2161,7 +2192,7 @@ export class AlphaLocalLlmController {
             });
         },
       );
-      params.signal?.addEventListener("abort", onAbort, { once: true });
+      signal.addEventListener("abort", onAbort, { once: true });
       req.once("error", fail).end(payload);
     });
   }
@@ -2200,33 +2231,11 @@ export class AlphaLocalLlmController {
     return text;
   }
 
-  private sendCancelOverUds(targetId: string): void {
-    const socket = this.socketPath;
-    if (socket === undefined) return;
-    const cancelConn = net.createConnection(socket);
-    let finished = false;
-    const close = () => {
-      if (finished) return;
-      finished = true;
-      cancelConn.destroy();
-    };
-    cancelConn.unref();
-    cancelConn.setEncoding("utf8");
-    cancelConn.on("connect", () => {
-      cancelConn.end(`${JSON.stringify({ id: randomUUID(), op: "cancel", targetId })}\n`);
-    });
-    cancelConn.on("data", (chunk: string) => {
-      if (chunk.includes("\n")) close();
-    });
-    cancelConn.on("end", close);
-    cancelConn.on("error", close);
-    cancelConn.on("close", close);
-  }
-
-  private udsExchange(frame: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  private udsExchange(frame: Record<string, unknown>, caller?: AbortSignal): Promise<Record<string, unknown>> {
     const socket = this.socketPath;
     if (socket === undefined) return Promise.reject(new Error("No local LLM socket"));
-    if (signal?.aborted) return Promise.reject(new Error("The local model call was aborted"));
+    if (caller?.aborted) return Promise.reject(new Error("The local model call was aborted"));
+    const signal = withDeadline(caller, frame.op === "status" || frame.op === "cancel" ? 3_000 : frame.op === "unload" ? 4_000 : 90_000);
     return new Promise((resolve, reject) => {
       const conn = net.createConnection(socket);
       let buf = "";
@@ -2235,25 +2244,34 @@ export class AlphaLocalLlmController {
         if (done) return;
         done = true;
         conn.destroy();
-        reject(new Error("The local model call was aborted"));
+        reject(new Error(caller?.aborted ? "The local model call was aborted" : "The local model call timed out"));
       };
       const settle = (fn: () => void) => {
         if (done) return;
         done = true;
-        signal?.removeEventListener("abort", onAbort);
+        signal.removeEventListener("abort", onAbort);
+        conn.destroy();
         fn();
       };
-      signal?.addEventListener("abort", onAbort, { once: true });
+      signal.addEventListener("abort", onAbort, { once: true });
       conn.setEncoding("utf8");
       conn.on("connect", () => conn.write(`${JSON.stringify(frame)}\n`));
       conn.on("data", (chunk: string) => {
+        if (done) return;
         buf += chunk;
+        if (buf.length > 1_048_576) {
+          settle(() => reject(new Error("Local model reply too large")));
+          return;
+        }
         const idx = buf.indexOf("\n");
         if (idx >= 0 && !done) {
           settle(() => {
-            conn.end();
             try {
-              resolve(asRecord(JSON.parse(buf.slice(0, idx)) as unknown));
+              const reply = asRecord(JSON.parse(buf.slice(0, idx)) as unknown);
+              if (reply.id !== frame.id || (reply.modelId !== undefined && frame.modelId !== undefined && reply.modelId !== frame.modelId)) {
+                throw new Error("Unexpected local model reply");
+              }
+              resolve(reply);
             } catch (err) {
               reject(err instanceof Error ? err : new Error(String(err)));
             }
@@ -2329,7 +2347,7 @@ export function localLlmRoutes(controller: AlphaLocalLlmController): readonly Ag
     {
       method: "GET",
       path: "/api/alpha/local-llm/status",
-      handler: async () => ({ status: 200, body: await controller.status() }),
+      handler: async ({ signal }) => ({ status: 200, body: await controller.status(signal) }),
     },
     {
       method: "GET",
@@ -2364,26 +2382,22 @@ export function localLlmRoutes(controller: AlphaLocalLlmController): readonly Ag
       method: "POST",
       path: "/api/alpha/local-llm/activate",
       maxBodyBytes: localLlmControlLimit,
-      handler: async ({ body }) => {
+      handler: async ({ body, signal }) => {
         const checked = requireCatalogModelId(body);
         if (!checked.ok) return checked.response;
-        try {
-          const result = await controller.activate(checked.modelId);
-          return { status: result.ok ? 200 : 503, body: result };
-        } catch (err) {
-          return { status: 503, body: { ok: false, error: err instanceof Error ? err.message : "ACTIVATE_FAILED" } };
-        }
+        const result = await controller.activate(checked.modelId, signal);
+        return { status: result.ok ? 200 : 503, body: result };
       },
     },
     {
       method: "POST",
       path: "/api/alpha/local-llm/delete",
       maxBodyBytes: localLlmControlLimit,
-      handler: async ({ body }) => {
+      handler: async ({ body, signal }) => {
         const checked = requireCatalogModelId(body);
         if (!checked.ok) return checked.response;
-        const result = await controller.deleteModel(checked.modelId);
-        return { status: 200, body: result };
+        const result = await controller.deleteModel(checked.modelId, signal);
+        return { status: result.ok ? 200 : 503, body: result };
       },
     },
   ];

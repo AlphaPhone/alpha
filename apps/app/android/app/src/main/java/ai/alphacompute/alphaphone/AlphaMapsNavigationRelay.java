@@ -1,8 +1,10 @@
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.ViewOrigin;
 import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.eliza.os.agent.AgentChannel;
+import ai.eliza.os.agent.AgentService;
 import ai.eliza.os.agent.ChannelPolicy.CallerKind;
 import ai.eliza.os.agent.ChannelPolicy.FailCode;
 import ai.eliza.os.agent.ChannelPolicy.Outcome;
@@ -20,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONException;
@@ -142,14 +145,15 @@ public final class AlphaMapsNavigationRelay {
     public static Session open(
         Context context,
         AlphaSuitePolicy policy,
-        AgentChannel channel,
+        ViewOrigin origin,
         String conversationId,
         Map<String, ?> turnHeaders
     ) {
-        if (context == null || channel == null || !isValidUuid(conversationId)) {
-            return NOOP_SESSION;
-        }
+        if (context == null || origin == null || origin.channel() != AgentService.channel()
+            || !origin.current() || !isValidUuid(conversationId)) return NOOP_SESSION;
         Context appContext = context.getApplicationContext();
+        var session = AlphaAgentService.servingSession(appContext);
+        if (session == null || session.epoch() != origin.epoch()) return NOOP_SESSION;
         AlphaSuitePolicy effectivePolicy = policy != null ? policy : AlphaSuitePolicyLoader.load(appContext);
         AlphaHeadlessViewOpenHandler.LaunchExecutor executor =
             AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext);
@@ -157,7 +161,7 @@ public final class AlphaMapsNavigationRelay {
             return NOOP_SESSION;
         }
         return open(
-            channel,
+            new Relay(origin, () -> session.equals(AlphaAgentService.servingSession(appContext))),
             conversationId,
             turnHeaders,
             operation -> AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(operation, effectivePolicy, executor),
@@ -181,7 +185,44 @@ public final class AlphaMapsNavigationRelay {
         long maxSessionMs,
         Clock clock
     ) {
-        if (channel == null || operationExecutor == null || !isValidUuid(conversationId)) {
+        return open(new Relay(new ViewOrigin(channel), () -> true), conversationId, turnHeaders, operationExecutor,
+            openTimeoutMs, pollTimeoutMs, resultTimeoutMs, maxSessionMs, clock);
+    }
+
+    record Relay(ViewOrigin origin, BooleanSupplier authorized) {
+        boolean current() {
+            return origin.current() && authorized.getAsBoolean();
+        }
+
+        FailCode post(String owner, String id, byte[] body, Map<String, Object> headers, AgentChannel.Listener listener) {
+            if (!current()) return FailCode.NOT_READY;
+            var channel = origin.channel();
+            synchronized (channel.policy()) {
+                if (!origin.current()) return FailCode.NOT_READY;
+                return channel.ask(CallerKind.RENDERER, owner, id, "POST", ROUTE_MAPS_NAVIGATION, false, body, headers, listener);
+            }
+        }
+
+        void abort(String owner, String id) {
+            try {
+                origin.channel().abort(owner, id);
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    static Session open(
+        Relay relay,
+        String conversationId,
+        Map<String, ?> turnHeaders,
+        OperationExecutor operationExecutor,
+        long openTimeoutMs,
+        long pollTimeoutMs,
+        long resultTimeoutMs,
+        long maxSessionMs,
+        Clock clock
+    ) {
+        if (operationExecutor == null || !isValidUuid(conversationId)) {
             return NOOP_SESSION;
         }
         Clock effectiveClock = clock != null ? clock : System::currentTimeMillis;
@@ -200,7 +241,7 @@ public final class AlphaMapsNavigationRelay {
         }
         AtomicBoolean openCancelled = new AtomicBoolean(false);
         PostResult openResult = postRelayBlocking(
-            channel,
+            relay,
             relayOwner,
             UUID.randomUUID().toString(),
             openBody,
@@ -209,19 +250,19 @@ public final class AlphaMapsNavigationRelay {
             openCancelled
         );
         if (openResult.timedOut) {
-            sendRetireAsync(channel, relayOwner, safeConvId, offerId, relayHeaders);
+            sendRetireAsync(relay, relayOwner, safeConvId, offerId, relayHeaders);
             return NOOP_SESSION;
         }
-        if (openResult.response == null || openResult.response.status() != 200) {
+        if (openResult.response == null || openResult.response.status() != 200 || !relay.current()) {
             return NOOP_SESSION;
         }
         ParsedReply parsedOpen = parseReply(openResult.response.body());
         if (parsedOpen == null || parsedOpen.request != null) {
-            sendRetireAsync(channel, relayOwner, safeConvId, offerId, relayHeaders);
+            sendRetireAsync(relay, relayOwner, safeConvId, offerId, relayHeaders);
             return NOOP_SESSION;
         }
         ActiveSession session = new ActiveSession(
-            channel,
+            relay,
             relayOwner,
             safeConvId,
             offerId,
@@ -237,7 +278,7 @@ public final class AlphaMapsNavigationRelay {
     }
 
     private static final class ActiveSession implements Session {
-        private final AgentChannel channel;
+        private final Relay relay;
         private final String relayOwner;
         private final String conversationId;
         private final String offerId;
@@ -254,7 +295,7 @@ public final class AlphaMapsNavigationRelay {
         private volatile Thread pollThread;
 
         ActiveSession(
-            AgentChannel channel,
+            Relay relay,
             String relayOwner,
             String conversationId,
             String offerId,
@@ -265,7 +306,7 @@ public final class AlphaMapsNavigationRelay {
             long deadlineMs,
             Clock clock
         ) {
-            this.channel = channel;
+            this.relay = relay;
             this.relayOwner = relayOwner;
             this.conversationId = conversationId;
             this.offerId = offerId;
@@ -290,7 +331,7 @@ public final class AlphaMapsNavigationRelay {
         }
 
         @Override public boolean isActive() {
-            return !closed.get();
+            return !closed.get() && relay.current();
         }
 
         @Override public String offerId() {
@@ -303,16 +344,13 @@ public final class AlphaMapsNavigationRelay {
             }
             String inflight = activeCallId.getAndSet(null);
             if (inflight != null) {
-                try {
-                    channel.abort(relayOwner, inflight);
-                } catch (RuntimeException ignored) {
-                }
+                relay.abort(relayOwner, inflight);
             }
             Thread worker = pollThread;
             if (worker != null && worker != Thread.currentThread()) {
                 worker.interrupt();
             }
-            sendRetireAsync(channel, relayOwner, conversationId, offerId, relayHeaders);
+            sendRetireAsync(relay, relayOwner, conversationId, offerId, relayHeaders);
         }
 
         boolean awaitStopped(long timeoutMs) {
@@ -336,7 +374,7 @@ public final class AlphaMapsNavigationRelay {
                         break;
                     }
                     PostResult pollResult = postRelayBlocking(
-                        channel,
+                        relay,
                         relayOwner,
                         pollReqId,
                         pollBody,
@@ -374,6 +412,7 @@ public final class AlphaMapsNavigationRelay {
             if (Double.isNaN(request.expiresAt) || request.expiresAt <= (double) clock.nowMs()) {
                 return;
             }
+            if (!isActive()) return;
             AlphaHeadlessViewOpenHandler.MapsNavigationOutcome outcome;
             try {
                 outcome = operationExecutor.execute(request.operation);
@@ -397,7 +436,7 @@ public final class AlphaMapsNavigationRelay {
                 return;
             }
             PostResult posted = postRelayBlocking(
-                channel,
+                relay,
                 relayOwner,
                 resultReqId,
                 resultBody,
@@ -423,7 +462,7 @@ public final class AlphaMapsNavigationRelay {
     private record ParsedReply(RelayedRequest request) {}
 
     private static PostResult postRelayBlocking(
-        AgentChannel channel,
+        Relay relay,
         String relayOwner,
         String reqId,
         byte[] body,
@@ -435,15 +474,8 @@ public final class AlphaMapsNavigationRelay {
             return new PostResult(null, false);
         }
         CompletableFuture<AgentChannel.Response> future = new CompletableFuture<>();
-        FailCode refused = channel.ask(
-            CallerKind.RENDERER,
-            relayOwner,
-            reqId,
-            "POST",
-            ROUTE_MAPS_NAVIGATION,
-            false,
-            body,
-            headers,
+        FailCode refused = relay.post(
+            relayOwner, reqId, body, headers,
             new AgentChannel.Listener() {
                 @Override public void head(String id, long index, int status, Map<String, String> responseHeaders) {}
                 @Override public void chunk(String id, long index, byte[] data) {}
@@ -465,38 +497,26 @@ public final class AlphaMapsNavigationRelay {
             return new PostResult(null, false);
         }
         if (cancelled.get()) {
-            try {
-                channel.abort(relayOwner, reqId);
-            } catch (RuntimeException ignored) {
-            }
+            relay.abort(relayOwner, reqId);
             return new PostResult(null, false);
         }
         try {
             return new PostResult(future.get(timeoutMs, TimeUnit.MILLISECONDS), false);
         } catch (TimeoutException expired) {
-            try {
-                channel.abort(relayOwner, reqId);
-            } catch (RuntimeException ignored) {
-            }
+            relay.abort(relayOwner, reqId);
             return new PostResult(null, true);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            try {
-                channel.abort(relayOwner, reqId);
-            } catch (RuntimeException ignored) {
-            }
+            relay.abort(relayOwner, reqId);
             return new PostResult(null, false);
         } catch (Exception failed) {
-            try {
-                channel.abort(relayOwner, reqId);
-            } catch (RuntimeException ignored) {
-            }
+            relay.abort(relayOwner, reqId);
             return new PostResult(null, false);
         }
     }
 
     private static void sendRetireAsync(
-        AgentChannel channel,
+        Relay relay,
         String relayOwner,
         String conversationId,
         String offerId,
@@ -505,17 +525,7 @@ public final class AlphaMapsNavigationRelay {
         byte[] retireBody = buildPhaseBody("retire", conversationId, offerId);
         if (retireBody == null) return;
         try {
-            channel.ask(
-                CallerKind.RENDERER,
-                relayOwner,
-                UUID.randomUUID().toString(),
-                "POST",
-                ROUTE_MAPS_NAVIGATION,
-                false,
-                retireBody,
-                relayHeaders,
-                NOOP_LISTENER
-            );
+            relay.post(relayOwner, UUID.randomUUID().toString(), retireBody, relayHeaders, NOOP_LISTENER);
         } catch (RuntimeException ignored) {
         }
     }

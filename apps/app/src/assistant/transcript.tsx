@@ -467,7 +467,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   });
   const emailAnchors = new Map(emailOffers.map((item) => [item.id, cardAnchor(item.message, item.id, drawn)]));
   const offerDrawn = (note: MediaNote) => note.offer !== undefined && drawn.some((row) => row.id === note.offer?.reply);
-  const receipt = (note: MediaNote) => ({ id: `media result ${note.offer?.card ?? "latest"}`, author: "alpha" as const, text: "", children: <AssistantDeviceReceipt text={note.text} /> });
+  const receipt = (note: MediaNote) => ({ id: note.offer === undefined ? "media result latest" : `media result ${JSON.stringify([note.offer.reply, note.offer.card])}`, author: "alpha" as const, text: "", children: <AssistantDeviceReceipt text={note.text} /> });
   const under = (placed: typeof rows.messages) => activeMedia.length === 0 && notes.length === 0 && emailOffers.length === 0 && endedUnder === undefined ? placed : placed.flatMap((row) => {
     const anchoredMedia = activeMedia.filter(({ card }) => mediaAnchors.get(card.id) === row.id).map(mediaRow);
     const chips = notes.filter((note) => offerDrawn(note) && note.offer?.reply === row.id);
@@ -484,6 +484,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
       children: <RecordingSummaryReview runtime={runtime} offer={offer} /> }] : [];
   const mediaNote = notes.filter((note, at) => note.offer === undefined || (at === notes.length - 1 && !offerDrawn(note))).map(receipt);
   const failure = seen.failure;
+  // spec/app/account/plan.md, "Story: Add funds when Cloud refuses for billing"
   const liveFix = failure?.kind === "OutOfFunds" ? "FundingFix" : failure?.fix ?? "NoFix";
   const readAgain = failure?.messageId !== undefined && lines.some((line) => line.id === failure.messageId && line.failure === failure.kind);
   const failed = failure === undefined || (readAgain && !liveAddsToHistory(failure.kind, liveFix, failure.waitMs)) ? [] : [{ id: "failure", author: "alpha", text: "", children: <ReplyFailure kind={failure.kind} fix={liveFix} waitMs={failure.waitMs} cutOff={failure.cutOff} live runtime={runtime} onRetry={retry} onSettings={settingsAction ? onSettings : undefined} /> } as const];

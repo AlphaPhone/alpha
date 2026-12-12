@@ -15,7 +15,7 @@ import { Time, type SentBy } from "../runtime/index.vibe"
 import { PhotosPort, saveBrowserCapture, type BrowserCapture, type PhotoHandoff } from "../platform/index.vibe"
 import type { BrowserEditFrame } from "../platform/index.vibe"
 import { answer, following, reacting, run, started, together, type Job } from "../runtime/index.vibe"
-import { Catalog, catalog, reviewed, taken, type Decided, type ListedAlbum, type Row } from "./catalog.vibe"
+import { Catalog, catalog, hasUniqueMediaIds, reviewed, taken, type Decided, type ListedAlbum, type Row } from "./catalog.vibe"
 import { checkPreviousPendingCopy } from "../camera/previous.ts"
 import { OpenedPhoto } from "./viewer.vibe"
 import { From } from "../runtime/index.vibe"
@@ -303,6 +303,7 @@ effect function fetched(request: Fetch): Library.Event!!(PhotosPort | Catalog | 
   }
   if (request.album !== 0 && album === undefined) return fail
   const listed = Option.isSome(phone) ? (tryPromise(() => phonePage(phone.value, request, cursor, album)) catch () => undefined) : undefined
+  if (listed !== undefined && !hasUniqueMediaIds(listed)) return fail
   if (Option.isSome(phone) && listed === undefined) {
     const scope = Option.isSome(deviceLibrary) ? (tryPromise(() => deviceLibrary.value.scope()) catch () => undefined) : undefined
     return scope?.locked ? { type: "lockedOut", ticket: request.ticket } : fail

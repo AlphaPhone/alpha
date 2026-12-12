@@ -27,7 +27,9 @@ export function AssistantPhotoPreview({ open, onOpenChange, src, name }: Assista
         <DialogTitle className="sr-only">{name}</DialogTitle>
         <img src={src} alt={name} draggable={false} className="max-h-full max-w-full object-contain select-none" />
         <DialogClose asChild>
-          <Button variant="ghost" size="icon" aria-label="Close" className="absolute top-[calc(var(--alpha-safe-top)+--spacing(4))] right-[calc(env(safe-area-inset-right,0px)+--spacing(4))] z-10 rounded-full bg-foreground/15 hover:bg-foreground/25"><X aria-hidden /></Button>
+          <Button variant="ghost" size="icon" aria-label="Close"
+            data-story='spec/app/assistant/attachments.md, "Story: See what I sent"' data-quint="closePreview"
+            className="absolute top-[calc(var(--alpha-safe-top)+--spacing(4))] right-[calc(env(safe-area-inset-right,0px)+--spacing(4))] z-10 rounded-full bg-foreground/15 hover:bg-foreground/25"><X aria-hidden /></Button>
         </DialogClose>
       </DialogContent>
     </Dialog>

@@ -1,11 +1,17 @@
 package ai.alphacompute.nativeapp.files
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -14,6 +20,73 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FilesLogicTest {
+    @Test
+    fun selectedMediaIsScopedAndReplacingTheSelectionRetiresOldContent() = runTest {
+        var cleared = false
+        val store = FilesStore(FilesUiState(hasAllFilesAccess = true)) { cleared = true }
+        store.replaceEntries(sampleEntries)
+        store.openInfo(sampleEntries.first())
+        val media = setOf(FilesSection.IMAGES, FilesSection.VIDEOS)
+        assertTrue(store.setPermissions(false, media, reselected = true))
+        val gate = store.uiState.value
+        assertTrue(gate.needsPermissionGate)
+        assertNull(gate.selectedInfoEntry)
+        assertTrue(gate.entries.isEmpty())
+        assertTrue(cleared)
+        assertTrue(FilesContextBuilder.fromState(gate).sensitive)
+        val actions = ScreenActions<Any, FilesScreenFrame> { frame ->
+            store.filesScreenSurface(frame, store.screenHandlers()) { null }
+        }
+        val visible = setOf("Images", "Videos", FILES_OPEN_SAF_LABEL)
+        assertNull(actions.offer(Any(), FilesScreenFrame(gate, visible)))
+        store.selectSection(FilesSection.IMAGES)
+        val selected = store.uiState.value
+        assertTrue(FilesContextBuilder.fromState(selected).sensitive)
+        assertNull(actions.offer(Any(), FilesScreenFrame(selected, visible)))
+        assertFalse(store.uiState.value.needsPermissionGate)
+        store.replaceEntries(sampleEntries)
+        assertTrue(store.setPermissions(false, media, reselected = true))
+        assertTrue(store.uiState.value.entries.isEmpty())
+        store.selectSection(FilesSection.AUDIO)
+        assertTrue(store.uiState.value.needsPermissionGate)
+        store.selectSection(FilesSection.IMAGES)
+        assertTrue(store.setPermissions(false, emptySet(), reselected = false))
+        assertTrue(store.uiState.value.needsPermissionGate)
+    }
+
+    @Test
+    fun dismissReplaceAndDeleteRetireDelayedPreviewResults() = runTest {
+        val store = FilesStore()
+        val file = sampleEntries[1]
+        val page = QuickPreviewState.Pdf(file, 1, 3)
+        suspend fun slowly(): QuickPreviewState = withContext(NonCancellable) {
+            delay(10)
+            page
+        }
+        store.loadPreview(this, file) { slowly() }
+        yield()
+        store.closePreview()
+        delay(20)
+        assertNull(store.uiState.value.previewState)
+        store.loadPreview(this, file) { slowly() }
+        yield()
+        store.loadPreview(this, file) { page.copy(pageIndex = 2) }
+        delay(20)
+        assertEquals(page.copy(pageIndex = 2), store.uiState.value.previewState)
+        store.loadPreview(this, file) { slowly() }
+        yield()
+        store.removeEntry(file.id)
+        delay(20)
+        assertNull(store.uiState.value.previewState)
+    }
+
+    @Test
+    fun pdfPreviewBoundsBothEdgesEvenForExtremeAspectRatios() {
+        assertEquals(1440 to 720, pdfPreviewSize(10000, 5000, 1440))
+        assertEquals(1 to 2880, pdfPreviewSize(1, Int.MAX_VALUE, 1440))
+        assertEquals(900 to 1200, pdfPreviewSize(300, 400, 1440))
+    }
+
     private val sampleEntries = listOf(
         FileEntry(
             id = "dir:docs",
@@ -155,8 +228,7 @@ class FilesLogicTest {
 
     @Test
     fun agentOpenAndContextSnapshotReflectActiveFilesState() {
-        val store = FilesStore()
-        store.setPermissions(hasAllFiles = true, hasMedia = true)
+        val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
         store.replaceEntries(sampleEntries)
 
         var switchedResult = false
@@ -213,7 +285,6 @@ class FilesLogicTest {
     @Test
     fun screenActionsControlSearchSectionsPreviewAndPdfPaging() = runTest {
         val store = FilesStore()
-        store.replaceEntries(sampleEntries)
         val handlers = store.screenHandlers()
         val firstFolder = "Open folder in position 1"
         val labels = setOf(
@@ -243,7 +314,8 @@ class FilesLogicTest {
         }
 
         assertNull(actions.offer(caller, frame()))
-        store.setPermissions(hasAllFiles = true, hasMedia = true)
+        store.setPermissions(true, emptySet(), reselected = false)
+        store.replaceEntries(sampleEntries)
         val home = frame(setOf(FILES_SEARCH_LABEL))
         val stale = requireNotNull(actions.offer(caller, home)).targets.single()
         assertEquals(false, actions.perform(caller, frame(emptySet()), stale.id, ScreenInput.Press))
@@ -353,7 +425,7 @@ class FilesLogicTest {
 
     @Test
     fun scanDocumentActionAndAgentOpenRouteInvokeScanner() = runTest {
-        val store = FilesStore()
+        val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
         var scanLaunchedCount = 0
 
         val verified = VerifiedAgentOpen(
@@ -377,7 +449,6 @@ class FilesLogicTest {
         assertEquals("ai.alphacompute.action.SCAN_DOCUMENT", FilesScanContract.ACTION_SCAN_DOCUMENT)
         assertEquals("ai.alphacompute.native.camera", FilesScanContract.NATIVE_CAMERA_PACKAGE)
 
-        store.setPermissions(hasAllFiles = true, hasMedia = true)
         var cameraAvailable = true
         val handlers = store.screenHandlers {
             if (cameraAvailable) scanLaunchedCount++
@@ -414,8 +485,7 @@ class FilesLogicTest {
         assertEquals(FilesSection.TRASH, FilesSection.fromWire("files-trash"))
         assertEquals(FilesSection.TRASH, FilesSection.fromWire("FILES_TRASH"))
 
-        val store = FilesStore()
-        store.setPermissions(hasAllFiles = true, hasMedia = true)
+        val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
         var replyResult: String? = null
         val trashOpen = VerifiedAgentOpen(
             uri = "alpha://files/trash",
@@ -489,9 +559,8 @@ class FilesLogicTest {
 
     // spec/app/files/index.md, "Story: Browse my storage"
     @Test
-    fun filesContextWithholdsNamesAndAgentRoutesSupportOpenAndMkdir() {
-        val store = FilesStore()
-        store.setPermissions(hasAllFiles = true, hasMedia = true)
+    fun filesContextWithholdsNamesAndAnUnscopedHandoffCannotReadOrWrite() {
+        val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
         store.setRootPath("/storage/emulated/0")
         store.selectSection(FilesSection.DOCUMENTS)
         store.replaceEntries(sampleEntries)
@@ -524,46 +593,13 @@ class FilesLogicTest {
             assertNull(snapshot.focusedEntityId)
         }
 
-        var openedEntry: FileEntry? = null
-        val openVerified = VerifiedAgentOpen(
-            uri = "alpha://files/open?path=readme.md",
-            claimId = "f-open-1",
-            ticket = 1,
-            nonce = "n-f-open-1",
-            payload = null,
-        )
-        assertTrue(
-            FilesAgentOpenHandler.apply(
-                store = store,
-                verified = openVerified,
-                onOpenEntry = {
-                    openedEntry = it
-                    true
-                },
-            ),
-        )
-        assertEquals("readme.md", openedEntry?.name)
-
-        var createdFolder: String? = null
-        val mkdirVerified = VerifiedAgentOpen(
-            uri = "alpha://files/mkdir?name=Receipts&parent=Documents",
-            claimId = "f-mkdir-1",
-            ticket = 2,
-            nonce = "n-f-mkdir-1",
-            payload = null,
-        )
-        assertTrue(
-            FilesAgentOpenHandler.apply(
-                store = store,
-                verified = mkdirVerified,
-                onCreateFolder = {
-                    createdFolder = it
-                    true
-                },
-            ),
-        )
-        assertEquals("Receipts", createdFolder)
-        assertEquals("/storage/emulated/0/Documents", store.uiState.value.currentDirectoryPath)
+        for (route in listOf("open?path=readme.md", "open?shown=1", "mkdir?name=Receipts&parent=Documents")) {
+            var reason: String? = null
+            val request = VerifiedAgentOpen("alpha://files/$route", "claim", 1, "nonce", null) { _, _, _, err -> reason = err }
+            assertFalse(FilesAgentOpenHandler.apply(store, request))
+            assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, reason)
+            assertTrue(store.uiState.value === state)
+        }
 
         var refusedErr: String? = null
         val badMkdir = VerifiedAgentOpen(
@@ -579,7 +615,7 @@ class FilesLogicTest {
     }
 
     @Test
-    fun filesSectionAliasesAndApplyMkdirReportRealFailuresCleanly() = runTest {
+    fun filesSectionAliasesPreserveOrdinaryNavigation() {
         assertEquals(FilesSection.RECENTS, FilesSection.fromWire("recent"))
         assertEquals(FilesSection.DOWNLOADS, FilesSection.fromWire("download"))
         assertEquals(FilesSection.DOCUMENTS, FilesSection.fromWire("document"))
@@ -615,50 +651,153 @@ class FilesLogicTest {
         )
         assertTrue(FilesAgentOpenHandler.apply(store, kindFilter))
         assertEquals(FilesSection.DOCUMENTS, store.uiState.value.section)
+    }
 
-        var mkdirErr: String? = null
-        val failingMkdir = VerifiedAgentOpen(
-            uri = "alpha://files/mkdir?name=Reports&parent=Documents",
-            claimId = "f-mkdir-fail",
-            ticket = 3,
-            nonce = "n-mkdir-fail",
-            payload = null,
-            replySink = { _, _, _, err -> mkdirErr = err },
-        )
-        assertFalse(
-            FilesAgentOpenHandler.applyMkdir(store, failingMkdir) { _, _ -> false },
-        )
-        assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, mkdirErr)
+    private fun owner(epoch: Long = 1, key: Char = 'a'): ResidentSession {
+        val scope = key.toString().repeat(64)
+        return requireNotNull(ResidentSession.read("""{"state":"running","epoch":$epoch,"ownerScope":"$scope"}"""))
+    }
 
-        var okParent: String? = null
-        var okName: String? = null
-        val succeedingMkdir = VerifiedAgentOpen(
-            uri = "alpha://files/mkdir?name=Reports&parent=Documents",
-            claimId = "f-mkdir-ok",
-            ticket = 4,
-            nonce = "n-mkdir-ok",
-            payload = null,
+    @Test
+    fun aTurnCannotFollowAReorderedOrReplacedListingEvenWithTheSamePublicCounts() {
+        val session = owner()
+        val state = FilesUiState(
+            hasAllFilesAccess = true, section = FilesSection.BROWSE, currentDirectoryPath = "/storage/emulated/0/Documents",
+            isHomeScreen = false, entries = sampleEntries,
         )
-        assertTrue(
-            FilesAgentOpenHandler.applyMkdir(store, succeedingMkdir) { parent, name ->
-                okParent = parent
-                okName = name
-                true
-            },
-        )
-        assertEquals("/storage/emulated/0/Documents", okParent)
-        assertEquals("Reports", okName)
+        val frame = FilesScreenFrame(state, setOf("Files tools"))
+        val turn = requireNotNull(FilesTurnFrame.bind("ticket", session, frame, 100))
+        assertTrue(turn.matches("ticket", session, frame, 101))
+        assertFalse(turn.matches("other", session, frame, 101))
+        assertFalse(turn.matches("ticket", owner(), frame, 101))
+        assertFalse(turn.matches("ticket", owner(2), frame, 101))
+        assertFalse(turn.matches("ticket", owner(key = 'b'), frame, 101))
+        assertFalse(turn.matches("ticket", session, null, 101))
+        assertFalse(turn.matches("ticket", session, frame, 99))
+        assertFalse(turn.matches("ticket", session, frame, 180_101))
+        assertFalse(turn.matches("ticket", session, FilesScreenFrame(state, frame.visible), 101))
+        val changedOrder = state.copy(sortDirection = SortDirection.ASC)
+        assertEquals(FilesContextBuilder.fromState(state), FilesContextBuilder.fromState(changedOrder))
+        for (replacement in listOf(
+            changedOrder, state.copy(entries = sampleEntries.reversed()), state.copy(searchQuery = "photo"),
+            state.copy(hasAllFilesAccess = false), state.copy(currentDirectoryPath = state.rootPath),
+        )) {
+            val changed = FilesScreenFrame(replacement, frame.visible, visit = frame.visit)
+            assertFalse(turn.matches("ticket", session, changed, 101))
+        }
+        assertNull(FilesTurnFrame.bind("ticket", session, FilesScreenFrame(state.copy(hasAllFilesAccess = false), frame.visible), 100))
+        assertNull(FilesTurnFrame.bind("ticket", session, FilesScreenFrame(state.copy(isLoading = true), frame.visible), 100))
+        assertNull(FilesTurnFrame.bind("ticket", session, FilesScreenFrame(state.copy(isOpenDocumentMode = true), frame.visible), 100))
+    }
 
-        var escapeErr: String? = null
-        val escapedParentMkdir = VerifiedAgentOpen(
-            uri = "alpha://files/mkdir?name=Reports&parent=/etc",
-            claimId = "f-mkdir-escape",
-            ticket = 5,
-            nonce = "n-mkdir-escape",
-            payload = null,
-            replySink = { _, _, _, err -> escapeErr = err },
+    @Test
+    fun directFilterOnlyAcceptsACleanListingAndOneOperation() {
+        val session = owner()
+        val state = FilesUiState(hasAllFilesAccess = true, section = FilesSection.BROWSE, isHomeScreen = false)
+        val frame = FilesScreenFrame(state, setOf("Files tools"))
+        fun parse(uri: String) = FilesRequestedAction.parseFilter(requireNotNull(AlphaAgentOpenRouter.parse(uri)), state.rootPath)
+        val filter = requireNotNull(parse("alpha://files/browse?folder=Documents&kind=pdf&q=book"))
+        assertEquals(state.rootPath + "/Documents", filter.directory)
+        assertEquals(FileKind.PDF, filter.kind)
+        assertEquals("book", filter.query)
+        for (uri in listOf("alpha://drive/browse", "alpha://files/trash", "alpha://files/browse?folder=..",
+            "alpha://files/browse?unknown=true", "alpha://files/browse?kind=unknown", "alpha://files/images?folder=private")
+        ) assertNull(parse(uri))
+        val review = requireNotNull(FilesActionReview.prepare("id", session, frame, null, null, 0, 1, filter = filter))
+        assertTrue(review.consume("id", session, frame, 2))
+        assertFalse(review.consume("id", session, frame, 3))
+        assertNull(FilesActionReview.prepare("id", session, frame, null, null, 1, 1, filter = filter))
+        assertNull(FilesActionReview.prepare("id", session, frame, "", "new", 0, 1, filter = filter))
+        assertNull(FilesActionReview.prepare("id", session, frame, "Documents", null, 0, 1, filter = filter))
+    }
+
+    @Test
+    fun folderCreationAndPositionAreBoundToExactVisitListingOwnerAndOneTicket() {
+        val session = owner()
+        val state = FilesUiState(
+            hasAllFilesAccess = true, section = FilesSection.BROWSE, currentDirectoryPath = "/storage/emulated/0/Documents",
+            isHomeScreen = false, entries = sampleEntries,
         )
-        assertFalse(FilesAgentOpenHandler.applyMkdir(store, escapedParentMkdir) { _, _ -> true })
-        assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, escapeErr)
+        val frame = FilesScreenFrame(state, setOf("Files tools"))
+        fun folder(parent: String? = "Documents", name: String = "Reports", at: FilesScreenFrame = frame) =
+            FilesActionReview.prepare("request", session, at, parent, name, 0, 500)
+        val approved = requireNotNull(folder())
+        assertEquals("Reports", approved.folder)
+        assertTrue(approved.matches("request", session, frame, 620))
+        for (changed in listOf(owner(2), owner(1, 'b'), owner(), null)) {
+            assertFalse(approved.consume("request", changed, frame, 620))
+        }
+        assertFalse(approved.consume("other", session, frame, 620))
+        assertFalse(approved.consume("request", session, null, 620))
+        assertFalse(approved.consume("request", session, FilesScreenFrame(state, frame.visible), 620))
+        assertFalse(approved.consume("request", session, FilesScreenFrame(state.copy(), frame.visible, visit = frame.visit), 620))
+        assertFalse(approved.consume("request", session, frame, 499))
+        assertFalse(approved.consume("request", session, frame, 180_501))
+        assertTrue(approved.consume("request", session, frame, 630))
+        assertFalse(approved.consume("request", session, frame, 631))
+        for (parent in listOf(null, "", "Pictures", "..", "/etc", "Documents/..", "Documents/")) assertNull(folder(parent))
+        for (name in listOf("", ".", "..", "../escape", "a\\b", "x\ny", sampleEntries.first().name)) assertNull(folder(name = name))
+        for (blocked in listOf(
+            state.copy(isHomeScreen = true), state.copy(hasAllFilesAccess = false), state.copy(isLoading = true),
+            state.copy(newFolderDraft = NewFolderDraft()), state.copy(menu = FilesMenu.LIBRARY),
+            state.copy(filterOpen = true), state.copy(isOpenDocumentMode = true), state.copy(section = FilesSection.DOCUMENTS),
+        )) assertNull(folder(at = FilesScreenFrame(blocked, frame.visible)))
+        val open = requireNotNull(FilesActionReview.prepare("open", session, frame, null, null, 1, 1))
+        assertEquals(state.visibleEntries.first(), open.entry)
+        assertNull(FilesActionReview.prepare("open", session, frame, null, null, 20, 1))
+        assertNull(FilesActionReview.prepare("mixed", session, frame, "Documents", "Reports", 1, 1))
+        assertEquals("""{"view":"files","action":"mkdir"}""", filesReceipt("mkdir"))
+    }
+
+    @Test
+    fun aReviewedPathPinsTheLocalVisitAndExactFileIncludingReplacementAtTheSameName() {
+        val owner = owner()
+        val state = FilesUiState(hasAllFilesAccess = true, section = FilesSection.BROWSE, isHomeScreen = false)
+        val frame = FilesScreenFrame(state, setOf("Files tools"))
+        val path = "/storage/emulated/0/Documents/report.pdf"
+        val entry = sampleEntries.first().copy(id = "report", name = "report.pdf", path = path)
+        val identity = FilesEntryIdentity(8, 46, 210, 17, 4, 17, 4)
+        val original = FilesReviewedEntry(path, entry, identity)
+        val approved = requireNotNull(FilesActionReview.prepare("id", owner, frame, "Documents/report.pdf", null, 0, 100, original))
+        assertEquals(entry, approved.entry)
+        assertFalse(approved.matches("id", owner, FilesScreenFrame(state, frame.visible), 110))
+        assertNull(FilesActionReview.prepare("id", owner, frame, "Other/report.pdf", null, 0, 100, original))
+        assertNull(FilesActionReview.prepare("id", owner, frame, "Documents/report.pdf", null, 0, 100))
+        assertTrue(original.matches(FilesReviewedEntry(path, entry, identity)))
+        assertFalse(original.matches(null))
+        assertFalse(original.matches(FilesReviewedEntry(path, entry, identity.copy(inode = 47))))
+        assertFalse(original.matches(FilesReviewedEntry(path, entry, identity.copy(changedNs = 5))))
+        assertFalse(original.matches(FilesReviewedEntry(path, entry, identity.copy(modifiedNs = 5))))
+        assertFalse(original.matches(FilesReviewedEntry(path, entry, identity.copy(size = 211))))
+        assertFalse(original.matches(FilesReviewedEntry(path + "1", entry, identity)))
+        assertFalse(filesReceipt("open").contains("report.pdf"))
+    }
+
+    @Test
+    fun scopedRequestsUseExactRouteAndNeverDiscloseATargetInTheReceipt() {
+        val root = "/storage/emulated/0"
+        fun parse(route: String, action: String) = FilesRequestedAction.parse(
+            VerifiedAgentOpen("alpha://files/$route", "claim", 1, "nonce", """{"filesAction":"$action"}"""), root,
+        )
+        assertEquals(FilesRequestedAction.Open("$root/Documents/my file"), parse("open?path=Documents%2Fmy+file", "open"))
+        for (invalid in listOf("open?shown=1", "open?path=../file", "open?path=%2Fetc", "open?path=x&shown=1", "other?path=y")) {
+            assertNull(parse(invalid, "open"))
+        }
+        assertNull(parse("open?path=readme", "filter"))
+        assertNull(parse("browse?folder=../outside", "filter"))
+        assertNull(parse("browse?kind=anything", "filter"))
+        val filter = parse("browse?folder=Documents&kind=pdf&q=tax", "filter") as FilesRequestedAction.Filter
+        val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
+        store.applyFilter(filter)
+        store.replaceEntries(sampleEntries + sampleEntries.first().copy(name = "tax.pdf", kind = FileKind.PDF))
+        assertTrue(filter.matches(store.uiState.value))
+        assertEquals("$root/Documents", store.uiState.value.currentDirectoryPath)
+        assertEquals("tax", store.uiState.value.searchQuery)
+        assertEquals(listOf("tax.pdf"), store.uiState.value.visibleEntries.map { it.name })
+        assertFalse(FilesContextBuilder.fromState(store.uiState.value).toString().contains("tax"))
+        assertEquals("""{"view":"files","action":"filter"}""", filesReceipt("filter"))
+        store.closeFilter()
+        assertFalse(filter.matches(store.uiState.value))
+        assertNull(store.uiState.value.kindFilter)
     }
 }

@@ -567,6 +567,7 @@ public final class AppFunctionsBridge {
      * Real Android 16+/17 (API 36/37) backend isolated in a nested class so API &lt; 36 runtimes
      * never load API 36 classes.
      */
+    @android.annotation.TargetApi(MIN_APP_FUNCTIONS_API)
     private static final class Api36Backend implements Backend {
         private final Context appContext;
         private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor(runnable -> {

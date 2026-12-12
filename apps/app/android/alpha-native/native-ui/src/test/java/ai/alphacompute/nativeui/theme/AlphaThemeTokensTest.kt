@@ -1,6 +1,8 @@
 package ai.alphacompute.nativeui.theme
 
 import java.util.Locale
+import ai.alphacompute.nativeui.components.readableStatusText
+import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -75,6 +77,30 @@ class AlphaThemeTokensTest {
     }
 
     @Test
+    fun smallStatusLabelsHaveReadableContrastOnEveryCuratedSurface() {
+        for (palette in AlphaThemeRegistry.allCuratedPalettes) {
+            val scheme = palette.toMaterial3ColorScheme()
+            val colors = resolveAlphaSemanticColors(palette.mode, palette.isDark, scheme)
+            for ((ink, surface) in listOf(
+                scheme.onSurfaceVariant to scheme.surfaceContainerHighest,
+                scheme.onPrimaryContainer to scheme.primaryContainer,
+                colors.ok to colors.okContainer,
+                colors.warn to colors.warnContainer,
+                colors.error to colors.errorContainer,
+            )) {
+                val actual = readableStatusText(ink, surface)
+                fun contrast(color: androidx.compose.ui.graphics.Color): Float {
+                    val a = color.luminance()
+                    val b = surface.luminance()
+                    return (maxOf(a, b) + 0.05f) / (minOf(a, b) + 0.05f)
+                }
+                assertTrue(palette.mode.id, contrast(actual) >= 4.5f)
+                if (contrast(ink) >= 4.5f) assertEquals(ink, actual)
+            }
+        }
+    }
+
+    @Test
     fun material3ColorSchemeAndDarkPolarityResolveCleanly() {
         assertTrue(resolveIsDarkTheme(AlphaThemeMode.MaterialYou, systemDarkTheme = true))
         assertFalse(resolveIsDarkTheme(AlphaThemeMode.MaterialYou, systemDarkTheme = false))
@@ -90,6 +116,15 @@ class AlphaThemeTokensTest {
         assertEquals(hexColor("#F3F3F3"), crispScheme.background)
         assertEquals(hexColor("#0000FF"), crispScheme.primary)
         assertEquals(hexColor("#FFFFFF"), crispScheme.surfaceBright)
+    }
+
+    @Test
+    fun themeContractRequiresTheSignedSettingsProvider() {
+        val trusted = android.content.pm.PackageManager.SIGNATURE_MATCH
+        assertTrue(AlphaThemeContract.acceptsProvider(AlphaThemeContract.SETTINGS_PACKAGE, trusted))
+        assertFalse(AlphaThemeContract.acceptsProvider(AlphaThemeContract.SETTINGS_PACKAGE, android.content.pm.PackageManager.SIGNATURE_NO_MATCH))
+        assertFalse(AlphaThemeContract.acceptsProvider("another.package", trusted))
+        assertFalse(AlphaThemeContract.acceptsProvider(null, trusted))
     }
 
     @Test

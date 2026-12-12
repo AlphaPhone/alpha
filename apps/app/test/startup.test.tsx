@@ -7,7 +7,9 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
 import { Install, attemptsOf } from "../src/runtime/attempts.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
-import { Machine as Startup } from "../gen/app__startup.effect.vibe";
+import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
+import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { Machine as Startup, Rejected as StartupRejected } from "../gen/app__startup.effect.vibe";
 import * as AccessGen from "../gen/app__startup__access.ts";
 import { Machine as Access } from "../gen/app__startup__access.effect.vibe";
 import * as JournalGen from "../gen/app__startup__journal.ts";
@@ -19,6 +21,8 @@ import { at } from "../src/areas.ts";
 import { area } from "../src/runtime/ui.tsx";
 import { boot } from "../src/boot.tsx";
 import { ClockRecords } from "../src/clock/shelf.vibe";
+import assistantArea from "../src/assistant/index.tsx";
+import { Talk } from "../src/assistant/talk.vibe";
 import homeArea from "../src/home/index.tsx";
 import type { Platform } from "../src/platform/platform.vibe";
 import { Agent } from "../src/platform/index.vibe";
@@ -36,7 +40,7 @@ import startupArea, {
 } from "../src/startup/index.tsx";
 import { closeLayer, openLayer } from "../src/shell/shell.vibe";
 import { StartupSignIn, signInShelf } from "../src/startup/signIn.vibe";
-import { asleep, button, closeAll, drawn, later, only, open, openOver, press, underAct, until } from "./alpha.tsx";
+import { asleep, button, closeAll, drawn, fill, later, only, open, openOver, press, underAct, until } from "./alpha.tsx";
 import { accountPlatform, accountScene } from "./fakes/account.ts";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -128,7 +132,7 @@ describe("startup", () => {
   });
 
   // spec/app/startup/index.md, "Story: Come up knowing where Alpha runs"; spec/app/startup/index.md, "Story: Show the surface that fits"
-  it("Comes up knowing where Alpha runs, and tells Home its surface and the clock how the phone writes times (spec/app/startup/index.md, \"Story: Come up knowing where Alpha runs\"; spec/app/startup/index.md, \"Story: Show the surface that fits\")", async () => {
+  it("Comes up knowing where Alpha runs, and tells Home its surface and the clock how the phone writes times (spec/app/startup/index.md, \"Story: Be called up as the assistant\"; spec/app/startup/index.md, \"Story: Come up knowing where Alpha runs\"; spec/app/startup/index.md, \"Story: Show the surface that fits\")", async () => {
     underAct();
     const world = { ...scene(), phone: true };
     world.settings.hour24 = true;
@@ -144,15 +148,84 @@ describe("startup", () => {
 
     // spec/app/startup/index.md, "Home is told its surface, and the walkthrough begun, once, when Alpha first knows where it runs, and the walkthrough never on the assistant-only surface"
     world.launcher.assistant = true;
-    const assistant = await open(world, startupMounts());
+    const assistant = await open(world, [...startupMounts(), ...only("assistant")]);
     await until(assistant.alpha, assistant.alpha.runtime, Startup, (s) => s.known && s.assistant);
     await until(assistant.alpha, homeArea.runtime(assistant.alpha), Home, (s) => s.host === "AssistantOnly");
     // spec/app/startup/index.md, "The assistant-only surface shows chat and close, and mock mode's banner, and nothing of Home"
     await vi.waitFor(() => expect(document.querySelector("[data-alpha-assistant-surface]")).not.toBeNull());
     expect((await assistant.alpha.runtime.runPromise(Access.use((access) => access.get()))).begun).toBe(false);
+    await until(assistant.alpha, assistant.alpha.runtime, Shell, (s) => s.assistant === "Full");
+    await until(assistant.alpha, assistant.alpha.runtime, Startup, (s) => !s.call.called && s.connection !== "Pending");
+    await vi.waitFor(() => expect(document.querySelector('textarea[aria-label="Message Alpha"]')).not.toBeNull());
     // spec/app/startup/index.md, "Story: Be called up as the assistant"; spec/app/startup/index.md, "Close asks for the assistant surface to end, which Recovery ends once"
-    await press("Close");
-    await until(assistant.alpha, startupArea.runtime(assistant.alpha), Recovery, (state) => state.assistant.closed);
+    const draft = "Call after lunch";
+    const chat = assistantArea.runtime(assistant.alpha);
+    await until(assistant.alpha, chat, Composer, (state) => state.slot === "Open" && state.away === "Free");
+    await fill("Message Alpha", draft);
+    await until(assistant.alpha, chat, Composer, (state) => state.editor.text && state.draft.sync === "Kept");
+    await press("Close", "leave");
+    await until(assistant.alpha, startupArea.runtime(assistant.alpha), Recovery, (s) => s.assistant.closed);
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-assistant-surface]")).toBeNull());
+    await until(assistant.alpha, assistant.alpha.runtime, Shell, (s) => s.assistant === "Bar");
+    expect(chat.runSync(Talk).board.snapshot().typed).toBe(draft);
+    await assistant.close();
+    const next = await open(world, [...startupMounts(), ...only("assistant")]);
+    await until(next.alpha, next.alpha.runtime, Shell, (s) => s.assistant === "Full");
+    await until(next.alpha, assistantArea.runtime(next.alpha), Composer, (state) => state.slot === "Open" && state.editor.text);
+    await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Alpha"]')?.value).toBe(draft));
+    expect([world.launcher.finishedTasks, world.voice.startLiveCaptureCalls, world.ask.said]).toEqual([0, 0, []]);
+  });
+
+  it('Leaves a replacement sheet alone after an assistant launch (spec/app/startup/index.md, "Story: Be called up as the assistant")', async () => {
+    underAct();
+    const world = { ...scene(), phone: true };
+    world.launcher.assistant = true;
+    const { alpha } = await open(world, [...startupMounts(), ...only("assistant")]);
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Full");
+    await vi.waitFor(() => expect(button("Shrink chat")).toBeDefined());
+    await press("Shrink chat");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    await press("Expand chat");
+    const replaced = await alpha.runtime.runPromise(Shell.use((shell) => shell.get()));
+    expect(replaced.assistant).toBe("Full");
+    await press("Close", "leave");
+    await until(alpha, startupArea.runtime(alpha), Recovery, (state) => state.assistant.closed);
+    const current = await alpha.runtime.runPromise(Shell.use((shell) => shell.get()));
+    expect([current.assistant, current.route, world.launcher.finishedTasks]).toEqual(["Full", replaced.route, 0]);
+  });
+
+  it('Takes an assistant call once and permits listening only for fresh trusted voice calls (spec/app/startup/index.md, "Story: Be called up as the assistant"; spec/app/startup/call.md, "Story: Listen only when I just asked for it")', async () => {
+    underAct();
+    const world = { ...scene(), phone: true, image: true };
+    world.launcher.assistant = true;
+    const { alpha } = await open(world, startupMounts());
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Full");
+    await until(alpha, alpha.runtime, Startup, (s) => s.assistant && !s.call.called && s.connection !== "Pending");
+    const call = { type: "summon", origin: "WakeWord", trusted: true, locked: false, cold: false, at: 0, account: 7 } as const;
+    const take = { type: "take", over: false, account: 7, now: 0 } as const;
+    const receive = (event: unknown) => alpha.runtime.runPromise(Effect.flatMap(Startup, (machine) => machine.receive(event)));
+    await drawn(async () => {
+      await receive(call);
+      await receive({ ...call, origin: "Gesture" });
+      expect((await receive(take)).out).toEqual([{ tag: "Raise", origin: "Gesture", listening: false, cold: false }]);
+    });
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Full");
+    const duplicate = await alpha.runtime.runPromise(Effect.flatMap(Startup, (machine) => Effect.flip(machine.receive(take))));
+    expect(duplicate).toBeInstanceOf(StartupRejected);
+    expect([world.voice.startCloudSpeechCalls, world.voice.startLiveCaptureCalls]).toEqual([0, 0]);
+    await drawn(async () => {
+      for (const request of [{ ...call, trusted: false }, { ...call, locked: true }, { ...call, account: 8 }]) {
+        await receive(request);
+        expect((await receive(take)).out).toEqual([{ tag: "Raise", origin: "WakeWord", listening: false, cold: false }]);
+      }
+      await receive(call);
+      expect((await receive(take)).out).toEqual([{ tag: "Raise", origin: "WakeWord", listening: true, cold: false }]);
+      await receive(call);
+    });
+    await later(alpha, 5001);
+    await drawn(async () => {
+      expect((await receive(take)).out).toEqual([{ tag: "Raise", origin: "WakeWord", listening: false, cold: false }]);
+    });
   });
 
   // spec/app/startup/access.md, "Story: Walk through each access in order"; spec/app/startup/access.md, "Story: Be asked when Alpha is ready for it"
@@ -215,8 +288,13 @@ describe("startup", () => {
       await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.completed(s) || AccessGen.canSkip(s, "Owner"));
       if (button("Skip")) await press("Skip");
     }
+    // spec/app/startup/finish.md, "Story: Hear that all is set"
     await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.panel(s) === "AllSet" && s.finish.trouble === "ConnectionFailed");
+    expect(document.body.textContent).toContain("All set");
     expect(document.body.textContent).toContain("Connection failed");
+    await press("Done");
+    await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.panel(s) === "Hidden");
+    await expect.poll(() => document.body.textContent).not.toContain("All set");
   });
 
   it("Asks nothing on a phone where Android already allows every access, and stops only at one it does not (spec/app/startup/access.md, \"An access Android already allows passes by itself, as continued, unless Android's prompt or a request is waiting\"; spec/app/image/index.md, \"Story: Start a fresh phone with nothing to allow\")", async () => {

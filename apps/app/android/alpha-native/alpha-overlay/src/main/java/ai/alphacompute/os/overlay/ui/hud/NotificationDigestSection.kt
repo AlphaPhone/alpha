@@ -39,6 +39,7 @@ fun NotificationDigestSection(
     entries: List<NotificationDigestEntry>,
     brokerConnected: Boolean,
     digestLoaded: Boolean,
+    partial: Boolean,
     errorMessage: String?,
     modifier: Modifier = Modifier,
 ) {
@@ -55,7 +56,7 @@ fun NotificationDigestSection(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "Grouped summaries",
+                text = "Notification digest",
                 style = MaterialTheme.typography.titleSmall,
                 color = tokens.ink,
             )
@@ -76,7 +77,7 @@ fun NotificationDigestSection(
                         modifier = Modifier.size(13.dp),
                     )
                     Text(
-                        text = "On-device - Zero GMS",
+                        text = "Local filtering",
                         style = MaterialTheme.typography.labelSmall,
                         color = statusColors.onVerifiedContainer,
                     )
@@ -84,7 +85,13 @@ fun NotificationDigestSection(
             }
         }
 
-        if (entries.isEmpty()) {
+        if (partial) {
+            DigestStatusCard(
+                title = "Partial digest",
+                detail = "Some notifications fall outside this check. Unread items may be missing.",
+            )
+        }
+        if (entries.isEmpty() && !partial) {
             val (emptyTitle, emptyDetail) = when {
                 !brokerConnected ->
                     "Alpha Core is not connected" to
@@ -99,8 +106,8 @@ fun NotificationDigestSection(
                     "Loading notifications" to
                         "Checking Alpha Core for unread notifications."
                 else ->
-                    "No unread notifications" to
-                        "New notifications appear here with sensitive 2FA, credential, and financial alerts redacted on-device."
+                    "No updates to show" to
+                        "Only unread notifications allowed in Settings appear here. Sensitive alerts are redacted on this device."
             }
             DigestStatusCard(title = emptyTitle, detail = emptyDetail)
         } else {

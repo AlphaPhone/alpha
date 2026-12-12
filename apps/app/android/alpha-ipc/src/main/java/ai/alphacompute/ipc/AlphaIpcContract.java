@@ -1,6 +1,10 @@
 package ai.alphacompute.ipc;
 
+import android.app.KeyguardManager;
 import android.content.Context;
+import android.os.Build;
+import android.os.PowerManager;
+import android.os.UserManager;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import java.util.Set;
@@ -9,6 +13,7 @@ import java.util.regex.Pattern;
 /** Shared IPC constants, authorities, actions, size limits, and signature verification for the Alpha NEXT app suite. */
 public final class AlphaIpcContract {
     public static final String CORE_PACKAGE = "ai.alphacompute.alphaphone";
+    public static final String NATIVE_BROWSER_PACKAGE = "ai.alphacompute.native.browser";
     public static final String CORE_UPDATE_CONFIRMATION_ACTIVITY = CORE_PACKAGE + ".AlphaUpdateConfirmationActivity";
     public static final String EXTRA_UPDATE_ACTIVATION_ID = "alpha.updateActivationId";
     public static final String OS_OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
@@ -27,6 +32,9 @@ public final class AlphaIpcContract {
 
     public static final String EXTRA_CLAIM_ID = "alpha.claimId";
     public static final String EXTRA_TICKET = "alpha.ticket";
+    public static final String EXTRA_OWNER_SCOPE = "alpha.ownerScope";
+    public static final String EXTRA_OWNER_EPOCH = "alpha.epoch";
+    public static final String EXTRA_REQUESTED_ELAPSED_MS = "alpha.requestedElapsedMs";
     public static final String EXTRA_NONCE = "alpha.nonce";
     public static final String EXTRA_PAYLOAD = "alpha.payload";
     public static final String EXTRA_CALLBACK = "alpha.callback";
@@ -114,6 +122,21 @@ public final class AlphaIpcContract {
     );
 
     private AlphaIpcContract() {}
+
+    public static boolean isInteractiveAndUnlocked(Context context) {
+        if (context == null) return false;
+        try {
+            PowerManager power = context.getSystemService(PowerManager.class);
+            KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+            UserManager users = context.getSystemService(UserManager.class);
+            return power != null && power.isInteractive()
+                && keyguard != null && !keyguard.isKeyguardLocked() && !keyguard.isDeviceLocked()
+                && users != null && users.isSystemUser() && users.isUserUnlocked()
+                && (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || users.isUserForeground());
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
 
     public static boolean isExplicitScreenRead(String request) {
         return request != null && EXPLICIT_SCREEN_READ.matcher(request.trim()).matches();

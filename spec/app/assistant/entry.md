@@ -13,14 +13,25 @@ read from an older surface, never starts voice.
 
 > As the owner, I want the assist gesture to open my assistant at once and
 > start listening only when I asked by voice on an unlocked phone, so that
-> a pocket press never opens a microphone.
+> a pocket press never opens a microphone. A shared link or text opens
+> as a draft. Switching accounts or locking the phone cancels any pending
+> request to listen, even if I come back before it expires.
 
 ### An invocation holds where it came from, whether the phone was locked when it came, its age, and the account a cold start took it over for
 
 An invocation came by the assist gesture, from the listener, or from the
 system's voice assist; none waits when there is no invocation. The phone's
 lock and the account signed in are told as they change. Times are
-milliseconds, passed in by the shell.
+milliseconds, passed in by the shell. On the split build the public
+Assistant and overlay activities cannot grant voice or send authority
+from intent extras. The signed entry admits a fresh, unlocked request
+once. Recreating the activity does not repeat it.
+
+If Android changes the window hosting an open sheet, the owner can resume
+plain unsent text and its selection for up to five seconds. The same
+account, agent session and conversation must still be active. Locking the
+screen retires the pending interaction. The replacement sheet cannot reuse
+a screen capture, resume a review, submit text or start recording on its own.
 
 ```quint
 type Origin = NoOrigin | AssistOrigin | ListenerOrigin | SystemOrigin
@@ -66,6 +77,9 @@ pure def adopt(s: Summons): Summons = { ...s, adopted: true }
 
 ### Time passes for a waiting invocation, and the lock and the account are told as they change
 
+Locking or changing accounts leaves a pending invocation able to open
+chat only. A new voice request is needed to start listening.
+
 ```quint
 pure def canElapse(s: Summons, ms: int): bool = ms >= 1 and s.origin != NoOrigin
 
@@ -73,9 +87,19 @@ pure def elapse(s: Summons, ms: int): Summons = { ...s, ageMs: s.ageMs + ms }
 
 pure def canLockChanges(s: Summons, locked: bool): bool = s.locked != locked
 
-pure def lockChanges(s: Summons, locked: bool): Summons = { ...s, locked: locked }
+pure def withdrawVoice(s: Summons): Summons =
+  { ...s, origin: if (byVoice(s.origin)) AssistOrigin else s.origin, coldAccount: 0, adopted: false }
 
-pure def accountChanges(s: Summons): Summons = { ...s, account: s.account + 1 }
+pure def lockChanges(s: Summons, locked: bool): Summons =
+  val pending = if (locked) withdrawVoice(s) else s
+  { ...pending, locked: locked }
+
+pure def accountChanges(s: Summons): Summons =
+  { ...withdrawVoice(s), account: s.account + 1 }
+
+pure def stepChangingAccountOrLockingRetiresVoice(before: Summons, via: str, after: Summons): bool =
+  (via == "accountChanges" or (via == "lockChanges" and after.locked)) implies
+    (not(byVoice(after.origin)) and after.coldAccount == 0 and not(after.adopted))
 ```
 
 ### An invocation opens the chat once, and starts voice only when it came by voice, unlocked, fresh and for this account

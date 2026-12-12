@@ -54,7 +54,7 @@ def load_pin(pin_path: Path) -> dict[str, Any]:
         if not isinstance(url, str) or not url.startswith("https://github.com/seedvault-app/"):
             raise ValueError(f"Repository {key} must use an official seedvault-app https:// URL")
         target_path = entry.get("targetPath", "")
-        if not isinstance(target_path, str) or not target_path or ".." in target_path:
+        if target_path != "packages/apps/Seedvault":
             raise ValueError(f"Repository {key} has invalid targetPath")
         verified = entry.get("verifiedFiles")
         if not isinstance(verified, list) or not verified:

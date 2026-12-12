@@ -4,10 +4,12 @@ import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.JsonNumber
 import ai.alphacompute.nativeapp.chatkit.JsonObject
 import ai.alphacompute.nativeapp.chatkit.JsonParser
-import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import java.util.Base64
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,13 +20,14 @@ import org.junit.Test
 
 class TelegramWave2ParityTest {
 
-    private class RecordingTelegramProbe : BinderBrokerProbe {
+    private class RecordingTelegramProbe : TelegramAppTest.VerifiedProbe {
         val requests = mutableListOf<Pair<String, JsonObject?>>()
         var nextEditOutcome = "delivered"
         var nextReactOutcome = "delivered"
         var nextDeleteOutcome = "delivered"
         var nextMediaOutcome = "delivered"
 
+        var delayedReply: CompletableDeferred<Unit>? = null
         override val isConnected: Boolean = true
 
         override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
@@ -38,6 +41,7 @@ class TelegramWave2ParityTest {
             val path = frame.path.substringBefore('?')
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
             requests.add(path to body)
+            if (path == "/api/telegram/account/send-media") delayedReply?.await()
             return when (path) {
                 "/api/telegram/account/status" -> BrokerResponseFrame(
                     frame.callId,
@@ -62,9 +66,10 @@ class TelegramWave2ParityTest {
                     """.trimIndent(),
                 )
                 "/api/telegram/account/proposals" -> BrokerResponseFrame(frame.callId, 200, """{}""")
-                "/api/telegram/account/front",
-                "/api/telegram/account/read",
-                -> BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                "/api/telegram/account/front" -> BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                "/api/telegram/account/read" -> BrokerResponseFrame(
+                    frame.callId, 200, """{"chat":"user:42","readUpTo":11,"unread":0}""",
+                )
                 "/api/telegram/account/send" -> {
                     val text = body?.stringOrNull("text").orEmpty()
                     val replyTo = body?.longOrNull("replyTo")
@@ -160,6 +165,29 @@ class TelegramWave2ParityTest {
         assertNull(store.uiState.value.replyingToMessage)
         assertEquals("", store.uiState.value.composerText)
         assertEquals(10L, store.uiState.value.messages.last().replyTo)
+    }
+
+    @Test
+    fun anotherChatCannotSupplyAReplyEditDeletionOrReactionTarget() = runTest {
+        val probe = RecordingTelegramProbe()
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "stale")))
+        store.refreshStatusAndData()
+        store.openChat("user:42")
+        val original = store.uiState.value.messages.first { it.out }
+        val other = original.copy(chat = "user:43")
+        val before = probe.requests.size
+        store.startReply(other)
+        store.startEdit(other)
+        store.requestDeleteMessage(other)
+        assertFalse(store.reactToMessage(9999L, "👍"))
+        assertNull(store.uiState.value.replyingToMessage)
+        assertNull(store.uiState.value.editingMessage)
+        assertNull(store.uiState.value.pendingDeleteMessage)
+        store.updateComposer("Do not overwrite")
+        store.startEdit(original)
+        assertNull(store.uiState.value.editingMessage)
+        assertEquals("Do not overwrite", store.uiState.value.composerText)
+        assertEquals(before, probe.requests.size)
     }
 
     @Test
@@ -282,5 +310,29 @@ class TelegramWave2ParityTest {
         assertNull(store.uiState.value.pendingMedia)
         assertNull(store.uiState.value.replyingToMessage)
         assertEquals("", store.uiState.value.composerText)
+    }
+
+    @Test
+    fun lateDeliveryAfterReturningToTheSameConversationPreservesTheNewDraft() = runTest {
+        val probe = RecordingTelegramProbe()
+        val client = BinderResidentAgentClient(probe, clientTag = "telegram-wave2-test")
+        client.connect()
+        val store = TelegramStore(TelegramApiClient(client))
+        store.refreshStatusAndData()
+        store.openChat("user:42")
+        val media = TelegramMediaPolicy.validate(byteArrayOf(4, 2), "photo.png", "image/png", TelegramMediaKind.PHOTO).first
+        assertTrue(store.stageMedia(requireNotNull(media)))
+        store.updateComposer("Earlier draft")
+        val reply = CompletableDeferred<Unit>()
+        probe.delayedReply = reply
+        val send = async(start = CoroutineStart.UNDISPATCHED) { store.sendMessage(userInitiatedTap = true) }
+        assertFalse(send.isCompleted)
+        store.closeChat()
+        store.openChat("user:42")
+        store.updateComposer("New draft")
+        reply.complete(Unit)
+        assertTrue(send.await())
+        assertEquals("New draft", store.uiState.value.composerText)
+        assertFalse(store.uiState.value.sendingMedia)
     }
 }

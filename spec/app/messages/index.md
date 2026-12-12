@@ -481,6 +481,8 @@ conversation that lists its people, the first Back closes the list.
 
 In the standalone Messages app, the owner's draft field stays visible in a
 conversation and in New message while the native Ask Alpha bar is visible.
+When Android recreates the editor, the current revision wins over its initial
+text. An unsent edit stays with its recipient and the account that wrote it.
 
 ```quint
 pure def canBack(s: Messages): bool = s.front and s.pane != Threads and not(s.confirming)

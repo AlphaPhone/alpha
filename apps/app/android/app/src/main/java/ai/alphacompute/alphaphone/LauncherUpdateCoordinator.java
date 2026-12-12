@@ -324,7 +324,7 @@ final class LauncherUpdateCoordinator {
   static void resumeLocalAgent() {
    Context current = context;
    if (current == null || !AlphaAgentService.shouldUseLocalRunner(current)) return;
-   try { AlphaAgentService.startAgent(current); }
+   try { AlphaAgentService.ensureAgentStarted(current); }
    catch (RuntimeException paused) {}
   }
 

@@ -1224,6 +1224,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(isBlockedTarget("com.android.settings")).toBe(true);
     const alwaysBlockedNative = new Set([
       "ai.alphacompute.native.assistant",
+      "ai.alphacompute.native.calendar",
       "ai.alphacompute.os.overlay",
       "ai.alphacompute.os.settings",
     ]);
@@ -2293,9 +2294,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(JSON.stringify(readOnly)).not.toMatch(/London|New York|Unlisted|Close add city/u);
         const retry = await ask(cityQuestion, { ...picker, retryCue: "Note from the agent host, not the person: try again" });
         expect(JSON.stringify(retry)).toEqual(JSON.stringify(readOnly));
-        expect(await ask(cityQuestion, { ...picker, sensitive: true })).toMatchObject({
-          toolChoice: "none", tools: [], messages: [{ content: expect.stringContaining("unavailable") }],
-        });
+        const sensitive = await ask(cityQuestion, { ...picker, sensitive: true });
+        expect(sensitive).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
+        expect(sensitive).toHaveProperty("messages.0.content", expect.stringContaining("unavailable"));
         for (const mismatch of [{ signed: false }, { asReply: true }, { otherRoom: true }, { shownPrefix: "List the visible fields" }]) {
           expect(await ask(cityQuestion, { ...picker, ...mismatch })).toMatchObject({ toolChoice: "auto" });
         }
@@ -2421,7 +2422,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           displayed: [{ role: "field", label: "Recipient", value: "Private recipient" }],
         })).toMatchObject({ text: "[answer] New conversation is open in Messages. Field “Recipient”.", toolCalls: [] });
         expect(JSON.stringify(selections.at(-1)?.messages)).not.toContain("Private recipient");
-        for (const rejected of [{ text: "" }, { text: "4" }, { id: "stale", text: "1" }, { text: "I closed the panel" },
+        for (const rejected of [{ text: "" }, { text: "4" }, { text: "1,,2" }, { text: "01" }, { id: "stale", text: "1" }, { text: "I closed the panel" },
           { text: "1", toolCalls: [{ name: "PROPOSE_DEVICE_ACTION", arguments: {} }] }]) {
           selection = () => rejected;
           expect(await ask(fields, city)).toMatchObject(unavailable);
@@ -2745,11 +2746,12 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     const sock = path.join(dir, "local-llm.sock");
     const uds = net.createServer((conn) => {
       conn.setEncoding("utf8");
-      conn.once("data", () => {
+      conn.once("data", (line: string) => {
+        const { id } = JSON.parse(line) as { id: string };
         conn.write(
-          `${JSON.stringify({ event: "delta", text: "first" })}\n`
-          + `${JSON.stringify({ event: "delta", text: "second" })}\n`
-          + `${JSON.stringify({ event: "done", text: "firstsecond" })}\n`,
+          `${JSON.stringify({ id, event: "delta", text: "first" })}\n`
+          + `${JSON.stringify({ id, event: "delta", text: "second" })}\n`
+          + `${JSON.stringify({ id, event: "done", text: "firstsecond" })}\n`,
         );
       });
     });

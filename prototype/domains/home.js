@@ -188,9 +188,20 @@ function renderAddToHomeSheet(S) {
   </div>`;
 }
 
+function planNoticeFor(S) {
+  if (!S.account?.signedIn || S.scenario === "signed-out" || S.scenario === "loading") return null;
+  const standing = S.scenario === "offline" ? "OfflineGrace" : S.account.billing?.standing;
+  if (standing === "OfflineGrace") return "KeptOffline";
+  return standing === "NoPlan" || standing === "BillingNeeded" ? "NeedsPlan" : null;
+}
+
 /** Matches packages/ui/src/components/home/HomeScreen.tsx & HomeEditBar.tsx 1:1 */
 function renderHomeView(S, ctx) {
-  const cardsHtml = renderHomeCards(S, ctx);
+  const notice = planNoticeFor(S);
+  const showPlan = !P.nativeSuite && notice && S.account.billing?.dismissed !== notice && S.view === "Home"
+    && !S.home.editing && !S.drawerOpen && !S.home.addSheetOpen && S.assistantDetent === "Bar"
+    && !S.confirmDialog && !S.shadeOpen && !S.sharePanel && !S.account.sheetOpen;
+  const cardsHtml = P.nativeSuite ? "" : renderHomeCards(S, ctx);
   const tiles = S.home.tiles || [];
   const editing = Boolean(S.home.editing);
   const canAdd = hiddenOwnApps(S).length > 0 && !S.home.addSheetOpen;
@@ -199,6 +210,10 @@ function renderHomeView(S, ctx) {
     <div class="screen-scroll home-scroll" data-proto-id="home-scroll">
       <div class="home-top-spacer">
         <h1 class="sr-only">Home</h1>
+        ${P.nativeSuite && !editing ? ui.button({ label: "Home options", variant: "ghost", act: "home-options", attrs: { "aria-haspopup": "menu", "aria-expanded": String(Boolean(S.home.options)) }, id: "home-options" }) : ""}
+        ${P.nativeSuite && S.home.options && !editing ? `<div role="menu" aria-label="Home options" data-native-title="Launcher" data-proto-id="home-options-menu">
+          ${ui.button({ label: "Apps list", act: "home-drawer-open", attrs: { ...ui.native("Apps list"), role: "menuitem" }, id: "home-apps-list" })}
+        </div>` : ""}
       </div>
       ${editing ? `<div class="home-edit-bar" role="toolbar" aria-label="Edit Home" data-proto-id="home-edit-bar">
         <div class="home-edit-bar-row">
@@ -207,6 +222,13 @@ function renderHomeView(S, ctx) {
           </button>
           <button type="button" class="home-edit-done-btn" data-act="home-edit-done" data-proto-id="home-edit-done-btn">Done</button>
         </div>
+      </div>` : ""}
+      ${showPlan ? `<div role="status" class="home-plan-notice">
+        <span>${notice === "NeedsPlan" ? "Cloud AI is off. Choose a plan or add funds in Account." : "You’re offline. Alpha is using your last verified plan."}</span>
+        ${ui.button({ label: "Dismiss", variant: "ghost", act: "home-dismiss-plan", attrs: {
+          "aria-label": "Dismiss plan notice", "data-quint": "dismissHomeNotice",
+          "data-story": 'spec/app/account/plan.md, "Story: Be told on Home when AI is off"',
+        } })}
       </div>` : ""}
       ${!editing && S.sys?.update?.field === "eligible" ? ui.button({ label: "Enable system updates", variant: "secondary", act: "sys-field-update", id: "home-field-update" }) : ""}
       ${cardsHtml}
@@ -348,7 +370,7 @@ function renderAppsDrawer(S) {
     </header>
     <div class="apps-drawer-search-wrap">
       <span class="apps-drawer-search-ico" aria-hidden="true">${ui.icon("search", "ico-sm")}</span>
-      <input type="search" class="apps-drawer-search-input" placeholder="Search apps" autocomplete="off" enterkeyhint="search" value="${esc(S.home.drawerQuery || "")}" data-input="home-drawer-search" data-proto-id="drawer-search-input" aria-label="Search apps" />
+      <input type="search" class="apps-drawer-search-input" placeholder="Search apps" autocomplete="off" enterkeyhint="search" value="${esc(S.home.drawerQuery || "")}" data-input="home-drawer-search"${P.nativeSuite && !S.home.drawerMenuId && !S.home.drawerAppInfoId ? ' data-native-control="Search apps" data-native-title="Launcher"' : ""} data-proto-id="drawer-search-input" aria-label="Search apps" />
     </div>
     <div class="screen-scroll apps-drawer-scroll" data-proto-id="drawer-scroll">
       ${bodyHtml}
@@ -400,7 +422,10 @@ P.registerDomain("home", {
   },
 
   actions: {
+    "home-dismiss-plan": (S) => { if (S.account?.billing) S.account.billing.dismissed = planNoticeFor(S); },
+    "home-options": (S) => { S.home.options = !S.home.options; },
     "home-drawer-open": (S) => {
+      S.home.options = false;
       S.drawerOpen = true;
       S.home.drawerMenuId = null;
     },
@@ -561,6 +586,7 @@ P.registerDomain("home", {
       return false;
     }
     if (S.home.drawerAppInfoId) { S.home.drawerAppInfoId = null; return true; }
+    if (S.home.options) { S.home.options = false; return true; }
     if (S.home.drawerMenuId) { S.home.drawerMenuId = null; return true; }
     if (S.home.addSheetOpen) { S.home.addSheetOpen = false; return true; }
     if (S.home.editing) { S.home.editing = false; return true; }

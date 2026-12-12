@@ -166,13 +166,14 @@ describe("project CLI", () => {
     expect(alphaNextHelp).toBeDefined();
     expect(alphaNextHelp.usage).toContain("sync-tokens|sync-fonts|manifest|validate|emulator-e2e|walkthrough|gcp-aosp|pixel-deploy");
     expect(Object.keys(alphaNextHelp.flags).sort()).toEqual([
-      "aapt2", "apk-dir", "avd", "bucket", "check", "dry-run", "execute",
-      "machine", "models-dir", "out", "project", "serial", "spot",
+      "aapt2", "apk-dir", "avd", "bucket", "builder-image", "builder-image-id", "check", "development", "disk-type", "dry-run", "execute",
+      "instance", "launcher-apk", "launcher-manifest", "machine", "models-dir", "native-plan", "out", "overlay-lab", "project", "receipt", "serial", "service-account", "spot",
       "suite", "target", "timeout", "tokens", "url", "with-fonts", "write", "zone",
     ]);
     expect(alphaNextHelp.flags.target?.short).toBe("t");
     expect(alphaNextHelp.flags.out?.short).toBe("o");
     expect(alphaNextHelp.flags.check?.kind).toBe("boolean");
+    expect(alphaNextHelp.flags["native-plan"]?.kind).toBe("boolean");
     expect(alphaNextHelp.flags.timeout?.kind).toBe("string");
     for (const flag of Object.values(alphaNextHelp.flags)) {
       expect(["boolean", "string"]).toContain(flag.kind);
@@ -710,13 +711,16 @@ sys.exit(2)
       put("build-receipt.json", { ...build, launcherSha256: "f".repeat(64) });
       expect((await execute("--check")).message).toContain("Different admitted source or launcher");
       const headlessCoreSha = digest(Buffer.from("headless-core-apk"));
-      put("build-receipt.json", { ...build, nativeUi: true, launcherSha256: headlessCoreSha });
-      put("sign-receipt.json", { ...signed, launcherSha256: headlessCoreSha });
+      const suiteChecksums = `${headlessCoreSha}  alpha-core-headless-release.apk\n`;
+      const suiteChecksumsSha256 = digest(Buffer.from(suiteChecksums));
+      const suiteManifestSha256 = digest(Buffer.from("staged suite"));
+      put("build-receipt.json", { ...build, nativeUi: true, launcherSha256: headlessCoreSha, suiteChecksums, suiteManifestSha256 });
+      put("sign-receipt.json", { ...signed, launcherSha256: headlessCoreSha, suiteChecksumsSha256, suiteManifestSha256 });
       expect((await execute("--check")).message).toContain("Different admitted source or launcher");
       put("suite-receipt.json", {
         schema: "alpha-pixel-suite/v1", run: "48099492775", attempt: "1", sourceSha: pixel,
         signerSha256: digest(Buffer.from("alpha-release-signer")), headlessCoreApk: "alpha-core-headless-release.apk",
-        headlessCoreSha256: headlessCoreSha, apkCount: 22,
+        headlessCoreSha256: headlessCoreSha, apkCount: 22, suiteChecksumsSha256,
       });
       expect((await execute("--check")).code).toBe(0);
       fs.unlinkSync(path.join(dir, "suite-receipt.json"));
@@ -2012,6 +2016,35 @@ sys.exit(2)
     }
   });
 
+  test("alpha-next gcp-aosp native plans describe Pixel and Cuttlefish without an executable bootstrap or image", async () => {
+    const retired = spawnSync("bash", [path.join(templateRoot, "packages/cli/src/commands/alpha-next-gcp-guest.sh")], { encoding: "utf8" });
+    expect(retired.status).toBe(2);
+    expect(retired.stderr).toContain("protected release-pixel workflow");
+    for (const target of ["pixel10a", "cuttlefish"]) {
+      const rec = createRecorder();
+      expect(await runCli({
+        argv: ["alpha-next", "gcp-aosp", "plan", "--native-plan", "--target", target, "--spot", "--json"],
+        commands, rootDir: templateRoot, cwd: templateRoot, io: rec.io,
+      })).toBe(0);
+      const { data } = parseJson(rec.out()) as { readonly data: GcpAospReport };
+      expect(data.mode).toBe("dry-run");
+      expect(data.executed).toBe(false);
+      expect(data).not.toHaveProperty("bootstrapScript");
+      const cf = target === "cuttlefish";
+      expect(data.plan).toMatchObject({
+        target, project: "alpha-aosp-build", spot: true, zone: "us-east1-b", instanceName: `alpha-next-${target}-builder`,
+        machine: { machineType: "n2-highmem-64", diskGb: 1500 },
+        aospTag: "android-17.0.0_r1", deviceCodename: cf ? "vsoc_x86_64_only" : "stallion",
+        lunchTarget: cf ? "alpha_cf_x86_64_phone-trunk_staging-userdebug" : "alpha_stallion_phone-cp2a-userdebug",
+        native: { nestedVirtualization: cf, diskType: "pd-ssd" },
+        image: { kind: cf ? "unavailable" : "protected-release" },
+      });
+      expect(data.plan.gmsCompatRepos).toHaveLength(3);
+      expect(Object.keys(data.plan.commands).sort()).toEqual(["sshTunnel", "teardown"]);
+      expect(data.plan.commands.sshTunnel).toEqual(expect.arrayContaining(["16520:127.0.0.1:6520", "8443:127.0.0.1:8443"]));
+    }
+  });
+
   test(`alpha-next gcp-aosp routes image requests to an enrolled release before cloud access and keeps teardown (spec/release/os.md, "Story: Enrol the image's updater")`, async () => {
     async function invoke(...args: string[]) {
       const rec = createRecorder();
@@ -2048,6 +2081,11 @@ sys.exit(2)
       const script = path.join(output, "bootstrap.sh");
       for (const { data: { plan } } of [pixel, cuttlefish]) {
         for (const action of ["bootstrap-script", "provision", "fetch"]) {
+          for (const mode of [["--native-plan"], ["--native-plan", "--dry-run"], ["--dry-run"]]) {
+            const preview = await invoke(action, "--target", plan.target, "--out", script, ...mode);
+            expect(preview).toMatchObject({ code: 1, ok: false, data: { action, executed: false, plan: { image: plan.image } } });
+            expect(preview.data).not.toHaveProperty("bootstrapScript");
+          }
           const result = await invoke(action, "--target", plan.target, "--out", script);
           expect(result).toMatchObject({ code: 1, ok: false, data: { action, mode: "live", executed: false, plan: { image: plan.image } } });
         }

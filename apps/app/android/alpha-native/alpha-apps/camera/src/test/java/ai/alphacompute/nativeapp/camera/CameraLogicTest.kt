@@ -71,6 +71,19 @@ class CameraLogicTest {
     }
 
     @Test
+    fun captureOutputMustBeUnambiguousAndWritable() {
+        val target = "content://provider/output.jpg"
+        assertEquals(null, CameraIntentParser.captureOutput(null, null) { error("No output requested") })
+        assertEquals(target, CameraIntentParser.captureOutput(null, target) { it == target })
+        assertEquals(target, CameraIntentParser.captureOutput(target, target) { it == target })
+        assertTrue(runCatching { CameraIntentParser.captureOutput(target, null) { false } }.isFailure)
+        assertTrue(runCatching { CameraIntentParser.captureOutput(target, "$target?other") { true } }.isFailure)
+        for (invalid in listOf("file:///cache/a", "content:///path", "$target#part", "content://bad path")) {
+            assertTrue(runCatching { CameraIntentParser.captureOutput(invalid, null) { true } }.isFailure)
+        }
+    }
+
+    @Test
     fun intentParserHandlesAllCameraActions() {
         val img = CameraIntentParser.parse(
             action = CameraIntentParser.ACTION_IMAGE_CAPTURE,
@@ -93,6 +106,27 @@ class CameraLogicTest {
         val secure = CameraIntentParser.parse(action = CameraIntentParser.ACTION_STILL_IMAGE_CAMERA_SECURE)
         assertEquals(CameraLaunchMode.STILL_IMAGE_SECURE, secure.launchMode)
         assertTrue(secure.launchMode.isSecure)
+    }
+
+    @Test
+    fun secureAndExternalLaunchCannotInheritMediaOrExecuteQueuedAgentCapture() {
+        val prior = CameraUiState(
+            lastCapturedMedia = LastCapturedMedia("content://prior", false),
+            lastSavedPdfUri = "content://prior-report",
+            scannedPages = listOf(ScannedDocPage("page", "/prior", DocumentFilterMode.ENHANCED)),
+            secureSessionMediaUris = listOf("content://prior-secure"),
+        )
+        for (action in listOf(CameraIntentParser.ACTION_STILL_IMAGE_CAMERA_SECURE, CameraIntentParser.ACTION_IMAGE_CAPTURE)) {
+            val store = CameraStore(prior)
+            store.applyLaunchIntent(CameraIntentParser.parse(action))
+            val current = store.uiState.value
+            assertNull(current.lastCapturedMedia)
+            assertNull(current.lastSavedPdfUri)
+            assertTrue(current.scannedPages.isEmpty())
+            assertTrue(current.secureSessionMediaUris.isEmpty())
+            val request = VerifiedAgentOpen("alpha://camera/capture", "claim", 1, null, null)
+            assertFalse(CameraAgentOpenHandler.apply(store, request) { error("Unexpected capture") })
+        }
     }
 
     @Test

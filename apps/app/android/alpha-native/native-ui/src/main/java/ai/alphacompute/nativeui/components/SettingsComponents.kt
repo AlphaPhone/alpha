@@ -48,9 +48,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -104,6 +110,7 @@ fun AndroidSettingsScaffold(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .semantics { paneTitle = title }
             .background(alphaColors.screenSurface),
     ) {
         if (onNavigateBack == null) {
@@ -127,7 +134,7 @@ fun AndroidSettingsScaffold(
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).semantics { heading() },
                 )
                 actions()
             }
@@ -161,6 +168,7 @@ fun AndroidSettingsScaffold(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
+                        .semantics { heading() }
                         .padding(start = 2.dp),
                 )
                 actions()
@@ -197,7 +205,7 @@ fun SettingsSectionHeader(
             fontWeight = FontWeight.Normal,
         ),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier.padding(start = 14.dp, top = 16.dp, bottom = 8.dp, end = 14.dp),
+        modifier = modifier.semantics { heading() }.padding(start = 14.dp, top = 16.dp, bottom = 8.dp, end = 14.dp),
     )
 }
 
@@ -257,12 +265,27 @@ enum class StatusTone {
     Error,
 }
 
+internal fun readableStatusText(preferred: Color, background: Color): Color {
+    val surface = background.luminance()
+    fun readable(text: Color): Boolean {
+        val ink = text.luminance()
+        return (maxOf(ink, surface) + 0.05f) / (minOf(ink, surface) + 0.05f) >= 4.5f
+    }
+    if (readable(preferred)) return preferred
+    val target = if (readable(Color.Black)) Color.Black else Color.White
+    for (step in 1..4) {
+        val candidate = lerp(preferred, target, step / 5f)
+        if (readable(candidate)) return candidate
+    }
+    return target
+}
+
 /** Subtle Material 3 tonal status pill without borders or neon decoration. */
 @Composable
 fun StatusPill(
     label: String,
-    tone: StatusTone = StatusTone.Neutral,
     modifier: Modifier = Modifier,
+    tone: StatusTone = StatusTone.Neutral,
 ) {
     val alphaColors = AlphaTheme.colors
     val (bgColor, textColor) = when (tone) {
@@ -285,7 +308,7 @@ fun StatusPill(
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = textColor,
+            color = readableStatusText(textColor, bgColor),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -312,10 +335,10 @@ fun SettingsActionRow(
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
 ) {
-    val clickModifier = if (onClick != null && enabled) {
-        Modifier.clickable(role = Role.Button, onClick = onClick)
+    val clickModifier = if (onClick != null) {
+        Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
     } else {
-        Modifier
+        Modifier.semantics(mergeDescendants = true) { if (!enabled) disabled() }
     }
 
     Row(
@@ -323,6 +346,7 @@ fun SettingsActionRow(
             .fillMaxWidth()
             .then(clickModifier)
             .alpha(if (enabled) 1f else 0.48f)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -423,6 +447,7 @@ fun SettingsSwitchRow(
                 onValueChange = onCheckedChange,
             )
             .alpha(if (enabled) 1f else 0.48f)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -507,6 +532,7 @@ fun SettingsRadioRow(
                 onClick = onClick,
             )
             .alpha(if (enabled) 1f else 0.48f)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

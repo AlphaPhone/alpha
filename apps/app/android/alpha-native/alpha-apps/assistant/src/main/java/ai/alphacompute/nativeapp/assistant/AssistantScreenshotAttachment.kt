@@ -2,11 +2,10 @@ package ai.alphacompute.nativeapp.assistant
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.ChatImageAttachment
+import ai.alphacompute.nativeapp.common.ui.ChatAttachmentImages
+import ai.alphacompute.nativeapp.common.ui.rememberChatAttachmentPreview
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
@@ -39,12 +38,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -92,9 +88,9 @@ object AssistantScreenshotCodec {
     const val EXTRA_SCREENSHOT_SOURCE_PACKAGE: String = AlphaBinderContract.EXTRA_SCREENSHOT_SOURCE_PACKAGE
     const val EXTRA_LEGACY_SOURCE_PACKAGE: String = "alpha.screenshot.sourcePackage"
     const val MAX_ATTACHMENTS: Int = 4
-    const val MAX_LONG_EDGE_PX: Int = 2048
-    const val MAX_SOURCE_FILE_BYTES: Long = 20L * 1024L * 1024L
-    const val MAX_IMAGE_BASE64_CHARS: Int = 5 * 1024 * 1024
+    const val MAX_LONG_EDGE_PX: Int = ChatAttachmentImages.MAX_EDGE
+    const val MAX_SOURCE_FILE_BYTES: Long = ChatAttachmentImages.MAX_SOURCE_BYTES
+    const val MAX_IMAGE_BASE64_CHARS: Int = ChatAttachmentImages.MAX_BASE64_CHARS
     const val MAX_ENCODED_RAW_BYTES: Int = (MAX_IMAGE_BASE64_CHARS / 4) * 3
     const val MAX_DOCUMENT_BASE64_CHARS: Int = 15 * 1024 * 1024
     const val MAX_DOCUMENT_RAW_BYTES: Int = (MAX_DOCUMENT_BASE64_CHARS / 4) * 3
@@ -237,34 +233,35 @@ object AssistantScreenshotCodec {
         return total <= MAX_BATCH_BASE64_CHARS
     }
 
+    internal fun decodeBatch(
+        existing: List<AssistantScreenshotAttachment>,
+        count: Int,
+        read: (index: Int, maxRawBytes: Int) -> AssistantScreenshotAttachment?,
+    ): List<AssistantScreenshotAttachment> {
+        val combined = existing.toMutableList()
+        var remaining = MAX_BATCH_BASE64_CHARS - existing.sumOf { it.base64Data.length }
+        for (index in 0 until count) {
+            if (combined.size >= MAX_ATTACHMENTS || remaining < 4) break
+            val item = read(index, remaining / 4 * 3) ?: continue
+            if (!batchFits(combined, item)) continue
+            if (item.sourceUri != null && combined.any { it.sourceUri == item.sourceUri }) continue
+            combined += item
+            remaining -= item.base64Data.length
+        }
+        return combined.drop(existing.size)
+    }
+
     fun computeTargetDimensions(
         srcWidth: Int,
         srcHeight: Int,
         maxLongEdge: Int = MAX_LONG_EDGE_PX,
-    ): Pair<Int, Int> {
-        if (srcWidth <= 0 || srcHeight <= 0 || maxLongEdge <= 0) return 1 to 1
-        val longEdge = maxOf(srcWidth, srcHeight)
-        if (longEdge <= maxLongEdge) return srcWidth to srcHeight
-        val scale = maxLongEdge.toDouble() / longEdge.toDouble()
-        return (srcWidth * scale).toInt().coerceAtLeast(1) to (srcHeight * scale).toInt().coerceAtLeast(1)
-    }
+    ): Pair<Int, Int> = ChatAttachmentImages.targetDimensions(srcWidth, srcHeight, maxLongEdge)
 
     fun computeInSampleSize(
         srcWidth: Int,
         srcHeight: Int,
         maxLongEdge: Int = MAX_LONG_EDGE_PX,
-    ): Int {
-        if (srcWidth <= 0 || srcHeight <= 0 || maxLongEdge <= 0) return 1
-        var sample = 1
-        var halfW = srcWidth / 2
-        var halfH = srcHeight / 2
-        while (maxOf(halfW, halfH) >= maxLongEdge) {
-            sample *= 2
-            halfW /= 2
-            halfH /= 2
-        }
-        return sample.coerceAtLeast(1)
-    }
+    ): Int = ChatAttachmentImages.sampleSize(srcWidth, srcHeight, maxLongEdge)
 
     fun encodeWithinBudget(
         maxRawBytes: Int = MAX_ENCODED_RAW_BYTES,
@@ -378,6 +375,7 @@ object AssistantScreenshotCodec {
         uri: Uri,
         fallbackIndex: Int = 1,
         suggestedDisplayName: String? = null,
+        maxRawBytes: Int = MAX_DOCUMENT_RAW_BYTES,
     ): AssistantScreenshotAttachment? {
         val uriText = uri.toString()
         if (!isAllowedAttachmentUri(uriText)) return null
@@ -393,6 +391,7 @@ object AssistantScreenshotCodec {
                 resolvedMimeOverride = docMime,
                 fallbackIndex = fallbackIndex,
                 suggestedDisplayName = candidateName,
+                maxRawBytes = maxRawBytes,
             )
         } else {
             decodeFromContentUri(
@@ -400,6 +399,7 @@ object AssistantScreenshotCodec {
                 uri = uri,
                 fallbackIndex = fallbackIndex,
                 suggestedDisplayName = candidateName,
+                maxRawBytes = minOf(maxRawBytes, MAX_ENCODED_RAW_BYTES),
             )
         }
     }
@@ -410,29 +410,21 @@ object AssistantScreenshotCodec {
         resolvedMimeOverride: String? = null,
         fallbackIndex: Int = 1,
         suggestedDisplayName: String? = null,
+        maxRawBytes: Int = MAX_DOCUMENT_RAW_BYTES,
     ): AssistantScreenshotAttachment? {
         val uriText = uri.toString()
         if (!isAllowedAttachmentUri(uriText)) return null
         val resolver = context.contentResolver
         val metadata = queryOpenableMetadata(context, uri)
-        if (metadata.declaredSize > MAX_DOCUMENT_RAW_BYTES.toLong()) return null
+        val limit = minOf(maxRawBytes, MAX_DOCUMENT_RAW_BYTES)
+        if (limit <= 0 || metadata.declaredSize > limit.toLong()) return null
         val candidateName = metadata.displayName?.takeIf { it.isNotBlank() } ?: suggestedDisplayName
         val rawMime = resolvedMimeOverride ?: runCatching { resolver.getType(uri) }.getOrNull()
         val supportedMime = resolveSupportedDocumentMime(rawMime, candidateName ?: uriText) ?: return null
 
         val bytes = runCatching {
             resolver.openInputStream(uri)?.use { stream ->
-                val out = ByteArrayOutputStream()
-                val buffer = ByteArray(16 * 1024)
-                var total = 0
-                while (true) {
-                    val read = stream.read(buffer)
-                    if (read <= 0) break
-                    total += read
-                    if (total > MAX_DOCUMENT_RAW_BYTES) return null
-                    out.write(buffer, 0, read)
-                }
-                out.toByteArray()
+                ChatAttachmentImages.documentBytes(stream, limit)
             }
         }.getOrNull() ?: return null
 
@@ -461,37 +453,11 @@ object AssistantScreenshotCodec {
         val metadata = queryOpenableMetadata(context, uri)
         if (metadata.declaredSize > MAX_SOURCE_FILE_BYTES) return null
 
-        val orientation = runCatching {
-            resolver.openInputStream(uri)?.use { stream ->
-                ExifInterface(stream).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL,
-                )
-            } ?: ExifInterface.ORIENTATION_NORMAL
-        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        val boundsRead = runCatching {
-            resolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, bounds)
-                true
-            } ?: false
-        }.getOrDefault(false)
-        if (!boundsRead || bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-        val decodeOptions = BitmapFactory.Options().apply {
-            inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxLongEdge)
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val sampled = runCatching {
-            resolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, decodeOptions)
-            }
+        if (maxRawBytes <= 0) return null
+        val oriented = runCatching {
+            resolver.openInputStream(uri)?.use { ChatAttachmentImages.decode(it, maxLongEdge) }
         }.getOrNull() ?: return null
-
-        var oriented: Bitmap = sampled
         try {
-            oriented = applyExifOrientation(sampled, orientation)
             val encoded = encodeBitmapAcrossEdges(oriented, maxLongEdge, maxRawBytes) ?: return null
             val base64 = Base64.encodeToString(encoded.bytes, Base64.NO_WRAP)
             if (base64.length > MAX_IMAGE_BASE64_CHARS) return null
@@ -512,12 +478,7 @@ object AssistantScreenshotCodec {
                 sourceUri = uriText,
             )
         } finally {
-            if (oriented !== sampled && !oriented.isRecycled) {
-                oriented.recycle()
-            }
-            if (!sampled.isRecycled) {
-                sampled.recycle()
-            }
+            oriented.recycle()
         }
     }
 
@@ -594,29 +555,6 @@ object AssistantScreenshotCodec {
             }
         }
         return null
-    }
-
-    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
-        val matrix = Matrix()
-        when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
-            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
-            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
-            ExifInterface.ORIENTATION_TRANSPOSE -> {
-                matrix.postRotate(90f)
-                matrix.preScale(-1f, 1f)
-            }
-            ExifInterface.ORIENTATION_TRANSVERSE -> {
-                matrix.postRotate(270f)
-                matrix.preScale(-1f, 1f)
-            }
-            else -> return bitmap
-        }
-        return runCatching {
-            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-        }.getOrDefault(bitmap)
     }
 }
 
@@ -700,11 +638,12 @@ private fun AssistantDocumentChip(
             if (onRemove != null) {
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .size(48.dp)
                         .semantics { contentDescription = "Remove ${attachment.displayName}" }
-                        .clickable(role = Role.Button, onClick = onRemove),
+                        .clickable(role = Role.Button, onClick = onRemove)
+                        .padding(11.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -725,9 +664,7 @@ private fun AssistantScreenshotChip(
     thumbnailSize: Dp,
     onRemove: (() -> Unit)?,
 ) {
-    val preview = remember(attachment.id, attachment.base64Data) {
-        decodeAssistantPreviewBitmap(attachment.base64Data)
-    }
+    val preview = rememberChatAttachmentPreview(attachment.id, attachment.base64Data)
     val shape = RoundedCornerShape(14.dp)
 
     Box(modifier = Modifier.size(thumbnailSize)) {
@@ -769,12 +706,12 @@ private fun AssistantScreenshotChip(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.88f))
+                    .size(48.dp)
                     .semantics { contentDescription = "Remove ${attachment.displayName}" }
-                    .clickable(role = Role.Button, onClick = onRemove),
+                    .clickable(role = Role.Button, onClick = onRemove)
+                    .padding(start = 22.dp, top = 4.dp, end = 4.dp, bottom = 22.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.88f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -787,10 +724,3 @@ private fun AssistantScreenshotChip(
         }
     }
 }
-
-private fun decodeAssistantPreviewBitmap(base64Data: String): ImageBitmap? = runCatching {
-    if (base64Data.isBlank()) return null
-    val bytes = Base64.decode(base64Data, Base64.DEFAULT)
-    if (bytes.isEmpty()) return null
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-}.getOrNull()

@@ -61,7 +61,9 @@ export function AssistantChatHeader({ title, context, subtitle, grabber, onHome,
             {expanded ? <Minimize2 aria-hidden className="size-4.5" /> : <Maximize2 aria-hidden className="size-4.5" />}
           </Button>
         ) : null}
-        {onClose ? <Button variant="ghost" size="icon" aria-label={returnOnClose ? "Close Ask Alpha" : "Minimize chat"} className="hover:bg-transparent" onClick={onClose}>{returnOnClose ? <X aria-hidden className="size-5" /> : <ChevronDown aria-hidden className="size-5" />}</Button> : null}
+        {onClose ? <Button variant="ghost" size="icon" aria-label={returnOnClose ? "Close Ask Alpha" : "Minimize chat"}
+          {...(returnOnClose ? { "data-story": 'spec/app/shell/index.md, "Story: Open text Ask Alpha from Android"', "data-quint": "closeTextAsk" } : {})}
+          className="hover:bg-transparent" onClick={onClose}>{returnOnClose ? <X aria-hidden className="size-5" /> : <ChevronDown aria-hidden className="size-5" />}</Button> : null}
       </div>
     </header>
   );

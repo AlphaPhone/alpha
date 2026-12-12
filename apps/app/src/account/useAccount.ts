@@ -269,7 +269,7 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
   const remove = async (modelId: string) => {
     setState({ ...state, busyModelId: modelId, notice: undefined });
     const ok = await runtime.runPromise(deleteLocalModel(modelId)).catch(() => false);
-    setState({ ...state, busyModelId: undefined });
+    setState({ ...state, busyModelId: undefined, notice: ok ? undefined : "Couldn’t confirm model deletion" });
     refresh();
     return ok;
   };

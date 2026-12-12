@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone.widget;
 import ai.alphacompute.alphaphone.R;
 import android.app.AlarmManager;
 import android.app.PendingIntent;
+import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
 import android.content.Context;
@@ -23,9 +24,11 @@ public final class AlphaClockWidgetProvider extends AppWidgetProvider {
     private static final String KEY_ACTIVE_DETAIL = "clock_active_detail";
 
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
+        var views = buildViews(context);
         for (int widgetId : appWidgetIds) {
-            manager.updateAppWidget(widgetId, buildViews(context));
+            manager.updateAppWidget(widgetId, views);
         }
+        AlphaHeadlessWidgetSync.onWidgetUpdate(context);
     }
 
     @Override public void onReceive(Context context, Intent intent) {

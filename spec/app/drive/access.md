@@ -8,17 +8,11 @@ hard byte, upload and pagination bounds enforced at the boundary. The
 [sharing and destructive actions](./sharing.md) and the
 [agent action policy](./agent.md) all share these definitions.
 
-Planned Step 9 integration with shared account specs (not yet edited during
-spec/prototype iteration so existing `apps/app/src/` stays green): extend
-`spec/app/account/google.md` (`Link` and `OpenConsent`) with `driveRead`
-(`https://www.googleapis.com/auth/drive.readonly`) and `driveWrite`
-(`https://www.googleapis.com/auth/drive`) incremental OAuth capabilities
-(`include_granted_scopes=true`), and extend `spec/app/account/access.md`
-(`Switch`) with `DriveChanges`. Per Google's live discovery documents,
-`drive.readonly` covers all Drive v3 reads including thumbnails and
-`accessproposals.list` plus Docs/Sheets/Slides reads, and `drive` covers
-Drive v3 writes, `accessproposals.resolve`, and full Docs/Sheets/Slides
-read/write with zero extra Activity or People scopes required.
+[Google account connections](../account/google.md) carry `driveRead` and
+`driveWrite` on each link and incremental consent request. Drive reads require
+`drive.readonly` or `drive`. A Drive write grant includes read access.
+[Agent access](../account/access.md) separately controls `DriveChanges`.
+The agent cannot use that switch to expand the connected account's grant.
 
 ## Story: Do only what the Google Drive grant allows
 
@@ -188,6 +182,7 @@ pure def previewLimitBytes(k: FileKind): int =
 
 pure def lawPreviewUploadAndAgentBoundsArePositive(k: FileKind): bool =
   previewLimitBytes(k) > 0
+    and uploadChunkBytes > 0
     and resumableThresholdBytes > uploadChunkBytes
     and maxUploadBytes > resumableThresholdBytes
     and maxListPageSize == 50

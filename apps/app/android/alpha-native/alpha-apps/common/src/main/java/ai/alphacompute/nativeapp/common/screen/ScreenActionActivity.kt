@@ -1,7 +1,7 @@
 package ai.alphacompute.nativeapp.common.screen
 
 import android.app.DirectAction
-import android.app.KeyguardManager
+import ai.alphacompute.ipc.AlphaIpcContract
 import android.app.VoiceInteractor
 import android.content.LocusId
 import android.content.res.Configuration
@@ -111,8 +111,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
             isFinishing || isDestroyed || cancellationSignal.isCanceled ||
             (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
         ) return null
-        val keyguard = getSystemService(KeyguardManager::class.java) ?: return null
-        if (keyguard.isKeyguardLocked || keyguard.isDeviceLocked) return null
+        if (!AlphaIpcContract.isInteractiveAndUnlocked(this)) return null
         val caller = voiceInteractor ?: return null
         val callerPackage = if (caller.isDestroyed) null else runCatching { caller.packageName }.getOrNull()
         if (callerPackage != ALPHA_ASSISTANT_PACKAGE ||

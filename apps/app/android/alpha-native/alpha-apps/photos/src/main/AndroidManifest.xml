@@ -65,8 +65,9 @@
             <intent-filter>
                 <action android:name="ai.alphacompute.action.AGENT_OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="alpha" android:host="photos" />
-                <data android:scheme="alpha" android:host="native_photos" />
+                <data android:scheme="alpha" />
+                <data android:host="photos" />
+                <data android:host="native_photos" />
             </intent-filter>
         </activity>
     </application>

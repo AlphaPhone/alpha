@@ -23,7 +23,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,7 +45,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,6 +60,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Memory
@@ -113,6 +113,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -128,14 +129,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -248,7 +255,7 @@ internal fun AssistantScreen(
 
     var searchOpen by remember(uiState.activeThreadId) { mutableStateOf(false) }
     var searchQuery by remember(uiState.activeThreadId) { mutableStateOf("") }
-    var searchMatchIndex by remember(uiState.activeThreadId) { mutableStateOf(0) }
+    var searchMatchIndex by remember(uiState.activeThreadId) { mutableIntStateOf(0) }
     val searchMatchTurnIndices = remember(activeTurns, searchQuery) {
         val needle = searchQuery.trim()
         if (needle.isEmpty()) {
@@ -281,6 +288,7 @@ internal fun AssistantScreen(
         showVoiceInterim,
         uiState.voiceTranscript,
     ) {
+        if (searchOpen) return@LaunchedEffect
         val extraCount = (if (showVoiceInterim) 1 else 0) +
             (if (uiState.isSending) 1 else 0) +
             (if (uiState.lastError != null && !uiState.isSending) 1 else 0)
@@ -326,6 +334,7 @@ internal fun AssistantScreen(
                                 onNewThread()
                                 scope.launch { navigate(AssistantNavigationControl.CLOSE_THREADS) }
                             },
+                            enabled = uiState.canChangeThread,
                             modifier = Modifier.assistantControl(navigation, AssistantNewThreadControl),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         ) {
@@ -384,10 +393,13 @@ internal fun AssistantScreen(
                                 },
                                 selected = thread.id == uiState.activeThreadId,
                                 onClick = {
-                                    onSelectThread(thread.id)
-                                    scope.launch { drawerState.close() }
+                                    if (uiState.canChangeThread) {
+                                        onSelectThread(thread.id)
+                                        scope.launch { drawerState.close() }
+                                    }
                                 },
-                                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                                    .semantics { if (!uiState.canChangeThread) disabled() },
                             )
                         }
                     }
@@ -399,7 +411,8 @@ internal fun AssistantScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClickLabel = AssistantNavigationControl.OPEN_RUNTIME.label) {
                             scope.launch { drawerState.close() }
                             onRuntimeSheetOpenChange(true)
                         }
@@ -449,7 +462,7 @@ internal fun AssistantScreen(
                         val runtime = AssistantNavigationControl.OPEN_RUNTIME
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .semantics { contentDescription = runtime.label }
                                 .clickable(role = Role.Button) { scope.launch { navigate(runtime) } }
@@ -460,7 +473,12 @@ internal fun AssistantScreen(
                         }
                     },
                     actions = {
-                        IconButton(onClick = onNewThread) {
+                        uiState.originalThreadId?.let { original ->
+                            TextButton(enabled = uiState.canChangeThread, onClick = { onSelectThread(original) }) {
+                                Text("Back to original")
+                            }
+                        }
+                        IconButton(enabled = uiState.canChangeThread, onClick = onNewThread) {
                             Icon(
                                 imageVector = Icons.Outlined.Edit,
                                 contentDescription = "New thread",
@@ -523,11 +541,6 @@ internal fun AssistantScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onClearTurnSelection,
-                        )
                         .padding(horizontal = 24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -538,10 +551,10 @@ internal fun AssistantScreen(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onClearTurnSelection,
+                        .then(
+                            if (uiState.selectedTurnId == null) Modifier else Modifier.pointerInput(onClearTurnSelection) {
+                                detectTapGestures { onClearTurnSelection() }
+                            },
                         ),
                     contentPadding = PaddingValues(
                         start = 16.dp,
@@ -551,10 +564,10 @@ internal fun AssistantScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    items(activeTurns.indices.toList(), key = { idx -> activeTurns[idx].id }) { idx ->
+                    items(activeTurns.size, key = { idx -> activeTurns[idx].id }) { idx ->
                         val turn = activeTurns[idx]
                         val isSelected = uiState.selectedTurnId == turn.id
-                        val isSearchMatch = searchOpen && searchMatchTurnIndices.contains(idx)
+                        val isSearchMatch = searchOpen && searchMatchTurnIndices.binarySearch(idx) >= 0
                         val isActiveSearchMatch = searchOpen && activeSearchTurnIndex == idx
                         val highlightModifier = when {
                             isActiveSearchMatch -> Modifier
@@ -570,28 +583,28 @@ internal fun AssistantScreen(
                             else -> Modifier.fillMaxWidth()
                         }
                         Box(modifier = highlightModifier) {
-                        when (turn.author) {
-                            TurnAuthor.USER -> UserTurnBubble(
-                                turn = turn,
-                                isSelected = isSelected,
-                                onToggleSelection = { onToggleTurnSelection(turn.id) },
-                                onReply = { onReplyToTurn(turn.id) },
-                                onEdit = { onEditTurn(turn.id) },
-                                onFork = { onForkFromTurn(turn.id) },
-                                onActionComplete = onClearTurnSelection,
-                            )
-                            TurnAuthor.ASSISTANT -> AssistantTurnBlock(
-                                turn = turn,
-                                isSelected = isSelected,
-                                isReadingAloud = uiState.readingAloudTurnId == turn.id,
-                                onToggleSelection = { onToggleTurnSelection(turn.id) },
-                                onReply = { onReplyToTurn(turn.id) },
-                                onToggleReadAloud = { onToggleReadAloud(turn.id) },
-                                onFork = { onForkFromTurn(turn.id) },
-                                onSelectChoice = onSelectChoice,
-                                onActionComplete = onClearTurnSelection,
-                            )
-                        }
+                            when (turn.author) {
+                                TurnAuthor.USER -> UserTurnBubble(
+                                    turn = turn,
+                                    isSelected = isSelected,
+                                    onToggleSelection = { onToggleTurnSelection(turn.id) },
+                                    onReply = { onReplyToTurn(turn.id) },
+                                    onEdit = { onEditTurn(turn.id) },
+                                    onFork = if (uiState.canChangeThread) ({ onForkFromTurn(turn.id) }) else null,
+                                    onActionComplete = onClearTurnSelection,
+                                )
+                                TurnAuthor.ASSISTANT -> AssistantTurnBlock(
+                                    turn = turn,
+                                    isSelected = isSelected,
+                                    isReadingAloud = uiState.readingAloudTurnId == turn.id,
+                                    onToggleSelection = { onToggleTurnSelection(turn.id) },
+                                    onReply = { onReplyToTurn(turn.id) },
+                                    onToggleReadAloud = { onToggleReadAloud(turn.id) },
+                                    onFork = if (uiState.canChangeThread) ({ onForkFromTurn(turn.id) }) else null,
+                                    onSelectChoice = onSelectChoice,
+                                    onActionComplete = onClearTurnSelection,
+                                )
+                            }
                         }
                     }
 
@@ -740,7 +753,7 @@ private fun UserTurnBubble(
     onToggleSelection: () -> Unit,
     onReply: () -> Unit,
     onEdit: () -> Unit,
-    onFork: () -> Unit,
+    onFork: (() -> Unit)?,
     onActionComplete: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -775,6 +788,7 @@ private fun UserTurnBubble(
                     ),
                 )
                 .combinedClickable(
+                    onClickLabel = if (isSelected) "Hide message actions" else "Show message actions",
                     onClick = onToggleSelection,
                     onLongClick = onToggleSelection,
                 ),
@@ -800,7 +814,7 @@ private fun UserTurnBubble(
 
         if (isSelected) {
             MessageActionsPillRow(
-                turnId = turn.id,
+                onFork = onFork,
                 isOwner = true,
                 isReadingAloud = false,
                 onReply = onReply,
@@ -824,7 +838,7 @@ private fun AssistantTurnBlock(
     onToggleSelection: () -> Unit,
     onReply: () -> Unit,
     onToggleReadAloud: () -> Unit,
-    onFork: () -> Unit,
+    onFork: (() -> Unit)?,
     onSelectChoice: (String) -> Unit,
     onActionComplete: () -> Unit,
 ) {
@@ -862,6 +876,7 @@ private fun AssistantTurnBlock(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .combinedClickable(
+                        onClickLabel = if (isSelected) "Hide message actions" else "Show message actions",
                         onClick = onToggleSelection,
                         onLongClick = onToggleSelection,
                     )
@@ -888,6 +903,7 @@ private fun AssistantTurnBlock(
                     modifier = Modifier
                         .fillMaxWidth()
                         .combinedClickable(
+                            onClickLabel = if (isSelected) "Hide message actions" else "Show message actions",
                             onClick = onToggleSelection,
                             onLongClick = onToggleSelection,
                         ),
@@ -945,7 +961,7 @@ private fun AssistantTurnBlock(
 
         if (isSelected && turn.text.isNotBlank()) {
             MessageActionsPillRow(
-                turnId = turn.id,
+                onFork = onFork,
                 isOwner = false,
                 isReadingAloud = isReadingAloud,
                 onReply = onReply,
@@ -1020,7 +1036,7 @@ private fun QuotedTurnPreview(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MessageActionsPillRow(
-    turnId: String,
+    onFork: (() -> Unit)?,
     isOwner: Boolean,
     isReadingAloud: Boolean,
     onReply: () -> Unit,
@@ -1032,11 +1048,6 @@ private fun MessageActionsPillRow(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-        modifier = Modifier.clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-            onClick = {},
-        ),
     ) {
         FlowRow(
             modifier = Modifier.padding(4.dp),
@@ -1060,11 +1071,13 @@ private fun MessageActionsPillRow(
                     onClick = onEdit,
                 )
             }
+            if (onFork != null) {
+                ActionPillItem(icon = Icons.Outlined.AccountTree, label = "Fork", onClick = onFork)
+            }
             if (onToggleReadAloud != null) {
                 ActionPillItem(
                     icon = if (isReadingAloud) Icons.Rounded.Stop else Icons.Rounded.GraphicEq,
-                    label = "Read aloud",
-                    contentDescription = if (isReadingAloud) "Stop reading" else "Read aloud",
+                    label = if (isReadingAloud) "Stop reading" else "Read aloud",
                     tint = MaterialTheme.colorScheme.primary,
                     onClick = onToggleReadAloud,
                 )
@@ -1083,7 +1096,7 @@ private fun ActionPillItem(
 ) {
     Row(
         modifier = Modifier
-            .heightIn(min = 38.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1249,13 +1262,13 @@ private fun AssistantBottomDock(
                         ) {
                             Text(
                                 text = notice,
+                                modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
                             )
                             IconButton(
                                 onClick = onDismissAttachmentNotice,
-                                modifier = Modifier.size(32.dp),
+                                modifier = Modifier.size(48.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
@@ -1302,7 +1315,7 @@ private fun AssistantBottomDock(
                     navigation = navigation,
                     value = uiState.composerText,
                     hasAttachments = uiState.attachedScreenshots.isNotEmpty(),
-                    attachEnabled = !uiState.isSending && uiState.remainingAttachmentSlots > 0,
+                    attachEnabled = !uiState.isSending && uiState.attachmentRead == null && uiState.remainingAttachmentSlots > 0,
                     rightAction = uiState.composerRightAction,
                     onValueChange = onComposerChange,
                     onOpenAttachSheet = onOpenAttachSheet,
@@ -1363,7 +1376,7 @@ private fun AssistantComposerContextBar(
             )
             IconButton(
                 onClick = onRemove,
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
@@ -1377,7 +1390,7 @@ private fun AssistantComposerContextBar(
 }
 
 @Composable
-private fun AssistantBottomComposer(
+internal fun AssistantBottomComposer(
     navigation: AssistantScreenNavigation,
     value: String,
     hasAttachments: Boolean,
@@ -1407,7 +1420,7 @@ private fun AssistantBottomComposer(
             IconButton(
                 onClick = onOpenAttachSheet,
                 enabled = attachEnabled,
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
@@ -1429,7 +1442,8 @@ private fun AssistantBottomComposer(
             ) {
                 if (value.isEmpty()) {
                     Text(
-                        text = if (hasAttachments) "Add a note" else "Message Alpha",
+                        text = if (hasAttachments) "Add a note" else AssistantComposerControl.label,
+                        modifier = Modifier.clearAndSetSemantics {},
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1439,6 +1453,7 @@ private fun AssistantBottomComposer(
                 BasicTextField(
                     value = value,
                     onValueChange = onValueChange,
+                    decorationBox = { field -> AssistantFieldTarget(field) },
                     maxLines = 4,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onSurface,
@@ -1460,18 +1475,22 @@ private fun AssistantBottomComposer(
             }
 
             when (rightAction) {
-                ComposerRightAction.STOP -> {
+                ComposerRightAction.CANCEL_ATTACHMENT, ComposerRightAction.STOP -> {
                     FilledIconButton(
                         onClick = onStopSending,
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.onSurface,
                             contentColor = MaterialTheme.colorScheme.surface,
                         ),
-                        modifier = Modifier.size(44.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Stop,
-                            contentDescription = "Stop reply",
+                            contentDescription = if (rightAction == ComposerRightAction.CANCEL_ATTACHMENT) {
+                                "Cancel loading attachment"
+                            } else {
+                                "Stop reply"
+                            },
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -1483,7 +1502,7 @@ private fun AssistantBottomComposer(
                             containerColor = AlphaCobalt,
                             contentColor = Color.White,
                         ),
-                        modifier = Modifier.size(44.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.ArrowUpward,
@@ -1499,7 +1518,7 @@ private fun AssistantBottomComposer(
                             containerColor = MaterialTheme.colorScheme.onSurface,
                             contentColor = MaterialTheme.colorScheme.surface,
                         ),
-                        modifier = Modifier.size(44.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Mic,
@@ -1514,7 +1533,7 @@ private fun AssistantBottomComposer(
 }
 
 @Composable
-private fun InlineVoiceStrip(
+internal fun InlineVoiceStrip(
     voicePhase: VoiceUiPhase,
     rmsLevel: Float,
     isSpeakerMuted: Boolean,
@@ -1523,7 +1542,8 @@ private fun InlineVoiceStrip(
     onToggleMicMuted: () -> Unit,
     onStopVoice: () -> Unit,
 ) {
-    val effectivePhase = if (isMicMuted && voicePhase != VoiceUiPhase.THINKING && voicePhase != VoiceUiPhase.SPEAKING) {
+    val micHeld = voicePhase.microphoneHeld
+    val effectivePhase = if (isMicMuted && !micHeld) {
         VoiceUiPhase.MUTED
     } else {
         voicePhase
@@ -1545,7 +1565,10 @@ private fun InlineVoiceStrip(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
-            .semantics { contentDescription = "Voice conversation: $accessibilityStatus" },
+            .semantics {
+                contentDescription = "Voice conversation"
+                stateDescription = accessibilityStatus
+            },
     ) {
         Row(
             modifier = Modifier
@@ -1565,7 +1588,7 @@ private fun InlineVoiceStrip(
 
             IconButton(
                 onClick = onToggleSpeakerMuted,
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = if (isSpeakerMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
@@ -1581,12 +1604,17 @@ private fun InlineVoiceStrip(
 
             IconButton(
                 onClick = onToggleMicMuted,
-                modifier = Modifier.size(44.dp),
+                enabled = !micHeld,
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
-                    imageVector = if (isMicMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                    contentDescription = if (isMicMuted) "Unmute microphone" else "Mute microphone",
-                    tint = if (isMicMuted) {
+                    imageVector = if (isMicMuted || micHeld) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                    contentDescription = when {
+                        micHeld -> "Microphone paused while Alpha responds"
+                        isMicMuted -> "Unmute microphone"
+                        else -> "Mute microphone"
+                    },
+                    tint = if (isMicMuted || micHeld) {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     } else {
                         MaterialTheme.colorScheme.onSurface
@@ -1601,7 +1629,7 @@ private fun InlineVoiceStrip(
                     containerColor = AlphaCobalt,
                     contentColor = Color.White,
                 ),
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Stop,
@@ -1729,9 +1757,13 @@ private fun VoiceCaptureBottomSheet(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Box(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
                 if (transcript.isEmpty()) {
                     Text(
+                        modifier = Modifier.clearAndSetSemantics {},
                         text = when {
                             isListening -> "Speak naturally..."
                             voiceMode == VoiceCaptureMode.MANUAL_INPUT_ONLY -> prompt.label
@@ -1744,14 +1776,15 @@ private fun VoiceCaptureBottomSheet(
                 BasicTextField(
                     value = transcript,
                     onValueChange = onTranscriptChange,
+                    decorationBox = { field -> AssistantFieldTarget(field) },
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.fillMaxWidth().then(
-                        if (canFillPrompt) Modifier.assistantControl(navigation, prompt)
-                            .semantics { contentDescription = prompt.label } else Modifier,
-                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = prompt.label }
+                        .then(if (canFillPrompt) Modifier.assistantControl(navigation, prompt) else Modifier),
                 )
             }
             Row(
@@ -1792,7 +1825,12 @@ private fun VoiceCaptureBottomSheet(
 }
 
 @Composable
-private fun AssistantInlineSearchBar(
+private fun AssistantFieldTarget(field: @Composable () -> Unit) {
+    Box(modifier = Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) { field() }
+}
+
+@Composable
+internal fun AssistantInlineSearchBar(
     query: String,
     matchCount: Int,
     activeIndex: Int,
@@ -1822,42 +1860,45 @@ private fun AssistantInlineSearchBar(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
             )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-            ) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = "Search messages...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            Column(modifier = Modifier.weight(1f)) {
                 BasicTextField(
                     value = query,
                     onValueChange = onQueryChange,
                     singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface,
-                    ),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                     cursorBrush = SolidColor(AlphaCobalt),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onNext() }),
-                    modifier = Modifier.fillMaxWidth(),
+                    keyboardActions = KeyboardActions(onSearch = { if (matchCount > 0) onNext() }),
+                    decorationBox = { field ->
+                        AssistantFieldTarget {
+                            if (query.isEmpty()) {
+                                Text(
+                                    text = "Search messages...",
+                                    modifier = Modifier.clearAndSetSemantics {},
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            field()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search messages" },
                 )
-            }
-            if (query.isNotBlank()) {
-                Text(
-                    text = if (matchCount == 0) "0 of 0" else "${activeIndex + 1} of $matchCount",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (query.isNotBlank()) {
+                    Text(
+                        text = if (matchCount == 0) "0 of 0" else "${activeIndex + 1} of $matchCount",
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             IconButton(
                 onClick = onPrevious,
                 enabled = matchCount > 0,
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowUp,
@@ -1868,7 +1909,7 @@ private fun AssistantInlineSearchBar(
             IconButton(
                 onClick = onNext,
                 enabled = matchCount > 0,
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -1878,7 +1919,7 @@ private fun AssistantInlineSearchBar(
             }
             IconButton(
                 onClick = onClose,
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,

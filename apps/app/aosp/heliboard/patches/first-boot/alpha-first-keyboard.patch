@@ -1,0 +1,67 @@
+diff --git a/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java b/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java
+--- a/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java
++++ b/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java
+@@ -1271,4 +1271,5 @@
+                         return;
+                     }
++                    mService.initializeAlphaKeyboardLocked(userId, true);
+                     // We need to rebuild IMEs.
+                     mService.postInputMethodSettingUpdatedLocked(false /* resetDefaultEnabledIme */,
+@@ -1669,4 +1670,5 @@
+             ProtoLog.v(IMMS_DEBUG, "--- systemReady");
+             if (!mSystemReady) {
++                mAlphaFirstKeyboardPending = isFreshPrimaryKeyboardLocked();
+                 mSystemReady = true;
+                 mStatusBarManagerInternal =
+@@ -1707,4 +1709,45 @@
+     }
+
++    /** Direct Boot IME writes are volatile. Carry only fresh setup eligibility to first unlock. */
++    @GuardedBy("ImfLock.class")
++    @SharedByAllUsersField
++    private boolean mAlphaFirstKeyboardPending;
++
++    private static boolean hasNoKeyboardChoice(InputMethodSettings settings) {
++        return TextUtils.isEmpty(settings.getEnabledInputMethodsStr())
++                && TextUtils.isEmpty(settings.getSelectedInputMethod())
++                && TextUtils.isEmpty(settings.getSelectedDefaultDeviceInputMethod());
++    }
++
++    @GuardedBy("ImfLock.class")
++    private boolean isFreshPrimaryKeyboardLocked() {
++        return Settings.Secure.getIntForUser(mContext.getContentResolver(),
++                Settings.Secure.USER_SETUP_COMPLETE, 0, UserHandle.USER_SYSTEM) == 0
++                && Settings.Global.getInt(mContext.getContentResolver(),
++                        Settings.Global.DEVICE_PROVISIONED, 0) == 0
++                && hasNoKeyboardChoice(InputMethodSettingsRepository.get(UserHandle.USER_SYSTEM));
++    }
++
++    @GuardedBy("ImfLock.class")
++    private void initializeAlphaKeyboardLocked(@UserIdInt int userId, boolean unlocked) {
++        if (!mAlphaFirstKeyboardPending || userId != UserHandle.USER_SYSTEM) {
++            return;
++        }
++        mAlphaFirstKeyboardPending = !unlocked;
++        final var settings = InputMethodSettingsRepository.get(userId);
++        final var keyboard = settings.getMethodMap().get("helium314.keyboard/.latin.LatinIME");
++        if (keyboard != null && keyboard.isSystem() && !keyboard.isAuxiliaryIme()
++                && keyboard.getServiceInfo().enabled
++                && keyboard.getServiceInfo().applicationInfo.enabled
++                && hasNoKeyboardChoice(settings)) {
++            setInputMethodEnabledLocked(keyboard.getId(), true, userId);
++            if (keyboard.getId().equals(settings.getEnabledInputMethodsStr())
++                    && TextUtils.isEmpty(settings.getSelectedInputMethod())
++                    && TextUtils.isEmpty(settings.getSelectedDefaultDeviceInputMethod())) {
++                resetSelectedInputMethodAndSubtypeLocked(keyboard.getId(), userId);
++            }
++        }
++    }
++
+     @GuardedBy("ImfLock.class")
+     void onUserReadyLocked(@UserIdInt int userId) {
+@@ -1713,4 +1756,5 @@
+         }
+
++        initializeAlphaKeyboardLocked(userId, getUserData(userId).mIsUnlockingOrUnlocked.get());
+         final String defaultImiId = SecureSettingsWrapper.getString(
+                 Settings.Secure.DEFAULT_INPUT_METHOD, null, userId);

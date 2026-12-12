@@ -13,6 +13,10 @@ valid and dirty, and recovers an unsaved draft after a restart.
 > saving, to open each choice as a page with Back, keep my unsaved edits across
 > a restart, and handle conflicts without overwriting newer changes.
 
+The standalone reminder editor keeps my changes through rotation and a
+visit to Home. An explicit alert choice, including no alert, survives with
+the draft. Returning under another account must never restore that draft.
+
 ### The editor holds whether it is open, which reminder it edits, which of its pages shows, its draft state, validity flags, list, date, time and repeat
 
 Item id 0 is a new reminder; any positive id is an existing reminder. A

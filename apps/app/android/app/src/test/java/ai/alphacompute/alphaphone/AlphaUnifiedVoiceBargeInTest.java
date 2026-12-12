@@ -15,7 +15,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.function.BiConsumer;
@@ -675,6 +674,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
  @Test public void preReadyRingBufferCoalescesIntoBurstFramesOnWsConnect() throws Exception {
   CountDownLatch readySeen = new CountDownLatch(1);
   CountDownLatch burstFrameSeen = new CountDownLatch(1);
+  CountDownLatch captureLevels = new CountDownLatch(3);
   AtomicInteger maxBinaryFrameBytes = new AtomicInteger(0);
 
   String origin = startLoopbackServer((path, headers, body, in, out) -> {
@@ -682,7 +682,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
     writeHttpResponse(out, 404, "text/plain", "not found", null);
     return;
    }
-   Thread.sleep(160);
+   assertTrue("Expected multiple audio frames before WS upgrade", captureLevels.await(4, TimeUnit.SECONDS));
    upgradeWebSocket(headers, out);
    while (!Thread.currentThread().isInterrupted()) {
     WsFrame frame = readClientWsFrame(in);
@@ -710,6 +710,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
   AlphaUnifiedVoiceBridge.Host host = new TestHost(origin, "valid-token", Long.MAX_VALUE, events, null, null, null) {
    @Override public void emit(String eventName, JSONObject payload) {
     super.emit(eventName, payload);
+    if ("level".equals(payload.optString("type"))) captureLevels.countDown();
     if ("ready".equals(payload.optString("type"))) readySeen.countDown();
    }
   };
@@ -846,21 +847,35 @@ public final class AlphaUnifiedVoiceBargeInTest {
   assertTrue("Expected reportCredentialRefused called", refusedCalls.get() >= 1);
  }
 
+ @Test public void openingANewSpeechHostOnlyPurgesItsOwnStaleDrafts() throws IOException {
+  var context = RuntimeEnvironment.getApplication();
+  for (var owner : AlphaLocalSpeechPlugin.Storage.values()) {
+   var draft = java.io.File.createTempFile(owner.recordingPrefix, ".m4a", context.getCacheDir());
+   try {
+    for (var other : AlphaLocalSpeechPlugin.Storage.values()) {
+     if (other == owner) continue;
+     assertFalse(owner.playbackPrefix.startsWith(other.playbackPrefix));
+     new ai.eliza.voice.LocalVoiceRecording(context, other.recordingPrefix, event -> {});
+     assertTrue(draft.isFile());
+    }
+    new ai.eliza.voice.LocalVoiceRecording(context, owner.recordingPrefix, event -> {});
+    assertFalse(draft.exists());
+   } finally {
+    if (draft.exists()) draft.delete();
+   }
+  }
+ }
+
  @Test public void headlessLocalSpeechRoutesEventsThroughBargeInHooks() throws Exception {
   List<String> emittedNames = new CopyOnWriteArrayList<>();
   List<JSONObject> emittedPayloads = new CopyOnWriteArrayList<>();
-  Class<?> headlessClass = Class.forName("ai.alphacompute.alphaphone.AlphaCoreSpeechHost$HeadlessLocalSpeech");
-  Constructor<?> ctor = headlessClass.getDeclaredConstructor(Context.class, BiConsumer.class, Consumer.class);
-  ctor.setAccessible(true);
   BiConsumer<String, JSONObject> sink = (event, data) -> {
    emittedNames.add(event);
    emittedPayloads.add(data);
   };
   Consumer<Boolean> keepScreenOn = on -> {};
-  AlphaLocalSpeechPlugin local = (AlphaLocalSpeechPlugin) ctor.newInstance(
-   RuntimeEnvironment.getApplication(),
-   sink,
-   keepScreenOn
+  AlphaLocalSpeechPlugin local = new AlphaCoreSpeechHost.HeadlessLocalSpeech(
+   RuntimeEnvironment.getApplication(), sink, keepScreenOn, AlphaLocalSpeechPlugin.Storage.OVERLAY
   );
 
   Field capField = AlphaLocalSpeechPlugin.class.getDeclaredField("activeLocalCaptureId");

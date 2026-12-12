@@ -1,4 +1,5 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease"; spec/app/control/index.md, "Story: Enforce formal safety guarantees over external app control"
+import { randomUUID } from "node:crypto";
 import { readTurnContext, turnNotes } from "@elizaos/agent-host";
 import {
   evaluateOwnerExclusiveDisclosure, OWNER_EXCLUSIVE_DISCLOSURE_GATE, OWNER_PRIVATE_DESTINATION_DISCLOSURE_BASIS,
@@ -124,6 +125,7 @@ export const BLOCKED_PACKAGES: ReadonlySet<string> = new Set([
   "ai.alphacompute.wallet",
   "ai.alphacompute.settings",
   "ai.alphacompute.native.assistant",
+  "ai.alphacompute.native.calendar",
   "ai.alphacompute.native.workflows",
   "ai.alphacompute.native.wallet",
   "ai.alphacompute.os.overlay",
@@ -323,6 +325,10 @@ type NamedControlProbeResult = ControlRefusal
   | { readonly status: "approval-required"; readonly request: ControlLeaseRequest }
   | { readonly status: "ready"; readonly snapshotId: number; readonly leaseId: number; readonly nodeId: string };
 
+function withoutScreenContent(foreground: ForegroundObservation): ForegroundObservation {
+  return { ...foreground, webUri: null, nodes: [], screenshotBase64: null, screenshotWidth: null, screenshotHeight: null };
+}
+
 /** Public control snapshot returned to the overlay and agent provider. */
 export interface ControlCoordinatorState {
   readonly tier: ControlTier;
@@ -335,6 +341,7 @@ export interface ControlCoordinatorState {
   readonly killed: boolean;
   readonly needsReconcile: boolean;
   readonly takeover: TakeoverReason;
+  readonly takeoverId: string | null;
   readonly lastReadbackSnapId: number;
   readonly appFunctions: readonly DiscoveredAppFunction[];
   readonly recentReceipts: readonly ControlReceiptRecord[];
@@ -910,7 +917,7 @@ export class AlphaControlCoordinator {
   private lastOpId = 0;
   private killed = false;
   private needsReconcile = false;
-  private takeover: TakeoverReason = "TakeoverNone";
+  private takeover: { reason: TakeoverReason; id: string } | null = null;
   private lastReadbackSnapId = 0;
   private readonly appFunctionsByPackage = new Map<string, readonly DiscoveredAppFunction[]>();
   private readonly recentReceipts: ControlReceiptRecord[] = [];
@@ -946,7 +953,8 @@ export class AlphaControlCoordinator {
       lastResult: this.lastResult,
       killed: this.killed,
       needsReconcile: this.needsReconcile,
-      takeover: this.takeover,
+      takeover: this.takeover?.reason ?? "TakeoverNone",
+      takeoverId: this.takeover?.id ?? null,
       lastReadbackSnapId: this.lastReadbackSnapId,
       appFunctions: activePkg === "" ? [] : [...(this.appFunctionsByPackage.get(activePkg) ?? [])],
       recentReceipts: [...this.recentReceipts],
@@ -987,7 +995,11 @@ export class AlphaControlCoordinator {
       : [];
 
     this.tier = tier;
+    this.namedControlBinding = undefined;
     if (tier === "TierNone") {
+      this.capabilities = [];
+      this.appFunctionsByPackage.clear();
+      this.foreground = withoutScreenContent(this.foreground);
       if (revoke) {
         this.lease = { ...this.lease, status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 };
       }
@@ -1115,7 +1127,7 @@ export class AlphaControlCoordinator {
     this.namedControlBinding = undefined;
     this.leaseRequest = null;
     this.killed = false;
-    this.takeover = "TakeoverNone";
+    this.takeover = null;
     this.needsReconcile = false;
     return { ok: true, lease: this.lease };
   }
@@ -1141,7 +1153,9 @@ export class AlphaControlCoordinator {
       this.lastResult = "preempted";
     }
     this.needsReconcile = true;
-    this.takeover = reason;
+    this.namedControlBinding = undefined;
+    this.leaseRequest = null;
+    this.takeover = { reason, id: randomUUID().replaceAll("-", "") };
     const effects: CoordinatorEffect[] = [
       { tag: "PauseForTakeover", reason, surfaceToForeground: fromVirtual },
       ...(fromVirtual ? [{ tag: "ReleaseVirtualDisplay" as const, displayId: prevDisplayId }] : []),
@@ -1150,13 +1164,14 @@ export class AlphaControlCoordinator {
   }
 
   /** Owner resumes after completing human takeover once a fresh clear observation has reconciled state. */
-  resumeAfterTakeover():
+  resumeAfterTakeover(takeoverId: string | null):
     | { readonly ok: true; readonly state: ControlCoordinatorState }
     | { readonly ok: false; readonly code: string; readonly status: number } {
-    if (this.takeover === "TakeoverNone") return { ok: false, code: "NOT_PAUSED_FOR_TAKEOVER", status: 409 };
+    if (this.takeover === null || this.killed) return { ok: false, code: "NOT_PAUSED_FOR_TAKEOVER", status: 409 };
+    if (this.takeover.id !== takeoverId) return { ok: false, code: "TAKEOVER_CHANGED", status: 409 };
     const idleGuard = this.checkClearIdleForeground();
     if (idleGuard !== undefined) return idleGuard;
-    this.takeover = "TakeoverNone";
+    this.takeover = null;
     return { ok: true, state: this.readState() };
   }
 
@@ -1170,6 +1185,8 @@ export class AlphaControlCoordinator {
     if (this.pending !== null) {
       this.settlePreempted(reason || "kill_switch", nowMs, false);
     }
+    this.namedControlBinding = undefined;
+    this.takeover = null;
     this.leaseRequest = null;
     this.killed = true;
     return {
@@ -1217,7 +1234,7 @@ export class AlphaControlCoordinator {
       : isBlockedTarget(packageName, activityName)
         ? "BlockedApp"
         : "AllowedApp";
-    const suppressContent = protection !== "ScreenClear" || targetKind !== "AllowedApp";
+    const suppressContent = tier === "TierNone" || protection !== "ScreenClear" || targetKind !== "AllowedApp";
     const rawNodes = !suppressContent && Array.isArray(input.nodes) ? input.nodes : [];
     const nodes: ObservedUiNode[] = [];
     for (const candidate of rawNodes.slice(0, MAX_OBSERVED_NODES)) {
@@ -1229,11 +1246,11 @@ export class AlphaControlCoordinator {
     const screenshotWidth = screenshotBase64 === null ? null : (parseIntInRange(input.screenshotWidth, 1, 4096) ?? null);
     const screenshotHeight = screenshotBase64 === null ? null : (parseIntInRange(input.screenshotHeight, 1, 4096) ?? null);
 
-    this.tier = tier;
-    this.capabilities = capabilities;
-    if (tier === "TierNone") {
-      this.revokeLeaseAndPreempt("tier_disabled", nowMs, false);
-    }
+    const pendingBefore = this.pending;
+    const expired = this.expireLease(nowMs);
+    const changed = this.setTier(tier, nowMs);
+    const preempted = pendingBefore !== null && this.pending === null;
+    this.capabilities = tier === "TierNone" ? [] : capabilities;
     if (protection !== "ScreenClear" || targetKind === "BlockedApp") {
       this.leaseRequest = null;
     }
@@ -1270,7 +1287,7 @@ export class AlphaControlCoordinator {
     if (mustPreempt) {
       this.needsReconcile = true;
       this.settlePreempted("screen_changed", nowMs, true);
-    } else if (protection === "ScreenClear" && targetKind !== "BlockedApp") {
+    } else if (!preempted && protection === "ScreenClear" && targetKind !== "BlockedApp") {
       this.needsReconcile = false;
     }
     const revokeOnLock = protection === "ScreenLocked" && this.lease.status === "LeaseActive";
@@ -1285,6 +1302,8 @@ export class AlphaControlCoordinator {
       lease: this.lease,
       pendingOp: this.pending,
       effects: [
+        ...(expired.ok ? expired.effects : []),
+        ...(changed.ok ? changed.effects : []),
         ...(mustPreempt ? [{ tag: "HaltBridge" as const, reason: "screen_changed" }] : []),
         ...(releaseVd ? [{ tag: "ReleaseVirtualDisplay" as const, displayId: prevDisplayId }] : []),
       ],
@@ -1303,7 +1322,7 @@ export class AlphaControlCoordinator {
     if (this.tier === "TierNone") return { ok: false, code: "CONTROL_TIER_UNAVAILABLE", status: 409 };
     const idle = this.checkClearIdleForeground();
     if (idle !== undefined) return idle;
-    if (this.takeover !== "TakeoverNone") return { ok: false, code: "TAKEOVER_PAUSED", status: 409 };
+    if (this.takeover !== null) return { ok: false, code: "TAKEOVER_PAUSED", status: 409 };
     if (isBlockedTarget(target.packageName) || target.packageName.startsWith("ai.alphacompute.")) {
       return { ok: false, code: "BLOCKED_PACKAGE", status: 403 };
     }
@@ -1377,7 +1396,7 @@ export class AlphaControlCoordinator {
     if (this.tier === "TierNone") return { ok: false, code: "CONTROL_TIER_UNAVAILABLE", status: 409 };
     if (this.pending !== null) return { ok: false, code: "OPERATION_IN_FLIGHT", status: 409 };
     if (this.needsReconcile) return { ok: false, code: "RECONCILIATION_REQUIRED", status: 409 };
-    if (this.takeover !== "TakeoverNone") return { ok: false, code: "TAKEOVER_PAUSED", status: 409 };
+    if (this.takeover !== null) return { ok: false, code: "TAKEOVER_PAUSED", status: 409 };
     if (this.foreground.protection !== "ScreenClear") return { ok: false, code: "PROTECTED_SCREEN", status: 409 };
     if (this.foreground.targetKind === "BlockedApp") return { ok: false, code: "BLOCKED_PACKAGE", status: 403 };
     if (overrides?.opId !== undefined && (!Number.isSafeInteger(overrides.opId) || overrides.opId <= this.lastOpId)) {
@@ -1460,6 +1479,7 @@ export class AlphaControlCoordinator {
   recordReceipt(input: Record<string, unknown>, nowMs: number):
     | { readonly ok: true; readonly receipt: ControlReceiptRecord; readonly effects: readonly CoordinatorEffect[] }
     | { readonly ok: false; readonly code: string; readonly status: number } {
+    this.expireIfDue(nowMs);
     const opId = parsePositiveInt(input.opId);
     const outcomeRaw = readString(input, "outcome");
     if (opId === undefined || (outcomeRaw !== "done" && outcomeRaw !== "refused" && outcomeRaw !== "preempted")) {
@@ -1566,6 +1586,9 @@ export class AlphaControlCoordinator {
   /** Handle an immediate native interrupt such as physical touch preemption or screen lock. */
   interrupt(reason: string, packageName: string | undefined, nowMs: number): ControlCoordinatorState {
     this.revokeLeaseAndPreempt(reason, nowMs, true);
+    if (reason === "service_disabled") this.setTier("TierNone", nowMs);
+    this.foreground = withoutScreenContent(this.foreground);
+    this.takeover = null;
     this.killed = true;
     if (packageName !== undefined && isValidPackageName(packageName) && isBlockedTarget(packageName)) {
       this.foreground = {
@@ -1580,6 +1603,12 @@ export class AlphaControlCoordinator {
       };
     }
     return this.snapshot(nowMs);
+  }
+
+  withdrawNamedControl(opId: number, nowMs: number): void {
+    if (this.pending?.opId !== opId || !opRequiresVerifiedTarget(this.pending.op)) return;
+    this.needsReconcile = true;
+    this.settlePreempted("NAMED_CONTROL_INTERRUPTED", nowMs, true);
   }
 
   /** Wait up to `timeoutMs` for the native executor to report a receipt for `opId`. */
@@ -1880,10 +1909,39 @@ function namedControlRefused(code: string, status: number) {
   return { status, body: { status: "refused", code } };
 }
 
+function rendererOperation(op: ControlOpPayload) {
+  switch (op.type) {
+    case "ui_click":
+    case "ui_set_text": return { type: op.type, nodeId: op.nodeId };
+    case "ui_scroll": return { type: op.type, direction: op.direction };
+    case "ui_key_event": return { type: op.type, keyCode: op.keyCode };
+    case "ui_gesture": return { type: op.type, kind: op.kind };
+    case "ui_global_action": return { type: op.type, action: op.action };
+    case "app_launch_package": return { type: op.type, packageName: op.packageName };
+    case "app_function_execute": return { type: op.type, functionId: op.functionId };
+    case "app_functions_discover":
+    case "app_open_url":
+    case "profile_apply":
+    case "profile_preview":
+    case "profile_restore":
+    case "ui_capture_screen":
+    case "ui_read_tree":
+    case "virtual_display_create":
+    case "virtual_display_launch":
+    case "virtual_display_release": return { type: op.type };
+  }
+}
+
 function rendererControlState(state: ControlCoordinatorState) {
-  if (state.pending?.op.type !== "ui_set_text") return state;
-  const { text: _text, ...op } = state.pending.op;
-  return { ...state, pending: { ...state.pending, op } };
+  return {
+    ...state,
+    foreground: withoutScreenContent(state.foreground),
+    appFunctions: [],
+    pending: state.pending === null ? null : { ...state.pending, op: rendererOperation(state.pending.op) },
+    recentReceipts: state.recentReceipts
+      .filter((entry) => entry.leaseId === state.lease.leaseId)
+      .map(({ result: _result, ...receipt }) => receipt),
+  };
 }
 
 /** Overlay and native-channel HTTP routes wired onto the Alpha product plugin. */
@@ -1903,10 +1961,14 @@ export function controlRoutes(
       maxBodyBytes: 4096,
       handler: ({ body }) => {
         const rec = asRecord(body);
-        if (readBoolean(rec, "resumeTakeover") === true) {
-          const resumed = coordinator.resumeAfterTakeover();
+        coordinator.expireLease(now());
+        if ("resumeTakeover" in rec || "takeoverId" in rec) {
+          if (rec.resumeTakeover !== true || typeof rec.takeoverId !== "string" || Object.keys(rec).length !== 2) {
+            return Promise.resolve({ status: 400, body: { error: "INVALID_TAKEOVER_RESUME" } });
+          }
+          const resumed = coordinator.resumeAfterTakeover(rec.takeoverId);
           if (!resumed.ok) return Promise.resolve({ status: resumed.status, body: { error: resumed.code } });
-          return Promise.resolve({ status: 200, body: { ...resumed.state } });
+          return Promise.resolve({ status: 200, body: rendererControlState(resumed.state) });
         }
         const packageName = readString(rec, "packageName") ?? "";
         const maxOps = readNumber(rec, "maxOps") ?? 0;
@@ -1942,7 +2004,7 @@ export function controlRoutes(
       handler: ({ body }) => {
         const rec = asRecord(body);
         const reason = readString(rec, "reason") ?? "kill_switch";
-        return Promise.resolve({ status: 200, body: { ...coordinator.stop(reason, now()).state } });
+        return Promise.resolve({ status: 200, body: rendererControlState(coordinator.stop(reason, now()).state) });
       },
     },
     {
@@ -1985,19 +2047,20 @@ export function controlRoutes(
           if (!paused.ok) return Promise.resolve({ status: paused.status, body: { error: paused.code } });
           return Promise.resolve({
             status: 200,
-            body: { ...coordinator.snapshot(now()), surfacedToForeground: paused.surfacedToForeground },
+            body: { ...rendererControlState(coordinator.snapshot(now())), surfacedToForeground: paused.surfacedToForeground },
           });
         }
         const reason = readString(rec, "reason") ?? "interrupted";
         const packageName = readString(rec, "packageName");
-        return Promise.resolve({ status: 200, body: { ...coordinator.interrupt(reason, packageName, now()) } });
+        return Promise.resolve({ status: 200, body: rendererControlState(coordinator.interrupt(reason, packageName, now())) });
       },
     },
     {
       method: "POST",
       path: "/api/alpha-control/named",
       maxBodyBytes: NAMED_CONTROL_MAX_BODY_BYTES,
-      handler: async ({ body }) => {
+      handler: async ({ body, signal }) => {
+        if (signal.aborted) return namedControlRefused("NAMED_CONTROL_INTERRUPTED", 409);
         const request = parseNamedControlRequest(body);
         if (request === undefined) return namedControlRefused("INVALID_OPERATION", 400);
         const at = now();
@@ -2007,7 +2070,16 @@ export function controlRoutes(
         }
         const dispatched = coordinator.actOnNamedControl(request, at);
         if (!dispatched.ok) return namedControlRefused(dispatched.code, dispatched.status);
-        const receipt = await coordinator.waitForReceipt(dispatched.pending.opId, NAMED_CONTROL_RECEIPT_TIMEOUT_MS);
+        const withdraw = () => coordinator.withdrawNamedControl(dispatched.pending.opId, now());
+        signal.addEventListener("abort", withdraw, { once: true });
+        let receipt: ControlReceiptRecord | undefined;
+        try {
+          const remaining = coordinator.readState().lease.expiresAtMs - at;
+          receipt = await coordinator.waitForReceipt(dispatched.pending.opId, Math.min(remaining, NAMED_CONTROL_RECEIPT_TIMEOUT_MS));
+        } finally {
+          signal.removeEventListener("abort", withdraw);
+          withdraw();
+        }
         if (receipt?.outcome === "done" && receipt.postSnapshotId !== undefined) {
           const proof = { status: "done", postSnapshotId: receipt.postSnapshotId };
           if (request.kind === "press" && receipt.pressAccepted === true) return { status: 200, body: { ...proof, pressAccepted: true } };

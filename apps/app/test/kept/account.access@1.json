@@ -51,9 +51,9 @@
       },
       "reads": {
         "known": {
-          "mail": true,
-          "calendar": true,
-          "drive": true
+          "mail": false,
+          "calendar": false,
+          "drive": false
         },
         "unsure": {
           "mail": false,
@@ -62,7 +62,7 @@
         },
         "read": {
           "status": "Loaded",
-          "ticket": 4
+          "ticket": 3
         },
         "saving": false,
         "ticket": 1,
