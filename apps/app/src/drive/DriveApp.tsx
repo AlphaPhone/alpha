@@ -1,6 +1,5 @@
 // spec/app/drive/index.md, "Story: Browse my Google Drive"; spec/app/drive/index.md, "Story: Create, organize, upload, download and trash files safely"
 import type { DriveFile } from "@elizaos/plugin-drive-client";
-import { driveCacheKey } from "@elizaos/plugin-drive-client";
 import {
   DriveActivityFeed,
   DriveBanner,
@@ -28,7 +27,6 @@ import {
 import { Effect, Stream } from "effect";
 import { CloudOff, FolderOpen, HardDrive, Lock, Star, Trash2, Users } from "lucide-react";
 import { use, useCallback, useRef, useState } from "react";
-import * as Session from "../../gen/app__account__session.effect.vibe";
 import { Machine as DriveMachine } from "../../gen/app__drive.effect.vibe";
 import { useMachine as useDrive } from "../../gen/app__drive.react.ts";
 import {
@@ -53,7 +51,7 @@ import {
 import { useMachine as useViewer } from "../../gen/app__drive__viewer.react.ts";
 import { useMachineSelector as useShell } from "../../gen/app__shell.react.ts";
 import type { Shell as ShellState } from "../../gen/app__shell.ts";
-import { clearOfflinePins, pickLocalFiles } from "../platform/index.vibe";
+import { pickLocalFiles } from "../platform/index.vibe";
 import { From, untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { StandaloneView } from "../surface.ts";
@@ -71,6 +69,7 @@ import {
   uiTabOf,
 } from "./mapping.ts";
 import { type DriveLocalOverlay, type DriveRuntime, buildSharePanelEvent, dispatchProposalDecision, driveStoreOf, driveUiAccounts, openSettingsView, runWithDriveClient, stageDeleteForeverForFile, updateDriveStore, useDriveStore } from "./runtime.ts";
+import { clearDriveCache } from "./shell.vibe";
 import { DriveStore } from "./store.vibe";
 
 const assistantAtBar = (shell: ShellState | undefined) => shell?.assistant === "Bar";
@@ -255,15 +254,7 @@ function DriveBodyContent({ runtime, d, listSummaries, selectedFileIds, onOpenFi
         wifiOnly={snap.wifiOnly}
         cacheMb={Math.round((snap.offlineCacheBytes / (1024 * 1024)) * 10) / 10}
         onToggleWifiOnly={(next) => updateDriveStore(runtime, (now) => ({ ...now, wifiOnly: next }))}
-        onClearCache={() => {
-          void runtime.runPromise(Effect.gen(function* () {
-            const ses = yield* Effect.flatMap(Session.Machine, (m) => m.get());
-            const acc = store.accountByNumber(d.account);
-            const key = driveCacheKey(ses.account > 0 ? String(ses.account) : "owner", acc);
-            if (key !== null) yield* clearOfflinePins(key);
-            yield* store.update((now) => ({ ...now, offlineFileIds: [], offlineCacheBytes: 0, lastNotice: "Cleared offline cache" }));
-          }).pipe(Effect.ignore));
-        }}
+        onClearCache={() => { void runtime.runPromise(clearDriveCache(snap)); }}
         onOpenAccountSettings={() => openSettingsView(runtime)}
       />
     );

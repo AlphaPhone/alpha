@@ -4,9 +4,11 @@
 // spec/app/drive/viewer.md, "Story: Open, view and edit Drive files safely"; spec/app/drive/viewer.md, "Story: Edit Docs, Sheets, Slides and Plain Text with conflict safety"; spec/app/drive/viewer.md, "Story: View PDF, media, images, text and sandboxed HTML safely"
 // spec/app/drive/sharing.md, "Story: Share files, resolve access proposals and manage permissions safely"; spec/app/drive/sharing.md, "Story: Two-step confirmation for public links, external sharing, access-proposal approval and permanent deletion"
 // spec/app/drive/agent.md, "Story: Classify every Drive agent action and enforce owner approval"; spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds"
-import { DRIVE_MIME_TYPES } from "@elizaos/plugin-drive-client";
+import { DRIVE_MIME_TYPES, driveCacheKey } from "@elizaos/plugin-drive-client";
 import { Effect } from "effect";
+import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as Session from "../gen/app__account__session.ts";
 import { Machine as Drive } from "../gen/app__drive.effect.vibe";
 import * as BrowserModel from "../gen/app__drive.ts";
 import * as SharingModel from "../gen/app__drive__sharing.ts";
@@ -24,10 +26,11 @@ import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-
 import { openDriveTarget, proposeDriveAgentAction } from "../src/drive/agent-shell.vibe";
 import driveArea from "../src/drive/index.tsx";
 import { canonicalDriveApprovalDigest, frameUntrustedDriveData, isExternalEmailForAccount } from "../src/drive/mapping.ts";
-import { syncDriveAccounts } from "../src/drive/shell.vibe";
+import { clearDriveCache, syncDriveAccounts } from "../src/drive/shell.vibe";
 import { type DriveRuntime } from "../src/drive/runtime.ts";
-import { DriveStore, driveStoreFor } from "../src/drive/store.vibe";
+import { DriveStore, driveOwnerFor, driveStoreFor } from "../src/drive/store.vibe";
 import home from "../src/home/index.tsx";
+import { readOfflinePin, removeOfflinePin, saveOfflinePin } from "../src/platform/drive.vibe";
 import { From, untimed } from "../src/runtime/index.vibe";
 import { closeAll, drawn, later, only, open, press, underAct, until } from "./alpha.tsx";
 import type { FakeDriveAccount } from "./fakes/drive.ts";
@@ -682,6 +685,87 @@ describe("Alpha Phone Google Drive app", () => {
     const member = store.snapshot().permissions.find((p) => p.emailAddress === "sam@partner.io");
     if (!member) throw new Error("Granted permission not loaded");
     expect((await rt.runPromise(Sharing.use((m) => m.get()))).collaborators).toContain(store.personNumber(member.id));
+  });
+
+  it("Binds Drive grants to a verified sign-in and keeps offline keys stable only for the same owner (spec/app/drive/access.md)", () => {
+    const person = { id: 13, organizationId: "org:division", userId: "user", credentialId: "cred-a" };
+    const session = { ...Session.initial, account: person.id, signIn: 2, authority: JSON.stringify(["org:division", "user", "cred-a"]) };
+    const original = driveOwnerFor(session, person);
+    expect(original?.cacheId).toBe(JSON.stringify([person.organizationId, person.userId]));
+    expect(driveOwnerFor({ ...session, known: false }, person)).toBeUndefined();
+    expect(driveOwnerFor(session, undefined)).toBeUndefined();
+    const collision = { ...person, organizationId: "org", userId: "division:user" };
+    expect(driveOwnerFor(session, collision)).toBeUndefined();
+    const other = driveOwnerFor({ ...session, authority: JSON.stringify(["org", "division:user", "cred-a"]) }, collision);
+    expect(other?.cacheId).toBe(JSON.stringify([collision.organizationId, collision.userId]));
+    expect(other?.cacheId).not.toBe(original?.cacheId);
+    const replacement = { ...person, credentialId: "cred-b" };
+    expect(driveOwnerFor(session, replacement)).toBeUndefined();
+    const renewed = driveOwnerFor({ ...session, signIn: 3, authority: JSON.stringify(["org:division", "user", "cred-b"]) }, replacement);
+    expect(renewed?.cacheId).toBe(original?.cacheId);
+    expect(renewed?.authority).not.toBe(original?.authority);
+  });
+
+  it("Retires rows on a failed grant lookup and fences stale cache clears across a return to the same connection (spec/app/drive/index.md)", async () => {
+    const { world, rt } = await openDriveWorld();
+    const store = rt.runSync(DriveStore);
+    const { activeAccountNum, owner } = store.snapshot();
+    const account = store.accountByNumber(activeAccountNum);
+    const key = driveCacheKey(owner?.cacheId, account);
+    const file = store.fileById("doc-q4");
+    if (!key || !file || !owner) throw new Error("Missing Drive grant or fixture file");
+    const capture = driveStoreFor(store, activeAccountNum);
+    expect(capture?.isCurrent()).toBe(true);
+    const entry = { file, contentBase64: "QUJD", mimeType: "application/pdf", cachedAt: 1 };
+    expect(await rt.runPromise(saveOfflinePin(key, entry))).toBe(true);
+    await rt.runPromise(syncDriveAccounts());
+    const reviewed = store.snapshot();
+    expect(reviewed.offlineFileIds).toEqual([file.id]);
+    expect(reviewed.files.length).toBeGreaterThan(0);
+    world.drive.offline = true;
+    await rt.runPromise(syncDriveAccounts());
+    expect(capture?.isCurrent()).toBe(false);
+    expect(store.snapshot()).toMatchObject({ files: [], offlineFileIds: [], accounts: [], activeAccountNum: 0 });
+    world.drive.offline = false;
+    await rt.runPromise(syncDriveAccounts());
+    expect(store.snapshot().offlineFileIds).toEqual([file.id]);
+    await rt.runPromise(clearDriveCache(reviewed));
+    expect(await rt.runPromise(readOfflinePin(key, file.id))).toEqual(entry);
+    const kv = rt.runSync(KeyValueStore.KeyValueStore);
+    const remove = kv.remove;
+    const blocked = vi.spyOn(kv, "remove").mockImplementation((slot) =>
+      slot === `alpha/drive/offline-blob/${key}/${file.id}` ? Effect.void : remove(slot));
+    try {
+      await rt.runPromise(clearDriveCache(store.snapshot()));
+      expect(store.snapshot()).toMatchObject({ lastNotice: "Could not clear offline cache", offlineFileIds: [file.id] });
+      expect(await rt.runPromise(removeOfflinePin(key, file.id))).toBe(false);
+    } finally {
+      blocked.mockRestore();
+    }
+    await rt.runPromise(clearDriveCache(store.snapshot()));
+    expect(store.snapshot()).toMatchObject({ lastNotice: "Cleared offline cache", offlineFileIds: [], offlineCacheBytes: 0 });
+    expect(await rt.runPromise(readOfflinePin(key, file.id))).toBeUndefined();
+  });
+
+  it("Rejects mismatched offline payloads and preserves an unreadable index for recovery (spec/app/drive/index.md)", async () => {
+    const { rt } = await openDriveWorld();
+    const store = rt.runSync(DriveStore);
+    const { activeAccountNum, owner } = store.snapshot();
+    const key = driveCacheKey(owner?.cacheId, store.accountByNumber(activeAccountNum));
+    const file = store.fileById("doc-q4");
+    if (!key || !file) throw new Error("Missing scoped Drive document");
+    const kv = rt.runSync(KeyValueStore.KeyValueStore);
+    const index = `alpha/drive/offline-index/${key}`;
+    const blob = `alpha/drive/offline-blob/${key}/other`;
+    const entry = { file, contentBase64: "AA==", mimeType: "application/pdf", cachedAt: 2 };
+    await rt.runPromise(kv.set(blob, JSON.stringify(entry)));
+    expect(await rt.runPromise(readOfflinePin(key, "other"))).toBeUndefined();
+    await rt.runPromise(kv.set(index, "{"));
+    expect(await rt.runPromise(saveOfflinePin(key, entry))).toBe(false);
+    await rt.runPromise(clearDriveCache(store.snapshot()));
+    expect(store.snapshot().lastNotice).toBe("Could not clear offline cache");
+    expect(await rt.runPromise(kv.get(index))).toBe("{");
+    expect(await rt.runPromise(kv.get(blob))).toBe(JSON.stringify(entry));
   });
 
   it(`Handles Read-Only consent upgrade, multi-account switching, and Signed-Out empty state (spec/app/drive/access.md; spec/app/drive/index.md)`, async () => {

@@ -346,7 +346,6 @@ effect function loadContentEffect(
   transport: MediaTransport,
 ): Event!!ViewerPorts {
   const store = try DriveStore
-  const ses = try (try Session.Machine).get()
   const account = store.accountByNumber(accountNum)
   const file = store.fileByNumber(itemNum)
   if (!account?.connectionId || !file || !(try viewerContentCurrent(viewerId, ticket))) return loadFailed(ticket, "ViewerFailed")
@@ -354,7 +353,7 @@ effect function loadContentEffect(
   const driveState = try (try Drive.Machine).get()
   if (driveState.account !== accountNum || !driveState.grant.read) return loadFailed(ticket, "ViewerFailed")
   if (!driveState.online) {
-    return try loadOfflineViewer(ticket, viewerId, file, kind, driveCacheKey(ses.account > 0 ? String(ses.account) : "owner", account), ownerKey)
+    return try loadOfflineViewer(ticket, viewerId, file, kind, driveCacheKey(store.snapshot().owner?.cacheId, account), ownerKey)
   }
   const scope: DriveScopeContext = { grantId: account.connectionId, side: "owner" }
   const commentsPage = cloudDriveClient(try Cloud).listComments(file.id, { pageSize: 25 }, scope) catch () => null
