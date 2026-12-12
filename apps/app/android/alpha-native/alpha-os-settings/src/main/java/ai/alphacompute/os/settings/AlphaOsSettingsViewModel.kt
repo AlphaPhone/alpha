@@ -140,7 +140,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     private val providerKeysController = ProviderKeysController(
         keyStore = AlphaByokKeyStore.forAndroid(appContext),
         bridge = platformBridge,
-        onSelectLocalAiMode = { mode -> client.setLocalAiMode(mode) },
+        onSelectLocalAiMode = { client.refreshLocalAiStatus() },
         onByokConfiguredChanged = { configured -> oobeController.syncDeviceConfigured(configured) },
     )
     internal val crossAppNotificationsController = CrossAppNotificationsController(
@@ -177,12 +177,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
                 AlphaThemeMode.InkDark
             },
         )
-        val initialEngineMode = if (client.state.value.localAi.mode == LocalAiMode.OWN_KEY) {
-            LocalAiMode.OWN_KEY
-        } else {
-            LocalAiMode.CLOUD
-        }
-        providerKeysController.start(initialMode = initialEngineMode)
+        providerKeysController.start(initialMode = client.state.value.localAi.mode)
 
         viewModelScope.launch(Dispatchers.IO) {
             _askBeforeActingEnabled.value = AlphaAskFirstChoice.resolve(choicesStore)
@@ -197,10 +192,9 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         }
         viewModelScope.launch {
             client.state.collect { osState ->
-                if (osState.localAi.loaded) {
+                if (osState.localAi.loaded && !osState.localAi.busy) {
                     osState.localAi.mode?.let { mode ->
-                        val effectiveMode = if (mode == LocalAiMode.OWN_KEY) LocalAiMode.OWN_KEY else LocalAiMode.CLOUD
-                        providerKeysController.syncExternalMode(effectiveMode)
+                        providerKeysController.syncExternalMode(mode)
                     }
                     if (osState.localAi.installedCount > 0) {
                         oobeController.syncDeviceConfigured(true)
