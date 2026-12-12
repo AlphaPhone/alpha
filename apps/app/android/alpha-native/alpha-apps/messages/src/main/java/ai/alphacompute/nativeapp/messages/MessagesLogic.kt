@@ -308,10 +308,11 @@ class MessagesStore(
      * Reads real Android `Telephony.Sms` threads whenever `READ_SMS` is granted (including empty
      * results on a fresh device) and reports `PERMISSION_REQUIRED` when ungranted.
      */
-    fun refreshFromSystemTelephony() {
+    fun refreshFromSystemTelephony(markActiveThreadRead: Boolean = false) {
         val perms = smsProvider.permissionsSnapshot()
         val sysThreads = if (perms.readSms) smsProvider.readSystemThreads().orEmpty() else null
         var syncedTotalUnread: Int? = null
+        var activeUnreadToClear: MessageThread? = null
         _uiState.update { state ->
             if (sysThreads == null) {
                 state.copy(
@@ -332,17 +333,30 @@ class MessagesStore(
                         }
                     }
                 }
-                val mergedThreads = if (activeLocal != null && matchedSys == null) {
+                val mergedRaw = if (activeLocal != null && matchedSys == null) {
                     listOf(activeLocal) + sysThreads
                 } else {
                     sysThreads
                 }
-                syncedTotalUnread = MessagesOrganizer.totalUnreadCount(mergedThreads)
                 val nextActiveId = when {
                     matchedSys != null -> matchedSys.id
-                    state.activeThreadId != null && mergedThreads.any { it.id == state.activeThreadId } -> state.activeThreadId
+                    state.activeThreadId != null && mergedRaw.any { it.id == state.activeThreadId } -> state.activeThreadId
                     else -> null
                 }
+                val activeUnread = if (markActiveThreadRead && nextActiveId != null) {
+                    mergedRaw.firstOrNull { it.id == nextActiveId && it.unreadCount > 0 }
+                } else {
+                    null
+                }
+                activeUnreadToClear = activeUnread
+                val mergedThreads = if (activeUnread != null) {
+                    mergedRaw.map { thread ->
+                        if (thread.id == activeUnread.id) thread.copy(unreadCount = 0) else thread
+                    }
+                } else {
+                    mergedRaw
+                }
+                syncedTotalUnread = MessagesOrganizer.totalUnreadCount(mergedThreads)
                 state.copy(
                     permissions = perms,
                     threads = mergedThreads,
@@ -351,6 +365,11 @@ class MessagesStore(
                     readConversationVisit = state.readConversationVisit?.takeIf { it.thread.id == nextActiveId },
                 )
             }
+        }
+        val cleared = activeUnreadToClear
+        if (cleared != null) {
+            smsProvider.markThreadRead(cleared.id)
+            notificationController.cancelForAddress(cleared.phoneNumber)
         }
         if (syncedTotalUnread == 0) {
             notificationController.cancelAll()
@@ -489,50 +508,53 @@ class MessagesStore(
             return false
         }
         _uiState.update { it.copy(isDraftingReply = true, replyDraftStatus = null) }
-        val result = replyDraftClient.requestReplyDraft(thread)
-        return when (result) {
-            is MessagesReplyDraftOutcome.Drafted -> {
-                var applied = false
-                _uiState.update { state ->
-                    if (state.activeThreadId == thread.id && state.composerText.isBlank()) {
-                        applied = true
-                        state.copy(
-                            composerText = result.draft,
-                            isDraftingReply = false,
-                            replyDraftStatus = null,
-                        )
-                    } else {
-                        state.copy(isDraftingReply = false)
+        return try {
+            when (val result = replyDraftClient.requestReplyDraft(thread)) {
+                is MessagesReplyDraftOutcome.Drafted -> {
+                    var applied = false
+                    _uiState.update { state ->
+                        if (state.activeThreadId == thread.id && state.composerText.isBlank()) {
+                            applied = true
+                            state.copy(
+                                composerText = result.draft,
+                                isDraftingReply = false,
+                                replyDraftStatus = null,
+                            )
+                        } else {
+                            state.copy(isDraftingReply = false)
+                        }
                     }
+                    applied
                 }
-                applied
-            }
-            MessagesReplyDraftOutcome.Empty -> {
-                _uiState.update { state ->
-                    if (state.activeThreadId != thread.id || state.composerText.isNotBlank()) {
-                        state.copy(isDraftingReply = false)
-                    } else {
-                        state.copy(
-                            isDraftingReply = false,
-                            replyDraftStatus = "No reply needed for this thread.",
-                        )
+                MessagesReplyDraftOutcome.Empty -> {
+                    _uiState.update { state ->
+                        if (state.activeThreadId != thread.id || state.composerText.isNotBlank()) {
+                            state.copy(isDraftingReply = false)
+                        } else {
+                            state.copy(
+                                isDraftingReply = false,
+                                replyDraftStatus = "No reply needed for this thread.",
+                            )
+                        }
                     }
+                    false
                 }
-                false
-            }
-            is MessagesReplyDraftOutcome.Error -> {
-                _uiState.update { state ->
-                    if (state.activeThreadId != thread.id || state.composerText.isNotBlank()) {
-                        state.copy(isDraftingReply = false)
-                    } else {
-                        state.copy(
-                            isDraftingReply = false,
-                            replyDraftStatus = result.message,
-                        )
+                is MessagesReplyDraftOutcome.Error -> {
+                    _uiState.update { state ->
+                        if (state.activeThreadId != thread.id || state.composerText.isNotBlank()) {
+                            state.copy(isDraftingReply = false)
+                        } else {
+                            state.copy(
+                                isDraftingReply = false,
+                                replyDraftStatus = result.message,
+                            )
+                        }
                     }
+                    false
                 }
-                false
             }
+        } finally {
+            _uiState.update { it.copy(isDraftingReply = false) }
         }
     }
 

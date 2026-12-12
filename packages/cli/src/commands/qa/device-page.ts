@@ -40,6 +40,8 @@ export interface PageTurn {
 export interface PageState {
   readonly view: string;
   readonly shown: readonly string[];
+  readonly citySearch?: string;
+  readonly withheld?: boolean;
   readonly detent: string;
   readonly field: (PageControl & { readonly value: string; readonly focused: boolean }) | undefined;
   readonly submit: PageControl | undefined;
@@ -97,6 +99,9 @@ const LOOK = String.raw`(prompt, known) => {
   const field = [...document.querySelectorAll('section[aria-label="Ask Alpha"] textarea[data-alpha-composer]')].find((el) => seen(el) && !el.disabled && !el.closest("[data-alpha-messages-composer]"));
   const submit = field && [...field.parentElement.querySelectorAll(':scope > button[aria-label="Send"]')].find((el) => seen(el) && !el.disabled
     && !["data-alpha-review-send", "data-alpha-bar-send", "data-alpha-draft-send"].some((attribute) => el.hasAttribute(attribute)));
+  const privacy = field?.parentElement?.parentElement?.querySelector(':scope > [data-alpha-unavailable="sensitive"]');
+  const withheld = Boolean(privacy && !privacy.closest('[hidden],[inert],[aria-hidden="true"]')
+    && [...field.parentElement.querySelectorAll(':scope > button[aria-label="Send"]:disabled')].some(seen) && !submit);
   const opener = first('button[aria-label="Open conversation"]', '[aria-label="Assistant controls"] button[aria-label="Type"]', 'button[aria-label="Open Alpha"]');
   const log = document.querySelector('[role="log"][aria-label="Conversation"]');
   const rows = log ? [...log.querySelectorAll("[data-alpha-message-id]")] : [];
@@ -119,6 +124,13 @@ const LOOK = String.raw`(prompt, known) => {
   })).filter((card) => card.controls.length > 0);
   const outside = (el) => seen(el) && !(sheet && sheet.contains(el));
   const all = (selector) => [...document.querySelectorAll(selector)].filter(outside);
+  const cities = all('[data-alpha-thin-layer="clock-add-city"][data-state="open"] input[type="search"][aria-label="Search cities"]:enabled');
+  const city = cities.length === 1 ? cities[0] : undefined;
+  const picker = city?.closest('[data-alpha-thin-layer="clock-add-city"]');
+  const result = picker?.querySelector('[data-screen-label="Add city in result position 1"]:enabled');
+  const title = picker?.querySelector("h2");
+  const citySearch = city && seen(title) && name(title) === "Add city" && (city.value === "" ? picker.querySelector("[data-alpha-clock-city-catalog]")
+    : prompt.includes(city.value) && seen(result) && [...result.querySelectorAll("span")].some((part) => seen(part) && part.textContent === city.value)) ? city.value : undefined;
   const marks = { "data-alpha-camera-root": "Camera", "data-alpha-browser-page": "Browser", "data-alpha-phone-tab": "Phone", "data-alpha-messages-composer": "Messages", "data-alpha-telegram-list": "Telegram", "data-alpha-telegram-conversation": "Telegram", "data-alpha-telegram-auth": "Telegram", "data-alpha-slack-list": "Slack", "data-alpha-slack-conversation": "Slack" };
   const marked = [...new Set(Object.entries(marks).filter(([attribute]) => all("[" + attribute + "]").length > 0).map(([, view]) => view))];
   const chips = {};
@@ -137,7 +149,7 @@ const LOOK = String.raw`(prompt, known) => {
     ...marked,
   ])].filter((one) => one && one !== view).slice(0, 40);
   return {
-    view, shown,
+    view, shown, citySearch, withheld,
     detent: sheet ? sheet.dataset.alphaDetent || "" : "",
     field: field ? { ...control(field), value: field.value, focused: document.activeElement === field } : null,
     submit: submit ? control(submit) : null,
@@ -207,6 +219,8 @@ function stateOf(value: unknown): PageState {
   return {
     view: text(seen.view),
     shown: texts(seen.shown),
+    ...(typeof seen.citySearch === "string" ? { citySearch: seen.citySearch } : {}),
+    withheld: seen.withheld === true,
     detent: text(seen.detent),
     field: field ? { ...field, value: text(record(seen.field).value), focused: record(seen.field).focused === true } : undefined,
     submit: controlOf(seen.submit),

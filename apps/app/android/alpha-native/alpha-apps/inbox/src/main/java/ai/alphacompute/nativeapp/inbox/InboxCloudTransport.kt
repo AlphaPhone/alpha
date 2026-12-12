@@ -490,6 +490,7 @@ class InboxCloudClient(
         kind: String,
         messageId: String,
         expectedHistoryId: String,
+        stillCurrent: () -> Boolean = { true },
     ): CloudCallResult<Boolean> {
         if (!probe.isConnected) return CloudCallResult.Offline("Offline")
         val requestId = nextId("op-$kind")
@@ -505,8 +506,11 @@ class InboxCloudClient(
         if (!prepResp.isSuccess) return CloudCallResult.Failed("Prepare failed (${prepResp.status})")
         val prepared = InboxJsonCodec.parseOperationReceipt(prepResp.bodyJson)
             ?: return CloudCallResult.Failed("Invalid prepare receipt")
+        if (prepared.requestId != requestId || prepared.kind != kind || !stillCurrent()) {
+            return CloudCallResult.Failed("Mail operation changed")
+        }
         if (prepared.state == "succeeded") return CloudCallResult.Ok(true)
-        if (prepared.state != "prepared") return CloudCallResult.Failed("Operation ${prepared.state}")
+        if (prepared.state != "prepared" || prepared.reviewDigest.isBlank()) return CloudCallResult.Failed("Operation ${prepared.state}")
 
         val dispResp = probe.cloudRequest(
             CloudRequestFrame(
@@ -526,7 +530,7 @@ class InboxCloudClient(
         if (dispResp.isReauthError) return CloudCallResult.ReauthRequired
         if (!dispResp.isSuccess) return CloudCallResult.Failed("Dispatch failed (${dispResp.status})")
         val ended = InboxJsonCodec.parseOperationReceipt(dispResp.bodyJson)
-        return if (ended?.state == "succeeded") {
+        return if (ended?.state == "succeeded" && ended.requestId == requestId && ended.kind == kind) {
             CloudCallResult.Ok(true)
         } else {
             CloudCallResult.Failed("Operation ${ended?.state ?: "unconfirmed"}")

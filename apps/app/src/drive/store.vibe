@@ -1,0 +1,511 @@
+// spec/app/drive/index.md, "Story: Browse my Google Drive"; spec/app/drive/viewer.md, "Story: Open, view and edit Drive files safely"; spec/app/drive/sharing.md, "Story: Share files, resolve access proposals and manage permissions safely"; spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds"
+import type {
+  DriveAbout,
+  DriveAccessProposal as ClientAccessProposal,
+  DriveAccount as ClientDriveAccount,
+  DriveComment as ClientComment,
+  DriveDocDocument,
+  DriveFile,
+  DrivePermission,
+  DriveSharedDrive,
+  DriveSheetSpreadsheet,
+  DriveSlidePresentation,
+} from "@elizaos/plugin-drive-client"
+import type {
+  DriveDocTab,
+  DrivePdfPage,
+  DriveSheetData,
+  DriveSlideData,
+  DriveSlideLayoutOption,
+  DriveSlideTheme,
+  DriveVideoCaption,
+} from "@repo/ui"
+import type { ExportFormat, FileKind } from "../../gen/app__drive__access.ts"
+import type { DriveAction, AgentOutcome } from "../../gen/app__drive__agent.ts"
+import { revokeAllDriveBlobUrls } from "../platform/index.vibe"
+
+/** Pending mutation arguments staged for the next Drive.RunMutation attempt. */
+export interface StagedMutation {
+  readonly name?: string
+  readonly starred?: boolean
+  readonly description?: string
+  readonly folderId?: string
+  readonly targetFileId?: string
+  readonly mimeType?: string
+  readonly addParentId?: string
+  readonly removeParentId?: string
+}
+
+/** Pending upload payload staged for Drive.RunUpload / resumeUpload. */
+export interface StagedUpload {
+  readonly name: string
+  readonly mimeType: string
+  readonly bytes: Uint8Array
+  readonly folderId?: string
+  readonly sessionToken?: string
+  readonly uploadedBytes: number
+  readonly cancelled: boolean
+}
+
+/** Pending sharing target metadata staged for Sharing machine transitions. */
+export interface StagedShareAction {
+  readonly email?: string
+  readonly domain?: string
+  readonly message?: string
+  readonly permissionId?: string
+  readonly proposalId?: string
+  readonly driveId?: string
+}
+
+/** Pending agent action payload staged for AgentDrive machine transitions. */
+export interface StagedAgentAction {
+  readonly act: DriveAction
+  readonly summary: string
+  readonly fileId?: string
+  readonly fileName?: string
+  readonly folderId?: string
+  readonly query?: string
+  readonly email?: string
+  readonly role?: "reader" | "commenter" | "writer"
+  readonly text?: string
+  readonly range?: string
+  readonly values?: readonly (readonly string[])[]
+  readonly proposalId?: string
+  readonly accept?: boolean
+  readonly driveId?: string
+  readonly approvalDigest?: string
+}
+
+/** Local editable content snapshot pushed onto the viewer's Undo/Redo stacks. */
+export interface ViewerEditSnapshot {
+  readonly docBodies: Readonly<Record<string, string>>
+  readonly sheets: readonly DriveSheetData[]
+  readonly slides: readonly DriveSlideData[]
+  readonly textContent?: string
+}
+
+/** Loaded content for the currently open Drive viewer / Workspace editor. */
+export interface ViewerContent {
+  readonly viewerId: number
+  readonly file: DriveFile
+  readonly kind: FileKind
+  readonly revisionId: string
+  readonly doc?: DriveDocDocument
+  readonly docTabs: readonly DriveDocTab[]
+  readonly docBodies: Readonly<Record<string, string>>
+  readonly docSavedBodies: Readonly<Record<string, string>>
+  readonly docPendingRequests: readonly Readonly<Record<string, unknown>>[]
+  readonly spreadsheet?: DriveSheetSpreadsheet
+  readonly sheets: readonly DriveSheetData[]
+  readonly sheetDirtyCells: ReadonlyArray<{ readonly sheetName: string; readonly row: number; readonly col: number; readonly value: string }>
+  readonly sheetPendingRequests: readonly Readonly<Record<string, unknown>>[]
+  readonly freezeHeader: boolean
+  readonly presentation?: DriveSlidePresentation
+  readonly slides: readonly DriveSlideData[]
+  readonly slideLayouts: readonly DriveSlideLayoutOption[]
+  readonly slideThumbUrls: Readonly<Record<string, string>>
+  readonly slidePendingRequests: readonly Readonly<Record<string, unknown>>[]
+  readonly comments: readonly ClientComment[]
+  readonly pdfBytes?: Uint8Array<ArrayBuffer>
+  readonly pdfPages: readonly DrivePdfPage[]
+  readonly mediaUrl?: string
+  readonly mediaDurationSec?: number
+  readonly mediaPositionSec?: number
+  readonly mediaCaptions: readonly DriveVideoCaption[]
+  readonly imageUrl?: string
+  readonly textContent?: string
+  readonly htmlContent?: string
+  readonly fallbackReason?: string
+  readonly undoStack: readonly ViewerEditSnapshot[]
+  readonly redoStack: readonly ViewerEditSnapshot[]
+}
+
+/** Non-machine display and payload snapshot for the Drive area. */
+export interface DriveStoreSnapshot {
+  readonly accounts: readonly ClientDriveAccount[]
+  readonly activeAccountNum: number
+  readonly about: DriveAbout | null
+  readonly files: readonly DriveFile[]
+  readonly sharedDrives: readonly DriveSharedDrive[]
+  readonly nextPageToken: string | null
+  readonly folderTrail: readonly { readonly numId: number; readonly fileId: string; readonly name: string }[]
+  readonly offlineFileIds: readonly string[]
+  readonly offlineCacheBytes: number
+  readonly proposalsByFile: ReadonlyMap<string, readonly ClientAccessProposal[]>
+  readonly commentsByFile: ReadonlyMap<string, readonly ClientComment[]>
+  readonly resolvedProposals: ReadonlyMap<string, "approved" | "denied">
+  readonly permissionsFileId: string | null
+  readonly permissions: readonly DrivePermission[]
+  readonly accessProposals: readonly ClientAccessProposal[]
+  readonly viewer: ViewerContent | null
+  readonly lastNotice: string | null
+  readonly wifiOnly: boolean
+  readonly recentSearches: readonly string[]
+  readonly customStart: string
+  readonly customEnd: string
+  readonly personFilterEmail: string | null
+  readonly knownPeople: readonly { readonly id: string; readonly name: string; readonly email: string }[]
+  readonly dismissedSuggestedIds: readonly string[]
+  readonly activeUploadName: string | null
+  readonly agentPending: StagedAgentAction | null
+  readonly agentLastFramed: string | null
+  readonly agentLastOutcome: AgentOutcome
+  readonly version: number
+}
+
+const emptySnapshot: DriveStoreSnapshot = {
+  accounts: [],
+  activeAccountNum: 0,
+  about: null,
+  files: [],
+  sharedDrives: [],
+  nextPageToken: null,
+  folderTrail: [],
+  offlineFileIds: [],
+  offlineCacheBytes: 0,
+  proposalsByFile: new Map(),
+  commentsByFile: new Map(),
+  resolvedProposals: new Map(),
+  permissionsFileId: null,
+  permissions: [],
+  accessProposals: [],
+  viewer: null,
+  lastNotice: null,
+  wifiOnly: false,
+  recentSearches: [],
+  customStart: "",
+  customEnd: "",
+  personFilterEmail: null,
+  knownPeople: [],
+  dismissedSuggestedIds: [],
+  activeUploadName: null,
+  agentPending: null,
+  agentLastFramed: null,
+  agentLastOutcome: "OutcomeNone",
+  version: 0,
+}
+
+/** Shared non-machine store for the Drive area, bridging Google string IDs to Quint integer IDs. */
+export service DriveStore {
+  snapshot(): DriveStoreSnapshot
+  subscribe(listener: () => void): () => void
+  update(fn: (current: DriveStoreSnapshot) => DriveStoreSnapshot): void!!
+  accountNumber(connectionId: string): number
+  accountByNumber(num: number): ClientDriveAccount | undefined
+  fileNumber(fileId: string): number
+  fileIdByNumber(num: number): string | undefined
+  fileById(fileId: string): DriveFile | undefined
+  fileByNumber(num: number): DriveFile | undefined
+  rememberFiles(files: readonly DriveFile[]): void!!
+  personNumber(key: string): number
+  personKeyByNumber(num: number): string | undefined
+  proposalNumber(proposalId: string): number
+  proposalIdByNumber(num: number): string | undefined
+  revisionNumber(fileId: string, revisionId: string): number
+  stagedMutation(): StagedMutation | undefined
+  setStagedMutation(next: StagedMutation | undefined): void!!
+  stagedUpload(): StagedUpload | undefined
+  setStagedUpload(next: StagedUpload | undefined): void!!
+  stagedShare(): StagedShareAction | undefined
+  setStagedShare(next: StagedShareAction | undefined): void!!
+  stagedDownload(): { readonly fileId: string; readonly format: ExportFormat } | undefined
+  setStagedDownload(next: { readonly fileId: string; readonly format: ExportFormat } | undefined): void!!
+  setViewerDocBody(tabId: string, body: string, request?: Readonly<Record<string, unknown>>): void!!
+  setViewerSheetCell(sheetIndex: number, row: number, col: number, value: string): void!!
+  setViewerSlideEdit(slideIndex: number, patch: { readonly title?: string; readonly body?: string; readonly notes?: string; readonly theme?: DriveSlideTheme }, request?: Readonly<Record<string, unknown>>): void!!
+  setViewerText(text: string): void!!
+  pushViewerUndo(): void!!
+  undoViewerContent(): void!!
+  redoViewerContent(): void!!
+  setLocalBackHandler(handler: (() => boolean) | null): void
+  tryLocalBack(): boolean
+  clearAccountScoped(): void!!
+}
+
+function snapshotOfViewer(v: ViewerContent): ViewerEditSnapshot {
+  return {
+    docBodies: { ...v.docBodies },
+    sheets: v.sheets.map((s) => ({ ...s, displayCells: s.displayCells.map((r) => [...r]), ...(s.cellFormats ? { cellFormats: { ...s.cellFormats } } : {}) })),
+    slides: v.slides.map((s) => ({ ...s })),
+    ...(v.textContent !== undefined ? { textContent: v.textContent } : {}),
+  }
+}
+
+function mergePeopleFromFiles(
+  existing: readonly { readonly id: string; readonly name: string; readonly email: string }[],
+  files: readonly DriveFile[],
+): readonly { readonly id: string; readonly name: string; readonly email: string }[] | null {
+  const byEmail = new Map(existing.map((p) => [p.email, p]))
+  let added = false
+  for (const file of files) {
+    for (const owner of file.owners) {
+      if (owner.emailAddress && !byEmail.has(owner.emailAddress)) {
+        byEmail.set(owner.emailAddress, { id: owner.emailAddress, name: owner.displayName || owner.emailAddress, email: owner.emailAddress })
+        added = true
+      }
+    }
+    if (file.lastModifyingUser?.emailAddress && !byEmail.has(file.lastModifyingUser.emailAddress)) {
+      const email = file.lastModifyingUser.emailAddress
+      byEmail.set(email, { id: email, name: file.lastModifyingUser.displayName || email, email })
+      added = true
+    }
+  }
+  return added ? [...byEmail.values()] : null
+}
+
+/** Live DriveStore layer scoped to the Drive area runtime. */
+export const driveStoreLive = Layer.sync(DriveStore, () => {
+  let state: DriveStoreSnapshot = emptySnapshot
+  const listeners = new Set<() => void>()
+
+  let nextAccNum = 1
+  const accToNum = new Map<string, number>()
+  const numToAcc = new Map<number, string>()
+
+  let nextFileNum = 1
+  const fileToNum = new Map<string, number>()
+  const numToFile = new Map<number, string>()
+  const filesById = new Map<string, DriveFile>()
+
+  let nextPersonNum = 1
+  const personToNum = new Map<string, number>()
+  const numToPerson = new Map<number, string>()
+
+  let nextProposalNum = 1
+  const proposalToNum = new Map<string, number>()
+  const numToProposal = new Map<number, string>()
+
+  const revisionCounters = new Map<string, { readonly map: Map<string, number>; next: number }>()
+
+  let pendingMutation: StagedMutation | undefined
+  let pendingUpload: StagedUpload | undefined
+  let pendingShare: StagedShareAction | undefined
+  let pendingDownload: { readonly fileId: string; readonly format: ExportFormat } | undefined
+  let localBackHandler: (() => boolean) | null = null
+
+  const notify = () => {
+    state = { ...state, version: state.version + 1 }
+    for (const listener of listeners) listener()
+  }
+
+  const mutate = (fn: (current: DriveStoreSnapshot) => DriveStoreSnapshot) => {
+    state = fn(state)
+    notify()
+  }
+
+  const accountNumber = (connectionId: string): number => {
+    const existing = accToNum.get(connectionId)
+    if (existing !== undefined) return existing
+    const assigned = nextAccNum++
+    accToNum.set(connectionId, assigned)
+    numToAcc.set(assigned, connectionId)
+    return assigned
+  }
+
+  const fileNumber = (fileId: string): number => {
+    const existing = fileToNum.get(fileId)
+    if (existing !== undefined) return existing
+    const assigned = nextFileNum++
+    fileToNum.set(fileId, assigned)
+    numToFile.set(assigned, fileId)
+    return assigned
+  }
+
+  const personNumber = (key: string): number => {
+    const existing = personToNum.get(key)
+    if (existing !== undefined) return existing
+    const assigned = nextPersonNum++
+    personToNum.set(key, assigned)
+    numToPerson.set(assigned, key)
+    return assigned
+  }
+
+  const proposalNumber = (proposalId: string): number => {
+    const existing = proposalToNum.get(proposalId)
+    if (existing !== undefined) return existing
+    const assigned = nextProposalNum++
+    proposalToNum.set(proposalId, assigned)
+    numToProposal.set(assigned, proposalId)
+    return assigned
+  }
+
+  const revisionNumber = (fileId: string, revisionId: string): number => {
+    const bucket = revisionCounters.get(fileId) ?? { map: new Map<string, number>(), next: 1 }
+    revisionCounters.set(fileId, bucket)
+    const key = revisionId || "rev-initial"
+    const existing = bucket.map.get(key)
+    if (existing !== undefined) return existing
+    const assigned = bucket.next++
+    bucket.map.set(key, assigned)
+    return assigned
+  }
+
+  const pushUndo = (patch?: Partial<ViewerContent>) => sync(() => {
+    if (state.viewer === null) return
+    const prevSnap = snapshotOfViewer(state.viewer)
+    mutate((now) => now.viewer === null ? now : ({
+      ...now,
+      viewer: {
+        ...now.viewer,
+        ...patch,
+        undoStack: [...now.viewer.undoStack.slice(-49), prevSnap],
+        redoStack: [],
+      },
+    }))
+  })
+
+  return {
+    snapshot: () => state,
+    subscribe: (listener: () => void) => {
+      const active = listeners
+      active.add(listener)
+      return () => { active.delete(listener) }
+    },
+    update: (fn) => sync(() => mutate(fn)),
+    accountNumber,
+    accountByNumber: (num: number) => {
+      const connId = numToAcc.get(num)
+      if (connId === undefined) return undefined
+      return state.accounts.find((a) => (a.connectionId ?? a.email ?? a.label) === connId)
+    },
+    fileNumber,
+    fileIdByNumber: (num: number) => numToFile.get(num),
+    fileById: (fileId: string) => filesById.get(fileId),
+    fileByNumber: (num: number) => {
+      const id = numToFile.get(num)
+      return id === undefined ? undefined : filesById.get(id)
+    },
+    rememberFiles: (files: readonly DriveFile[]) => sync(() => {
+      for (const file of files) {
+        fileNumber(file.id)
+        filesById.set(file.id, file)
+      }
+      const nextPeople = mergePeopleFromFiles(state.knownPeople, files)
+      if (nextPeople !== null) mutate((now) => ({ ...now, knownPeople: nextPeople }))
+    }),
+    personNumber,
+    personKeyByNumber: (num: number) => numToPerson.get(num),
+    proposalNumber,
+    proposalIdByNumber: (num: number) => numToProposal.get(num),
+    revisionNumber,
+    stagedMutation: () => pendingMutation,
+    setStagedMutation: (next) => sync(() => { pendingMutation = next }),
+    stagedUpload: () => pendingUpload,
+    setStagedUpload: (next) => sync(() => { pendingUpload = next }),
+    stagedShare: () => pendingShare,
+    setStagedShare: (next) => sync(() => { pendingShare = next }),
+    stagedDownload: () => pendingDownload,
+    setStagedDownload: (next) => sync(() => { pendingDownload = next }),
+    setViewerDocBody: (tabId, body, request) => sync(() => {
+      if (state.viewer === null) return
+      const prevSnap = snapshotOfViewer(state.viewer)
+      const docPendingRequests = request === undefined ? state.viewer.docPendingRequests : [...state.viewer.docPendingRequests, request]
+      mutate((now) => now.viewer === null ? now : ({
+        ...now,
+        viewer: {
+          ...now.viewer,
+          docBodies: { ...now.viewer.docBodies, [tabId]: body },
+          docPendingRequests,
+          undoStack: [...now.viewer.undoStack.slice(-49), prevSnap],
+          redoStack: [],
+        },
+      }))
+    }),
+    setViewerSheetCell: (sheetIndex, row, col, value) => sync(() => {
+      if (state.viewer === null) return
+      const target = state.viewer.sheets[sheetIndex]
+      if (target === undefined) return
+      const prevSnap = snapshotOfViewer(state.viewer)
+      const nextSheets = state.viewer.sheets.map((s, idx) => {
+        if (idx !== sheetIndex) return s
+        const nextRows = s.displayCells.map((r, rIdx) => {
+          if (rIdx !== row) return r
+          const copy = [...r]
+          while (copy.length <= col) copy.push("")
+          copy[col] = value
+          return copy
+        })
+        return { ...s, displayCells: nextRows }
+      })
+      mutate((now) => now.viewer === null ? now : ({
+        ...now,
+        viewer: {
+          ...now.viewer,
+          sheets: nextSheets,
+          sheetDirtyCells: [...now.viewer.sheetDirtyCells, { sheetName: target.name, row, col, value }],
+          undoStack: [...now.viewer.undoStack.slice(-49), prevSnap],
+          redoStack: [],
+        },
+      }))
+    }),
+    setViewerSlideEdit: (slideIndex, patch, request) => sync(() => {
+      if (state.viewer === null) return
+      const prevSnap = snapshotOfViewer(state.viewer)
+      const nextSlides = state.viewer.slides.map((s, idx) => idx === slideIndex ? { ...s, ...patch } : s)
+      const slidePendingRequests = request === undefined ? state.viewer.slidePendingRequests : [...state.viewer.slidePendingRequests, request]
+      mutate((now) => now.viewer === null ? now : ({
+        ...now,
+        viewer: {
+          ...now.viewer,
+          slides: nextSlides,
+          slidePendingRequests,
+          undoStack: [...now.viewer.undoStack.slice(-49), prevSnap],
+          redoStack: [],
+        },
+      }))
+    }),
+    setViewerText: (text) => pushUndo({ textContent: text }),
+    pushViewerUndo: () => pushUndo(),
+    undoViewerContent: () => sync(() => {
+      const v = state.viewer
+      if (v === null || v.undoStack.length === 0) return
+      const prev = v.undoStack[v.undoStack.length - 1]
+      const currentSnap = snapshotOfViewer(v)
+      mutate((now) => now.viewer === null ? now : ({
+        ...now,
+        viewer: { ...now.viewer, ...prev, undoStack: now.viewer.undoStack.slice(0, -1), redoStack: [...now.viewer.redoStack.slice(-49), currentSnap] },
+      }))
+    }),
+    redoViewerContent: () => sync(() => {
+      const v = state.viewer
+      if (v === null || v.redoStack.length === 0) return
+      const next = v.redoStack[v.redoStack.length - 1]
+      const currentSnap = snapshotOfViewer(v)
+      mutate((now) => now.viewer === null ? now : ({
+        ...now,
+        viewer: { ...now.viewer, ...next, undoStack: [...now.viewer.undoStack.slice(-49), currentSnap], redoStack: now.viewer.redoStack.slice(0, -1) },
+      }))
+    }),
+    setLocalBackHandler: (handler) => {
+      localBackHandler = handler
+    },
+    tryLocalBack: () => localBackHandler !== null && localBackHandler(),
+    clearAccountScoped: () => sync(() => {
+      revokeAllDriveBlobUrls()
+      filesById.clear()
+      pendingMutation = undefined
+      pendingUpload = undefined
+      pendingShare = undefined
+      pendingDownload = undefined
+      mutate((now) => ({
+        ...now,
+        about: null,
+        files: [],
+        sharedDrives: [],
+        nextPageToken: null,
+        folderTrail: [],
+        offlineFileIds: [],
+        offlineCacheBytes: 0,
+        proposalsByFile: new Map(),
+        commentsByFile: new Map(),
+        permissionsFileId: null,
+        permissions: [],
+        accessProposals: [],
+        viewer: null,
+        knownPeople: [],
+        dismissedSuggestedIds: [],
+        activeUploadName: null,
+      }))
+    }),
+  }
+})

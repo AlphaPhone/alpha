@@ -6,9 +6,9 @@ import type { DeviceRead } from "./vocabulary.ts";
 export type SettingsDeviceSwitchProps = {
   /**
    * Which device preference: whether Alpha asks before it acts, whether Inbox loads images from the web, or what Alpha
-   * may share with a chat turn or change: the phone's location, the Browser page open, Gmail and Calendar.
+   * may share with a chat turn or change: the phone's location, the Browser page open, Gmail, Calendar and Drive.
    */
-  setting: "ask-first" | "images" | "agent-location" | "browser-page" | "gmail-changes" | "calendar-edits" | "telegram-context" | "slack-context" | "signal-context";
+  setting: "ask-first" | "images" | "agent-location" | "browser-page" | "gmail-changes" | "calendar-edits" | "drive-changes" | "telegram-context" | "slack-context" | "signal-context";
   /** How the phone's read of the device preferences stands; they cannot be changed until it has read them. */
   read: DeviceRead;
   /** The value read, or the safe one (asking first, loading no images, sharing nothing) when the phone could not read. */
@@ -37,6 +37,7 @@ const settings: Record<SettingsDeviceSwitchProps["setting"], { title: string; de
   "browser-page": { title: "Browser page for Alpha", detail: <span className="block leading-plain whitespace-normal">When you chat with Browser open, Alpha gets the page’s address, title, visible text and links. Never private tabs or sign-in pages. Hosted models can receive it.</span> },
   "gmail-changes": { title: "Gmail changes", detail: "Drafts, labels and sending" },
   "calendar-edits": { title: "Calendar changes", detail: "Events Alpha adds or edits" },
+  "drive-changes": { title: "Drive changes", detail: "Files, edits and sharing Alpha makes" },
   "telegram-context": { title: "Telegram screen", detail: "The open Telegram chat, when signed in" },
   "slack-context": { title: "Slack screen", detail: "The open Slack channel or thread, when signed in" },
   "signal-context": { title: "Signal screen", detail: "The open Signal chat, when linked" },

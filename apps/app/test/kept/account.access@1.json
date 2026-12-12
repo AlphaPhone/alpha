@@ -1,19 +1,21 @@
 {
   "key": "alpha/app/account/access@1",
   "spec": "spec/app/account/access.md",
-  "shape": "01bd33ee9370218a",
+  "shape": "cad510645b2d0c8f",
   "sealed": {
-    "shape": "01bd33ee9370218a",
-    "state": "f3e3f8b34912ca27"
+    "shape": "cad510645b2d0c8f",
+    "state": "91734b8deb2fd536"
   },
   "state": {
     "known": {
       "mail": true,
-      "calendar": false
+      "calendar": false,
+      "drive": false
     },
     "unsure": {
       "mail": false,
-      "calendar": true
+      "calendar": true,
+      "drive": false
     },
     "read": {
       "status": "Loaded",
@@ -25,5 +27,47 @@
   },
   "kept": [
     "ticket"
+  ],
+  "earlier": [
+    {
+      "from": "initial",
+      "until": "6cb26008e (#2894)",
+      "state": {
+        "known": {
+          "mail": true,
+          "calendar": false
+        },
+        "unsure": {
+          "mail": false,
+          "calendar": true
+        },
+        "read": {
+          "status": "Loaded",
+          "ticket": 1
+        },
+        "saving": true,
+        "ticket": 1,
+        "trouble": "Fine"
+      },
+      "reads": {
+        "known": {
+          "mail": true,
+          "calendar": true,
+          "drive": true
+        },
+        "unsure": {
+          "mail": false,
+          "calendar": false,
+          "drive": false
+        },
+        "read": {
+          "status": "Loaded",
+          "ticket": 4
+        },
+        "saving": false,
+        "ticket": 1,
+        "trouble": "Fine"
+      }
+    }
   ]
 }

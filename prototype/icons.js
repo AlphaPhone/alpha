@@ -165,9 +165,115 @@ const PATHS = {
   bellOff: '<path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/>',
   smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/>',
   transfer: '<path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/>',
+
+  /* Google Drive Navigation, Overflow & Editor Toolbar Icons */
+  menu: '<line x1="3" x2="21" y1="6" y2="6"/><line x1="3" x2="21" y1="12" y2="12"/><line x1="3" x2="21" y1="18" y2="18"/>',
+  moreVertical: '<circle cx="12" cy="5" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.4" fill="currentColor" stroke="none"/>',
+  home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1z"/>',
+  homeFilled: '<path fill="currentColor" stroke="none" d="M12 2.5 2.5 10.2V20a1.5 1.5 0 0 0 1.5 1.5h5.5v-6.5h5v6.5H20a1.5 1.5 0 0 0 1.5-1.5v-9.8L12 2.5z"/>',
+  starFilled: '<polygon fill="currentColor" stroke="currentColor" points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>',
+  usersFilled: '<path fill="currentColor" stroke="none" d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-3.8 0-7 1.9-7 4.5V20h14v-2.5C16 14.9 12.8 13 9 13zm7.5-2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4zm.5 2.1c-.9 0-1.7.2-2.4.5 1.4 1 2.4 2.4 2.4 4.1V20h5v-2.2c0-2.4-2.4-4.7-5-4.7z"/>',
+  folderFilled: '<path fill="currentColor" stroke="none" d="M3.5 5A1.5 1.5 0 0 0 2 6.5v11A1.5 1.5 0 0 0 3.5 19h17a1.5 1.5 0 0 0 1.5-1.5V9a1.5 1.5 0 0 0-1.5-1.5h-8.1l-2-2A1.5 1.5 0 0 0 9.35 5H3.5z"/>',
+  offlinePin: '<circle cx="12" cy="11" r="8"/><path d="m8.8 11.2 2.1 2.1 4.3-4.3"/><line x1="7" x2="17" y1="21" y2="21"/>',
+  cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
+  report: '<polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+  comment: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="8" x2="16" y1="9" y2="9"/><line x1="8" x2="13" y1="13" y2="13"/>',
+  driveMove: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 10l3 3-3 3"/><path d="M9 13h6"/>',
+  redo: '<path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13"/>',
+  bold: '<path d="M6 4h8a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z"/><path d="M6 12h9a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z"/>',
+  italic: '<line x1="19" x2="10" y1="4" y2="4"/><line x1="14" x2="5" y1="20" y2="20"/><line x1="15" x2="9" y1="4" y2="20"/>',
+  underline: '<path d="M6 4v6a6 6 0 0 0 12 0V4"/><line x1="4" x2="20" y1="20" y2="20"/>',
+  strikethrough: '<path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" x2="20" y1="12" y2="12"/>',
+  alignLeft: '<line x1="3" x2="21" y1="6" y2="6"/><line x1="3" x2="15" y1="12" y2="12"/><line x1="3" x2="18" y1="18" y2="18"/>',
+  alignCenter: '<line x1="3" x2="21" y1="6" y2="6"/><line x1="6" x2="18" y1="12" y2="12"/><line x1="4" x2="20" y1="18" y2="18"/>',
+  alignRight: '<line x1="3" x2="21" y1="6" y2="6"/><line x1="9" x2="21" y1="12" y2="12"/><line x1="6" x2="21" y1="18" y2="18"/>',
+  listBullets: '<line x1="9" x2="20" y1="6" y2="6"/><line x1="9" x2="20" y1="12" y2="12"/><line x1="9" x2="20" y1="18" y2="18"/><circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/>',
+  listNumbers: '<line x1="10" x2="20" y1="6" y2="6"/><line x1="10" x2="20" y1="12" y2="12"/><line x1="10" x2="20" y1="18" y2="18"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/>',
+  indentInc: '<polyline points="3 8 7 12 3 16"/><line x1="21" x2="11" y1="6" y2="6"/><line x1="21" x2="11" y1="12" y2="12"/><line x1="21" x2="11" y1="18" y2="18"/>',
+  indentDec: '<polyline points="7 8 3 12 7 16"/><line x1="21" x2="11" y1="6" y2="6"/><line x1="21" x2="11" y1="12" y2="12"/><line x1="21" x2="11" y1="18" y2="18"/>',
+  textFormat: '<path d="M5 17 10.5 4h3L19 17"/><line x1="7.5" x2="16.5" y1="13" y2="13"/><line x1="4" x2="20" y1="21" y2="21"/>',
+  highlight: '<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>',
+  table: '<rect width="18" height="18" x="3" y="3" rx="2"/><line x1="3" x2="21" y1="9" y2="9"/><line x1="3" x2="21" y1="15" y2="15"/><line x1="9" x2="9" y1="3" y2="21"/><line x1="15" x2="15" y1="3" y2="21"/>',
+  captions: '<rect width="20" height="14" x="2" y="5" rx="2"/><path d="M10 10.5a2 2 0 1 0 0 3"/><path d="M16 10.5a2 2 0 1 0 0 3"/>',
+  rewind10: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><text x="12" y="15.5" text-anchor="middle" font-size="7" font-weight="700" fill="currentColor" stroke="none">10</text>',
+  forward10: '<path d="M21 12a9 9 0 1 1-9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><text x="12" y="15.5" text-anchor="middle" font-size="7" font-weight="700" fill="currentColor" stroke="none">10</text>',
+  code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+  wrapText: '<line x1="3" x2="21" y1="6" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" x2="10" y1="18" y2="18"/>',
+  present: '<rect width="20" height="14" x="2" y="3" rx="2"/><polygon points="10 7.5 15.5 10 10 12.5 10 7.5" fill="currentColor" stroke="none"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>',
+  layout: '<rect width="18" height="18" x="3" y="3" rx="2"/><line x1="3" x2="21" y1="9" y2="9"/><line x1="9" x2="9" y1="9" y2="21"/>',
+  speakerNotes: '<rect width="18" height="18" x="3" y="3" rx="2"/><line x1="3" x2="21" y1="14" y2="14"/><line x1="7" x2="17" y1="17.5" y2="17.5"/>',
+  restore: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+  music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  printer: '<polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect width="12" height="8" x="6" y="14"/>',
+  shortcut: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 15a4 4 0 0 1 4-4h2"/><polyline points="16 9 18 11 16 13"/>',
+};
+
+/** Official multicolor Google Drive & Workspace file-type inline SVGs (zero base64) */
+const COLOR_SVGS = {
+  drive: `<svg aria-hidden="true" viewBox="0 0 87.3 78" class="__CLS__">
+    <path fill="#0066DA" d="M6.6 66.85l3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8H0c0 1.55.4 3.1 1.2 4.5l5.4 9.35z"/>
+    <path fill="#00AC47" d="M43.65 25L29.9 1.2c-1.35.8-2.5 1.9-3.3 3.3L1.2 48.5A9.06 9.06 0 0 0 0 53h27.5L43.65 25z"/>
+    <path fill="#EA4335" d="M73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5H59.8l5.85 11.5 7.9 12.3z"/>
+    <path fill="#00832D" d="M43.65 25L57.4 1.2c-1.35-.8-2.9-1.2-4.5-1.2H34.4c-1.6 0-3.15.45-4.5 1.2L43.65 25z"/>
+    <path fill="#2684FC" d="M59.8 53H27.5L13.75 76.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2L59.8 53z"/>
+    <path fill="#FFBA00" d="M73.4 26.5l-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3L43.65 25 59.8 53h27.45c0-1.55-.4-3.1-1.2-4.5l-12.65-22z"/>
+  </svg>`,
+  gdoc: `<svg aria-hidden="true" viewBox="0 0 24 24" class="__CLS__">
+    <path fill="#4285F4" d="M6 2a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6H6z"/>
+    <path fill="#A1C2FA" d="M14 2v6h6l-6-6z"/>
+    <rect x="7.5" y="11" width="9" height="1.6" rx="0.8" fill="#FFFFFF"/>
+    <rect x="7.5" y="14.2" width="9" height="1.6" rx="0.8" fill="#FFFFFF"/>
+    <rect x="7.5" y="17.4" width="6" height="1.6" rx="0.8" fill="#FFFFFF"/>
+  </svg>`,
+  gsheet: `<svg aria-hidden="true" viewBox="0 0 24 24" class="__CLS__">
+    <path fill="#0F9D58" d="M6 2a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6H6z"/>
+    <path fill="#87CEAC" d="M14 2v6h6l-6-6z"/>
+    <path fill="none" stroke="#FFFFFF" stroke-width="1.4" d="M7.5 11.2h9v7.2h-9zM7.5 14.8h9M11.6 11.2v7.2"/>
+  </svg>`,
+  gslide: `<svg aria-hidden="true" viewBox="0 0 24 24" class="__CLS__">
+    <path fill="#F4B400" d="M6 2a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6H6z"/>
+    <path fill="#FADA80" d="M14 2v6h6l-6-6z"/>
+    <rect x="7.2" y="11.2" width="9.6" height="6.8" rx="1" fill="none" stroke="#FFFFFF" stroke-width="1.5"/>
+    <rect x="9.2" y="13.2" width="5.6" height="2.8" rx="0.5" fill="#FFFFFF"/>
+  </svg>`,
+  gpdf: `<svg aria-hidden="true" viewBox="0 0 24 24" class="__CLS__">
+    <rect x="3" y="3" width="18" height="18" rx="3" fill="#EA4335"/>
+    <text x="12" y="14.8" text-anchor="middle" fill="#FFFFFF" font-family="var(--font-sans)" font-size="6.8" font-weight="800" letter-spacing="0.2">PDF</text>
+  </svg>`,
+  gimage: `<svg aria-hidden="true" viewBox="0 0 24 24" class="__CLS__">
+    <rect x="3" y="3" width="18" height="18" rx="3" fill="#EA4335"/>
+    <circle cx="8.8" cy="8.8" r="1.8" fill="#FFFFFF"/>
+    <path fill="#FFFFFF" d="M5.5 17.5 10 12.2l3 3.4 2.4-2.6 3.1 4.5H5.5z"/>
+  </svg>`,
+  gvideo: `<svg aria-hidden="true" viewBox="0 0 24 24" class="__CLS__">
+    <rect x="3" y="4" width="18" height="16" rx="3" fill="#EA4335"/>
+    <polygon points="10,8.5 16.5,12 10,15.5" fill="#FFFFFF"/>
+  </svg>`,
+  gaudio: `<svg aria-hidden="true" viewBox="0 0 24 24" class="__CLS__">
+    <rect x="3" y="3" width="18" height="18" rx="3" fill="#EA4335"/>
+    <path fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" d="M7.5 14v-2a4.5 4.5 0 0 1 9 0v2"/>
+    <rect x="6.5" y="13" width="2.4" height="4.2" rx="1" fill="#FFFFFF"/>
+    <rect x="15.1" y="13" width="2.4" height="4.2" rx="1" fill="#FFFFFF"/>
+  </svg>`,
+  gfolder: `<svg aria-hidden="true" viewBox="0 0 24 24" class="__CLS__">
+    <path fill="var(--drv-folder, #5F6368)" d="M3.5 5A1.5 1.5 0 0 0 2 6.5v11A1.5 1.5 0 0 0 3.5 19h17a1.5 1.5 0 0 0 1.5-1.5V9a1.5 1.5 0 0 0-1.5-1.5h-8.1l-2-2A1.5 1.5 0 0 0 9.35 5H3.5z"/>
+  </svg>`,
+  gfolderShared: `<svg aria-hidden="true" viewBox="0 0 24 24" class="__CLS__">
+    <path fill="var(--drv-folder, #5F6368)" d="M3.5 5A1.5 1.5 0 0 0 2 6.5v11A1.5 1.5 0 0 0 3.5 19h17a1.5 1.5 0 0 0 1.5-1.5V9a1.5 1.5 0 0 0-1.5-1.5h-8.1l-2-2A1.5 1.5 0 0 0 9.35 5H3.5z"/>
+    <circle cx="15.5" cy="12" r="1.7" fill="#FFFFFF"/>
+    <path fill="#FFFFFF" d="M12.5 16.8c0-1.5 1.3-2.5 3-2.5s3 1 3 2.5H12.5z"/>
+  </svg>`,
+  gtext: `<svg aria-hidden="true" viewBox="0 0 24 24" class="__CLS__">
+    <path fill="#5F6368" d="M6 2a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6H6z"/>
+    <path fill="#BDC1C6" d="M14 2v6h6l-6-6z"/>
+    <path fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="m10 12.2-2.2 2.3L10 16.8M14 12.2l2.2 2.3L14 16.8"/>
+  </svg>`,
 };
 
 function icon(name, cls = "ico") {
+  if (COLOR_SVGS[name]) {
+    return COLOR_SVGS[name].replace("__CLS__", cls);
+  }
   const body = PATHS[name] || PATHS.grid;
   return `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" class="${cls}">${body}</svg>`;
 }
@@ -219,5 +325,5 @@ P.voiceStopIcon = voiceStopIcon;
 P.svgAvatar = svgAvatar;
 P.icon = icon;
 P.signalQrSvg = signalQrSvg;
-P.ICON_NAMES = Object.keys(PATHS);
+P.ICON_NAMES = [...Object.keys(PATHS), ...Object.keys(COLOR_SVGS)];
 })();

@@ -205,21 +205,36 @@ class NotesLogicTest {
         val store = createStore(persistence, initialSeedNotes = fixtureNotes())
         val assistant = Any()
         val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
-        val editorDrawn = CompletableDeferred<NotesScreenFrame?>()
+        val drawn = Channel<NotesScreenFrame?>()
         val frames = NotesScreenFrames { state, control ->
-            editorDrawn.await()?.let { it.state === state && control in it.visible } == true
+            drawn.receive()?.let { it.state === state && control in it.visible } == true
         }
-        var placed = emptySet<NotesScreenControl>()
+        val toolbar = setOf<NotesScreenControl>(NotesScreenControl.SEARCH, NotesScreenControl.LIST_OPTIONS, NotesScreenControl.NEW_NOTE)
+        var placed = toolbar
         fun frame() = frames.capture(store.uiState.value, placed)
         fun offer() = actions.offer(assistant, frame())
         suspend fun perform(caller: Any, id: String, input: ScreenInput) =
             requireNotNull(actions.perform(caller, frame(), id, input))
         fun ScreenActions.Offer.target(role: String) = targets.single { it.role == role }
-        fun ScreenActions.Offer.layoutTarget() = targets.single { it.label == "Single column view" || it.label == "Grid view" }
+        fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
+        fun press(id: String) = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(assistant, id, ScreenInput.Press)
+        }
         var searchDrawing: SearchPillDrawing? = SearchPillDrawing("", emptyHintVisible = true)
         val pill = MountedSearchPill { searchDrawing }
         frames.searchPills.foregroundChanged(true)
+        val initial = requireNotNull(offer())
+        assertTrue(initial.targets.none { it.role == "field" || it.label == "Grid view" })
+        frames.listCoverChanged(NotesListCover.BLOCKED, true)
+        assertNull(offer())
+        frames.listCoverChanged(NotesListCover.BLOCKED, false)
+        assertFalse(perform(assistant, initial.id("Search notes"), ScreenInput.Press))
+        val expanding = press(requireNotNull(offer()).id("Search notes"))
+        assertFalse(expanding.isCompleted)
+        placed = setOf(NotesScreenControl.CLOSE_SEARCH)
         frames.searchPills.placed(pill, true)
+        drawn.send(frame())
+        assertTrue(expanding.await())
         val list = requireNotNull(offer())
         assertEquals(list, offer())
 
@@ -257,23 +272,145 @@ class NotesLogicTest {
         frames.searchPills.foregroundChanged(true)
         val filteredList = requireNotNull(offer())
         store.openNote("note-groceries")
-        assertFalse(perform(assistant, filteredList.layoutTarget().id, ScreenInput.Press))
-        store.closeEditor()
-        assertFalse(perform(assistant, filteredList.layoutTarget().id, ScreenInput.Press))
-        assertFalse(store.uiState.value.isGridMode)
-
-        store.openNote("note-groceries")
+        assertFalse(perform(assistant, filteredList.id("Close search"), ScreenInput.Press))
         assertNull(offer())
         store.closeEditor()
-        val reopened = requireNotNull(offer())
-        assertTrue(perform(assistant, reopened.layoutTarget().id, ScreenInput.Press))
+        assertFalse(perform(assistant, filteredList.id("Close search"), ScreenInput.Press))
+        val closing = press(requireNotNull(offer()).id("Close search"))
+        assertEquals("", store.uiState.value.searchQuery)
+        assertFalse(closing.isCompleted)
+        frames.searchPills.placed(pill, false)
+        placed = toolbar
+        drawn.send(frame())
+        assertTrue(closing.await())
+
+        suspend fun openOptions(all: Boolean = false): ScreenActions.Offer {
+            val opening = press(requireNotNull(offer()).id("Notes options"))
+            assertNull(offer())
+            frames.listCoverChanged(NotesListMode.OPTIONS, true)
+            assertNull(offer())
+            val layout = NotesScreenControl.Layout(store.uiState.value.isGridMode)
+            placed = toolbar + layout
+            if (all) placed = placed + NotesScreenControl.SELECT + NotesScreenControl.NEW_FOLDER + NotesScreenControl.TRASH
+            drawn.send(frame())
+            assertTrue(opening.await())
+            return requireNotNull(offer()).also {
+                assertEquals("notes-list-options", it.layer)
+                val expected = if (all) setOf("Select", "New folder", "Recently deleted", layout.label) else setOf(layout.label)
+                assertEquals(expected, it.targets.map { target -> target.label }.toSet())
+                assertEquals(expected.size, it.targets.size)
+            }
+        }
+        suspend fun chooseLayout(id: String) {
+            val switching = press(id)
+            assertFalse(switching.isCompleted)
+            assertNull(offer())
+            placed = toolbar
+            frames.listCoverChanged(NotesListMode.OPTIONS, false)
+            drawn.send(frame())
+            assertTrue(switching.await())
+        }
+        val staleLayout = openOptions().id("Grid view")
+        store.openNote("note-groceries")
+        frames.listCoverChanged(NotesListMode.OPTIONS, false)
+        assertFalse(perform(assistant, staleLayout, ScreenInput.Press))
+        store.closeEditor()
+        placed = toolbar
+        val reopened = openOptions()
+        assertFalse(perform(assistant, staleLayout, ScreenInput.Press))
+        assertFalse(store.uiState.value.isGridMode)
+        chooseLayout(reopened.id("Grid view"))
         assertTrue(store.uiState.value.isGridMode)
-        val gridView = requireNotNull(offer())
-        assertEquals("Single column view", gridView.layoutTarget().label)
-        assertFalse(perform(assistant, reopened.layoutTarget().id, ScreenInput.Press))
-        assertTrue(perform(assistant, gridView.layoutTarget().id, ScreenInput.Press))
+        val gridView = openOptions()
+        assertFalse(perform(assistant, reopened.id("Grid view"), ScreenInput.Press))
+        chooseLayout(gridView.id("List view"))
         assertFalse(store.uiState.value.isGridMode)
 
+        fun swapCover(old: NotesListCover) {
+            val panel = store.uiState.value.listMode as NotesListMode.Panel
+            frames.listCoverChanged(panel, true)
+            assertNull(offer())
+            frames.listCoverChanged(old, false)
+            val snapshot = NotesContextBuilder.fromState(store.uiState.value)
+            assertEquals(panel.heading, snapshot.summary)
+            assertTrue(snapshot.metadata.isEmpty())
+            assertNull(snapshot.focusedEntityId)
+        }
+        suspend fun enterOption(label: String, vararg controls: NotesScreenControl): ScreenActions.Offer {
+            val entering = press(openOptions(all = true).id(label))
+            placed = toolbar + controls.toSet()
+            swapCover(NotesListMode.OPTIONS)
+            assertFalse(entering.isCompleted)
+            drawn.send(frame())
+            assertTrue(entering.await())
+            return requireNotNull(offer())
+        }
+        suspend fun returnToList(id: String) {
+            val panel = store.uiState.value.listMode as NotesListMode.Panel
+            val leaving = press(id)
+            placed = toolbar
+            assertNull(offer())
+            frames.listCoverChanged(panel, false)
+            drawn.send(frame())
+            assertTrue(leaving.await())
+        }
+
+        val saved = persistence.loadAll()
+        val emptySelection = enterOption("Select", NotesScreenControl.DONE)
+        assertEquals("notes-selection", emptySelection.layer)
+        val done = emptySelection.targets.single()
+        val selecting = store.uiState.value.listMode
+        val selected = NotesListMode.Selecting(setOf("note-groceries"))
+        store.showListMode(selected)
+        swapCover(selecting as NotesListMode.Selecting)
+        assertNull(offer())
+        assertFalse(perform(assistant, done.id, ScreenInput.Press))
+        store.showListMode(NotesListMode.Selecting())
+        swapCover(selected)
+        returnToList(requireNotNull(offer()).id("Done"))
+
+        val trash = enterOption("Recently deleted", NotesScreenControl.TRASH_HEADING)
+        assertEquals("notes-trash", trash.layer)
+        val heading = trash.targets.single()
+        assertEquals("heading", heading.role)
+        assertFalse(perform(assistant, heading.id, ScreenInput.Press))
+        assertFalse(perform(assistant, heading.id, ScreenInput.Fill("private")))
+        store.showListMode(NotesListMode.LIST)
+        placed = toolbar
+        assertNull(offer())
+        frames.listCoverChanged(NotesListMode.TRASH, false)
+
+        suspend fun newFolder() = enterOption("New folder", NotesScreenControl.FOLDER_NAME, NotesScreenControl.CANCEL)
+        val draft = newFolder()
+        assertEquals("notes-folder-draft", draft.layer)
+        assertEquals(setOf("Folder name", "Cancel"), draft.targets.map { it.label }.toSet())
+        val field = draft.target("field").id
+        val initialDraft = store.uiState.value.listMode as NotesListMode.NewFolder
+        val name = "  Private plans  "
+        val editing = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(assistant, field, ScreenInput.Fill(name))
+        }
+        assertEquals(name, (store.uiState.value.listMode as NotesListMode.NewFolder).name)
+        assertNull(offer())
+        swapCover(initialDraft)
+        assertFalse(editing.isCompleted)
+        drawn.send(frame())
+        assertTrue(editing.await())
+        val edited = requireNotNull(offer())
+        assertFalse(perform(assistant, draft.id("Cancel"), ScreenInput.Press))
+        assertTrue(persistence.loadFolders().isEmpty())
+        returnToList(edited.id("Cancel"))
+        val fresh = newFolder()
+        assertFalse(perform(assistant, field, ScreenInput.Fill("stale")))
+        assertFalse(perform(assistant, edited.id("Cancel"), ScreenInput.Press))
+        assertEquals("", (store.uiState.value.listMode as NotesListMode.NewFolder).name)
+        returnToList(fresh.id("Cancel"))
+        assertTrue(persistence.loadFolders().isEmpty())
+        assertEquals(saved, persistence.loadAll())
+
+        store.updateSearch("sourdough")
+        placed = setOf(NotesScreenControl.CLOSE_SEARCH)
+        frames.searchPills.placed(pill, true)
         val beforePause = requireNotNull(offer())
         actions.invalidate()
         assertFalse(perform(assistant, beforePause.target("field").id, ScreenInput.Fill("")))
@@ -351,7 +488,7 @@ class NotesLogicTest {
         val wire = context.toBoundedSnapshotJson()
         assertTrue(listOf(second.id, second.title, second.body).none { wire.contains(it) })
         placed = setOf(NotesScreenControl.BACK)
-        editorDrawn.complete(frame())
+        drawn.send(frame())
         assertTrue(opened.await())
         store.closeEditor()
         assertEquals(beforeOpen, persistence.loadAll())
@@ -370,7 +507,7 @@ class NotesLogicTest {
         var menuReceipt = CompletableDeferred<NotesScreenFrame?>()
         val frames = NotesScreenFrames { state, control ->
             when (control) {
-                NotesScreenControl.MORE_OPTIONS, NotesScreenControl.CLOSE_OPTIONS ->
+                NotesScreenControl.MORE_OPTIONS, NotesScreenControl.CLOSE_OPTIONS, NotesScreenControl.OPTIONS_DRAWN ->
                     menuReceipt.await()?.let { it.state === state && control in it.visible } == true
                 is NotesScreenControl.Tint -> drawTint && state.editingNote?.tint == control.tint
                 is NotesScreenControl.ChecklistToggle -> control == drawnToggle &&
@@ -378,7 +515,7 @@ class NotesLogicTest {
                 else -> false
             }
         }
-        var placed: Set<NotesScreenControl> = setOf(NotesScreenControl.NEW_NOTE)
+        var placed: Set<NotesScreenControl> = setOf(NotesScreenControl.NEW_NOTE, NotesScreenControl.LIST_OPTIONS)
         var placedOptions: NotesScreenCover.Options? = null
         fun frame() = frames.capture(store.uiState.value, placed, placedOptions)
         fun offer() = actions.offer(assistant, frame())
@@ -386,7 +523,20 @@ class NotesLogicTest {
         fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
 
         val list = requireNotNull(offer())
-        assertTrue(perform(list.id("New note"), ScreenInput.Press))
+        assertEquals(listOf("Notes options", "New note"), list.targets.map { it.label })
+        val toolbar = placed
+        val options = async(start = CoroutineStart.UNDISPATCHED) { perform(list.id("Notes options"), ScreenInput.Press) }
+        frames.listCoverChanged(NotesListMode.OPTIONS, true)
+        placed = toolbar + NotesScreenControl.NEW_FOLDER + NotesScreenControl.TRASH
+        menuReceipt.complete(frame())
+        assertTrue(options.await())
+        assertEquals(listOf("New folder", "Recently deleted"), requireNotNull(offer()).targets.map { it.label })
+        store.showListMode(NotesListMode.LIST)
+        frames.listCoverChanged(NotesListMode.OPTIONS, false)
+        placed = toolbar
+        menuReceipt = CompletableDeferred()
+        assertFalse(perform(list.id("New note"), ScreenInput.Press))
+        assertTrue(perform(requireNotNull(offer()).id("New note"), ScreenInput.Press))
         val noteId = requireNotNull(store.uiState.value.editingNoteId)
         assertTrue(persistence.loadAll().any { it.id == noteId })
         placed = setOf(NotesScreenControl.BACK, NotesScreenControl.MORE_OPTIONS, NotesScreenControl.TITLE)
@@ -1115,5 +1265,29 @@ class NotesLogicTest {
         )
         assertTrue(NotesAgentOpenHandler.apply(store, restoreNote))
         assertTrue(store.uiState.value.notes.any { it.id == "note-packing" })
+    }
+
+    @Test
+    fun notesHomeBackActionPrioritizesMultiSelectThenSearchBeforeExiting() {
+        assertEquals(
+            NotesHomeBackAction.CLEAR_SELECTION,
+            resolveNotesHomeBackAction(isSelecting = true, searchExpanded = true, searchQuery = "trip"),
+        )
+        assertEquals(
+            NotesHomeBackAction.CLEAR_SELECTION,
+            resolveNotesHomeBackAction(isSelecting = true, searchExpanded = false, searchQuery = ""),
+        )
+        assertEquals(
+            NotesHomeBackAction.CLOSE_SEARCH,
+            resolveNotesHomeBackAction(isSelecting = false, searchExpanded = true, searchQuery = ""),
+        )
+        assertEquals(
+            NotesHomeBackAction.CLOSE_SEARCH,
+            resolveNotesHomeBackAction(isSelecting = false, searchExpanded = false, searchQuery = "groceries"),
+        )
+        assertEquals(
+            NotesHomeBackAction.PASS_THROUGH,
+            resolveNotesHomeBackAction(isSelecting = false, searchExpanded = false, searchQuery = ""),
+        )
     }
 }

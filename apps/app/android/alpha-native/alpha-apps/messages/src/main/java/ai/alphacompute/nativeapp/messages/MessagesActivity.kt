@@ -47,7 +47,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     private var smsChangeJob: Job? = null
     private val smsContentObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) {
-            store.refreshFromSystemTelephony()
+            store.refreshFromSystemTelephony(markActiveThreadRead = isActivityResumed)
         }
     }
 
@@ -89,8 +89,15 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                     }
                 }
 
-                BackHandler(enabled = uiState.activeThreadId != null && uiState.attachmentVisit == null) {
-                    store.closeThread()
+                BackHandler(
+                    enabled = (uiState.activeThreadId != null && uiState.attachmentVisit == null) ||
+                        (uiState.activeThreadId == null && uiState.newChatDraft == null && uiState.searchQuery.isNotEmpty()),
+                ) {
+                    if (uiState.activeThreadId != null) {
+                        store.closeThread()
+                    } else if (uiState.searchQuery.isNotEmpty()) {
+                        store.updateSearch("")
+                    }
                 }
 
                 MessagesScreen(
@@ -156,7 +163,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
         smsChangeJob?.cancel()
         smsChangeJob = lifecycleScope.launch {
             SmsStoreChangeBus.events.collect {
-                store.refreshFromSystemTelephony()
+                store.refreshFromSystemTelephony(markActiveThreadRead = isActivityResumed)
             }
         }
     }
@@ -166,7 +173,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
         isActivityResumed = true
         contactPhotoLoader.clearMisses()
         registerSmsObserver()
-        store.refreshFromSystemTelephony()
+        store.refreshFromSystemTelephony(markActiveThreadRead = true)
     }
 
     override fun onPause() {

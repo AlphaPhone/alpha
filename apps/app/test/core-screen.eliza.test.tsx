@@ -22,16 +22,18 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let layout = "Grid view";
   let search = "";
   let view: "notes" | "workflows" | "files" | "slack" | "telegram" | "maps" | "messages" = "notes";
-  let notesEditor = false;
+  let notesPanel: "list" | "editor" | "folder" = "list";
   let askFirst = true;
   let noteTitle = "Existing draft kept on the phone";
   const draftThrough = {
+    notes: { label: "Folder name", layer: "notes-folder-draft", noun: "folder name" },
     slack: { label: "Message", layer: "slack-composer", noun: "message" },
     telegram: { label: "Message", layer: "telegram-composer", noun: "message" },
     maps: { label: "Place name", layer: "maps-place-name", noun: "place name" },
     messages: { label: "Message (optional)", layer: "messages-new-conversation", noun: "message" },
   } as const;
-  const currentDraft = () => view === "slack" || view === "telegram" || view === "maps" || view === "messages" ? draftThrough[view] : undefined;
+  const currentDraft = () => view === "files" || view === "workflows" || (view === "notes" && notesPanel !== "folder")
+    ? undefined : draftThrough[view];
   let draft: string;
   let prompts = false;
   const draftName = "Reviewed Core folder";
@@ -80,17 +82,20 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
           revision: actions.length + 1, lease, actionable: [0],
           controls: [
             { role: "option", label: "Prompts" },
-            { role: "option", label: "All types" },
+            { role: "option", label: "All types", value: "selected" },
           ],
         } : activeDraft ? {
           view, layer: activeDraft.layer, revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
           controls: [{ role: "field", label: activeDraft.label, consequence: "destructive" }],
-        } : notesEditor ? {
+        } : notesPanel === "editor" ? {
           view: "notes", layer: "notes-editor", revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
           controls: [{ role: "field", label: "Title", value: noteTitle, consequence: "outward" }],
+        } : layout === "Grid view" ? {
+          view: "notes", layer: "notes-list-options", revision: actions.length + 1, lease,
+          controls: [{ role: "button", label: layout }],
         } : {
           view: "notes", layer: "notes-list", revision: actions.length + 1, lease,
-          controls: [{ role: "button", label: layout }, { role: "field", label: "Search your notes" }],
+          controls: [{ role: "field", label: "Search your notes" }, { role: "button", label: "Close search" }],
         } });
       },
       performNativeScreenAction: (asked: { lease: string; role: string; label: string; value?: string }) => {
@@ -99,8 +104,8 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         lease = "";
         if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
         else if (asked.role === "field" && asked.label === currentDraft()?.label && asked.value !== undefined) draft = asked.value;
-        else if (notesEditor && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
-        else if (asked.role === "button" && asked.label === layout) layout = "Single column view";
+        else if (notesPanel === "editor" && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
+        else if (asked.role === "button" && asked.label === layout) layout = "List view";
         else if (asked.role === "field" && asked.label === "Search your notes" && asked.value !== undefined) search = asked.value;
         else return Promise.resolve({ applied: false });
         return Promise.resolve({ applied: true });
@@ -125,7 +130,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     };
     await prompt("first", "Press Grid view", { type: "screen_press", label: "Grid view" });
     await onScreen(() => expect(replies.find((reply) => reply.id === "first" && reply.kind === "finished")?.text).toBe("Done."), 60_000);
-    expect(layout).toBe("Single column view");
+    expect(layout).toBe("List view");
     await prompt("second", "Fill Search your notes with Tokyo", { type: "screen_fill", label: "Search your notes", value: "Tokyo" }, "I couldn't fill the Notes field.");
     await onScreen(() => expect(approve).toBeDefined(), 60_000);
     expect(search).toBe("");
@@ -158,6 +163,9 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     await prompt("available", "Press Prompts", { type: "screen_press", label: "Prompts" });
     await onScreen(() => expect(replies.find(({ id, kind }) => id === "available" && kind === "finished")?.text).toBe("Done."), 60_000);
     expect(prompts).toBe(true);
+    const filters = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes("Press Prompts"));
+    expect(filters?.asked).toContain("workflows-filters");
+    expect(filters?.asked).toMatch(/"value"\s*:\s*"selected"/u);
     await prompt("observed", "Press All types", { type: "screen_press", label: "All types" });
     const observedReply = () => replies.find(({ id, kind }) => id === "observed" && kind !== "preview");
     await onScreen(() => expect(observedReply()).toBeDefined(), 60_000);
@@ -191,7 +199,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     for (const privateValue of [draftName, ...prepared]) expect(reviewTurn?.asked).not.toContain(privateValue);
 
     view = "notes";
-    notesEditor = true;
+    notesPanel = "editor";
     askFirst = false;
     const existingTitle = noteTitle;
     const title = "Draft from Ask Alpha";
@@ -212,7 +220,8 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(noteTurn?.asked).toContain("notes-editor");
     expect(noteTurn?.asked).not.toContain(existingTitle);
 
-    for (const app of ["slack", "telegram", "maps", "messages"] as const) {
+    notesPanel = "folder";
+    for (const app of ["notes", "slack", "telegram", "maps", "messages"] as const) {
       view = app;
       card = undefined;
       const previous = `Private ${app} draft`;
