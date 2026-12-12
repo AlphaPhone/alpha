@@ -208,10 +208,12 @@ function fieldUpdater(sign: Json, build: Json, prefix: string) {
   const apk = stored(updater.apk, prefix + "system-updater.apk", "system-updater.apk");
   const targets = stored(sign.targetFiles, prefix + "signed-target-files.zip", "signed-target-files.zip");
   const versionCode = number(updater.versionCode, "updater version");
-  if (!build.enrollment || !isDeepStrictEqual(build.enrollment, sign.enrollment) || updater.targetFilesSha256 !== targets.sha256 ||
+  if (!build.enrollment || !isDeepStrictEqual(build.enrollment, sign.enrollment)) throw new Error("Missing matching protected Pixel fleet enrollment");
+  if (!sign.finalImagePolicy) throw new Error("Missing final Pixel factory and OTA policy verification");
+  if (updater.targetFilesSha256 !== targets.sha256 ||
       updater.targetFilesSha256 !== record(sign.finalImagePolicy).targetFilesSha256 || updater.packageName !== "ai.eliza.systemupdater" ||
       versionCode <= 37 || versionCode > 2147483647 || apk.bytes > (16 << 20)) {
-    throw new Error("The retained updater differs from the enrolled signed Pixel");
+    throw new Error("The retained updater differs from the enrolled signed Pixel policy");
   }
   return { packageName: updater.packageName, certificateSha256: string(updater.signerSha256, sha, "updater certificate"),
     versionCode, sha256: apk.sha256, bytes: apk.bytes };
@@ -396,7 +398,8 @@ async function stageVerifiedPolicyRecord(dir: string, root: string, { build, sig
       record(data.certificates).releasekey !== cert || !isDeepStrictEqual(written.hosts, stableOsHosts)) {
     throw new Error("Applied Pixel updater enrollment differs from the fleet channel");
   }
-  if (input.systemUpdater && input.systemUpdater.certificateSha256 !== record(data.certificates).platform) {
+  if (!input.systemUpdater) throw new Error("Missing retained system updater from the enrolled signed Pixel");
+  if (input.systemUpdater.certificateSha256 !== record(data.certificates).platform) {
     throw new Error("The retained updater has a different platform certificate than the public OS");
   }
   const policies = record(data.macPermissions);
@@ -526,6 +529,20 @@ async function finalize(dir: string, root: string, publication: PixelPublication
 
 const pointerName = "alpha-os-update.json";
 
+function holdHistoricalDownload(root: string, historical: Release) {
+  const tag = "pixel-installation-notice-20261211";
+  const notice = findChannel(root, tag);
+  if (!notice || api("releases/" + notice.id).prerelease !== false || assets(notice).length) {
+    throw new Error("Historical Pixel image requires the asset-free installation notice as GitHub Latest");
+  }
+  const current = api("releases/latest");
+  if (current.id === notice.id && current.tag_name === tag) return;
+  if (current.id !== historical.id || current.tag_name !== historical.tag) throw new Error("GitHub Latest changed during historical readback");
+  api("releases/" + notice.id, { make_latest: "true" }, "PATCH");
+  const held = api("releases/latest");
+  if (held.id !== notice.id || held.tag_name !== tag || assets(notice).length) throw new Error("Pixel installation notice did not read back");
+}
+
 async function markLatestDownload(root: string, dir: string) {
   const query = `query($endCursor: String) {
     repository(owner: "AlphaPhone", name: "alpha") {
@@ -571,17 +588,22 @@ async function markLatestDownload(root: string, dir: string) {
     compareAssets(assets(channel).filter(file => file.name === otaFile.name), [otaFile], true);
   }
   compareAssets(files, expected, true);
-  if (item.isLatest === true && api("releases/latest").id === release.id) return;
-  const checked = string(record(index.pixel).inputDefaultsTargetFilesSha256, sha, "latest keyboard and gesture input defaults evidence");
-  const signed = smallAsset(files, indexedFile(index.signedRecord).name).data;
-  if (checked !== record(signed.inputs).unsignedTargetFilesSha256) throw new Error("Latest keyboard and gesture check names different target files");
   const publication = await completedPublication(stablePublicationReceipts(storageToken), otaFile.sha256);
   const input = bundleInputs(publication);
-  if (!input.signedRecord || input.version !== index.version || input.source !== record(index.pixel).source || input.ota.url !== ota.url ||
-      !isDeepStrictEqual([index.fastboot, index.signedRecord, index.apk, index.avb].map(indexedFile),
-        [input.image, input.signedRecord, input.apk, input.avb].map(publicFile))) {
+  const pixel = record(index.pixel);
+  if (input.version !== index.version || publication.pins.launcher !== source || input.source !== pixel.source ||
+      pixel.run !== input.id || pixel.attempt !== input.attempt || pixel.signAttempt !== input.signAttempt ||
+      input.ota.url !== ota.url || input.ota.bytes !== otaFile.bytes ||
+      !isDeepStrictEqual(index.systemUpdater, input.systemUpdater) ||
+      pixel.inputDefaultsTargetFilesSha256 !== publication.build.inputDefaultsTargetFilesSha256 ||
+      !isDeepStrictEqual(index.signedRecord, input.signedRecord && publicFile(input.signedRecord)) ||
+      !isDeepStrictEqual([index.fastboot, index.apk, index.avb].map(indexedFile), [input.image, input.apk, input.avb].map(publicFile))) {
     throw new Error("Latest Pixel download differs from its protected stable publication");
   }
+  if (!input.systemUpdater) return holdHistoricalDownload(root, release);
+  const checked = string(pixel.inputDefaultsTargetFilesSha256, sha, "latest keyboard and gesture input defaults evidence");
+  const signed = smallAsset(files, indexedFile(index.signedRecord).name).data;
+  if (checked !== record(signed.inputs).unsignedTargetFilesSha256) throw new Error("Latest keyboard and gesture check names different target files");
   const work = await mkdtemp(path.join(dir, "latest-"));
   try {
     await stageVerifiedPolicyRecord(work, root, publication, input);
@@ -590,6 +612,7 @@ async function markLatestDownload(root: string, dir: string) {
       throw new Error("Latest Pixel factory parts differ from the verified signed image");
     }
   } finally { await rm(work, { recursive: true, force: true }); }
+  if (item.isLatest === true && api("releases/latest").id === release.id) return;
   api("releases/" + release.id, { make_latest: "true" }, "PATCH");
   const latest = api("releases/latest");
   if (latest.id !== release.id || latest.tag_name !== tag) throw new Error("GitHub Latest does not identify the newest numbered bundle");

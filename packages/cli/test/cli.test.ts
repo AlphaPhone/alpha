@@ -63,7 +63,7 @@ import {
   type ValidateReport,
   type WalkthroughReport,
 } from "../src/index.ts";
-import { createRecorder, parseJson } from "./helpers.ts";
+import { createRecorder, parseJson, parseJsonObject } from "./helpers.ts";
 
 const templateRoot = path.resolve(import.meta.dirname, "../../..");
 const mainPath = path.resolve(import.meta.dirname, "../src/main.ts");
@@ -531,6 +531,9 @@ sys.exit(2)
     schema: 1, outcome: "EnrollmentWritten", product: "alpha_stallion_phone", device: "stallion",
     manifestUrl: stableOsManifest, hosts: stableOsHosts, otaCertificateSha256: fleetCertificate,
   };
+  const retainedUpdater = (targetFilesSha256: string, apk: { object: string; bucket: string; generation: string; bytes: number; sha256: string }) => ({
+    packageName: "ai.eliza.systemupdater", versionCode: 123456, signerSha256: "4".repeat(64), targetFilesSha256, apk,
+  });
   const finalImagePolicy = (files: { targetFiles: { sha256: string }; image: { sha256: string }; ota: { sha256: string }; record: { sha256: string } }) => ({
     schema: 1, policyCount: 2, targetFilesSha256: files.targetFiles.sha256, factorySha256: files.image.sha256, otaSha256: files.ota.sha256,
     releaseRecordSha256: files.record.sha256, macPermissionsSha256: createHash("sha256").update(JSON.stringify({
@@ -574,7 +577,8 @@ sys.exit(2)
         record: stored(prefix + "release-record.json", Buffer.from(JSON.stringify({ build: { fingerprint }, macPermissions, certificates: { releasekey: fleetCertificate, platform: "4".repeat(64) }, inputs: { unsignedTargetFilesSha256: targetFiles.sha256 } }))),
         avb: stored(prefix + "avb_pkmd.bin", avb), ota: stored("signed/os-ota/" + digest(ota) + "/" + key + "/ota.zip", ota) };
       const signed = { ...shared, enrollment, ...(signAttempt ? { buildAttempt: buildAttempt ?? "1", signAttempt } : {}), schema: "alpha-pixel-signing/v1", fingerprint,
-        launcherSha256: digest(apk), ...files, finalImagePolicy: finalImagePolicy(files) };
+        launcherSha256: digest(apk), ...files, finalImagePolicy: finalImagePolicy(files),
+        systemUpdater: retainedUpdater(files.targetFiles.sha256, stored(prefix + "system-updater.apk", Buffer.from("field updater"))) };
       put("pins.json", { run, attempt: "1", signAttempt: signAttempt ?? "2", launcher: source, source: pixel, sdk, inventory, avb: digest(avb), otaObject: signed.ota.object, otaGeneration: "77" });
       put("manifest.json", { schema: 1, product: "alpha_stallion_phone", device: "stallion", sizeBytes: ota.length, sha256: digest(ota), buildFingerprint: fingerprint,
         url: "https://github.com/AlphaPhone/alpha/releases/download/os-pilot/approved.zip" });
@@ -669,12 +673,9 @@ sys.exit(2)
       expect((await execute("--check")).message).toContain("Different Pixel production attempt");
       const { signed: retriedSigned, build: retriedBuild } = prepare("77", { buildAttempt: "2", signAttempt: "3" });
       expect((await execute("--check")).code).toBe(0);
-      const fieldPackage = { packageName: "ai.eliza.systemupdater", versionCode: 123456, signerSha256: "4".repeat(64),
-        targetFilesSha256: retriedSigned.targetFiles.sha256,
-        apk: stored("pixel-builds/77/1/3/sign/system-updater.apk", Buffer.from("field updater")) };
-      put("sign-receipt.json", { ...retriedSigned, systemUpdater: fieldPackage });
-      expect((await execute("--check")).code).toBe(0);
-      put("sign-receipt.json", { ...retriedSigned, systemUpdater: { ...fieldPackage, targetFilesSha256: "0".repeat(64) } });
+      put("sign-receipt.json", { ...retriedSigned, systemUpdater: undefined });
+      expect((await execute("--check")).message).toContain("Missing retained system updater");
+      put("sign-receipt.json", { ...retriedSigned, systemUpdater: { ...retriedSigned.systemUpdater, targetFilesSha256: "0".repeat(64) } });
       expect((await execute("--check")).message).toContain("retained updater differs");
       put("sign-receipt.json", { ...retriedSigned, signAttempt: "2" });
       expect((await execute("--check")).message).toContain("Different Pixel production attempt");
@@ -808,7 +809,7 @@ sys.exit(2)
       status: "completed", conclusion: "success", run_attempt: 1, repository: repoRef, head_repository: repoRef, ...extra,
     });
     const githubFile = path.join(dir, "github.json");
-    type FakeRelease = { id: number; draft: boolean; target_commitish: string; tag_name: string; assets: { id: number; name: string; state: string; size: number; digest: string | null }[] };
+    type FakeRelease = { id: number; draft: boolean; prerelease?: boolean; target_commitish: string; tag_name: string; assets: { id: number; name: string; state: string; size: number; digest: string | null }[] };
     const readGithub = () => JSON.parse(fs.readFileSync(githubFile, "utf8")) as { last: number; latest?: number; writes: string[]; releases: FakeRelease[]; runs: Record<string, unknown>[] };
     const writeGithub = (state: ReturnType<typeof readGithub>) => fs.writeFileSync(githubFile, JSON.stringify(state));
     const gcs = new Map<string, Buffer>();
@@ -857,7 +858,7 @@ sys.exit(2)
       const signedTargetFiles = storeGcs(prefix + "signed-target-files.zip", Buffer.from(`signed-tf-${run}`));
       const delivery = { ...storeGcs(`delivered/31-1/alpha-phone-${version}.apk`, apk), number: version, public: false };
       const releaseRecord = storeGcs(prefix + "release-record.json", Buffer.from(JSON.stringify({
-        macPermissions, certificates: { releasekey: fleetCertificate }, inputs: { sourceLockSha256: inventory, unsignedTargetFilesSha256: targetFiles.sha256 },
+        macPermissions, certificates: { releasekey: fleetCertificate, platform: "4".repeat(64) }, inputs: { sourceLockSha256: inventory, unsignedTargetFilesSha256: targetFiles.sha256 },
         build: { fingerprint, dateUtc: timestamp },
         artifacts: { signedTargetFiles: { sha256: signedTargetFiles.sha256 }, ota: { sha256: otaSha, sizeBytes: otaBytesOverride ?? otaBytes.length, type: "full" } },
       })));
@@ -874,6 +875,7 @@ sys.exit(2)
         sign: {
           schema: "alpha-pixel-signing/v1", commit: pixel, sdkCommit: sdk, run, attempt: "1", buildNumber, fingerprint, launcherSha256: digest(apk),
           enrollment, ...signedFiles, finalImagePolicy: finalImagePolicy(signedFiles),
+          systemUpdater: retainedUpdater(signedTargetFiles.sha256, storeGcs(prefix + "system-updater.apk", Buffer.from("field updater"))),
         },
         manifest: {
           schema: 1, product: "alpha_stallion_phone", device: "stallion", buildFingerprint: fingerprint, buildTimestamp: timestamp,
@@ -992,7 +994,22 @@ sys.exit(2)
           rootDir: templateRoot, cwd: dir, io: captured.io });
         return { code, message: captured.err() + captured.out() };
       },
-      readGithub,
+      readGithub, writeGithub, storeGcs,
+      editBundle(version: number, change: (index: Record<string, unknown>, pixel: object, updater: object) => void) {
+        const state = readGithub();
+        const asset = state.releases.find(r => r.tag_name === "alpha-v" + version)?.assets.find(a => a.name === "alpha-release-bundle.json");
+        if (!asset) throw new Error("Missing published Pixel bundle fixture");
+        const file = path.join(dir, String(asset.id));
+        const index = parseJsonObject(fs.readFileSync(file, "utf8"));
+        const { pixel, systemUpdater } = index;
+        if (!pixel || typeof pixel !== "object" || !systemUpdater || typeof systemUpdater !== "object") throw new Error("Expected the qualified Pixel index");
+        change(index, pixel, systemUpdater);
+        const bytes = Buffer.from(JSON.stringify(index, null, 2) + "\n");
+        fs.writeFileSync(file, bytes);
+        asset.size = bytes.length;
+        asset.digest = "sha256:" + digest(bytes);
+        writeGithub(state);
+      },
       hasReservation: (parent: string) => gcs.has("pixel-stable-publications/v1/next/" + parent + ".json"),
       buildCandidate,
       runAppTool,
@@ -1043,6 +1060,11 @@ sys.exit(2)
           .rejects.toThrow(/input defaults evidence/);
         expect(readGithub().writes).toEqual(beforePolicyAdmission.writes);
       }
+      const missingUpdater = { ...first.publication, sign: { ...first.publication.sign, systemUpdater: undefined } };
+      await expect(stableRollout(dir, templateRoot, missingUpdater, first.localOta, { otaAssetName: first.assetName, runAppTool }))
+        .rejects.toThrow("Missing retained system updater");
+      expect(readGithub()).toEqual(beforePolicyAdmission);
+      expect(harness.hasReservation("genesis")).toBe(false);
       const proof = first.publication.sign.finalImagePolicy;
       if (!proof || typeof proof !== "object") throw new Error("Incomplete Pixel signing fixture");
       for (const invalid of [undefined, { ...proof, schema: 2 }, { ...proof, policyCount: 3 }, { ...proof, macPermissionsSha256: "f".repeat(64) },
@@ -1063,10 +1085,35 @@ sys.exit(2)
       expect(readGithub().releases.find(r => r.tag_name === "os-stable")?.assets.map(a => a.name)).toEqual(["alpha-os-update.json"]);
       const completedWrites = readGithub().writes;
       first.enrollmentFor({ ...fleetReceipt, outcome: "EnrollmentPlanned" });
-      await stableRollout(dir, templateRoot, first.publication, first.localOta, { otaAssetName: first.assetName, runAppTool });
+      await expect(stableRollout(dir, templateRoot, first.publication, first.localOta, { otaAssetName: first.assetName, runAppTool }))
+        .rejects.toThrow(/object digest differs|Truncated release file/);
       expect(readGithub().writes).toEqual(completedWrites);
       first.enrollmentFor(fleetReceipt);
 
+      const historical = { ...first.publication, sign: { ...first.publication.sign }, build: { ...first.publication.build },
+        manifest: parseJsonObject(fs.readFileSync(manifest1Out, "utf8")) };
+      delete historical.sign.systemUpdater;
+      delete historical.build.inputDefaultsTargetFilesSha256;
+      harness.storeGcs("pixel-stable-publications/v1/next/genesis.json", Buffer.from(JSON.stringify({
+        schema: 1, parent: "genesis", publication: historical,
+      })));
+      harness.editBundle(1009, (index, pixel) => { delete index.systemUpdater; Reflect.deleteProperty(pixel, "inputDefaultsTargetFilesSha256"); });
+      await expect(stableRollout(dir, templateRoot, historical, first.localOta, { runAppTool })).rejects.toThrow("asset-free installation notice");
+      expect(readGithub().writes).toEqual(completedWrites);
+      const held = readGithub();
+      const notice = { id: ++held.last, draft: false, prerelease: false, tag_name: "pixel-installation-notice-20261211", target_commitish: held.releases[0].target_commitish, assets: [] };
+      held.releases.push(notice);
+      harness.writeGithub(held);
+      await stableRollout(dir, templateRoot, historical, first.localOta, { runAppTool });
+      expect(readGithub().writes.slice(held.writes.length)).toEqual(["latest:" + notice.tag_name]);
+      expect(latestTag()).toBe(notice.tag_name);
+      held.latest = notice.id;
+      held.writes.push("latest:" + notice.tag_name);
+      harness.writeGithub({ ...held, releases: held.releases.map(r => r.id === notice.id ? { ...r, assets: [held.releases[0].assets[0]] } : r) });
+      await expect(stableRollout(dir, templateRoot, historical, first.localOta, { runAppTool })).rejects.toThrow("asset-free installation notice");
+      harness.writeGithub(held);
+      await stableRollout(dir, templateRoot, historical, first.localOta, { runAppTool });
+      expect(readGithub()).toEqual(held);
       expect((await harness.checkClaim(manifest1Out, "genesis")).code).toBe(1);
       const second = buildCandidate(1010, "78", 1796400002);
       const manifest2Out = path.join(dir, "pending-2.json");
@@ -1082,7 +1129,7 @@ sys.exit(2)
       expect(pointerAfterInterrupt).toBeDefined();
       const pointerDoc = JSON.parse(fs.readFileSync(path.join(dir, String(pointerAfterInterrupt?.id)), "utf8")) as { url: string };
       expect(pointerDoc.url).toBe(written1.url);
-      expect(latestTag()).toBe("alpha-v1009");
+      expect(latestTag()).toBe(notice.tag_name);
 
       const third = buildCandidate(1010, "79", 1796400003);
       const manifest3Out = path.join(dir, "published-3.json");
@@ -1107,6 +1154,22 @@ sys.exit(2)
       const late = buildCandidate(1008, "84", 1796400004);
       await stableRollout(dir, templateRoot, late.publication, late.localOta, { otaAssetName: late.assetName, runAppTool });
       expect(latestTag()).toBe("alpha-v1010");
+      const latestIndex = readGithub().releases.find(r => r.tag_name === "alpha-v1010")?.assets.find(a => a.name === "alpha-release-bundle.json");
+      if (!latestIndex) throw new Error("Missing selected Latest index");
+      const indexBytes = fs.readFileSync(path.join(dir, String(latestIndex.id)));
+      const healthy = readGithub();
+      for (const field of ["updater", "keyboard", "missing"] as const) {
+        harness.editBundle(1010, (index, pixel, updater) => {
+          if (field === "keyboard") Object.assign(pixel, { inputDefaultsTargetFilesSha256: "0".repeat(64) });
+          else if (field === "missing") delete index.systemUpdater;
+          else Object.assign(updater, { versionCode: 123457 });
+        });
+        await expect(stableRollout(dir, templateRoot, late.publication, late.localOta, { otaAssetName: late.assetName, runAppTool }))
+          .rejects.toThrow("differs from its protected stable publication");
+        expect(readGithub().writes).toEqual(healthy.writes);
+        fs.writeFileSync(path.join(dir, String(latestIndex.id)), indexBytes);
+        harness.writeGithub(healthy);
+      }
       const drift = readGithub();
       drift.latest = drift.releases.find(r => r.tag_name === "os-stable")?.id;
       const damaged = { ...drift, releases: drift.releases.map(r => r.tag_name !== "alpha-v1010" ? r :

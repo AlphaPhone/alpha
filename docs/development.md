@@ -384,7 +384,7 @@ reported OS build and signing identity with the production release ledger.
 The versioned release stays a draft while the Pixel assets are outstanding.
 GitHub’s [Latest release](https://github.com/AlphaPhone/alpha/releases/latest) is the entry point for new Pixel installations.
 During the [Pixel installation hold](https://github.com/AlphaPhone/alpha/releases/tag/pixel-installation-notice-20261211), it serves a notice with no phone image.
-The publisher can replace the notice with a qualified signed bundle after verifying its protected enrollment.
+The publisher checks the signed updater, its enrollment, and the keyboard and gesture defaults before selecting a bundle, including when GitHub already marks it Latest. Replaying an archived release preserves the notice. If GitHub has reselected that archived image, the publisher restores the existing notice.
 Installed phones continue to use their stable channel URLs.
 
 **Set up the GCP project once.** The administrator needs Compute Engine, service enablement,
