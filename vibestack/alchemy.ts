@@ -55,7 +55,7 @@ export interface EndpointCheck {
   readonly method?: "GET" | "HEAD" | "POST";
   readonly headers?: Readonly<Record<string, string>>;
   readonly body?: string;
-  readonly redirect?: RequestRedirect;
+  readonly redirect?: Request["redirect"];
   readonly timeoutMs?: number;
   readonly expectedStatus?: number | readonly number[];
   readonly expectedHeaders?: Readonly<Record<string, string | RegExp>>;
