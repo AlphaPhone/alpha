@@ -363,10 +363,12 @@ function liveUi(pkg: string, nodes: string, review?: { title: string; detail: st
   return parsed;
 }
 
-function liveStep(id: string, index = -1) {
+function liveStep(id: string, index = -1, ui?: ReturnType<typeof liveUi>) {
   const step = liveJourneys.find((entry) => entry.id === "live-" + id)?.steps.at(index);
   if (!step) throw new Error("Missing live step");
-  return step;
+  if (typeof step !== "function") return step;
+  if (!ui) throw new Error("Missing current app window");
+  return step(ui);
 }
 
 const liveField = (label: string, text = "") => liveNode(text, `content-desc="${label}" enabled="true"`, "EditText");
@@ -523,6 +525,17 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   const warning = liveNode("Some events may be missing.");
   const emptyTimeline = liveUi(calendar, today + warning + liveNode("Retry") + warning);
   expect(day?.initial(emptyTimeline)).toBe(true);
+  const selected = (date: string) => '<node bounds="[1,2][20,34]" clickable="true" checked="true">'
+    + liveNode("", 'content-desc="' + date + '"') + "</node>";
+  const picker = liveUi(calendar, liveNode("Close month picker") + liveNode("Schedule") + selected("Tuesday, December 1, 2026, today"));
+  expect(liveStep("calendar-month", 0).after(picker)).toBe(true);
+  const pick = liveStep("calendar-month", 1, picker);
+  expect(pick.prompt).toBe("Press Choose day 2");
+  const timeline = (date: string) => liveUi(calendar, header + liveNode("Today") + selected(date));
+  expect(pick.after(timeline("Wednesday, December 2, 2026"))).toBe(true);
+  expect(pick.after(timeline("Tuesday, December 1, 2026, today"))).toBe(false);
+  expect(pick.after(timeline("Monday, November 2, 2026"))).toBe(false);
+  expect(pick.after(picker)).toBe(false);
   expect(initialBlocker("Calendar", emptyTimeline)).toBeUndefined();
   expect(day?.initial(liveUi(calendar, today + warning + liveNode("Retry")))).toBe(false);
   expect(day?.initial(liveUi(calendar, today + liveNode("Nothing scheduled today")))).toBe(true);
@@ -601,6 +614,16 @@ test('live drafts wait for the owner and the exact new receipt (spec/app/assista
 
 test('live replies settle only on repeated idle answers and keep private drafts withheld (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
   const step = liveStep("clock-city", 3);
+  const result = liveStep("clock-city");
+  const city = liveStep("clock-pin");
+  const current = (nodes: string) => liveUi("ai.alphacompute.native.clock", liveNode("Add city") + liveNode("London") + nodes);
+  const picker = current(liveField("Search cities", "London") + liveNode("Close add city") + liveNode("Clear search"));
+  expect(result.after(picker)).toBe(true);
+  expect(result.reply.test("Add city\n\nVisible controls include Search cities, Add city in result position 10.")).toBe(false);
+  expect(result.reply.test("Add city\n\nVisible controls include Search cities, Add city in result position 1.")).toBe(true);
+  expect(city.after(picker)).toBe(false);
+  expect(city.after(current(liveNode("Paris options")))).toBe(false);
+  expect(city.after(current(liveNode("London options")))).toBe(true);
   const clockReply = stableReply(step);
   const answer = (suffix: string) => liveAnswer(liveNode(step.prompt) + liveNode("Add city is open in Clock. " + suffix));
   const exact = answer("Field “Search cities”.");
