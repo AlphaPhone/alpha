@@ -600,16 +600,23 @@ final class AlphaNativeScreen {
             return TELEGRAM_CONVERSATION.equals(layer) && (TELEGRAM_BACK.equals(control) || TELEGRAM_MESSAGE.equals(control));
         }
         if (NATIVE_CONTACTS.equals(app.activity())) {
-            return contactsDraft(layer) && CONTACTS_CANCEL.equals(control);
+            return contactsDraft(layer) && (CONTACTS_CANCEL.equals(control) || "field".equals(control.role()));
         }
         if (NATIVE_REMINDERS.equals(app.activity())) {
-            return (remindersDraft(layer) || REMINDERS_LIST.equals(layer)) && REMINDERS_BACK.equals(control);
+            return (remindersDraft(layer) || REMINDERS_LIST.equals(layer))
+                && (REMINDERS_BACK.equals(control) || "field".equals(control.role())
+                    || "Date".equals(control.label()) || "Time".equals(control.label()));
         }
         if (NATIVE_CLOCK.equals(app.activity())) {
-            return clockAlarmDraft(layer) && CLOCK_CANCEL.equals(control);
+            return clockAlarmDraft(layer) && (CLOCK_CANCEL.equals(control) || "field".equals(control.role()))
+                || "clock-new-timer".equals(layer) && "field".equals(control.role());
         }
         if (NATIVE_CALENDAR.equals(app.activity())) {
-            return (CALENDAR_NEW_EVENT.equals(layer) || CALENDAR_EDIT_EVENT.equals(layer)) && CALENDAR_CANCEL.equals(control);
+            return (CALENDAR_NEW_EVENT.equals(layer) || CALENDAR_EDIT_EVENT.equals(layer))
+                && (CALENDAR_CANCEL.equals(control) || "field".equals(control.role()));
+        }
+        if (NATIVE_WALLET.equals(app.activity())) {
+            return "wallet-add-pass".equals(layer) && "field".equals(control.role());
         }
         if (NATIVE_SIGNAL.equals(app.activity())) {
             return SIGNAL_CONVERSATION.equals(layer)
@@ -687,6 +694,7 @@ final class AlphaNativeScreen {
             String workflowType = null;
             boolean workflowStatusSelected = false;
             boolean workflowStatusVisible = false;
+            Set<Control> seen = new HashSet<>();
             boolean expandedRecent = false;
             long revision = -1;
             String layer = null;
@@ -728,10 +736,9 @@ final class AlphaNativeScreen {
                     continue;
                 }
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
-                if (app == BROWSER && "browser-page".equals(place) && control != null &&
+                if (control == null || !seen.add(control)) return null;
+                if (app == BROWSER && "browser-page".equals(place) &&
                     OTHER_BROWSER_PAGE_CONTROLS.contains(control)) {
-                    revision = version;
-                    layer = place;
                     continue;
                 }
                 var recent = RecentPosition.parse(app, place, control);
@@ -1088,6 +1095,10 @@ final class AlphaNativeScreen {
                 if ("contacts".equals(app) && contactsDraft(layer) && CONTACTS_CANCEL.equals(control)) {
                     return "Contacts\n\nCancel can discard unsaved changes to the current contact.";
                 }
+                if ("reminders".equals(app) && remindersDraft(layer) && !REMINDERS_BACK.equals(control)) {
+                    return "Reminders\n\nChanging “" + control.label()
+                        + "” can reset time, repeat or alert settings in this draft. It won’t save the reminder.";
+                }
                 if ("reminders".equals(app) && REMINDERS_BACK.equals(control)) {
                     if (remindersDraft(layer)) return "Reminders\n\nGoing back can discard unsaved changes to this reminder.";
                     if (REMINDERS_LIST.equals(layer)) return "Reminders\n\nGoing back can discard the unsent quick reminder.";
@@ -1136,12 +1147,11 @@ final class AlphaNativeScreen {
                 case NATIVE_MESSAGES_THREAD -> "This replaces the unsent reply in the current conversation.";
                 default -> "This saves an unsent draft in the current conversation.";
             };
-            String label = switch (app) {
-                case "signal" -> "Signal";
-                case "slack" -> "Slack";
-                default -> "Telegram";
-            };
-            return text + "\n\n" + label + "\n\nThis replaces the unsent draft in the current conversation.";
+            String label = Character.toUpperCase(app.charAt(0)) + app.substring(1);
+            if (Set.of("signal", "slack", "telegram").contains(app)) {
+                return text + "\n\n" + label + "\n\nThis replaces the unsent draft in the current conversation.";
+            }
+            return text + "\n\n" + label + "\n\nThis edits “" + control.label() + "” in the open draft. It won’t save it.";
         }
     }
 

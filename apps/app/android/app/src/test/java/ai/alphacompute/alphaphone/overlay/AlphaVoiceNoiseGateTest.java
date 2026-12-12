@@ -182,13 +182,12 @@ public final class AlphaVoiceNoiseGateTest {
     }
 
     @Test
-    public void browserActiveContextEnrichesScreenSnapshotAndAttachesJpegOnWhatsOnScreen() throws JSONException {
+    public void nativeBrowserRequiresAnApprovedPageAndNeverAddsAnAutomaticScreenshot() throws JSONException {
         RecordingListener listener = new RecordingListener();
-        byte[] fakeJpeg = new byte[] { (byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0x01, 0x02, 0x03, 0x04 };
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, null,
             () -> new AlphaAccessibilityService.CapturedObservation(1, "ai.alphacompute.native.browser", "", null,
                 AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 1, List.of()),
-            () -> fakeJpeg);
+            () -> { throw new AssertionError("No implicit capture for an owned app"); });
         try {
             String browserContext = new JSONObject()
                 .put("packageName", "ai.alphacompute.native.browser")
@@ -198,13 +197,7 @@ public final class AlphaVoiceNoiseGateTest {
                 .put("snapshot", new JSONObject()
                     .put("summary", "Hacker News (news.ycombinator.com)")
                     .put("sensitive", false)
-                    .put("browserPage", new JSONObject()
-                        .put("tabId", "tab-1")
-                        .put("revision", "1")
-                        .put("capturedAt", 100L)
-                        .put("title", "Hacker News")
-                        .put("url", "https://news.ycombinator.com/item")
-                        .put("text", "")))
+                    .put("meta", new JSONObject().put("url", "https://news.ycombinator.com/item?id=42")))
                 .toString();
 
             AlphaOverlayChatClient.ScreenSnapshot base = new AlphaOverlayChatClient.ScreenSnapshot(
@@ -218,15 +211,16 @@ public final class AlphaVoiceNoiseGateTest {
                 1
             );
             var urlOnly = AlphaOverlayChatClient.applyActiveContext(base, browserContext);
-            assertEquals("https://news.ycombinator.com/item?id=42", urlOnly.webUri);
+            assertNull(urlOnly.webUri);
+            assertFalse(urlOnly.canShare());
             assertFalse(AlphaOverlayChatClient.shouldAttachScreenVisual("What's on screen?", urlOnly));
             JSONObject withheld = client.existingTurnPayload("What's on screen?", urlOnly, true);
             assertFalse(withheld.has("images"));
             assertFalse(withheld.has("metadata"));
 
-            var authorized = new JSONObject(browserContext);
-            authorized.getJSONObject("snapshot").put("browserPage", new JSONObject()
-                .put("tabId", "1").put("revision", "2").put("url", urlOnly.webUri)
+            var authorized = new JSONObject(browserContext).put("browserPublication", 17L);
+            authorized.getJSONObject("snapshot").put("screen", "page").put("focusedEntityId", "1").put("browserPage", new JSONObject()
+                .put("tabId", "1").put("revision", "2").put("url", "https://news.ycombinator.com/item")
                 .put("title", "Hacker News").put("text", "Article").put("capturedAt", 1_765_300_000_123L));
             AlphaOverlayChatClient.ScreenSnapshot enriched = AlphaOverlayChatClient.applyActiveContext(base, authorized.toString());
             assertTrue(enriched.canShare());
@@ -244,12 +238,8 @@ public final class AlphaVoiceNoiseGateTest {
             JSONObject overlayCtx = payload.getJSONObject("metadata").getJSONObject("overlayContext");
             assertEquals("ai.alphacompute.native.browser", overlayCtx.getString("packageName"));
             assertEquals("https://news.ycombinator.com/item", overlayCtx.getString("webUri"));
-            JSONArray images = payload.optJSONArray("images");
-            assertNotNull(images);
-            assertEquals(1, images.length());
-            assertEquals("image/jpeg", images.getJSONObject(0).getString("mimeType"));
-            assertEquals("screen.jpg", images.getJSONObject(0).getString("name"));
-            assertTrue(images.getJSONObject(0).getString("data").length() > 4);
+            assertNull(payload.optJSONArray("images"));
+            assertEquals("Article", payload.getJSONObject("metadata").getJSONObject("browserPage").getString("text"));
 
             String privateBrowserContext = new JSONObject()
                 .put("packageName", "ai.alphacompute.native.browser")

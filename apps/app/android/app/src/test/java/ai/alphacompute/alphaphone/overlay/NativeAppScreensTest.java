@@ -5,8 +5,10 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.robolectric.util.ReflectionHelpers.ClassParameter.from;
+import static org.robolectric.util.ReflectionHelpers.callStaticMethod;
+import static org.robolectric.util.ReflectionHelpers.getField;
 
-import ai.alphacompute.alphaphone.overlay.AlphaNativeScreen.Control;
 import android.app.DirectAction;
 import android.content.ComponentName;
 import android.os.Bundle;
@@ -14,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -23,6 +26,11 @@ import org.robolectric.annotation.Config;
 @Config(sdk = 35)
 public final class NativeAppScreensTest {
     private static final Map<String, String> ACTIVITIES = Map.ofEntries(
+        Map.entry("assistant", "AssistantActivity"),
+        Map.entry("browser", "BrowserActivity"),
+        Map.entry("messages", "MessagesActivity"),
+        Map.entry("notes", "NotesActivity"),
+        Map.entry("phone", "PhoneActivity"),
         Map.entry("clock", "ClockActivity"),
         Map.entry("calendar", "CalendarActivity"),
         Map.entry("reminders", "RemindersActivity"),
@@ -56,182 +64,349 @@ public final class NativeAppScreensTest {
         return new DirectAction.Builder(layer + ":" + control.label()).setExtras(extras).build();
     }
 
+    private record Control(String role, String label) {}
+
+    private static AlphaNativeScreen.Offer parse(String view, String layer, Control... controls) {
+        var actions = new ArrayList<DirectAction>();
+        for (var control : controls) actions.add(action(view, layer, control));
+        return AlphaNativeScreen.Offer.parse(component(view), actions, 1);
+    }
+
+    private static JSONObject screen(AlphaNativeScreen.Offer offer) throws Exception {
+        assertNotNull(offer);
+        JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, offer));
+        return metadata.getJSONObject("screen");
+    }
+
+    private static Map<String, Set<?>> layers(ComponentName activity) {
+        Object app = callStaticMethod(AlphaNativeScreen.class, "appAt", from(ComponentName.class, activity));
+        assertNotNull(activity.toString(), app);
+        return getField(app, "layers");
+    }
+
+    private static List<DirectAction> withCompanions(String view, String layer, Control control) {
+        var actions = new ArrayList<DirectAction>();
+        actions.add(action(view, layer, control));
+        if ("wallet-sections".equals(layer)) {
+            if ("Receive".equals(control.label())) actions.add(action(view, layer, button("Passes & Cards")));
+            if ("Add pass".equals(control.label())) actions.add(action(view, layer, button("Crypto")));
+        } else if ("browser-find".equals(layer)) {
+            if ("Previous match".equals(control.label())) actions.add(action(view, layer, button("Next match")));
+            if ("Next match".equals(control.label())) actions.add(action(view, layer, button("Previous match")));
+        } else if ("browser-library".equals(layer) && "Retry".equals(control.label())) {
+            for (String label : List.of("Bookmarks", "History", "Back to page")) actions.add(action(view, layer, button(label)));
+        }
+        return actions;
+    }
+
     @Test public void exactOwnersActivityNamesAndControlRolesAreRequired() {
-        assertFalse(NativeAppScreens.owns(null));
-        assertNull(NativeAppScreens.layers(null));
-        assertNull(NativeAppScreens.view(null));
-        assertFalse(NativeAppScreens.owns("ai.alphacompute.native.unknown"));
+        assertFalse(AlphaNativeScreen.isOwnedScreenPackage(null));
+        assertFalse(AlphaNativeScreen.isOwnedScreenPackage("ai.alphacompute.native.unknown"));
+        assertNull(AlphaNativeScreen.Offer.parse(null, List.of(), 1));
         for (String view : ACTIVITIES.keySet()) {
             var app = component(view);
-            assertTrue(NativeAppScreens.owns(app.getPackageName()));
-            assertEquals(view, NativeAppScreens.view(app));
+            assertTrue(view, AlphaNativeScreen.isOwnedScreenPackage(app.getPackageName()));
             var wrongPackage = new ComponentName(app.getPackageName() + ".other", app.getClassName());
             var wrongClass = new ComponentName(app.getPackageName(), app.getClassName() + "Other");
-            assertFalse(NativeAppScreens.owns(wrongPackage.getPackageName()));
-            assertNull(NativeAppScreens.layers(wrongClass));
-            assertNull(NativeAppScreens.view(wrongPackage));
-            var layers = NativeAppScreens.layers(app);
-            assertNotNull(layers);
-            assertFalse(layers.isEmpty());
+            assertFalse(AlphaNativeScreen.isOwnedScreenPackage(wrongPackage.getPackageName()));
+            var layers = layers(app);
+            assertFalse(view, layers.isEmpty());
             layers.forEach((layer, controls) -> {
-                assertTrue(layer.startsWith(view + "-"));
-                assertTrue(controls.size() > 0 && controls.size() <= 16);
-                for (Control control : controls) {
-                    var wrongRole = new Control("field".equals(control.role()) ? "button" : "field", control.label());
-                    assertTrue(NativeAppScreens.accepts(app, layer, control));
-                    assertFalse(NativeAppScreens.withheld(app, layer, control));
-                    assertFalse(NativeAppScreens.accepts(app, layer, wrongRole));
-                    assertFalse(NativeAppScreens.needsReview(app, layer, wrongRole));
-                    assertFalse(NativeAppScreens.accepts(app, layer, new Control(control.role(), control.label() + " ")));
-                    assertFalse(NativeAppScreens.accepts(app, layer + "-other", control));
-                    assertFalse(NativeAppScreens.accepts(wrongPackage, layer, control));
-                    assertFalse(NativeAppScreens.accepts(wrongClass, layer, control));
+                assertTrue(layer, layer.startsWith(view + "-"));
+                assertFalse(layer, controls.isEmpty());
+                for (Object registered : controls) {
+                    Control control = new Control(getField(registered, "role"), getField(registered, "label"));
+                    String message = layer + " " + control.label();
+                    var actions = withCompanions(view, layer, control);
+                    var offer = AlphaNativeScreen.Offer.parse(app, actions, 1);
+                    assertNotNull(message, offer);
+                    assertEquals(view, offer.view());
+                    assertEquals(layer, offer.layer());
+                    assertEquals(42L, offer.revision());
+                    assertTrue(message, offer.summary().contains(control.label()));
+                    assertNull(message, AlphaNativeScreen.Offer.parse(wrongPackage, actions, 1));
+                    assertNull(message, AlphaNativeScreen.Offer.parse(wrongClass, actions, 1));
+                    var extras = actions.get(0).getExtras();
+                    extras.putString("role", "field".equals(control.role()) ? "button" : "field");
+                    assertNull(message, AlphaNativeScreen.Offer.parse(app, actions, 1));
+                    extras.putString("role", control.role());
+                    extras.putString("label", control.label() + " ");
+                    assertNull(message, AlphaNativeScreen.Offer.parse(app, actions, 1));
+                    extras.putString("label", control.label());
+                    extras.putString("layer", layer + "-other");
+                    assertNull(message, AlphaNativeScreen.Offer.parse(app, actions, 1));
+                    extras.putString("layer", layer);
+                    extras.putString("view", view + "-other");
+                    assertNull(message, AlphaNativeScreen.Offer.parse(app, actions, 1));
+                    extras.putString("view", view);
+                    extras.putString("value", "private draft");
+                    assertNull(message, AlphaNativeScreen.Offer.parse(app, actions, 1));
                 }
             });
         }
-        assertNull(NativeAppScreens.layers(new ComponentName("ai.alphacompute.native.camera",
-            "ai.alphacompute.nativeapp.camera.SecureCameraActivity")));
+        var secure = new ComponentName(component("camera").getPackageName(), "ai.alphacompute.nativeapp.camera.SecureCameraActivity");
+        assertNull(AlphaNativeScreen.Offer.parse(secure, List.of(action("camera", "camera-photo", button("1x"))), 1));
     }
 
     @Test public void onlyFiniteNativeEnumsAndApplicableLayersAreAccepted() {
-        var camera = component("camera");
         for (String label : List.of("0.5x", "1x", "2x", "Flash: Auto", "Flash: On", "Flash: Off")) {
-            assertTrue(NativeAppScreens.accepts(camera, "camera-photo", button(label)));
+            assertNotNull(parse("camera", "camera-photo", button(label)));
         }
-        assertTrue(NativeAppScreens.accepts(camera, "camera-video", button("Timer: 10s")));
-        assertTrue(NativeAppScreens.accepts(camera, "camera-scan", button("Filter: B&W")));
-        assertFalse(NativeAppScreens.accepts(camera, "camera-scan", button("Timer: 10s")));
-        assertFalse(NativeAppScreens.accepts(camera, "camera-photo", button("Filter: B&W")));
         for (String label : List.of("3x", "Timer: 30s", "Flash: Private data", "Open in Signal", "Call", "Copy text")) {
-            assertFalse(NativeAppScreens.accepts(camera, "camera-photo", button(label)));
+            assertNull(parse("camera", "camera-photo", button(label)));
         }
-        assertTrue(NativeAppScreens.accepts(component("calendar"), "calendar-agenda", button("Schedule")));
-        assertFalse(NativeAppScreens.accepts(component("calendar"), "calendar-agenda", button("Agenda")));
-        assertTrue(NativeAppScreens.accepts(component("reminders"), "reminders-list", button("Tab Upcoming")));
-        assertTrue(NativeAppScreens.accepts(component("maps"), "maps-main", button("Zoom in")));
-        assertTrue(NativeAppScreens.accepts(component("photos"), "photos-album", button("Back to albums")));
-        assertFalse(NativeAppScreens.accepts(component("photos"), "photos-albums", button("Back to albums")));
-        assertTrue(NativeAppScreens.accepts(component("files"), "files-browse", button("Parent folder")));
-        assertFalse(NativeAppScreens.accepts(component("files"), "files-downloads", button("Parent folder")));
-        assertTrue(NativeAppScreens.accepts(component("clock"), "clock-stopwatch", button("Pause")));
-        assertFalse(NativeAppScreens.accepts(component("clock"), "clock-alarms", button("Pause")));
+        assertNotNull(parse("camera", "camera-video", button("Light on")));
+        assertNull(parse("camera", "camera-photo", button("Light on")));
+        assertNotNull(parse("calendar", "calendar-month", button("Schedule")));
+        assertNull(parse("calendar", "calendar-agenda", button("Schedule")));
+        assertNotNull(parse("reminders", "reminders-overview", button("Scheduled")));
+        assertNotNull(parse("maps", "maps-main", button("Zoom in")));
+        assertNotNull(parse("photos", "photos-album", button("Back to albums")));
+        assertNull(parse("photos", "photos-albums", button("Back to albums")));
+        assertNotNull(parse("files", "files-library", button("Parent folder")));
+        assertNull(parse("files", "files-home", button("Parent folder")));
+        assertNotNull(parse("clock", "clock-stopwatch", button("Pause")));
+        assertNull(parse("clock", "clock-alarms", button("Pause")));
+        for (String pattern : List.of("contacts-list:Open contact", "maps-results:Open result", "photos-albums:Open album",
+            "photos-all:Open item", "messages-list:Open conversation")) {
+            String layer = pattern.substring(0, pattern.indexOf(':'));
+            String view = layer.substring(0, layer.indexOf('-'));
+            String prefix = pattern.substring(pattern.indexOf(':') + 1) + " in position ";
+            for (String number : List.of("1", "60")) {
+                assertNotNull(layer, parse(view, layer, button(prefix + number)));
+                assertNull(layer, parse(view, layer, field(prefix + number)));
+            }
+            for (String number : List.of("0", "01", "61", "1 extra", "999999999999999")) {
+                assertNull(layer, parse(view, layer, button(prefix + number)));
+            }
+        }
     }
 
-    @Test public void everyNonSearchDraftFieldRequiresReview() {
-        int reviewed = 0;
+    private static void checkReview(String layer, Control control) throws Exception {
+        String view = layer.substring(0, layer.indexOf('-'));
+        var offer = parse(view, layer, control);
+        assertNotNull(layer + " " + control.label(), offer);
+        JSONObject target = screen(offer).getJSONArray("controls").getJSONObject(0);
+        assertTrue(layer + " " + control.label(), Set.of("destructive", "outward").contains(target.getString("consequence")));
+        assertFalse(target.has("value"));
+        var request = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616")
+            .put("role", control.role()).put("label", control.label());
+        boolean fill = control.role().equals("field");
+        if (fill) request.put("value", "Test value");
+        var operation = AlphaNativeScreen.Operation.parse(request);
+        assertNotNull(operation);
+        assertNotNull(offer.measured(operation));
+        assertTrue(operation.draftReviewTitle().contains(control.label()));
+        String detail = operation.draftReviewDetail(view, layer);
+        if (fill) assertTrue(detail, detail.contains("Test value"));
+        assertTrue(detail, detail.toLowerCase(java.util.Locale.ROOT).contains(view));
+    }
+
+    @Test public void ownerReviewNamesTheSignedAppAndFieldWithoutReadingItsPreviousContents() throws Exception {
+        for (String layer : List.of("clock-new-alarm", "clock-edit-alarm")) checkReview(layer, field("Alarm label"));
+        checkReview("clock-new-timer", field("Timer label"));
+        for (String layer : List.of("calendar-new-event", "calendar-edit-event")) {
+            for (String name : List.of("Title", "Location", "Notes")) checkReview(layer, field(name));
+        }
+        for (String layer : List.of("contacts-new", "contacts-edit")) {
+            for (String name : List.of("Name", "Phone", "Second phone (optional)", "Email", "Company", "Job title", "Address", "Notes")) {
+                checkReview(layer, field(name));
+            }
+        }
+        for (String layer : List.of("reminders-editor", "reminders-edit-editor")) {
+            for (String name : List.of("Title", "Notes")) checkReview(layer, field(name));
+        }
+        checkReview("reminders-list", field("New reminder..."));
+        for (String layer : List.of("reminders-editor", "reminders-edit-editor")) {
+            checkReview(layer, button("Date"));
+            checkReview(layer, button("Time"));
+        }
+        for (String name : List.of("To", "Cc", "Subject", "Write your message")) checkReview("inbox-compose", field(name));
+        for (String name : List.of("Name", "Instructions")) checkReview("workflows-editor", field(name));
+        for (String name : List.of("Pass title", "Issuer", "Subtitle")) checkReview("wallet-add-pass", field(name));
+        checkReview("signal-conversation", field("Signal message"));
+        checkReview("signal-conversation", field("Add a caption to send"));
+        checkReview("slack-thread", field("Message"));
+        checkReview("slack-conversation", field("Message"));
+        checkReview("telegram-conversation", field("Message"));
+        checkReview("messages-thread", field("RCS message"));
+        checkReview("messages-new-conversation", field("Message (optional)"));
+        checkReview("notes-folder-draft", field("Folder name"));
+    }
+
+    @Test public void ownerCanReviewDiscardAndMailboxChangesButSearchDoesNotNeedReview() throws Exception {
+        for (String layer : List.of("clock-new-alarm", "clock-edit-alarm", "calendar-new-event", "calendar-edit-event",
+            "contacts-new", "contacts-edit")) checkReview(layer, button("Cancel"));
+        for (String layer : List.of("reminders-editor", "reminders-edit-editor", "reminders-list")) checkReview(layer, button("Back"));
+        checkReview("signal-conversation", button("Back to chats"));
+        checkReview("telegram-conversation", button("Back to chats"));
+        checkReview("inbox-list", button("Undo"));
+        checkReview("inbox-compose", button("Close compose"));
+        checkReview("inbox-message", button("Restore to Inbox"));
+        checkReview("workflows-editor", button("Close editor"));
         for (String view : ACTIVITIES.keySet()) {
-            var app = component(view);
-            for (var entry : NativeAppScreens.layers(app).entrySet()) {
-                for (Control control : entry.getValue()) {
-                    boolean draft = "field".equals(control.role()) && !control.label().startsWith("Search ");
-                    assertEquals(control.label(), draft, NativeAppScreens.needsReview(app, entry.getKey(), control));
-                    if (draft) reviewed++;
+            for (var entry : layers(component(view)).entrySet()) {
+                for (Object registered : entry.getValue()) {
+                    String label = getField(registered, "label");
+                    if (!"field".equals(getField(registered, "role")) || !label.startsWith("Search")) continue;
+                    var result = screen(parse(view, entry.getKey(), field(label)));
+                    assertFalse(entry.getKey(), result.getJSONArray("controls").getJSONObject(0).has("consequence"));
                 }
             }
         }
-        assertEquals(37, reviewed);
     }
 
     @Test public void accessRingingApprovalGuidanceRecordingAndUntrustedDataDoNotExposeSiblingControls() {
         for (String layer : List.of("files-access", "photos-permission", "clock-ringing", "calendar-approval-pending",
-            "camera-permission", "camera-recording", "reminders-review", "maps-guidance")) {
+            "camera-recording", "reminders-review", "maps-guidance", "inbox-review", "signal-settings", "slack-oauth",
+            "telegram-auth", "wallet-backup", "wallet-approval", "workflows-approval", "browser-private")) {
             String view = layer.substring(0, layer.indexOf('-'));
-            assertFalse(NativeAppScreens.layers(component(view)).containsKey(layer));
+            assertFalse(layer, layers(component(view)).containsKey(layer));
+            assertNull(layer, parse(view, layer, button("Back")));
         }
-        for (String view : List.of("camera", "maps")) {
-            String layer = "maps".equals(view) ? "maps-main" : "camera-photo";
-            var accepted = action(view, layer, button("maps".equals(view) ? "Zoom in" : "1x"));
-            var sensitive = action(view, layer, button("maps".equals(view) ? "My location" : "Dismiss detected code"));
-            assertNull(AlphaNativeScreen.Offer.parse(component(view), List.of(accepted, sensitive), 1));
+        for (String view : List.of("contacts", "camera", "inbox")) {
+            String layer = view + ("inbox".equals(view) ? "-signed-out" : "-permission");
+            String title = switch (view) {
+                case "camera" -> "Allow camera access";
+                case "contacts" -> "Contacts off";
+                default -> "Sign in to Alpha";
+            };
+            var heading = new Control("heading", title);
+            var offer = parse(view, layer, heading);
+            assertNotNull(offer);
+            assertTrue(offer.actions().isEmpty());
+            assertEquals(title, offer.summary());
+            assertNull(parse(view, layer, button(title)));
+            assertNull(parse(view, layer, heading, button("Allow")));
         }
     }
 
-    @Test public void knownUnsafeSiblingsAreSkippedButUnknownOrAllWithheldOffersAreRejected() {
-        record Mixed(String view, String layer, Control allowed, String local) {}
+    @Test public void unrelatedAndPrivateControlsInvalidateTheEntireOffer() {
+        record Mixed(String layer, Control allowed, String forbidden) {}
         for (var row : List.of(
-            new Mixed("contacts", "contacts-new", field("Name"), "Cancel"),
-            new Mixed("inbox", "inbox-compose", field("Subject"), "Send email"),
-            new Mixed("inbox", "inbox-message", button("Back to list"), "Archive"),
-            new Mixed("signal", "signal-conversation", field("Signal message"), "AI Draft Reply"),
-            new Mixed("slack", "slack-thread", field("Message"), "AI Draft Reply"),
-            new Mixed("telegram", "telegram-conversation", field("Message"), "AI Draft Reply"),
-            new Mixed("wallet", "wallet-overview", button("Passes & Cards"), "Send"),
-            new Mixed("workflows", "workflows-detail", button("Back to workflows"), "Review run"),
-            new Mixed("clock", "clock-timer", field("Timer label"), "Start timer"),
-            new Mixed("clock", "clock-stopwatch", button("Start"), "Reset"),
-            new Mixed("calendar", "calendar-edit-event", field("Title"), "Cancel"),
-            new Mixed("reminders", "reminders-editor", field("Reminder title"), "Save reminder"),
-            new Mixed("reminders", "reminders-list", field("Search reminders"), "Sync reminders"),
-            new Mixed("maps", "maps-main", field("Search places or coordinates"), "Search"),
-            new Mixed("camera", "camera-photo", button("1x"), "Take photo"),
-            new Mixed("camera", "camera-video", button("Photo"), "Start recording"),
-            new Mixed("camera", "camera-scan", button("Filter: Original"), "Clear scanned pages"),
-            new Mixed("photos", "photos-viewer", button("Close photo"), "Share"),
-            new Mixed("photos", "photos-viewer", button("Previous photo"), "Ask Alpha about photo"),
-            new Mixed("files", "files-info", button("Close info"), "Delete"),
-            new Mixed("files", "files-preview", button("Previous page"), "Open with"))) {
-            var app = component(row.view());
-            var safe = action(row.view(), row.layer(), row.allowed());
-            var local = action(row.view(), row.layer(), button(row.local()));
-            assertFalse(NativeAppScreens.accepts(app, row.layer(), button(row.local())));
-            assertTrue(NativeAppScreens.withheld(app, row.layer(), button(row.local())));
-            assertFalse(NativeAppScreens.withheld(app, row.layer(), field(row.local())));
-            assertFalse(NativeAppScreens.withheld(app, row.layer() + "-other", button(row.local())));
-            var offer = AlphaNativeScreen.Offer.parse(app, List.of(local, safe), 1);
-            assertNotNull(row.layer(), offer);
-            assertEquals(Set.of(row.allowed()), offer.actions().keySet());
-            assertNull(AlphaNativeScreen.Offer.parse(app, List.of(local), 1));
-            assertNull(AlphaNativeScreen.Offer.parse(app, List.of(safe, action(row.view(), row.layer(), button("Unknown"))), 1));
-            local.getExtras().putString("value", "private");
-            assertNull(AlphaNativeScreen.Offer.parse(app, List.of(safe, local), 1));
-            safe.getExtras().putString("value", "private");
-            assertNull(AlphaNativeScreen.Offer.parse(app, List.of(safe), 1));
+            new Mixed("contacts-new", field("Name"), "Save contact"),
+            new Mixed("inbox-compose", field("Subject"), "Send email"),
+            new Mixed("inbox-message", button("Back"), "Archive"),
+            new Mixed("signal-conversation", field("Signal message"), "AI Draft Reply"),
+            new Mixed("slack-thread", field("Message"), "AI Draft Reply"),
+            new Mixed("telegram-conversation", field("Message"), "AI Draft Reply"),
+            new Mixed("wallet-sections", button("Passes & Cards"), "Send"),
+            new Mixed("workflows-detail", button("Back"), "Review run"),
+            new Mixed("clock-new-timer", field("Timer label"), "Start timer"),
+            new Mixed("clock-stopwatch", button("Start"), "Reset"),
+            new Mixed("calendar-edit-event", field("Title"), "Save"),
+            new Mixed("reminders-editor", field("Title"), "Save reminder"),
+            new Mixed("reminders-list", field("New reminder..."), "Sync reminders"),
+            new Mixed("maps-main", field("Search"), "My location"),
+            new Mixed("camera-photo", button("1x"), "Take photo"),
+            new Mixed("camera-video", button("Photo"), "Start recording"),
+            new Mixed("photos-viewer", button("Close photo"), "Share"),
+            new Mixed("photos-viewer", button("Previous photo"), "Ask Alpha about photo"),
+            new Mixed("files-info", button("Close"), "Share"),
+            new Mixed("files-preview", button("Previous page"), "Open with"))) {
+            String view = row.layer().substring(0, row.layer().indexOf('-'));
+            assertNotNull(row.layer(), parse(view, row.layer(), row.allowed()));
+            assertNull(row.layer(), parse(view, row.layer(), button(row.forbidden())));
+            assertNull(row.layer(), parse(view, row.layer(), row.allowed(), button(row.forbidden())));
+            assertNull(row.layer(), parse(view, row.layer(), row.allowed(), field(row.forbidden())));
         }
     }
 
-    @Test public void ownerReviewNamesTheSignedAppAndFieldWithoutReadingItsPreviousContents() {
-        for (String view : ACTIVITIES.keySet()) {
-            var app = component(view);
-            assertTrue(AlphaNativeScreen.isOwnedScreenPackage(app.getPackageName()));
-            NativeAppScreens.layers(app).forEach((layer, controls) -> {
-                for (Control control : controls) {
-                    var offer = AlphaNativeScreen.Offer.parse(app, List.of(action(view, layer, control)), 1);
-                    assertNotNull(layer, offer);
-                    assertEquals(view, offer.view());
-                    if (NativeAppScreens.needsReview(app, layer, control)) {
-                        var operation = new AlphaNativeScreen.Operation("lease", control, "Test value");
-                        String detail = operation.draftReviewDetail(view, layer);
-                        assertTrue(detail.contains("Test value"));
-                        assertTrue(detail.toLowerCase(java.util.Locale.ROOT).contains(view));
-                    }
-                }
-            });
+    @Test public void walletSeparatesTheSelectedSectionFromAnEmptySheetOrAReviewedPassDraft() throws Exception {
+        String layer = "wallet-sections";
+        var passes = button("Passes & Cards");
+        var crypto = button("Crypto");
+        var receive = button("Receive");
+        var add = button("Add pass");
+        assertNotNull(parse("wallet", layer, passes, receive));
+        var visible = screen(parse("wallet", layer, crypto, add)).getJSONArray("controls");
+        assertEquals(3, visible.length());
+        assertEquals("Add pass", visible.getJSONObject(0).getString("label"));
+        assertEquals("tab", visible.getJSONObject(2).getString("role"));
+        assertEquals("Passes & Cards", visible.getJSONObject(2).getString("label"));
+        assertEquals("selected", visible.getJSONObject(2).getString("value"));
+        assertNull(parse("wallet", layer, crypto, receive));
+        assertNull(parse("wallet", layer, passes, add));
+        assertNull(parse("wallet", layer, crypto, passes));
+        assertNull(parse("wallet", layer, add));
+        for (String label : List.of("Barcode", "Token", "Pass number", "Amount", "Recipient", "Private key")) {
+            assertNull(parse("wallet", "wallet-add-pass", field(label)));
         }
+        for (String label : List.of("Send", "Save pass", "Confirm", "Copy address", "Show QR code")) {
+            assertNull(parse("wallet", "wallet-add-pass", button(label)));
+            assertNull(parse("wallet", "wallet-transfer-draft", button(label)));
+        }
+        var close = screen(parse("wallet", "wallet-add-pass", button("Close add pass"))).getJSONArray("controls").getJSONObject(0);
+        assertFalse(close.has("consequence"));
     }
 
-    @Test public void mixedLayersAndDuplicateWithheldControlsCannotAuthorizeAnAction() {
+    @Test public void browserRequiresTheRightRoleAnIntactFindPairAndAFullyDrawnLibraryRetry() throws Exception {
+        var previous = button("Previous match");
+        var next = button("Next match");
+        var find = field("Find in page");
+        assertNull(parse("browser", "browser-find", find, previous));
+        assertNull(parse("browser", "browser-find", find, next));
+        assertNotNull(parse("browser", "browser-find", find, next, previous));
+        assertNull(parse("browser", "browser-menu", find));
+        assertNotNull(parse("browser", "browser-menu", button("Find in page")));
+        var retry = button("Retry");
+        assertNull(parse("browser", "browser-page", retry));
+        assertNull(parse("browser", "browser-library", retry));
+        assertNull(parse("browser", "browser-library", retry, button("Bookmarks"), button("History")));
+        assertNotNull(parse("browser", "browser-library", retry, button("Bookmarks"), button("History"), button("Back to page")));
+        var chrome = button("Menu");
+        var local = button("Reload");
+        assertNull(parse("browser", "browser-page", local));
+        var page = screen(parse("browser", "browser-page", chrome, local));
+        assertEquals(1, page.getJSONArray("controls").length());
+        assertFalse(page.toString().contains("Reload"));
+        assertNull(parse("browser", "browser-page", chrome, field("Reload")));
+        assertNull(parse("browser", "browser-page", chrome, button("Open in another app")));
+        var hidden = action("browser", "browser-page", local);
+        hidden.getExtras().putString("value", "private");
+        var menu = action("browser", "browser-page", chrome);
+        assertNull(AlphaNativeScreen.Offer.parse(component("browser"), List.of(menu, hidden), 1));
+        var address = AlphaNativeScreen.BrowserCommand.parse(new AlphaOverlayChatClient.NamedPhoneUse("fill", "Address", "draft.example"));
+        assertNotNull(address);
+        assertTrue(address.availableOn("browser-address"));
+        assertFalse(address.availableOn("browser-page"));
+        assertFalse(address.summary().contains("draft.example"));
+        assertNull(AlphaNativeScreen.BrowserCommand.parse(new AlphaOverlayChatClient.NamedPhoneUse("press", "Address", null)));
+        assertNull(AlphaNativeScreen.BrowserCommand.parse(new AlphaOverlayChatClient.NamedPhoneUse("fill", "Address", " ")));
+        assertNull(AlphaNativeScreen.BrowserCommand.parse(new AlphaOverlayChatClient.NamedPhoneUse("press", "Go", null)));
+    }
+
+    @Test public void mixedLayersWrongTypesAmbiguousIdentitiesAndStaleRevisionsCannotAuthorizeAnAction() {
+        String layer = "inbox-compose";
         var app = component("inbox");
-        var subject = action("inbox", "inbox-compose", field("Subject"));
-        var send = action("inbox", "inbox-compose", button("Send email"));
-        var second = new DirectAction.Builder("another").setExtras(send.getExtras()).build();
-        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(send, second, subject), 1));
-        var archive = action("inbox", "inbox-message", button("Archive"));
+        var subject = action("inbox", layer, field("Subject"));
+        var duplicate = new DirectAction.Builder("another").setExtras(subject.getExtras()).build();
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(duplicate, subject), 1));
+        var to = action("inbox", layer, field("To"));
+        var repeatedId = new DirectAction.Builder(subject.getId()).setExtras(to.getExtras()).build();
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(subject, repeatedId), 1));
+        var archive = action("inbox", "inbox-message", button("Back"));
         assertNull(AlphaNativeScreen.Offer.parse(app, List.of(archive, subject), 1));
-        send.getExtras().putLong("revision", 43);
-        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(subject, send), 1));
+        for (long revision : List.of(-1L, 9_007_199_254_740_992L)) {
+            to.getExtras().putLong("revision", revision);
+            assertNull(AlphaNativeScreen.Offer.parse(app, List.of(to), 1));
+        }
+        to.getExtras().putLong("revision", 43);
+        assertNull(AlphaNativeScreen.Offer.parse(app, List.of(subject, to), 1));
+        for (String key : subject.getExtras().keySet()) {
+            var invalid = action("inbox", layer, field("Subject"));
+            invalid.getExtras().putInt(key, 42);
+            assertNull(key, AlphaNativeScreen.Offer.parse(app, List.of(invalid), 1));
+            invalid.getExtras().remove(key);
+            assertNull(key, AlphaNativeScreen.Offer.parse(app, List.of(invalid), 1));
+        }
     }
 
-    @Test public void fullFilesOfferFitsTheLimitAndRetainsOnlySafeNavigation() {
-        var app = component("files");
+    @Test public void oversizedOffersAreRejectedEvenForIndividuallyValidPositions() {
         var actions = new ArrayList<DirectAction>();
-        var allowed = NativeAppScreens.layers(app).get("files-browse");
-        for (var control : allowed) actions.add(action("files", "files-browse", control));
-        for (String label : List.of("New folder", "Scan document", "Pick document")) {
-            actions.add(action("files", "files-browse", button(label)));
-        }
-        assertEquals(16, actions.size());
-        assertEquals(allowed, AlphaNativeScreen.Offer.parse(app, actions, 1).actions().keySet());
-        actions.add(action("files", "files-browse", button("Delete")));
-        assertNull(AlphaNativeScreen.Offer.parse(app, actions, 1));
+        for (int i = 1; i <= 16; i++) actions.add(action("maps", "maps-results", button("Open result in position " + i)));
+        assertNotNull(AlphaNativeScreen.Offer.parse(component("maps"), actions, 1));
+        actions.add(action("maps", "maps-results", button("Open result in position 17")));
+        assertNull(AlphaNativeScreen.Offer.parse(component("maps"), actions, 1));
     }
 }

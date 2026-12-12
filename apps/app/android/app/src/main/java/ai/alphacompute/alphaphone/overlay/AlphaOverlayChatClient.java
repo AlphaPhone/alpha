@@ -2114,8 +2114,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 }
                 return;
             }
-            AgentChannel channel = channelSupplier.get();
-            boolean channelReady = channel != null && channel.policy().servingEpoch() > 0L;
+            AgentChannel initial = channelSupplier.get();
+            boolean channelReady = initial != null && initial.policy().servingEpoch() > 0L;
             if (!channelReady && !aiEngineConfiguredSupplier.getAsBoolean()) {
                 if (turnCurrent.getAsBoolean()) {
                     notifyAssistantError(NO_AI_PROVIDER_ERROR);
@@ -2123,7 +2123,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 return;
             }
             ensureAgentStarted.run();
-            channel = channelSupplier.get();
+            AgentChannel channel = channelSupplier.get();
             long readyDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(agentReadyTimeoutMs);
             if (!awaitAgentChannelReady(turnGen, channel, readyDeadlineNanos)) {
                 if (turnCurrent.getAsBoolean()) {

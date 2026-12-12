@@ -586,6 +586,8 @@ public final class AlphaFloatingOverlayControllerTest {
             for (String layer : surface.shown()) {
                 var clear = nativeAction(surface.view(), layer, "button", "Clear search");
                 clear.getExtras().putString("value", "Private query");
+                assertNull(AlphaNativeScreen.Offer.parse(surface.component(), List.of(clear), 1));
+                clear.getExtras().remove("value");
                 var offer = AlphaNativeScreen.Offer.parse(surface.component(), List.of(clear), 1);
                 assertNotNull(offer);
                 assertEquals(1, offer.actions().size());
@@ -672,6 +674,8 @@ public final class AlphaFloatingOverlayControllerTest {
         var openFirst = nativeAction("notes", list, "button", "Open note in position 1");
         var openSecond = nativeAction("notes", list, "button", "Open note in position 2");
         openSecond.getExtras().putString("text", "Private note title");
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(openSecond), 1));
+        openSecond.getExtras().remove("text");
         var notesList = AlphaNativeScreen.Offer.parse(notes, List.of(
             nativeAction("notes", list, "field", "Search your notes"), openFirst, openSecond), 1);
         assertNotNull(notesList);
@@ -703,6 +707,8 @@ public final class AlphaFloatingOverlayControllerTest {
         var analysis = "notes-editor-analysis";
         var dismiss = nativeAction("notes", analysis, "button", "Close note analysis");
         dismiss.getExtras().putString("text", "Private synthetic note analysis");
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(dismiss), 1));
+        dismiss.getExtras().remove("text");
         var analysisOffer = AlphaNativeScreen.Offer.parse(notes, List.of(dismiss), 1);
         assertEquals("Note analysis", analysisOffer.text());
         assertEquals(1, analysisOffer.actions().size());
@@ -792,6 +798,9 @@ public final class AlphaFloatingOverlayControllerTest {
         var number = "+1 202-555-0148";
         phoneField.getExtras().putString("value", number);
         phoneField.getExtras().putString("text", number);
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(phoneField), 1));
+        phoneField.getExtras().remove("value");
+        phoneField.getExtras().remove("text");
         var draftOffer = AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", draft, "field", "Name"), phoneField,
             nativeAction("phone", draft, "field", "Label (optional)"), nativeAction("phone", draft, "button", "Cancel")), 2);
         assertEquals("New contact", draftOffer.text());
@@ -867,6 +876,8 @@ public final class AlphaFloatingOverlayControllerTest {
         }
         var draft = nativeAction("signal", thread, "field", "Signal message");
         draft.getExtras().putString("value", "private draft");
+        assertNull(AlphaNativeScreen.Offer.parse(signal, List.of(draft), 1));
+        draft.getExtras().remove("value");
         var open = AlphaNativeScreen.Offer.parse(signal, List.of(draft,
             nativeAction("signal", thread, "field", "Search messages in chat"),
             nativeAction("signal", thread, "button", "Back to chats"),
@@ -890,6 +901,8 @@ public final class AlphaFloatingOverlayControllerTest {
         String searchLabel = "Search Google or type a URL";
         var search = nativeAction("browser", "browser-home", "field", searchLabel);
         search.getExtras().putString("value", "unsubmitted query");
+        assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(search), 1));
+        search.getExtras().remove("value");
         var home = AlphaNativeScreen.Offer.parse(browser, List.of(search,
             nativeAction("browser", "browser-home", "button", "Clear search")), 1);
         assertNotNull(home);
@@ -908,6 +921,8 @@ public final class AlphaFloatingOverlayControllerTest {
 
         var address = nativeAction("browser", "browser-address", "field", "Address");
         address.getExtras().putString("value", "https://example.test/private");
+        assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(address), 1));
+        address.getExtras().remove("value");
         var editor = AlphaNativeScreen.Offer.parse(browser, List.of(address,
             nativeAction("browser", "browser-address", "button", "Cancel editing")), 2);
         assertNotNull(editor);
@@ -935,12 +950,14 @@ public final class AlphaFloatingOverlayControllerTest {
 
         var title = nativeAction("calendar", "calendar-new-event", "field", "Title");
         title.getExtras().putString("value", "private event title");
+        assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(title), 1));
+        title.getExtras().remove("value");
         var cancel = nativeAction("calendar", "calendar-new-event", "button", "Cancel");
         var draft = AlphaNativeScreen.Offer.parse(calendar, List.of(title, cancel), 3);
         assertNotNull(draft);
         JSONObject description = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, draft));
         var controls = description.getJSONObject("screen").getJSONArray("controls");
-        assertFalse(controls.getJSONObject(0).has("consequence"));
+        assertEquals("destructive", controls.getJSONObject(0).getString("consequence"));
         assertEquals("destructive", controls.getJSONObject(1).getString("consequence"));
         assertFalse(description.toString().contains("private event title"));
         for (String label : List.of("Earlier start", "Later start", "Shorter duration", "Longer duration")) {
@@ -988,7 +1005,7 @@ public final class AlphaFloatingOverlayControllerTest {
         JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, alarmDraft));
         var controls = metadata.getJSONObject("screen").getJSONArray("controls");
         assertEquals("destructive", controls.getJSONObject(0).getString("consequence"));
-        assertFalse(controls.getJSONObject(1).has("consequence"));
+        assertEquals("destructive", controls.getJSONObject(1).getString("consequence"));
     }
 
     // spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"
@@ -1002,6 +1019,8 @@ public final class AlphaFloatingOverlayControllerTest {
         var cancelContact = nativeAction("contacts", contactDraft, "button", "Cancel");
         var phoneField = nativeAction("contacts", contactDraft, "field", "Second phone (optional)");
         phoneField.getExtras().putString("value", "private phone value");
+        assertNull(AlphaNativeScreen.Offer.parse(contacts, List.of(phoneField), 1));
+        phoneField.getExtras().remove("value");
         var draft = AlphaNativeScreen.Offer.parse(contacts, List.of(cancelContact, phoneField), 2);
         assertNotNull(draft);
         assertEquals("New contact", draft.text());
@@ -1044,6 +1063,8 @@ public final class AlphaFloatingOverlayControllerTest {
         String layer = "telegram-conversation";
         var draft = nativeAction("telegram", layer, "field", "Message");
         draft.getExtras().putString("value", "private draft");
+        assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(draft), 1));
+        draft.getExtras().remove("value");
         var conversation = AlphaNativeScreen.Offer.parse(telegram, List.of(draft,
             nativeAction("telegram", layer, "field", "Search messages in chat")), 2);
         assertNotNull(conversation);
@@ -1191,6 +1212,8 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-message", "button", "Undo")), 2));
         var subject = nativeAction("inbox", "inbox-compose", "field", "Subject");
         subject.getExtras().putString("value", "internal subject");
+        assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(subject), 1));
+        subject.getExtras().remove("value");
         var draft = AlphaNativeScreen.Offer.parse(inbox, List.of(subject, nativeAction("inbox", "inbox-compose", "button", "Close compose")), 3);
         assertNotNull(draft);
         JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, draft));
@@ -1269,6 +1292,9 @@ public final class AlphaFloatingOverlayControllerTest {
         String privateDraft = "  private voice prompt fixture\n";
         prompt.getExtras().putString("value", privateDraft);
         prompt.getExtras().putString("text", privateDraft);
+        assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(prompt), 1));
+        prompt.getExtras().remove("value");
+        prompt.getExtras().remove("text");
         var fill = (AlphaNativeScreen.AssistantFill) AlphaNativeScreen.AssistantCommand.parse(
             "Fill Voice prompt in the Assistant app with " + privateDraft);
         assertEquals(fallback, fill.layer());
@@ -1320,6 +1346,81 @@ public final class AlphaFloatingOverlayControllerTest {
         assertTrue(target.isFocusable());
         assertTrue(target.getMinimumHeight() >= minimum);
         assertTrue(target.getFilterTouchesWhenObscured());
+    }
+
+    @Test public void screenContextButtonRequiresACurrentOwnerAndPreservesUnsubmittedWords() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity host = activity.get();
+            var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(5, "owner");
+            var serving = new AtomicReference<>(owner);
+            var overlay = new AlphaFloatingOverlayController(host, serving::get);
+            var sheet = new LinearLayout(host);
+            var input = new EditText(host);
+            android.widget.Button button = callInstanceMethod(overlay, "decisionButton",
+                from(Context.class, host), from(String.class, ""), from(boolean.class, false));
+            sheet.addView(input);
+            sheet.addView(button);
+            host.setContentView(sheet);
+            setField(overlay, "mode", AlphaFloatingOverlayController.Mode.SHEET);
+            setField(overlay, "sheetPresentation", new Object());
+            setField(overlay, "rootView", sheet);
+            setField(overlay, "sheetCard", sheet);
+            setField(overlay, "inputField", input);
+            setField(overlay, "attachMediaSheet", sheet);
+            setField(overlay, "screenContextButton", button);
+            Consumer<AlphaScreenContextActivity.Access> bind = access -> callInstanceMethod(overlay,
+                "bindScreenContextButton", from(AlphaScreenContextActivity.Access.class, access));
+            try {
+                overlay.setSeeScreenEnabledForTest(true);
+                bind.accept(AlphaScreenContextActivity.Access.REQUESTABLE);
+                assertDecisionTarget(button);
+                assertTrue(button.isShown());
+                assertTrue(button.isEnabled());
+                assertTrue(button.getText().toString().contains("read the screen"));
+                input.setText(" keep this question ");
+                button.performClick();
+                assertEquals(" keep this question ", input.getText().toString());
+                assertNull(shadowOf(host).getNextStartedActivity());
+                input.setText("");
+                serving.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(6, "owner"));
+                button.performClick();
+                assertTrue(button.isShown());
+                serving.set(null);
+                bind.accept(AlphaScreenContextActivity.Access.REQUESTABLE);
+                assertFalse(button.isShown());
+                serving.set(owner);
+                bind.accept(AlphaScreenContextActivity.Access.BLOCKED);
+                assertFalse(button.isEnabled());
+                assertFalse(button.hasOnClickListeners());
+                bind.accept(AlphaScreenContextActivity.Access.GRANTED);
+                assertFalse(button.isShown());
+                bind.accept(AlphaScreenContextActivity.Access.REQUESTABLE);
+                overlay.setSeeScreenEnabledForTest(false);
+                assertFalse(button.isShown());
+                assertFalse(button.hasOnClickListeners());
+                assertNull(shadowOf(host).getNextStartedActivity());
+            } finally {
+                overlay.chatClientForTest().close();
+            }
+        }
+    }
+
+    @Test public void disablingSeeScreenCancelsAWaitingPlatformDecision() {
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        var overlay = new AlphaFloatingOverlayController(app, () -> null);
+        var results = new ArrayList<AlphaScreenContextActivity.Access>();
+        var pending = new AlphaScreenContextActivity.Request(() -> true, results::add);
+        org.robolectric.util.ReflectionHelpers.setStaticField(AlphaScreenContextActivity.class, "pending", pending);
+        try {
+            overlay.setSeeScreenEnabledForTest(true);
+            setField(overlay, "screenConsentHidden", true);
+            overlay.setSeeScreenEnabledForTest(false);
+            pending.complete(AlphaScreenContextActivity.Access.GRANTED);
+            assertEquals(List.of(AlphaScreenContextActivity.Access.HIDDEN), results);
+        } finally {
+            AlphaScreenContextActivity.cancel();
+            overlay.chatClientForTest().close();
+        }
     }
 
     @Test public void staleLeaseTargetsCannotApproveOrDismissTheReplacementRequest() {
@@ -1681,10 +1782,11 @@ public final class AlphaFloatingOverlayControllerTest {
 
                 callInstanceMethod(overlay, "toggleCurrentVoice");
                 callInstanceMethod(overlay, "toggleCurrentVoice");
-                int afterRecognition = voiceCalls.size();
+                int beforeDiscard = voiceCalls.size();
                 recognized.get(5).accept(new JSONObject(Map.of("text", dictation)));
                 assertEquals(dictation, composer.getText().toString());
-                assertEquals(List.of("discardRecording"), voiceCalls.subList(afterRecognition, voiceCalls.size()));
+                assertEquals(List.of("discardRecording"), voiceCalls.subList(beforeDiscard, voiceCalls.size()));
+                int afterRecognition = voiceCalls.size();
                 assertEquals(8, messages.getChildCount());
                 assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
 
@@ -1695,6 +1797,10 @@ public final class AlphaFloatingOverlayControllerTest {
                 };
                 String readSheet = "What controls are on the Ask Alpha sheet?";
                 String onSheet = " on the Ask Alpha sheet";
+                overlay.setSeeScreenEnabledForTest(false);
+                submit.accept(readSheet);
+                assertTrue(messageText(messages.getChildAt(messages.getChildCount() - 1)).contains("See screen is off."));
+                overlay.setSeeScreenEnabledForTest(true);
                 submit.accept(readSheet);
                 String resting = messageText(messages.getChildAt(messages.getChildCount() - 1));
                 assertTrue(resting.contains("New chat, Chat history"));
@@ -1821,8 +1927,8 @@ public final class AlphaFloatingOverlayControllerTest {
 
     private static View reviewButton(LinearLayout messages, String label) {
         var matches = new ArrayList<View>();
-        messages.getChildAt(messages.getChildCount() - 1).findViewsWithText(matches, label, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
-        return matches.stream().filter(view -> label.equals(view.getContentDescription())).findFirst().orElseThrow();
+        messages.getChildAt(messages.getChildCount() - 1).findViewsWithText(matches, label, View.FIND_VIEWS_WITH_TEXT);
+        return matches.stream().filter(view -> view instanceof android.widget.Button button && label.contentEquals(button.getText())).findFirst().orElseThrow();
     }
 
     private static String messageText(View view) {

@@ -177,7 +177,7 @@ public final class AlphaOverlayReviewQueueTest {
                 assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
                 assertNull(getField(overlay, "screenReviewRow"));
                 assertNull(getField(overlay, "pendingScreenReview"));
-                assertEquals(List.of(false), screen);
+                assertEquals(java.util.Collections.singletonList(null), screen);
                 assertEquals(java.util.Collections.singletonList(null), proposal);
 
                 reopenSheetOverlay(overlay, host);
@@ -185,7 +185,7 @@ public final class AlphaOverlayReviewQueueTest {
                 overlay.onProposalReview("New?", "New action", "Continue", "Cancel", next::add);
                 shadowOf(Looper.getMainLooper()).idle();
                 oldApproval.performClick();
-                assertEquals(List.of(false), screen);
+                assertEquals(java.util.Collections.singletonList(null), screen);
                 assertTrue(next.isEmpty());
                 assertTrue(findTextView(getField(overlay, "screenReviewRow"), "Continue").performClick());
                 assertEquals(List.of(true), next);

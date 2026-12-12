@@ -246,6 +246,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertEquals(6, hub.actions().size());
         var resident = settingsAction("settings-os-hub", "Resident Agent");
         resident.getExtras().putString("text", "Private runtime status fixture");
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(resident), 1));
+        resident.getExtras().remove("text");
         var hubControls = new ArrayList<>(initialHubControls);
         hubControls.add(0, resident);
         var residentHub = AlphaNativeScreen.Offer.parse(settings, hubControls, 1);
@@ -269,6 +271,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         var metered = "settings-os-local-ai-cellular-confirmation";
         var cancel = settingsAction(metered, "Cancel");
         cancel.getExtras().putString("text", "Private model fixture");
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(cancel), 1));
+        cancel.getExtras().remove("text");
         var confirmation = AlphaNativeScreen.Offer.parse(settings, List.of(cancel), 3);
         assertNotNull(confirmation);
         assertEquals("Cellular download confirmation", confirmation.text());
@@ -282,6 +286,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         var terminalBack = settingsAction("settings-os-linux-terminal", "Back");
         var terminalRefresh = settingsAction("settings-os-linux-terminal", "Refresh status");
         terminalRefresh.getExtras().putString("text", "Private endpoint and bearer fixture");
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(terminalRefresh), 1));
+        terminalRefresh.getExtras().remove("text");
         var terminal = AlphaNativeScreen.Offer.parse(settings, List.of(terminalBack, terminalRefresh), 3);
         assertNotNull(terminal);
         assertEquals("Linux Terminal\n\nVisible controls include Back, Refresh status.", terminal.summary());
@@ -298,7 +304,7 @@ public final class AlphaOverlayChatClientVoiceTest {
     @Test
     public void browserControlsAcceptOnlyTheSignedActivityProtocolAndFixedVisibleLabels() {
         var app = AlphaNativeScreen.BROWSER_ACTIVITY;
-        assertFalse(AlphaNativeScreen.isOwnedScreenPackage(app.getPackageName()));
+        assertTrue(AlphaNativeScreen.isOwnedScreenPackage(app.getPackageName()));
         var menu = nativeAction("browser", "browser-page", "button", "Menu");
         var other = nativeAction("browser", "browser-page", "button", "Bookmark page");
         var page = AlphaNativeScreen.Offer.parse(app, List.of(menu, other), 1);

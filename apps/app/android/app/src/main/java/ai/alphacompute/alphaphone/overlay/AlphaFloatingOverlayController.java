@@ -76,6 +76,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import androidx.core.view.ViewCompat;
@@ -544,6 +545,7 @@ public final class AlphaFloatingOverlayController implements
                 mainHandler.post(() -> {
                     clearPendingVoiceHandoff();
                     pickerHidden = false;
+                    if (screenConsentHidden) AlphaScreenContextActivity.cancel();
                     AlphaOverlayAttachments.clearPickerSession();
                     clearPendingExpand();
                     stopVoiceForProtectedOrLockedState();
@@ -696,6 +698,8 @@ public final class AlphaFloatingOverlayController implements
     private TextView sheetPrivacyBadge;
     private LinearLayout attachMediaSheet;
     private LinearLayout attachScreenshotTile;
+    private Button screenContextButton;
+    private boolean screenConsentHidden;
     private LinearLayout attachSearchTile;
     private TextView historyNewChat;
     private ImageButton historyClose;
@@ -1668,6 +1672,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void clearResidentState() {
+        if (screenConsentHidden) AlphaScreenContextActivity.cancel();
         browserTicket = null;
         activeBackup = null;
         conversationDrafts.clear();
@@ -3591,10 +3596,13 @@ public final class AlphaFloatingOverlayController implements
 
     private WindowInsetsCompat applyOverlayInsets(View view, WindowInsetsCompat insets) {
         if (view != (mode == Mode.SHEET ? activeSheetHostView() : rootView)) return insets;
-        int measuredNav = Math.max(measureNavBottomInset(activeWindowManager),
-            insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom);
-        int measuredStatus = Math.max(measureStatusTopInset(activeWindowManager),
-            insets.getInsets(WindowInsetsCompat.Type.statusBars()).top);
+        var safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+        if (view == sheetWindowRoot && sheetCard != null) {
+            int gutter = dp(16);
+            sheetCard.setPadding(gutter + safe.left, sheetCard.getPaddingTop(), gutter + safe.right, sheetCard.getPaddingBottom());
+        }
+        int measuredNav = Math.max(measureNavBottomInset(activeWindowManager), safe.bottom);
+        int measuredStatus = Math.max(measureStatusTopInset(activeWindowManager), safe.top);
         int ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
         boolean barsChanged = measuredNav != navBottomInsetPx || measuredStatus != statusTopInsetPx;
         boolean imeChanged = ime != imeBottomInsetPx;
@@ -3639,34 +3647,6 @@ public final class AlphaFloatingOverlayController implements
             }
         });
         return host;
-    }
-
-    private WindowInsetsCompat applyOverlayInsets(View view, WindowInsetsCompat insets) {
-        var safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
-        if (view == sheetWindowRoot && sheetCard != null) {
-            int gutter = dp(16);
-            sheetCard.setPadding(gutter + safe.left, sheetCard.getPaddingTop(), gutter + safe.right, sheetCard.getPaddingBottom());
-        }
-        var ime = insets.getInsets(WindowInsetsCompat.Type.ime());
-        int measuredNav = Math.max(measureNavBottomInset(activeWindowManager), safe.bottom);
-        int measuredStatus = Math.max(measureStatusTopInset(activeWindowManager), safe.top);
-        boolean insetsChanged = measuredNav != navBottomInsetPx || measuredStatus != statusTopInsetPx;
-        boolean imeChanged = ime.bottom != imeBottomInsetPx;
-        navBottomInsetPx = measuredNav;
-        statusTopInsetPx = measuredStatus;
-        imeBottomInsetPx = ime.bottom;
-        notifyBackCollapseSettledIfReady();
-        if (sheetCard != null && !sheetDragging && !sheetDismissing) {
-            syncSettledSheetGeometry(computeSheetBounds());
-        }
-        if (insetsChanged && mode != Mode.SHEET) {
-            cancelDockYAnimator();
-            updateWindowParamsForCurrentMode();
-        }
-        if ((insetsChanged || imeChanged) && !envHideAnimating) {
-            applyVisibilityState();
-        }
-        return insets;
     }
 
     private void detachWindow() {
@@ -3783,6 +3763,7 @@ public final class AlphaFloatingOverlayController implements
         sheetPrivacyBadge = null;
         attachMediaSheet = null;
         attachScreenshotTile = null;
+        screenContextButton = null;
         attachSearchTile = null;
         historyNewChat = null;
         historyClose = null;
@@ -5322,6 +5303,12 @@ public final class AlphaFloatingOverlayController implements
             ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
+        if (BuildConfig.ALPHA_CORE_HEADLESS && Build.VERSION.SDK_INT >= 37) {
+            screenContextButton = decisionButton(ctx, "", false);
+            screenContextButton.setVisibility(View.GONE);
+            sheet.addView(screenContextButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
         return sheet;
     }
 
@@ -6574,7 +6561,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private boolean hasPendingComposerWork() {
-        return pickerHidden || !pendingAttachments.isEmpty()
+        return pickerHidden || screenConsentHidden || !pendingAttachments.isEmpty()
             || !quotedMessageText.isEmpty() || !editingMessageId.isEmpty() || pendingLease != null
             || pendingScreenReview != null || turnInFlight || isVoiceSessionActive();
     }
@@ -6997,6 +6984,7 @@ public final class AlphaFloatingOverlayController implements
             hideSoftKeyboard();
             closeExpandedMessageActions();
             updateAttachScreenshotTileState();
+            refreshScreenContextButton();
             updateAttachButtonRotation(true, true);
             attachMediaSheet.animate().cancel();
             attachMediaSheet.setVisibility(View.VISIBLE);
@@ -7047,6 +7035,55 @@ public final class AlphaFloatingOverlayController implements
             attachMediaSheet.setVisibility(View.GONE);
         }
         updateAttachButtonRotation(false, wasVisible);
+    }
+
+    private void refreshScreenContextButton() {
+        if (screenContextButton == null) return;
+        bindScreenContextButton(seeScreenEnabled ? AlphaScreenContextActivity.access(appContext)
+            : AlphaScreenContextActivity.Access.HIDDEN);
+    }
+
+    private void bindScreenContextButton(AlphaScreenContextActivity.Access access) {
+        Button button = screenContextButton;
+        button.setOnClickListener(null);
+        button.setVisibility(View.GONE);
+        boolean requestable = access == AlphaScreenContextActivity.Access.REQUESTABLE;
+        if (!seeScreenEnabled || (!requestable && access != AlphaScreenContextActivity.Access.BLOCKED)) return;
+        var binding = currentDraftBinding();
+        if (binding == null) return;
+        button.setText(requestable ? "Allow Ask Alpha to read the screen…" : "Review screen access in Android assistant settings");
+        button.setEnabled(requestable);
+        button.setVisibility(View.VISIBLE);
+        if (!requestable) return;
+        long generation = interactionGeneration.get();
+        var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
+        button.setOnClickListener(view -> {
+            if (view != screenContextButton || !currentComposerControl(visit, view) || !isRootVisible()
+                || protectedForeground || controlActive || screenConsentHidden || generation != interactionGeneration.get()
+                || !binding.equals(currentDraftBinding())) return;
+            if (composerBusy()) {
+                Toast.makeText(appContext, "Finish your draft before requesting screen access.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            BooleanSupplier current = () -> generation == interactionGeneration.get() && seeScreenEnabled
+                && !isDeviceLocked() && AlphaFloatingOverlayService.isForegroundPrimaryUser(appContext)
+                && binding.equals(currentDraftBinding()) && querySeeScreenEnabled();
+            if (!AlphaScreenContextActivity.launch(appContext, current, result -> {
+                screenConsentHidden = false;
+                if (generation != interactionGeneration.get()) return;
+                applyVisibilityState(false);
+                if (result == AlphaScreenContextActivity.Access.GRANTED) {
+                    Toast.makeText(appContext, "Screen access allowed. Open Ask Alpha again to use it.", Toast.LENGTH_LONG).show();
+                }
+            })) {
+                refreshScreenContextButton();
+                return;
+            }
+            screenConsentHidden = true;
+            closeAttachMediaSheet();
+            collapseSheet();
+            applyVisibilityState(false);
+        });
     }
 
     private void launchMediaPicker(String pickerMode) {
@@ -9116,7 +9153,7 @@ public final class AlphaFloatingOverlayController implements
             || (foregroundAppMode == AppMode.CAMERA && mode == Mode.PILL && !controlActive && !isVoiceSessionActive())
             || (externalImeVisible && mode != Mode.SHEET)
             || dodging
-            || pickerHidden;
+            || pickerHidden || screenConsentHidden;
     }
 
     void applyVisibilityState() {
@@ -9335,7 +9372,9 @@ public final class AlphaFloatingOverlayController implements
     private void applySeeScreenPreference(boolean next) {
         if (next == seeScreenEnabled) return;
         seeScreenEnabled = next;
+        if (attachMediaSheet != null && attachMediaSheet.getVisibility() == View.VISIBLE) refreshScreenContextButton();
         if (!seeScreenEnabled) {
+            if (screenConsentHidden) AlphaScreenContextActivity.cancel();
             pendingScreenRefresh = null;
             AlphaAccessibilityService.clearAssistWebUri();
             if (capturedScreen != null) capturedScreen = capturedScreen.withoutContent();
