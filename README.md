@@ -1718,8 +1718,11 @@ phone or publishes an update.
   launcher APKs and their packaged Node runtime. The build needs JDK 21
   and Android SDK platform and build-tools 36. A distributable release
   comes from the Release workflow's signed candidate.
-- **Staging:** `stage --target pixel10a|cuttlefish --apk <apk> --aosp-source <dir> --output <new dir>`
-  (Pixel 10a with `--factory-image`) checks that the AOSP checkout carries
+- **Staging:** `stage --target pixel10a --apk <apk> --descriptor <launcher descriptor> --aosp-source <dir> --factory-image <stock zip> --output <new dir>`
+  enrolls the enabled updater on the public stable channel by default. For a private
+  qualification image, pass `--purpose qualification` to use the reviewed private HTTPS
+  feed. Cuttlefish image builds are blocked until that target has a qualified updater
+  feed and matching OTA certificate. Pixel staging checks that the AOSP checkout carries
   eliza's `soong-app-native` patch and every patch named with `--patch`, and
   is a production stage, which needs a reviewed `--descriptor` and a
   distributable release APK; `--development` stages the owner's own build.

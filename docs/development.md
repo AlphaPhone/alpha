@@ -218,7 +218,7 @@ Alpha's AOSP image staging, OTA compatibility checks, key management, and releas
 are exposed through `@repo/app`:
 
 ```sh
-pnpm --filter @repo/app aosp stage --target cuttlefish|pixel10a ...
+pnpm --filter @repo/app aosp stage --target pixel10a [--purpose release|qualification] ...
 pnpm --filter @repo/app aosp ota check|apply|status|fallback|stock-archive|verify-stock|retain-known-good ...
 pnpm --filter @repo/app aosp verify --target pixel10a|cuttlefish --serial SERIAL --user 0 --expected FILE
 pnpm --filter @repo/app aosp os --ledger FILE stage|pass|enable|check|start|interrupt|resume|finish|retain-known-good|fallback|drill
@@ -697,8 +697,10 @@ The v1427, v1431, v1435, v1440, v1487, v1497, v1508, v1518 and v1532 factory
 images all ship with the OS updater disabled. Keep those versions for historical
 recovery. A launcher update on one of those phones can leave its OS version unchanged.
 
-Open the qualified `alpha-v<version>` release on GitHub, or download its assets to
-an empty directory. Set `VERSION` to the launcher version printed by the release.
+Open [GitHub Latest](https://github.com/AlphaPhone/alpha/releases/latest). A qualified
+`alpha-v<version>` release includes the Pixel downloads. If Latest shows the
+installation notice, new installations are on hold. To download a qualified
+release to an empty directory, set `VERSION` to the launcher version it lists.
 
 ```sh
 release_dir=$(mktemp -d)
@@ -844,7 +846,7 @@ spare only from a corrected release after its policy verification passes.
 [Factory investigation and affected releases](https://github.com/AlphaPhone/alpha/issues/673)
 
 **Existing pilot phones.** Test-key pilot phones continue to read `os-pilot`.
-A change to the pilot offer must come from a protected standalone signing attempt that checked the keyboard and gesture resources in the exact target files. An unchanged offer can still be read back.
+A change to the pilot offer must come from a protected standalone signing attempt that checked the enabled pilot updater, keyboard and gesture resources in the exact target files. An unchanged offer can still be read back.
 A production enrollment embeds the stable manifest plus GitHub and its two release-asset hosts. The compiler and signer check those values in the compiled updater APK.
 Production uses `os-stable` and requires a versioned main release with its green
 CI marker. A pre-versioned launcher publication such as v1294 needs a newer
@@ -929,10 +931,15 @@ pnpm --filter @repo/app aosp stage --target pixel10a \
   --output "$AOSP_ROOT/vendor/alphaphone"
 ```
 
-Name applicable reviewed source patches with `--patch`. For listener-inclusive
-qualification, use the reviewed listener inputs and patches in
-[Building the image](../README.md#building-the-image). Keep OS enrollment
-disabled in the qualification build. In the admitted AOSP checkout under Bash:
+The default `--purpose release` uses the reviewed fleet enrollment and the public
+stable OS channel. For a private Pixel qualification image, add `--purpose qualification`
+to the stage command. This uses the reviewed `apps/app/aosp/pixel10a-qualification.json`
+and its private HTTPS feed. Both paths write `enrollment.json` in the staged
+product directory with the outcome `EnrollmentWritten` and an enabled updater.
+
+For listener qualification, use the same private enrollment with the reviewed listener
+inputs and `--patch` flags in [Building the image](../README.md#building-the-image).
+After staging succeeds, build in the admitted AOSP checkout under Bash:
 
 ```sh
 source build/envsetup.sh
@@ -948,10 +955,10 @@ Retain the staging output and the
 and AOSP revisions, build number, launcher digest, and unsigned target-files
 and release-tools digests. The signing custodian needs the same
 admitted AOSP tree or a reproducible copy with the stock and patch inputs.
-Production Cuttlefish staging needs the x86_64 launcher and enrolled host
-package versions, package digests and platform certificate digest. Record
-them in the [Cuttlefish descriptor](../apps/app/aosp/cuttlefish.json) when
-they are reviewed. Record development Cuttlefish boots as smoke evidence.
+Cuttlefish image builds are blocked until the target has a qualified updater feed
+and matching OTA certificate. Direct image staging refuses the target. Native
+suite staging can still assemble its x86_64 inputs and records `buildRefused` in
+`suite-stage-manifest.json`. Earlier development boots are smoke evidence.
 
 On a fresh Pixel 10a installation, Developer options and USB debugging start
 enabled. The phone still requires its Android authorization prompt for a new
@@ -1215,7 +1222,7 @@ checks the protected OS publication, original archive and the current channel be
 After the change reaches `main`, the next launcher publication starts the usual
 GCP workflow. The builder applies the enrollment against the reviewed makefile and stores its
 receipt. Both the build and signing steps check the compiled updater state in their archives.
-For an enrolled build they also verify the updater's channel URL and certificate digest.
+They verify the channel URL and certificate digest against the enrollment for that build.
 A stock or test-key Pixel enters Alpha OS through a backed-up, wiped factory provision.
 Before flashing, verify the signed factory asset and its enrolled AVB key, and check the
 device's installed bootloader, firmware and rollback floors against the release record.
