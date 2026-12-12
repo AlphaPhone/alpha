@@ -96,9 +96,14 @@ export function ManagePlan({ runtime, subscription, offers, refresh, manageBilli
         {subscription.cancelAtPeriodEnd ? "Ends" : "Renews"} {date.format(subscription.periodEnd)}
       </p>
       {portal && visiting && <Button variant="ghost" onClick={() => void billing.send({ type: "stopWaiting", now: 0 })}>Stop waiting</Button>}
-      {portal && bill.notice === "BrowserUnopened" && <p role="status" className="text-sm">Could not open billing. Sign in again and retry.</p>}
+      {portal && bill.notice === "BrowserUnopened" && <p role="status" className="text-sm">Could not open billing. {requiresOwner ? "Confirm your account, then tap Manage billing again." : "Try again."}</p>}
       {showControls && !visiting && <div className="flex flex-wrap gap-2">
-        <Button variant="secondary" disabled={working || !bill || bill.pending || bill.unsettled} onClick={() => runtime.runFork(manageBilling)}>
+        <Button variant="secondary" consequence="outward" disabled={working || !bill || bill.pending || bill.unsettled} onClick={() => {
+          setCode("");
+          setVerification(undefined);
+          setVerificationError("");
+          runtime.runFork(manageBilling);
+        }}>
           Manage billing
         </Button>
         {eligibleChange && <Button variant="secondary" disabled={working} onClick={() => act(target === "pro_monthly" ? "Upgrade" : "Downgrade")}>
@@ -136,7 +141,7 @@ export function ManagePlan({ runtime, subscription, offers, refresh, manageBilli
           if (verification.tag === "EnterCode") verify();
           else if (entered) verify(entered);
         }}>
-          <Input aria-label="Confirmation code" autoComplete="one-time-code" inputMode="numeric"
+          <Input data-secret="" aria-label="Confirmation code" autoComplete="one-time-code" inputMode="numeric"
             value={code} onChange={(event) => setCode(event.currentTarget.value)} />
           <div className="flex flex-wrap gap-2">
             {verification.tag === "EnterCode"

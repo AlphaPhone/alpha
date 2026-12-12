@@ -474,6 +474,17 @@ describe("Settings", () => {
 
   it('only opens Manage billing with the current subscription and verified owner (spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account")', async () => {
     const world = { ...scene(), phone: true, checkout: { starts: [], confirmations: [], opened: [], returned: null, paid: true } };
+    world.voice.startupSignIn = {
+      reauthenticate: (options) => {
+        if (!("email" in options) || options.email !== account.email) return Promise.reject(new Error("Wrong owner"));
+        return Promise.resolve({ request: 1, attempt: 1, verdict: "code-on-its-way", expiresAt: world.now + 60_000, resendAt: world.now + 10_000 });
+      },
+      verify: ({ code, attempt }) => {
+        if (code !== "123456" || attempt !== 1) return Promise.reject(new Error("Wrong confirmation"));
+        world.voice.billingVerified = world.voice.credentialId;
+        return Promise.resolve({ request: 1, attempt: 1, verdict: "account-confirmed" });
+      },
+    };
     await settingsOpen(world);
     await tap("Account");
     await vi.waitFor(() => {
@@ -485,8 +496,13 @@ describe("Settings", () => {
     await press("Manage billing");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Could not open billing."));
     expect(world.checkout.opened).toEqual([]);
-    world.voice.billingVerified = world.voice.credentialId;
+    await vi.waitFor(() => expect(button("Email me a code")?.closest("details")?.open).toBe(true));
+    await press("Email me a code");
+    await vi.waitFor(() => expect(button("Verify code")).toBeDefined());
+    await fill("Confirmation code", "123456");
+    await press("Verify code");
     await vi.waitFor(() => expect(button("Manage billing")).toBeDefined());
+    expect(world.checkout.opened).toEqual([]);
     await press("Manage billing");
     await vi.waitFor(() => expect(world.checkout.opened).toEqual(["https://billing.stripe.com/portal"]));
     expect(button("Cancel plan")).toBeUndefined();

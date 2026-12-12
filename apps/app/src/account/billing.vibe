@@ -2,15 +2,16 @@
 import { type Account as CloudProfile, checkoutFromResponse, CloudError, isCredentialInvalid, networkError, pathOf, type PlanOffer, routesByName } from "@elizaos/cloud"
 import * as Codes from "../../gen/app__account__codes.effect.vibe"
 import type { AccountIdentity } from "./bridge.vibe"
-import { changeIsOpen } from "./change.vibe"
+import { billingReauthStatus } from "../../gen/app__platform.effect.vibe"
+import { changeIsOpen, requestPortalVerification } from "./change.vibe"
 import * as Billing from "../../gen/app__account__billing.effect.vibe"
 import type { Tier } from "../../gen/app__account__plan.effect.vibe"
-import { type Account, CLOUD_ENVIRONMENT, Cloud, cloudPlugin, openCloudCheckout, registered, stripePage } from "../platform/index.vibe"
+import { type Account, CLOUD_ENVIRONMENT, Cloud, cloudPlugin, openCloudCheckout, Refused, registered, stripePage } from "../platform/index.vibe"
 import { billReturned, Device, takeBillingReturn } from "../platform/index.vibe"
 import { attemptedUsing } from "../platform/index.vibe"
 import type { Attempts } from "../runtime/index.vibe"
 import { contained, due, filledStore, type Job, reacting, run, started, together, untimed } from "../runtime/index.vibe"
-import { accountIsInFront, AccountWrites, type Buyer, buyerOf, type Catalog, type PurchaseVisibility, readAccount, readCatalog, sameBuyer, signInOf } from "./profile.vibe"
+import { accountIsInFront, AccountWrites, type Buyer, buyerOf, type Catalog, type ProfileShelf, type PurchaseVisibility, readAccount, readCatalog, sameBuyer, signInOf } from "./profile.vibe"
 
 // spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
 // spec/app/account/billing.md, "A visit can be orphaned by a restart"
@@ -116,13 +117,14 @@ export effect function choosePurchase(catalog: Catalog, offer: PlanOffer, review
   })
 }
 
-effect function openCheckout(visit: number, tier: Tier) {
+effect function openCheckout(visit: number, tier: Tier, displayed: () => boolean) {
   const billing = try Billing.Machine
   const cloud = try Cloud
   const purchase = try (try Purchases).get()
   const signIn = purchase?.visit === visit ? signInOf(purchase.buyer) : (try billing.get()).checkout.signIn
   const failed = (unknown: boolean) => contained(billing.send({ type: "checkoutUnopened", visit, signIn, unknown }), "settling checkout start")
-  if (purchase?.visit !== visit || !(try accountIsInFront) || !sameBuyer(purchase.buyer, try currentBuyer(cloud))) {
+  if (purchase?.visit !== visit || !displayed() || !(try accountIsInFront)
+      || !sameBuyer(purchase.buyer, try currentBuyer(cloud)) || !displayed() || !(try accountIsInFront)) {
     try failed(false)
     return
   }
@@ -149,7 +151,7 @@ effect function openCheckout(visit: number, tier: Tier) {
   if (!opened) return
   const inFront = try accountIsInFront
   if (!Billing.canReturned(try billing.get(), visit, signIn, started.sessionId, 0)) return
-  if (!inFront || !("checkoutUrl" in started) || !(try openCloudCheckout(started.checkoutUrl))) {
+  if (!inFront || !displayed() || !("checkoutUrl" in started) || !(try openCloudCheckout(started.checkoutUrl))) {
     try contained(billing.send({ type: "unopened", visit, signIn, session: started.sessionId, now: untimed }), "leaving unopened checkout")
   }
 }
@@ -219,7 +221,7 @@ export effect function recheckPlan() {
 schema PortalReply { readonly url: string }
 
 // spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account"
-effect function openBillingPortal(visit: number, signIn: number) {
+effect function openBillingPortal(visit: number, signIn: number, shelf: ProfileShelf, displayed: () => boolean) {
   const billing = try Billing.Machine
   const cloud = try Cloud
   const active = effect {
@@ -228,13 +230,25 @@ effect function openBillingPortal(visit: number, signIn: number) {
   }
   if (!(try active)) return
   const opened = effect {
-    if (!registered("ElizaCloud") || !(try accountIsInFront)) return false
-    const buyer = try currentBuyer(cloud)
-    if (!buyer || signInOf(buyer) !== signIn || !(try accountIsInFront) || !(try active)) return false
-    const body = try cloud.callBillingFor(HttpClientRequest.post(pathOf(routesByName.portal)), buyer.credentialId)
-    const { url } = try Schema.decodeUnknownEffect(PortalReply)(body)
-    if (!stripePage(url, "billing.stripe.com") || !sameBuyer(buyer, try currentBuyer(cloud))
-        || !(try accountIsInFront) || !(try active)) return false
+    const buyer = shelf.catalog()?.buyer
+    if (!buyer || signInOf(buyer) !== signIn || !registered("ElizaCloud") || !displayed() || !(try accountIsInFront)) return false
+    const stillHere = effect {
+      return sameBuyer(buyer, try currentBuyer(cloud)) && (try accountIsInFront) && (try active) && displayed()
+    }
+    if (!(try stillHere)) return false
+    const reply = try exit(cloud.callBillingFor(HttpClientRequest.post(pathOf(routesByName.portal)), buyer.credentialId))
+    if (!(try stillHere)) return false
+    if (Exit.isFailure(reply)) {
+      const failure = Cause.squash(reply.cause)
+      if (!(failure instanceof Refused) || failure.status !== billingReauthStatus) return false
+      const profile = shelf.snapshot()
+      if (profile.tag === "Read" && profile.plan?.tag === "PlanRead" && profile.plan.subscription) {
+        try requestPortalVerification(buyer, profile.plan.subscription)
+      }
+      return false
+    }
+    const { url } = try Schema.decodeUnknownEffect(PortalReply)(reply.value)
+    if (!stripePage(url, "billing.stripe.com")) return false
     try tryPromise(() => cloudPlugin().openExternal({ url, environment: CLOUD_ENVIRONMENT }))
     return true
   } catch () => false
@@ -243,16 +257,18 @@ effect function openBillingPortal(visit: number, signIn: number) {
   }
 }
 
-function effects(refresh: () => void, publishCatalog: (catalog: Catalog | undefined) => void) {
-  return (fx: Billing.Effect): Job<Billing.Event, Billing.Machine | Cloud | Purchases | Attempts | Effect.Services<typeof accountIsInFront>, []> => match (fx) {
-    when { tag: "OpenCheckout", let visit, let tier }: run("open paid checkout", openCheckout(visit, tier));
+function effects(shelf: ProfileShelf) {
+  const { refresh, publishCatalog } = shelf
+  const displayed = (moved: Billing.Moved) => () => shelf.catalog()?.ticket === moved.state.offers.ticket
+  return (fx: Billing.Effect, moved: Billing.Moved): Job<Billing.Event, Billing.Machine | Cloud | Purchases | Attempts | Effect.Services<ReturnType<typeof requestPortalVerification>>, []> => match (fx) {
+    when { tag: "OpenCheckout", let visit, let tier }: run("open paid checkout", openCheckout(visit, tier, displayed(moved)));
     when { tag: "ConfirmCheckout", let attempt }: run("confirm paid checkout", checkCheckout(attempt));
     when { tag: "CheckPlan" }: run("check Cloud plan", effect {
       try sync(refresh)
       try recheckPlan()
     });
     when { tag: "ReadOffers", let check }: run("read offered plans", readCatalog(check, publishCatalog));
-    when { tag: "OpenPortal", let visit, let signIn }: run("open billing portal", openBillingPortal(visit, signIn));
+    when { tag: "OpenPortal", let visit, let signIn }: run("open billing portal", openBillingPortal(visit, signIn, shelf, displayed(moved)));
     // spec/app/account/billing.md, "A payment a plan change needs opens Stripe's invoice page"
     when { tag: "OpenInvoice", let visit }: run("decline an unbound invoice", effect {
       try contained((try Billing.Machine).send({ type: "unopened", visit, signIn: 0, session: "", now: untimed }), "invoice unavailable")
@@ -306,11 +322,11 @@ const returns = started(effect {
 }, "receiving checkout returns")
 
 /** The subscription journey owns one kept Billing machine, shared by the Account catalog. */
-export function checkout(refresh: () => void, publishCatalog: (catalog: Catalog | undefined) => void) {
+export function checkout(shelf: ProfileShelf) {
   return Layer.provideMerge(together(reacting({ ...Billing, stored: storedBilling }, {
     keep: 1,
     open: [{ type: "restart" }],
-    carry: effects(refresh, publishCatalog),
+    carry: effects(shelf),
     timers: (state) => [
       ...(state.visit.open ? [due<Billing.Event, []>("leave checkout", state.visit.at + Billing.visitLimit, { type: "visitTimedOut", now: untimed })] : []),
       ...(state.pending && state.confirm.outcome !== "Sent" ? [due<Billing.Event, []>("expire checkout", state.pendingEnds, { type: "checkoutExpired", now: untimed })] : []),
