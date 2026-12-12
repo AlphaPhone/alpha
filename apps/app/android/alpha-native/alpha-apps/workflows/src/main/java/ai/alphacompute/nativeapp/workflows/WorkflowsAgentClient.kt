@@ -5,6 +5,10 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 
 object WorkflowsApiRoutes {
     const val WORKFLOWS = "/api/workflow/workflows"
@@ -38,11 +42,10 @@ object WorkflowsApiRoutes {
 }
 
 data class WorkflowsRefreshPayload(
-    val workflows: List<RoutineItem>,
-    val triggers: List<RoutineItem>,
-    val scheduledTasks: List<RoutineItem>,
+    val routines: Map<AutomationKind, List<RoutineItem>>,
     val approvals: List<PendingApprovalItem>,
-    val recentLogs: List<WorkflowExecutionLog>,
+    val logs: Map<String, List<WorkflowExecutionLog>>,
+    val incomplete: Boolean,
     val ok: Boolean,
 )
 
@@ -52,40 +55,52 @@ class WorkflowsAgentClient(
     val isLive: Boolean
         get() = probe.isConnected
 
-    suspend fun fetchAll(): WorkflowsRefreshPayload {
-        if (!probe.isConnected) {
-            return WorkflowsRefreshPayload(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), ok = false)
+    private suspend fun read(path: String): String? {
+        if (!isLive) return null
+        return try {
+            probe.request(BrokerRequestFrame(nextId("read"), "GET", path))?.takeIf { it.isSuccess }?.bodyJson
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         }
-        val wfResp = probe.request(BrokerRequestFrame(nextId("wf-list"), "GET", WorkflowsApiRoutes.WORKFLOWS))
-        val trResp = probe.request(BrokerRequestFrame(nextId("tr-list"), "GET", WorkflowsApiRoutes.TRIGGERS))
-        val stResp = probe.request(BrokerRequestFrame(nextId("st-list"), "GET", WorkflowsApiRoutes.SCHEDULED_TASKS))
-        val apResp = probe.request(BrokerRequestFrame(nextId("ap-list"), "GET", WorkflowsApiRoutes.APPROVALS_PENDING))
+    }
 
-        val workflows = if (wfResp?.isSuccess == true) WorkflowsJsonCodec.parseWorkflows(wfResp.bodyJson) else emptyList()
-        val triggers = if (trResp?.isSuccess == true) WorkflowsJsonCodec.parseTriggers(trResp.bodyJson) else emptyList()
-        val tasks = if (stResp?.isSuccess == true) WorkflowsJsonCodec.parseScheduledTasks(stResp.bodyJson) else emptyList()
-        val agentApprovals = if (apResp?.isSuccess == true) WorkflowsJsonCodec.parseAgentApprovals(apResp.bodyJson) else emptyList()
-
-        val recentLogs = mutableListOf<WorkflowExecutionLog>()
-        val workflowApprovals = mutableListOf<PendingApprovalItem>()
-        for (wf in workflows.filterNot { it.removed }.take(8)) {
-            val execs = fetchWorkflowExecutions(wf.id, wf.name)
-            recentLogs += execs
-            for (run in execs.filter { !it.finished || it.status.equals("waiting-approval", ignoreCase = true) }) {
-                workflowApprovals += fetchExecutionApprovals(run.id)
+    suspend fun fetchAll(): WorkflowsRefreshPayload = coroutineScope {
+        val workflows = async { WorkflowsJsonCodec.parseWorkflows(read(WorkflowsApiRoutes.WORKFLOWS)) }
+        val triggers = async { WorkflowsJsonCodec.parseTriggers(read(WorkflowsApiRoutes.TRIGGERS)) }
+        val scheduled = async { WorkflowsJsonCodec.parseScheduledTasks(read(WorkflowsApiRoutes.SCHEDULED_TASKS)) }
+        val proposals = async { WorkflowsJsonCodec.parseAgentApprovals(read(WorkflowsApiRoutes.APPROVALS_PENDING)) }
+        val routines = buildMap {
+            workflows.await()?.let { put(AutomationKind.WORKFLOW, it) }
+            triggers.await()?.let { put(AutomationKind.TRIGGER, it) }
+            scheduled.await()?.let { put(AutomationKind.SCHEDULED_TASK, it) }
+        }
+        val agentApprovals = proposals.await()
+        val recent = mutableMapOf<String, List<WorkflowExecutionLog>>()
+        val pending = mutableListOf<PendingApprovalItem>()
+        var incomplete = routines.size < AutomationKind.entries.size || agentApprovals == null
+        val histories = workflows.await().orEmpty() + triggers.await().orEmpty()
+        for (batch in histories.chunked(4)) {
+            val reads = batch.map { item ->
+                async {
+                    val logs = if (item.kind == AutomationKind.WORKFLOW) fetchWorkflowExecutions(item.id, item.name)
+                        else fetchTriggerRuns(item.id, item.name)
+                    val approvals = logs.orEmpty().filter { it.automationKind == AutomationKind.WORKFLOW && !it.finished }
+                        .map { fetchExecutionApprovals(it) }
+                    Triple(item.id, logs, approvals)
+                }
+            }.awaitAll()
+            for ((id, logs, approvals) in reads) {
+                if (logs != null) recent[id] = logs else incomplete = true
+                for (items in approvals) {
+                    if (items == null) incomplete = true else pending += items
+                }
             }
         }
-        for (tr in triggers.take(6)) {
-            recentLogs += fetchTriggerRuns(tr.id, tr.name)
-        }
-        val anyOk = wfResp?.isSuccess == true || trResp?.isSuccess == true || stResp?.isSuccess == true || apResp?.isSuccess == true
-        return WorkflowsRefreshPayload(
-            workflows = workflows,
-            triggers = triggers,
-            scheduledTasks = tasks,
-            approvals = (workflowApprovals + agentApprovals).distinctBy { it.id },
-            recentLogs = recentLogs.sortedByDescending { it.startedAt },
-            ok = anyOk,
+        pending += agentApprovals.orEmpty()
+        WorkflowsRefreshPayload(
+            routines, pending.distinctBy { it.id }, recent, incomplete, routines.isNotEmpty() || agentApprovals != null,
         )
     }
 
@@ -100,12 +115,14 @@ class WorkflowsAgentClient(
                 bodyJson = WorkflowsJsonCodec.encodeVersionBody(workflow.versionId),
             ),
         )
-        return resp?.isSuccess == true
+        if (resp?.isSuccess != true) return false
+        val updated = WorkflowsJsonCodec.parseSingleWorkflow(resp.bodyJson) ?: return false
+        return updated.id == workflow.id && updated.enabled == enable && !updated.removed
     }
 
     suspend fun runWorkflowNow(workflow: RoutineItem): WorkflowExecutionLog? {
         if (!probe.isConnected) return null
-        val submissionId = "sub-${UUID.randomUUID().toString().take(12)}"
+        val submissionId = UUID.randomUUID().toString()
         val resp = probe.request(
             BrokerRequestFrame(
                 callId = nextId("wf-run"),
@@ -115,39 +132,32 @@ class WorkflowsAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return WorkflowsJsonCodec.parseSingleExecution(resp.bodyJson, workflow.id, workflow.name)
+        return WorkflowsJsonCodec.parseSingleExecution(resp.bodyJson, workflow.id, workflow.name, submissionId)
+            ?.takeIf { it.workflowVersionId == workflow.versionId }
     }
 
     suspend fun cancelExecution(runId: String, workflowId: String): Boolean {
-        if (!probe.isConnected) return false
+        val run = WorkflowsJsonCodec.parseSingleExecution(
+            read(WorkflowsApiRoutes.executionDetail(runId)), workflowId, "",
+        ) ?: return false
+        if (run.id != runId || run.finished) return false
         val resp = probe.request(
-            BrokerRequestFrame(
-                callId = nextId("wf-stop"),
-                method = "POST",
-                path = WorkflowsApiRoutes.executionCancel(runId),
-                bodyJson = WorkflowsJsonCodec.encodeCancelBody(workflowId),
-            ),
+            BrokerRequestFrame(nextId("wf-stop"), "POST", WorkflowsApiRoutes.executionCancel(runId), bodyJson = "{}"),
+        ) ?: return false
+        if (!resp.isSuccess) return false
+        val receipt = WorkflowsJsonCodec.parseSingleExecution(resp.bodyJson, workflowId, "") ?: return false
+        return receipt.id == runId && receipt.workflowVersionId == run.workflowVersionId
+    }
+
+    suspend fun fetchWorkflowExecutions(workflowId: String, workflowName: String): List<WorkflowExecutionLog>? =
+        WorkflowsJsonCodec.parseWorkflowExecutions(
+            read(WorkflowsApiRoutes.workflowExecutions(workflowId)), workflowId, workflowName,
         )
-        return resp?.isSuccess == true
-    }
 
-    suspend fun fetchWorkflowExecutions(workflowId: String, workflowName: String): List<WorkflowExecutionLog> {
-        if (!probe.isConnected) return emptyList()
-        val resp = probe.request(
-            BrokerRequestFrame(nextId("wf-exec"), "GET", WorkflowsApiRoutes.workflowExecutions(workflowId)),
-        ) ?: return emptyList()
-        if (!resp.isSuccess) return emptyList()
-        return WorkflowsJsonCodec.parseWorkflowExecutions(resp.bodyJson, workflowId, workflowName)
-    }
-
-    suspend fun fetchExecutionApprovals(runId: String): List<PendingApprovalItem> {
-        if (!probe.isConnected) return emptyList()
-        val resp = probe.request(
-            BrokerRequestFrame(nextId("wf-apr"), "GET", WorkflowsApiRoutes.executionApprovals(runId)),
-        ) ?: return emptyList()
-        if (!resp.isSuccess) return emptyList()
-        return WorkflowsJsonCodec.parseExecutionApprovals(resp.bodyJson)
-    }
+    suspend fun fetchExecutionApprovals(run: WorkflowExecutionLog): List<PendingApprovalItem>? =
+        WorkflowsJsonCodec.parseExecutionApprovals(
+            read(WorkflowsApiRoutes.executionApprovals(run.id)), run.id, run.automationId, run.workflowVersionId,
+        )
 
     suspend fun toggleTrigger(trigger: RoutineItem, enable: Boolean): RoutineItem? {
         if (!probe.isConnected) return null
@@ -160,7 +170,9 @@ class WorkflowsAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return WorkflowsJsonCodec.parseSingleTrigger(resp.bodyJson)
+        return WorkflowsJsonCodec.parseSingleTrigger(resp.bodyJson)?.takeIf {
+            it.id == trigger.id && it.revision == trigger.revision + 1 && it.enabled == enable
+        }
     }
 
     suspend fun executeTriggerNow(triggerId: String): Boolean {
@@ -173,16 +185,21 @@ class WorkflowsAgentClient(
                 bodyJson = "{}",
             ),
         )
-        return resp?.isSuccess == true
+        return resp?.isSuccess == true && WorkflowsJsonCodec.confirmsTriggerRun(resp.bodyJson)
     }
 
-    suspend fun fetchTriggerRuns(triggerId: String, triggerName: String): List<WorkflowExecutionLog> {
-        if (!probe.isConnected) return emptyList()
-        val resp = probe.request(
-            BrokerRequestFrame(nextId("tr-hist"), "GET", WorkflowsApiRoutes.triggerRuns(triggerId)),
-        ) ?: return emptyList()
-        if (!resp.isSuccess) return emptyList()
-        return WorkflowsJsonCodec.parseTriggerRuns(resp.bodyJson, triggerId, triggerName)
+    suspend fun fetchTriggerRuns(triggerId: String, triggerName: String): List<WorkflowExecutionLog>? =
+        WorkflowsJsonCodec.parseTriggerRuns(read(WorkflowsApiRoutes.triggerRuns(triggerId)), triggerId, triggerName)
+
+    private fun RoutineItem.matches(draft: ScheduledWorkflowDraft): Boolean {
+        val editing = draft.editingTriggerId != null
+        if (editing && (id != draft.editingTriggerId || revision != draft.editingRevision + 1)) return false
+        return enabled == (editing && draft.enabled) && name == draft.displayName.trim() &&
+            instructions == draft.instructions.trim() && timezone == draft.timezone &&
+            WorkflowScheduleCodec.editor(this)?.let {
+                it.preset == draft.preset && it.hour == draft.hour && it.minute == draft.minute &&
+                    (it.preset != SchedulePreset.ONCE || it.onceInstant() == draft.onceInstant())
+            } == true
     }
 
     suspend fun createTrigger(draft: ScheduledWorkflowDraft): RoutineItem? {
@@ -196,7 +213,7 @@ class WorkflowsAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return WorkflowsJsonCodec.parseSingleTrigger(resp.bodyJson)
+        return WorkflowsJsonCodec.parseSingleTrigger(resp.bodyJson)?.takeIf { it.matches(draft) }
     }
 
     suspend fun updateTrigger(triggerId: String, draft: ScheduledWorkflowDraft): RoutineItem? {
@@ -210,7 +227,7 @@ class WorkflowsAgentClient(
             ),
         ) ?: return null
         if (!resp.isSuccess) return null
-        return WorkflowsJsonCodec.parseSingleTrigger(resp.bodyJson)
+        return WorkflowsJsonCodec.parseSingleTrigger(resp.bodyJson)?.takeIf { it.matches(draft) }
     }
 
     suspend fun deleteTrigger(triggerId: String, expectedRevision: Int): Boolean {
@@ -222,7 +239,7 @@ class WorkflowsAgentClient(
                 path = WorkflowsApiRoutes.triggerDelete(triggerId, expectedRevision),
             ),
         )
-        return resp?.isSuccess == true
+        return resp?.isSuccess == true && WorkflowsJsonCodec.confirmsRemoval(resp.bodyJson)
     }
 
     suspend fun fireScheduledTask(taskId: String): Boolean {
@@ -235,7 +252,7 @@ class WorkflowsAgentClient(
                 bodyJson = "{}",
             ),
         )
-        return resp?.isSuccess == true
+        return resp?.isSuccess == true && WorkflowsJsonCodec.taskFired(resp.bodyJson)
     }
 
     suspend fun applyScheduledTaskVerb(taskId: String, verb: String): Boolean {
@@ -249,17 +266,22 @@ class WorkflowsAgentClient(
                 bodyJson = """{"idempotencyKey":"$key"}""",
             ),
         )
-        return resp?.isSuccess == true
+        return resp?.isSuccess == true && WorkflowsJsonCodec.confirmsTaskChange(resp.bodyJson, taskId, verb)
     }
 
-    suspend fun decideApproval(item: PendingApprovalItem, approved: Boolean): Boolean {
-        if (!probe.isConnected) return false
+    suspend fun decideApproval(item: PendingApprovalItem, approved: Boolean, current: () -> Boolean): Boolean {
+        if (!isLive || approved && !item.supported || !current()) return false
         return when (item.source) {
             ApprovalSource.WORKFLOW_EXECUTION -> {
                 val runId = item.runId ?: return false
                 val nodeId = item.nodeId ?: return false
-                val version = item.workflowVersionId.orEmpty()
-                val digest = item.requestDigest.orEmpty()
+                val workflowId = item.workflowId ?: return false
+                val version = item.workflowVersionId ?: return false
+                val digest = item.requestDigest ?: return false
+                val latest = WorkflowsJsonCodec.parseExecutionApprovals(
+                    read(WorkflowsApiRoutes.executionApprovals(runId)), runId, workflowId, version,
+                ) ?: return false
+                if (item !in latest || !current()) return false
                 val resp = probe.request(
                     BrokerRequestFrame(
                         callId = nextId("wf-dec"),
@@ -267,19 +289,26 @@ class WorkflowsAgentClient(
                         path = WorkflowsApiRoutes.executionApprovalDecide(runId, nodeId, item.iteration),
                         bodyJson = WorkflowsJsonCodec.encodeWorkflowApprovalDecision(version, digest, approved),
                     ),
-                )
-                resp?.isSuccess == true
+                ) ?: return false
+                if (!resp.isSuccess) return false
+                val answered = WorkflowsJsonCodec.parseExecutionApprovals(
+                    resp.bodyJson, runId, workflowId, version, if (approved) "approved" else "denied",
+                ) ?: return false
+                answered.any { it.nodeId == nodeId && it.iteration == item.iteration && it.requestDigest == digest }
             }
             ApprovalSource.AGENT_PROPOSAL -> {
+                val revision = item.revision ?: return false
+                val live = WorkflowsJsonCodec.parseAgentApprovals(read(WorkflowsApiRoutes.APPROVALS_PENDING)) ?: return false
+                if (item !in live || !current()) return false
                 val resp = probe.request(
                     BrokerRequestFrame(
                         callId = nextId("ap-dec"),
                         method = "POST",
                         path = WorkflowsApiRoutes.approvalResolve(item.id),
-                        bodyJson = WorkflowsJsonCodec.encodeAgentApprovalResolve(item.id, approved),
+                        bodyJson = WorkflowsJsonCodec.encodeAgentApprovalResolve(revision, approved),
                     ),
-                )
-                resp?.isSuccess == true
+                ) ?: return false
+                resp.isSuccess && WorkflowsJsonCodec.confirmsAgentDecision(resp.bodyJson, item.id, approved)
             }
         }
     }

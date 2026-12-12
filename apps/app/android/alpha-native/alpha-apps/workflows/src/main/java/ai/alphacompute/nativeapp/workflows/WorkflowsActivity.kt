@@ -12,11 +12,13 @@ import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
+import android.app.Application
 import android.content.Intent
 import android.os.Bundle
 import android.provider.AlarmClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
@@ -32,22 +34,62 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+internal class WorkflowsTask(application: Application) : AndroidViewModel(application) {
+    private val probe = AndroidBinderBrokerProbe(application)
+    val transport: AlphaAgentTransport = ResilientAlphaAgentTransport(probe = probe)
+
+    inner class Account(val session: ResidentSession) {
+        val scope = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
+        private val database = AlphaWorkflowsCacheDatabase(getApplication<Application>(), session)
+        val store = WorkflowsStore(
+            WorkflowsAgentClient(probe.forSession(session)),
+            SqliteWorkflowsCachePersistence(database),
+        )
+
+        fun close() {
+            scope.cancel()
+            database.close()
+        }
+    }
+
+    private val current = MutableStateFlow<Account?>(null)
+    val account = current.asStateFlow()
+    var pendingIntent: Intent? = null
+
+    init {
+        viewModelScope.launch {
+            transport.ownerSession.collect { session ->
+                if (current.value?.session !== session) {
+                    current.value?.close()
+                    current.value = session?.let { Account(it) }
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        current.value?.close()
+        transport.disconnect()
+    }
+}
+
 class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
-    private lateinit var brokerProbe: AndroidBinderBrokerProbe
-    private lateinit var transport: AlphaAgentTransport
+    private val task by viewModels<WorkflowsTask>()
+    private val transport get() = task.transport
     private lateinit var contextPublisher: AlphaContextPublisher
-    private lateinit var cacheDb: AlphaWorkflowsCacheDatabase
-    private lateinit var store: WorkflowsStore
-    private var activeSession by mutableStateOf<ResidentSession?>(null)
-    private lateinit var sessionScope: CoroutineScope
-    private var pendingIntent: Intent? = null
+    private val account get() = task.account.value?.takeIf { it.session === transport.ownerSession.value }
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: WorkflowsUiState? = null
     private val screenFrames = WorkflowsScreenFrames()
@@ -56,34 +98,21 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        brokerProbe = AndroidBinderBrokerProbe(applicationContext)
-        transport = ResilientAlphaAgentTransport(probe = brokerProbe)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "workflows")
-        pendingIntent = intent
+        if (savedInstanceState == null) task.pendingIntent = intent
         lifecycleScope.launch {
-            transport.ownerSession.collect { session ->
-                if (activeSession === session) return@collect
-                closeSession()
-                if (session == null) return@collect
-                sessionScope = CoroutineScope(lifecycleScope.coroutineContext + SupervisorJob(lifecycleScope.coroutineContext[Job]))
-                cacheDb = AlphaWorkflowsCacheDatabase(applicationContext, session)
-                store = WorkflowsStore(
-                    agentClient = WorkflowsAgentClient(brokerProbe.forSession(session)),
-                    cache = SqliteWorkflowsCachePersistence(cacheDb),
-                )
-                activeSession = session
-                if (isActivityResumed) refreshSession()
-                pendingIntent?.let { queued ->
-                    pendingIntent = null
-                    handleIncomingIntent(queued)
-                }
+            task.account.collect { current ->
+                displayedState = null
+                currentScreen()
+                contextPublisher.clear()
+                if (current != null && isActivityResumed) refreshSession()
             }
         }
 
         setContent {
-            val session = activeSession
+            val current = task.account.collectAsState().value
             val observed = transport.ownerSession.collectAsState().value
-            if (session == null || session !== observed) {
+            if (current == null || current.session !== observed) {
                 AlphaAppTheme {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         TextButton(onClick = transport::connect) { Text("Waiting for Alpha. Retry") }
@@ -91,7 +120,7 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
                 }
                 return@setContent
             }
-            key(session) { AccountScreen(store, sessionScope) }
+            key(current.session) { AccountScreen(current.store, current.scope) }
         }
     }
 
@@ -102,8 +131,15 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
             val uiState = store.uiState.collectAsState().value
             val contextSnapshot = remember(uiState) { WorkflowsContextBuilder.fromState(uiState) }
 
+            LaunchedEffect(uiState.approvals, isActivityResumed) {
+                if (!isActivityResumed) return@LaunchedEffect
+                val deadline = uiState.approvals.mapNotNull { it.expiresAtMs }.minOrNull() ?: return@LaunchedEffect
+                delay((deadline - System.currentTimeMillis()).coerceAtLeast(0L))
+                store.expireApprovals()
+            }
+
             LaunchedEffect(isActivityResumed, contextSnapshot) {
-                if (isActivityResumed) {
+                if (isActivityResumed && account?.store === store) {
                     contextPublisher.publish(contextSnapshot)
                 }
             }
@@ -126,7 +162,13 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
                 onToggleRoutine = { id -> sessionScope.launch { store.toggleRoutineEnabled(id) } },
                 onRunNow = { id -> sessionScope.launch { store.runRoutineNow(id) } },
                 onStopExecution = { runId, wfId -> sessionScope.launch { store.stopExecution(runId, wfId) } },
-                onDecideApproval = { id, approve -> sessionScope.launch { store.decideApproval(id, approve) } },
+                onReview = { if (isActivityResumed && account?.store === store) store.openReview(it) },
+                onDismissReview = store::dismissReview,
+                onDecideApproval = { review, approve ->
+                    if (isActivityResumed && account?.store === store) {
+                        sessionScope.launch { store.decideApproval(review, approve) }
+                    }
+                },
                 onOpenNewTrigger = { store.openNewTriggerEditor() },
                 onOpenDigestEditor = {
                     store.openNewTriggerEditor(
@@ -154,8 +196,9 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (activeSession == null || activeSession !== transport.ownerSession.value) pendingIntent = intent
-        else handleIncomingIntent(intent)
+        account?.store?.dismissReview()
+        task.pendingIntent = intent
+        if (isActivityResumed) refreshSession()
     }
 
     override fun onStart() {
@@ -171,12 +214,25 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     }
 
     private fun refreshSession() {
-        if (activeSession == null || activeSession !== transport.ownerSession.value) return
-        sessionScope.launch { store.refreshAll() }
+        val current = account ?: return
+        val intent = task.pendingIntent
+        task.pendingIntent = null
+        val verified = intent?.let { AlphaNativeAgentOpenActivity.consumeHandoff(it, current.session) }
+        current.scope.launch {
+            if (!current.store.uiState.value.isLoading || verified != null) current.store.refreshAll()
+        }
+        if (verified != null) {
+            WorkflowsAgentOpenHandler.apply(current.store, verified) { id ->
+                current.scope.launch { current.store.openRoutineDetail(id) }
+            }
+        }
     }
 
     override fun onPause() {
         isActivityResumed = false
+        account?.store?.dismissReview()
+        displayedState = null
+        currentScreen()
         contextPublisher.clear()
         super.onPause()
     }
@@ -186,40 +242,20 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
         super.onStop()
     }
 
-    private fun closeSession() {
-        if (activeSession == null) return
-        activeSession = null
-        displayedState = null
-        currentScreen()
-        sessionScope.cancel()
-        contextPublisher.clear()
-        cacheDb.close()
-    }
-
     override fun onDestroy() {
-        closeSession()
-        transport.disconnect()
         contextPublisher.close()
         super.onDestroy()
     }
 
     override fun currentScreen(): WorkflowsScreenFrame? {
         val state = displayedState?.takeIf {
-            activeSession != null && activeSession === transport.ownerSession.value && it === store.uiState.value
+            isActivityResumed && it.review == null && it === account?.store?.uiState?.value
         }
         return screenFrames.capture(state).also(::screenRendered)
     }
 
-    override fun describeScreen(state: WorkflowsScreenFrame) = store.workflowsScreenSurface(state)
-
-    private fun handleIncomingIntent(intent: Intent?) {
-        if (intent == null) return
-        AlphaNativeAgentOpenActivity.consumeHandoff(intent, activeSession)?.let { verified ->
-            WorkflowsAgentOpenHandler.apply(store, verified) { routineId ->
-                sessionScope.launch { store.openRoutineDetail(routineId) }
-            }
-        }
-    }
+    override fun describeScreen(state: WorkflowsScreenFrame) =
+        account?.store?.takeIf { it.uiState.value === state.state && isActivityResumed }?.workflowsScreenSurface(state)
 
     private fun launchClockAlarms() {
         val alarmIntent = Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {

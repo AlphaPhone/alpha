@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.workflows
 
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -38,6 +39,8 @@ data class RoutineItem(
     val status: String = if (enabled) "active" else "paused",
     val lastFiredAt: String? = null,
     val lastDecisionLog: String? = null,
+    val deliveryConversationId: String? = null,
+    val hasProgram: Boolean = false,
     val steps: List<WorkflowStepSummary> = emptyList(),
 )
 
@@ -83,8 +86,14 @@ data class PendingApprovalItem(
     val nodeId: String? = null,
     val iteration: Int = 0,
     val requestDigest: String? = null,
-    val supported: Boolean = true,
-)
+    val supported: Boolean,
+    val revision: String? = null,
+    val ownerEntityId: String? = null,
+) {
+    fun waiting(now: Long): Boolean = expiresAtMs != null && now < expiresAtMs
+}
+
+class ApprovalReview internal constructor(val item: PendingApprovalItem, val openedAt: Long)
 
 enum class SchedulePreset(val label: String, val cronDays: String) {
     DAILY("Daily", "*"),
@@ -104,8 +113,30 @@ data class ScheduledWorkflowDraft(
     val minute: Int = 0,
     val onceDate: String = "",
     val timezone: String = ZoneId.systemDefault().id,
-    val enabled: Boolean = true,
-)
+    val enabled: Boolean = false,
+    val timeText: String? = null,
+) {
+    fun withTime(input: String): ScheduledWorkflowDraft {
+        val parsed = WorkflowScheduleCodec.parseTimeText(input)
+        return copy(timeText = input, hour = parsed?.first ?: hour, minute = parsed?.second ?: minute)
+    }
+
+    fun onceInstant(): Instant? = runCatching {
+        val local = LocalDate.parse(onceDate.trim()).atTime(hour, minute)
+        local.toInstant(ZoneId.of(timezone).rules.getValidOffsets(local).single())
+    }.getOrNull()
+
+    fun timingError(now: Long): String? = when {
+        runCatching { ZoneId.of(timezone) }.isFailure -> "Choose a known time zone"
+        hour !in 0..23 || minute !in 0..59 ||
+            timeText != null && WorkflowScheduleCodec.parseTimeText(timeText) != (hour to minute) ->
+            "Enter a valid time, such as 09:00 or 8:30 PM"
+        preset != SchedulePreset.ONCE -> null
+        onceInstant() == null -> "Enter a valid date and choose a time that occurs exactly once in this zone"
+        !requireNotNull(onceInstant()).isAfter(Instant.ofEpochMilli(now)) -> "Choose a future date and time"
+        else -> null
+    }
+}
 
 data class WorkflowsUiState(
     val activeTab: WorkflowsTab = WorkflowsTab.ROUTINES,
@@ -116,6 +147,10 @@ data class WorkflowsUiState(
     val selectedRoutineId: String? = null,
     val selectedRoutineLogs: List<WorkflowExecutionLog> = emptyList(),
     val editorDraft: ScheduledWorkflowDraft? = null,
+    val review: ApprovalReview? = null,
+    val unavailableKinds: Set<AutomationKind> = AutomationKind.entries.toSet(),
+    val incomplete: Boolean = false,
+    val savingEditor: Boolean = false,
     val isLoading: Boolean = false,
     val isLoadingDetail: Boolean = false,
     val busyItemIds: Set<String> = emptySet(),
@@ -144,10 +179,33 @@ object WorkflowScheduleCodec {
     private val timeFmt = DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US)
 
     fun buildCron(preset: SchedulePreset, hour: Int, minute: Int): String {
-        val h = hour.coerceIn(0, 23)
-        val m = minute.coerceIn(0, 59)
-        val days = preset.cronDays.ifBlank { "*" }
-        return "$m $h * * $days"
+        require(preset != SchedulePreset.ONCE && hour in 0..23 && minute in 0..59)
+        return "$minute $hour * * ${preset.cronDays}"
+    }
+
+    fun editor(item: RoutineItem): ScheduledWorkflowDraft? {
+        if (item.hasProgram || item.deliveryConversationId != null || item.kind != AutomationKind.TRIGGER) return null
+        val zone = runCatching { ZoneId.of(item.timezone) }.getOrNull() ?: return null
+        val draft = ScheduledWorkflowDraft(
+            editingTriggerId = item.id,
+            editingRevision = item.revision,
+            displayName = item.name,
+            instructions = item.instructions,
+            timezone = item.timezone,
+            enabled = item.enabled,
+        )
+        if (item.scheduledAtIso != null) {
+            if (item.cronExpression != null) return null
+            val local = runCatching { Instant.parse(item.scheduledAtIso).atZone(zone) }.getOrNull() ?: return null
+            return draft.copy(
+                preset = SchedulePreset.ONCE,
+                onceDate = local.toLocalDate().toString(),
+                hour = local.hour,
+                minute = local.minute,
+            ).takeIf { it.onceInstant() == local.toInstant() }
+        }
+        val (preset, hour, minute) = parseCronPreset(item.cronExpression) ?: return null
+        return draft.copy(preset = preset, hour = hour, minute = minute)
     }
 
     fun parseCronPreset(cronExpression: String?): Triple<SchedulePreset, Int, Int>? {
@@ -162,7 +220,7 @@ object WorkflowScheduleCodec {
             "1-5", "1,2,3,4,5" -> SchedulePreset.WEEKDAYS
             "0,6", "6,0" -> SchedulePreset.WEEKENDS
             "1" -> SchedulePreset.WEEKLY_MONDAY
-            else -> SchedulePreset.DAILY
+            else -> return null
         }
         return Triple(preset, hour, minute)
     }
@@ -204,6 +262,7 @@ object WorkflowScheduleCodec {
         var h = match.groupValues[1].toIntOrNull() ?: return null
         val m = match.groupValues[2].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 0
         val mer = match.groupValues[3].lowercase(Locale.ROOT)
+        if (mer.isNotEmpty() && h !in 1..12) return null
         if (mer == "pm" && h in 1..11) h += 12
         if (mer == "am" && h == 12) h = 0
         if (h !in 0..23 || m !in 0..59) return null

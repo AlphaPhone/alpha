@@ -1,14 +1,16 @@
 package ai.alphacompute.nativeapp.workflows
 
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import java.time.Instant
+import java.time.ZoneId
 
 internal sealed interface WJson {
     data class Obj(val entries: Map<String, WJson>) : WJson
     data class Arr(val items: List<WJson>) : WJson
     data class Str(val value: String) : WJson
     data class Num(val raw: String) : WJson {
-        fun asLong(): Long? = raw.toLongOrNull() ?: raw.toDoubleOrNull()?.toLong()
-        fun asInt(): Int? = raw.toIntOrNull() ?: raw.toDoubleOrNull()?.toInt()
+        fun asLong(): Long? = raw.toLongOrNull()
+        fun asInt(): Int? = raw.toIntOrNull()
     }
     data class Bool(val value: Boolean) : WJson
     data object Null : WJson
@@ -30,12 +32,13 @@ internal object WJsonParser {
             while (pos < s.length && s[pos].isWhitespace()) pos += 1
         }
 
-        fun readValue(): WJson? {
+        fun readValue(depth: Int = 0): WJson? {
+            if (depth > 48) return null
             skipWs()
             if (pos >= s.length) return null
             return when (s[pos]) {
-                '{' -> readObject()
-                '[' -> readArray()
+                '{' -> readObject(depth + 1)
+                '[' -> readArray(depth + 1)
                 '"' -> readString()?.let { WJson.Str(it) }
                 't' -> if (s.startsWith("true", pos)) { pos += 4; WJson.Bool(true) } else null
                 'f' -> if (s.startsWith("false", pos)) { pos += 5; WJson.Bool(false) } else null
@@ -45,7 +48,7 @@ internal object WJsonParser {
             }
         }
 
-        private fun readObject(): WJson.Obj? {
+        private fun readObject(depth: Int): WJson.Obj? {
             pos += 1
             val map = LinkedHashMap<String, WJson>()
             skipWs()
@@ -60,8 +63,8 @@ internal object WJsonParser {
                 skipWs()
                 if (pos >= s.length || s[pos] != ':') return null
                 pos += 1
-                val value = readValue() ?: return null
-                map[key] = value
+                val value = readValue(depth) ?: return null
+                if (map.put(key, value) != null) return null
                 skipWs()
                 if (pos >= s.length) return null
                 when (s[pos]) {
@@ -73,7 +76,7 @@ internal object WJsonParser {
             return null
         }
 
-        private fun readArray(): WJson.Arr? {
+        private fun readArray(depth: Int): WJson.Arr? {
             pos += 1
             val items = ArrayList<WJson>()
             skipWs()
@@ -82,7 +85,7 @@ internal object WJsonParser {
                 return WJson.Arr(items)
             }
             while (pos < s.length) {
-                val value = readValue() ?: return null
+                val value = readValue(depth) ?: return null
                 items += value
                 skipWs()
                 if (pos >= s.length) return null
@@ -124,6 +127,7 @@ internal object WJsonParser {
                         else -> return null
                     }
                 } else {
+                    if (ch < ' ') return null
                     sb.append(ch)
                     pos += 1
                 }
@@ -139,19 +143,32 @@ internal object WJsonParser {
                 pos += 1
                 digits += 1
             }
-            if (digits == 0) return null
+            if (digits == 0 || digits > 1 && s[pos - digits] == '0') return null
             if (pos < s.length && s[pos] == '.') {
                 pos += 1
+                if (pos >= s.length || s[pos] !in '0'..'9') return null
                 while (pos < s.length && s[pos] in '0'..'9') pos += 1
             }
             if (pos < s.length && (s[pos] == 'e' || s[pos] == 'E')) {
                 pos += 1
                 if (pos < s.length && (s[pos] == '+' || s[pos] == '-')) pos += 1
+                if (pos >= s.length || s[pos] !in '0'..'9') return null
                 while (pos < s.length && s[pos] in '0'..'9') pos += 1
             }
             return WJson.Num(s.substring(start, pos))
         }
     }
+}
+
+private fun WJson.render(): String = when (this) {
+    is WJson.Arr -> items.joinToString(prefix = "[", postfix = "]") { it.render() }
+    is WJson.Obj -> entries.entries.joinToString(prefix = "{", postfix = "}") {
+        WJson.Str(it.key).render() + ": " + it.value.render()
+    }
+    is WJson.Str -> "\"" + BinderJsonCodec.escape(value) + "\""
+    is WJson.Bool -> value.toString()
+    is WJson.Num -> raw
+    WJson.Null -> "null"
 }
 
 private fun WJson.Obj.str(key: String): String? = (entries[key] as? WJson.Str)?.value
@@ -162,64 +179,67 @@ private fun WJson.Obj.obj(key: String): WJson.Obj? = entries[key] as? WJson.Obj
 private fun WJson.Obj.arr(key: String): List<WJson> = (entries[key] as? WJson.Arr)?.items.orEmpty()
 
 object WorkflowsJsonCodec {
-    fun parseWorkflows(json: String?): List<RoutineItem> {
-        val root = WJsonParser.parse(json) as? WJson.Obj ?: return emptyList()
-        return root.arr("workflows").mapNotNull { parseWorkflowObj(it as? WJson.Obj) }
+    private fun parseRoutines(
+        json: String?,
+        key: String,
+        decode: (WJson.Obj?) -> RoutineItem?,
+    ): List<RoutineItem>? {
+        val root = WJsonParser.parse(json) as? WJson.Obj ?: return null
+        val rows = (root.entries[key] as? WJson.Arr)?.items ?: return null
+        val items = rows.map { decode(it as? WJson.Obj) ?: return null }
+        return items.takeIf { list -> list.distinctBy { it.id }.size == list.size }?.filterNot { it.removed }
     }
+
+    fun parseWorkflows(json: String?) = parseRoutines(json, "workflows", ::parseWorkflowObj)
 
     fun parseSingleWorkflow(json: String?): RoutineItem? {
         val root = WJsonParser.parse(json) as? WJson.Obj ?: return null
         return parseWorkflowObj(root.obj("workflow") ?: root)
     }
 
-    fun parseTriggers(json: String?): List<RoutineItem> {
-        val root = WJsonParser.parse(json) as? WJson.Obj ?: return emptyList()
-        return root.arr("triggers").mapNotNull { parseTriggerObj(it as? WJson.Obj) }
-    }
+    fun parseTriggers(json: String?) = parseRoutines(json, "triggers", ::parseTriggerObj)
 
     fun parseSingleTrigger(json: String?): RoutineItem? {
         val root = WJsonParser.parse(json) as? WJson.Obj ?: return null
         return parseTriggerObj(root.obj("trigger") ?: root)
     }
 
-    fun parseScheduledTasks(json: String?): List<RoutineItem> {
-        val root = WJsonParser.parse(json) as? WJson.Obj ?: return emptyList()
-        return root.arr("tasks").mapNotNull { parseTaskObj(it as? WJson.Obj) }
-    }
+    fun parseScheduledTasks(json: String?) = parseRoutines(json, "tasks", ::parseTaskObj)
 
     fun parseWorkflowExecutions(
         json: String?,
         workflowId: String,
         workflowName: String,
-    ): List<WorkflowExecutionLog> {
-        val root = WJsonParser.parse(json) as? WJson.Obj ?: return emptyList()
-        val list = root.arr("executions")
-        if (list.isNotEmpty()) {
-            return list.mapNotNull { parseExecutionObj(it as? WJson.Obj, workflowId, workflowName) }
-        }
-        return listOfNotNull(parseExecutionObj(root.obj("execution"), workflowId, workflowName))
+    ): List<WorkflowExecutionLog>? {
+        val root = WJsonParser.parse(json) as? WJson.Obj ?: return null
+        val list = (root.entries["executions"] as? WJson.Arr)?.items ?: return null
+        return list.map { parseExecutionObj(it as? WJson.Obj, workflowId, workflowName) ?: return null }
+            .takeIf { items -> items.distinctBy { it.id }.size == items.size }
     }
 
     fun parseSingleExecution(
         json: String?,
         workflowId: String,
         workflowName: String,
+        submissionId: String? = null,
     ): WorkflowExecutionLog? {
         val root = WJsonParser.parse(json) as? WJson.Obj ?: return null
-        return parseExecutionObj(root.obj("execution") ?: root, workflowId, workflowName)
+        if (submissionId != null && root.str("submissionId") != submissionId) return null
+        return parseExecutionObj(root.obj("execution"), workflowId, workflowName)
     }
 
     fun parseTriggerRuns(
         json: String?,
         triggerId: String,
         triggerName: String,
-    ): List<WorkflowExecutionLog> {
-        val root = WJsonParser.parse(json) as? WJson.Obj ?: return emptyList()
-        return root.arr("runs").mapIndexedNotNull { idx, elem ->
-            val obj = elem as? WJson.Obj ?: return@mapIndexedNotNull null
-            val started = obj.long("startedAt")?.toString() ?: obj.str("startedAt") ?: ""
+    ): List<WorkflowExecutionLog>? {
+        val root = WJsonParser.parse(json) as? WJson.Obj ?: return null
+        val rows = (root.entries["runs"] as? WJson.Arr)?.items ?: return null
+        return rows.mapIndexed { idx, elem ->
+            val obj = elem as? WJson.Obj ?: return null
+            val started = obj.long("startedAt")?.toString() ?: obj.str("startedAt") ?: return null
             val finished = obj.long("finishedAt")?.toString() ?: obj.str("finishedAt")
-            val status = obj.str("status") ?: "finished"
+            val status = obj.str("status") ?: return null
             WorkflowExecutionLog(
                 id = "trun-$triggerId-$idx-$started",
                 automationId = triggerId,
@@ -235,64 +255,121 @@ object WorkflowsJsonCodec {
         }
     }
 
-    fun parseAgentApprovals(json: String?): List<PendingApprovalItem> {
-        val root = WJsonParser.parse(json) as? WJson.Obj ?: return emptyList()
-        val rows = root.arr("proposals").ifEmpty { root.arr("approvals") }
-        return rows.mapNotNull { elem ->
-            val obj = elem as? WJson.Obj ?: return@mapNotNull null
-            val id = obj.str("id") ?: obj.str("proposalId") ?: return@mapNotNull null
-            val state = obj.str("state")?.lowercase()
-            if (state != null && state != "pending") return@mapNotNull null
+    fun parseAgentApprovals(json: String?): List<PendingApprovalItem>? {
+        val root = WJsonParser.parse(json) as? WJson.Obj ?: return null
+        val rows = (root.entries["approvals"] as? WJson.Arr)?.items ?: return null
+        val owner = root.str("ownerEntityId")?.takeIf { it.isNotBlank() } ?: return null
+        val keys = listOf("id", "subjectUserId", "state", "action", "payload", "reason", "expiresAt", "updatedAt")
+        return rows.map { elem ->
+            val obj = elem as? WJson.Obj ?: return null
+            if (obj.str("state") != "pending") return null
+            val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return null
+            val subject = obj.str("subjectUserId")?.takeIf { it.isNotBlank() } ?: return null
+            val revision = obj.str("revision") ?: return null
+            val snapshot = WJsonParser.parse(revision) as? WJson.Arr ?: return null
+            if (snapshot.items != keys.map { obj.entries[it] }) return null
+            val expires = runCatching { Instant.parse(obj.str("expiresAt") ?: return null).toEpochMilli() }.getOrNull() ?: return null
+            val payload = obj.obj("payload") ?: return null
+            val action = obj.str("action") ?: return null
+            val title = when (action) {
+                "schedule_event" -> "Create calendar event"
+                "modify_event" -> "Update calendar event"
+                "cancel_event" -> "Cancel calendar event"
+                else -> "Unsupported agent request"
+            }
             PendingApprovalItem(
                 id = id,
                 source = ApprovalSource.AGENT_PROPOSAL,
-                title = obj.str("title") ?: obj.str("action") ?: "Pending agent approval",
-                summary = obj.str("summary") ?: obj.str("description") ?: obj.str("reason") ?: "Review before running.",
-                operation = obj.str("operation") ?: obj.str("kind") ?: "Agent action",
-                target = obj.str("target") ?: obj.str("app") ?: "Alpha OS",
-                account = obj.str("account") ?: "This phone",
+                title = title,
+                summary = obj.str("reason") ?: return null,
+                operation = action,
+                target = payload.render(),
+                account = subject,
+                expiresAtMs = expires,
+                revision = revision,
+                ownerEntityId = owner,
+                supported = payload.entries.isNotEmpty() && action in setOf("schedule_event", "modify_event", "cancel_event"),
+            )
+        }.takeIf { items -> items.distinctBy { it.id }.size == items.size }
+    }
+
+    fun parseExecutionApprovals(
+        json: String?,
+        runId: String,
+        workflowId: String,
+        version: String,
+        status: String = "pending",
+    ): List<PendingApprovalItem>? {
+        val root = WJsonParser.parse(json) as? WJson.Obj ?: return null
+        fun WJson.Obj.matchesRun() = str("runId") == runId && str("workflowId") == workflowId &&
+            str("workflowVersionId") == version
+        if (version.isBlank() || runId.isBlank() || workflowId.isBlank() || !root.matchesRun()) return null
+        val finished = root.bool("finished") ?: return null
+        val cancelled = root.bool("cancellationRequested") ?: return null
+        val rows = (root.entries["approvals"] as? WJson.Arr)?.items ?: return null
+        if (status == "pending" && (finished || cancelled)) return emptyList()
+        if (rows.size > 100) return null
+        val seen = mutableSetOf<Pair<String, Int>>()
+        return rows.mapNotNull { elem ->
+            val obj = elem as? WJson.Obj ?: return null
+            if (!obj.matchesRun()) return null
+            val nodeId = obj.str("nodeId")?.takeIf { it.isNotBlank() && it.length <= 200 } ?: return null
+            val iteration = obj.int("iteration")?.takeIf { it >= 0 } ?: return null
+            if (!seen.add(nodeId to iteration)) return null
+            val digest = obj.str("requestDigest")?.takeIf { it.matches(Regex("[0-9a-f]{64}")) } ?: return null
+            val supported = obj.bool("supported") ?: return null
+            val title = obj.str("title")?.takeIf { it.length <= 500 } ?: return null
+            val summary = obj.str("summary")?.takeIf { it.length <= 4000 } ?: return null
+            val operation = obj.str("operation")?.takeIf { it.length <= 500 } ?: return null
+            val target = obj.str("target")?.takeIf { it.length <= 1000 } ?: return null
+            val account = obj.str("account")?.takeIf { it.length <= 500 } ?: return null
+            val state = obj.str("status")
+            if (state !in setOf("pending", "approved", "denied")) return null
+            if (state != status) return@mapNotNull null
+            PendingApprovalItem(
+                id = "wf-${runId.length}-$runId-$nodeId-$iteration",
+                source = ApprovalSource.WORKFLOW_EXECUTION,
+                title = title,
+                summary = summary,
+                operation = operation,
+                target = target,
+                account = account,
                 expiresAtMs = obj.long("expiresAt"),
-                supported = obj.bool("supported") ?: true,
+                runId = runId,
+                workflowId = workflowId,
+                workflowVersionId = version,
+                nodeId = nodeId,
+                iteration = iteration,
+                requestDigest = digest,
+                supported = supported && listOf(title, summary, operation, target, account).all { it.isNotBlank() },
             )
         }
     }
 
-    fun parseExecutionApprovals(json: String?): List<PendingApprovalItem> {
-        val root = WJsonParser.parse(json) as? WJson.Obj ?: return emptyList()
-        if (root.bool("finished") == true || root.bool("cancellationRequested") == true) return emptyList()
-        return root.arr("approvals").mapNotNull { elem ->
-            val obj = elem as? WJson.Obj ?: return@mapNotNull null
-            if (obj.str("status")?.lowercase() != "pending") return@mapNotNull null
-            val runId = obj.str("runId") ?: root.str("runId") ?: return@mapNotNull null
-            val nodeId = obj.str("nodeId") ?: return@mapNotNull null
-            val iteration = obj.int("iteration") ?: 0
-            val wfId = obj.str("workflowId") ?: root.str("workflowId").orEmpty()
-            val wfVersion = obj.str("workflowVersionId") ?: root.str("workflowVersionId").orEmpty()
-            PendingApprovalItem(
-                id = "wf-$runId-$nodeId-$iteration",
-                source = ApprovalSource.WORKFLOW_EXECUTION,
-                title = obj.str("title") ?: "Workflow step approval",
-                summary = obj.str("summary") ?: "Approve this workflow step to continue.",
-                operation = obj.str("operation") ?: "Step approval",
-                target = obj.str("target") ?: wfId,
-                account = obj.str("account") ?: "This phone",
-                expiresAtMs = obj.long("expiresAt"),
-                runId = runId,
-                workflowId = wfId,
-                workflowVersionId = wfVersion,
-                nodeId = nodeId,
-                iteration = iteration,
-                requestDigest = obj.str("requestDigest"),
-                supported = obj.bool("supported") ?: true,
-            )
-        }
+    fun confirmsAgentDecision(json: String?, id: String, approve: Boolean): Boolean {
+        val root = WJsonParser.parse(json) as? WJson.Obj ?: return false
+        return root.str("requestId") == id && "failure" !in root.entries &&
+            root.str("decision") == (if (approve) "approve" else "reject") &&
+            root.str("kind") == (if (approve) "succeeded" else "rejected")
+    }
+
+    fun confirmsRemoval(json: String?) = (WJsonParser.parse(json) as? WJson.Obj)?.bool("ok") == true
+
+    fun confirmsTriggerRun(json: String?): Boolean {
+        val root = WJsonParser.parse(json) as? WJson.Obj ?: return false
+        return root.bool("ok") == true && root.obj("result")?.str("status") == "success"
+    }
+
+    fun taskFired(json: String?) = (WJsonParser.parse(json) as? WJson.Obj)?.obj("fire")?.str("kind") == "fired"
+
+    fun confirmsTaskChange(json: String?, taskId: String, verb: String): Boolean {
+        val task = (WJsonParser.parse(json) as? WJson.Obj)?.obj("task") ?: return false
+        return task.str("taskId") == taskId &&
+            task.obj("state")?.str("status") == (if (verb == "skip") "skipped" else "scheduled")
     }
 
     fun encodeRunBody(submissionId: String, expectedVersionId: String): String =
-        """{"submissionId":"${BinderJsonCodec.escape(submissionId)}","expectedVersionId":"${BinderJsonCodec.escape(expectedVersionId)}"}"""
-
-    fun encodeCancelBody(workflowId: String): String =
-        """{"workflowId":"${BinderJsonCodec.escape(workflowId)}"}"""
+        """{"input":{},"submissionId":"${BinderJsonCodec.escape(submissionId)}","expectedVersionId":"${BinderJsonCodec.escape(expectedVersionId)}"}"""
 
     fun encodeVersionBody(expectedVersionId: String): String =
         """{"expectedVersionId":"${BinderJsonCodec.escape(expectedVersionId)}"}"""
@@ -305,7 +382,7 @@ object WorkflowsJsonCodec {
         append(""","displayName":"${BinderJsonCodec.escape(draft.displayName.trim())}"""")
         append(""","instructions":"${BinderJsonCodec.escape(draft.instructions.trim())}"""")
         append(""","timezone":"${BinderJsonCodec.escape(draft.timezone)}"""")
-        append(""","enabled":${draft.enabled}""")
+        append(""","enabled":false""")
         append(""","wakeMode":"inject_now"""")
         appendTimingFields(draft)
         append('}')
@@ -328,16 +405,14 @@ object WorkflowsJsonCodec {
     ): String =
         """{"expectedVersionId":"${BinderJsonCodec.escape(expectedVersionId)}","requestDigest":"${BinderJsonCodec.escape(requestDigest)}","approved":$approved}"""
 
-    fun encodeAgentApprovalResolve(proposalId: String, approved: Boolean): String {
-        val stage = if (approved) "Approved" else "Denied"
-        val outcome = if (approved) "Confirmed" else "Refused"
-        val verdict = if (approved) "Approved" else "Denied"
-        return """{"proposalId":"${BinderJsonCodec.escape(proposalId)}","stage":"$stage","outcome":"$outcome","verdict":"$verdict"}"""
+    fun encodeAgentApprovalResolve(revision: String, approved: Boolean): String {
+        val decision = if (approved) "approve" else "reject"
+        return """{"decision":"$decision","revision":"${BinderJsonCodec.escape(revision)}"}"""
     }
 
     private fun StringBuilder.appendTimingFields(draft: ScheduledWorkflowDraft) {
-        if (draft.preset == SchedulePreset.ONCE && draft.onceDate.isNotBlank()) {
-            val iso = "${draft.onceDate.trim()}T%02d:%02d:00Z".format(draft.hour.coerceIn(0, 23), draft.minute.coerceIn(0, 59))
+        if (draft.preset == SchedulePreset.ONCE) {
+            val iso = requireNotNull(draft.onceInstant()).toString()
             append(""","triggerType":"once","scheduledAtIso":"${BinderJsonCodec.escape(iso)}"""")
         } else {
             val cron = WorkflowScheduleCodec.buildCron(draft.preset, draft.hour, draft.minute)
@@ -349,18 +424,19 @@ object WorkflowsJsonCodec {
         if (obj == null) return null
         val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return null
         val name = obj.str("name")?.takeIf { it.isNotBlank() } ?: id
-        val active = obj.bool("active") ?: false
+        val active = obj.bool("active") ?: return null
         val removed = obj.bool("removed") ?: false
         val steps = obj.arr("steps").mapNotNull { elem ->
             val label = (elem as? WJson.Obj)?.str("label")?.takeIf { it.isNotBlank() }
                 ?: (elem as? WJson.Str)?.value?.takeIf { it.isNotBlank() }
             label?.let { WorkflowStepSummary(it) }
         }
-        val phoneSpec = obj.obj("phoneSpec")
+        val metadata = obj.obj("metadata")
+        val phoneSpec = WJsonParser.parse(metadata?.str("elizaPhoneWorkflowSpec")) as? WJson.Obj ?: obj.obj("phoneSpec")
         val triggerObj = phoneSpec?.obj("trigger")
         val triggerKind = triggerObj?.str("kind")
         val scheduleLabel = when {
-            obj.bool("hostedDigest") == true -> "Hosted digest schedule"
+            metadata?.str("elizaHostedDigestV1") != null || obj.bool("hostedDigest") == true -> "Hosted digest schedule"
             triggerKind == "time" -> triggerObj.str("cronExpression")?.let { WorkflowScheduleCodec.describeCron(it) } ?: "Scheduled"
             else -> "Manual or triggered"
         }
@@ -371,7 +447,7 @@ object WorkflowsJsonCodec {
             description = obj.str("description").orEmpty(),
             enabled = active,
             removed = removed,
-            versionId = obj.str("versionId").orEmpty(),
+            versionId = obj.str("versionId")?.takeIf { it.isNotBlank() } ?: return null,
             scheduleSummary = scheduleLabel,
             status = if (removed) "removed" else if (active) "active" else "paused",
             steps = steps,
@@ -381,17 +457,24 @@ object WorkflowsJsonCodec {
     private fun parseTriggerObj(obj: WJson.Obj?): RoutineItem? {
         if (obj == null) return null
         val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return null
-        val name = obj.str("displayName")?.takeIf { it.isNotBlank() } ?: id
-        val enabled = obj.bool("enabled") ?: false
-        val triggerType = obj.str("triggerType") ?: "cron"
+        val name = obj.str("displayName")?.takeIf { it.isNotBlank() } ?: return null
+        val enabled = obj.bool("enabled") ?: return null
+        val triggerType = obj.str("triggerType") ?: return null
+        val timezone = obj.str("timezone")?.takeIf { it.isNotBlank() } ?: return null
+        val zone = runCatching { ZoneId.of(timezone) }.getOrNull()
         val cronExpr = obj.str("cronExpression")
         val atIso = obj.str("scheduledAtIso")
         val eventKind = obj.str("eventKind")
+        if (listOfNotNull(cronExpr, atIso, eventKind).size != 1) return null
         val scheduleLabel = when (triggerType) {
-            "cron" -> WorkflowScheduleCodec.describeCron(cronExpr)
-            "once" -> if (atIso != null) "Once: ${WorkflowScheduleCodec.formatTimestamp(atIso)}" else "One-time"
-            "event" -> "On event: ${eventKind ?: "custom"}"
-            else -> "Scheduled"
+            "cron" -> WorkflowScheduleCodec.describeCron(cronExpr ?: return null) + " ($timezone)"
+            "once" -> when {
+                atIso == null -> return null
+                zone == null -> "Once at $atIso"
+                else -> "Once at ${WorkflowScheduleCodec.formatTimestamp(atIso, zone)} ($timezone)"
+            }
+            "event" -> "On event: ${eventKind ?: return null}"
+            else -> return null
         }
         return RoutineItem(
             id = id,
@@ -400,18 +483,20 @@ object WorkflowsJsonCodec {
             description = obj.str("instructions").orEmpty(),
             instructions = obj.str("instructions").orEmpty(),
             enabled = enabled,
-            revision = (obj.int("revision") ?: 1).coerceAtLeast(1),
+            revision = obj.int("revision")?.takeIf { it > 0 } ?: return null,
             scheduleSummary = scheduleLabel,
             cronExpression = cronExpr,
             scheduledAtIso = atIso,
-            timezone = obj.str("timezone") ?: "UTC",
+            timezone = timezone,
+            deliveryConversationId = obj.str("deliveryConversationId"),
+            hasProgram = "program" in obj.entries,
             status = if (enabled) "active" else "paused",
         )
     }
 
     private fun parseTaskObj(obj: WJson.Obj?): RoutineItem? {
         if (obj == null) return null
-        if (obj.bool("ownerVisible") == false) return null
+        if (obj.bool("ownerVisible") != true) return null
         val id = obj.str("taskId")?.takeIf { it.isNotBlank() } ?: return null
         val prompt = obj.str("promptInstructions")?.takeIf { it.isNotBlank() } ?: id
         val stateObj = obj.obj("state")
@@ -449,6 +534,7 @@ object WorkflowsJsonCodec {
     ): WorkflowExecutionLog? {
         if (obj == null) return null
         val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return null
+        if (obj.str("workflowId") != fallbackWorkflowId) return null
         val events = obj.arr("events").mapNotNull { elem ->
             val ev = elem as? WJson.Obj ?: return@mapNotNull null
             WorkflowRunEvent(
@@ -460,14 +546,14 @@ object WorkflowsJsonCodec {
         }
         return WorkflowExecutionLog(
             id = id,
-            automationId = obj.str("workflowId") ?: fallbackWorkflowId,
+            automationId = fallbackWorkflowId,
             automationName = fallbackName,
             automationKind = AutomationKind.WORKFLOW,
-            workflowVersionId = obj.str("workflowVersionId").orEmpty(),
+            workflowVersionId = obj.str("workflowVersionId")?.takeIf { it.isNotBlank() } ?: return null,
             status = obj.str("status") ?: "finished",
             startedAt = obj.str("startedAt") ?: "",
             stoppedAt = obj.str("stoppedAt"),
-            finished = obj.bool("finished") ?: (obj.str("status") != "running" && obj.str("status") != "waiting-approval"),
+            finished = obj.bool("finished") ?: return null,
             output = obj.str("output").orEmpty(),
             error = obj.str("error"),
             events = events,
