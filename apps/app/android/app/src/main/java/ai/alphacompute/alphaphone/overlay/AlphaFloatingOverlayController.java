@@ -10093,7 +10093,7 @@ public final class AlphaFloatingOverlayController implements
         };
     }
 
-    static Region sheetTouches(int width, int height, Rect slider) {
+    static Region sheetTouches(int width, int height, Region slider) {
         Region touches = new Region(0, 0, width, height);
         touches.op(slider, Region.Op.DIFFERENCE);
         return touches;
@@ -10109,19 +10109,15 @@ public final class AlphaFloatingOverlayController implements
         int width = host.getWidth();
         int height = host.getHeight();
         if (surface == null || width <= 0 || height <= 0) return;
-        Rect slider = new Rect();
-        if (rail != null) {
-            int[] origin = new int[2];
-            host.getLocationOnScreen(origin);
-            slider.set(rail.x1() - origin[0], rail.y1() - origin[1], rail.x2() - origin[0], rail.y2() - origin[1]);
-            if (!slider.intersect(0, 0, width, height)) slider.setEmpty();
-        }
-        Region next = slider.isEmpty() ? null : sheetTouches(width, height, slider);
+        int[] origin = new int[2];
+        host.getLocationOnScreen(origin);
+        Region slider = rail == null ? null : rail.localRegion(origin[0], origin[1], width, height);
+        Region next = slider == null || slider.isEmpty() ? null : sheetTouches(width, height, slider);
         if (java.util.Objects.equals(next, sheetTouchRegion)) return;
         surface.setTouchableRegion(next);
         sheetTouchRegion = next;
-        int left = next != null && rail.left() ? slider.right : 0;
-        int right = next != null && !rail.left() ? width - slider.left : 0;
+        int left = next != null && rail.left() ? slider.getBounds().right : 0;
+        int right = next != null && !rail.left() ? width - slider.getBounds().left : 0;
         host.setPadding(left, 0, right, 0);
     }
 

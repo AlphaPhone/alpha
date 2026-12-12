@@ -148,7 +148,7 @@ public final class AlphaFloatingOverlayControllerTest {
     @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     @Test public void onlyTheSliderRectangleYieldsTouchesOnEitherEdge() {
         for (int x : List.of(21, 901)) {
-            var slider = new android.graphics.Rect(x, 802, x + 158, 1759);
+            var slider = new android.graphics.Region(x, 802, x + 158, 1759);
             var region = AlphaFloatingOverlayController.sheetTouches(1080, 2424, slider);
             assertTrue(region.contains(x, 801));
             assertTrue(region.contains(x, 1759));
@@ -156,6 +156,28 @@ public final class AlphaFloatingOverlayControllerTest {
             assertTrue(region.contains(x + 158, 900));
             assertFalse(region.contains(x, 802));
             assertFalse(region.contains(x + 157, 1758));
+        }
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test public void volumeWindowGapsStayWithTheSheetAndSnapshotSurvivesWindowReuse() {
+        for (int x : List.of(21, 901)) {
+            var shape = new android.graphics.Region(x, 802, x + 158, 1100);
+            shape.op(x + 40, 1200, x + 118, 1759, android.graphics.Region.Op.UNION);
+            var bounds = new AlphaAccessibilityService.VolumeRail(x == 21, 901, x, 802, x + 158, 1759);
+            var rail = bounds.withShape(shape);
+            assertEquals(rail, bounds.withShape(new android.graphics.Region(shape)));
+            assertNotEquals(bounds, rail);
+            shape.setEmpty();
+            var local = rail.localRegion(10, 100, 1060, 1550);
+            var touches = AlphaFloatingOverlayController.sheetTouches(1060, 1550, local);
+            assertFalse(touches.contains(x, 702));
+            assertTrue(touches.contains(x + 50, 1050));
+            assertTrue(touches.contains(x, 1150));
+            assertFalse(touches.contains(x + 50, 1150));
+            assertFalse(local.contains(x + 50, 1550));
+            local.setEmpty();
+            assertFalse(rail.localRegion(10, 100, 1060, 1550).isEmpty());
         }
     }
 

@@ -8,6 +8,8 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.graphics.Region;
+import android.graphics.RegionIterator;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -1789,8 +1791,35 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return false;
     }
 
-    /** Physical edge and screen bounds of the non-focusable SystemUI volume slider. */
-    public record VolumeRail(boolean left, int availableWidth, int x1, int y1, int x2, int y2) {}
+    /** Snapshot the SystemUI touch shape without retaining a window, node or mutable Region. */
+    public record VolumeRail(boolean left, int availableWidth, List<VolumeRail.Piece> pieces) {
+        public record Piece(int x1, int y1, int x2, int y2) {}
+
+        public VolumeRail {
+            pieces = List.copyOf(pieces);
+        }
+
+        public VolumeRail(boolean left, int availableWidth, int x1, int y1, int x2, int y2) {
+            this(left, availableWidth, List.of(new Piece(x1, y1, x2, y2)));
+        }
+
+        public VolumeRail withShape(Region shape) {
+            var parts = new ArrayList<Piece>();
+            var iterator = new RegionIterator(shape);
+            Rect box = new Rect();
+            while (iterator.next(box)) parts.add(new Piece(box.left, box.top, box.right, box.bottom));
+            return new VolumeRail(left, availableWidth, parts);
+        }
+
+        public Region localRegion(int x, int y, int width, int height) {
+            Region local = new Region();
+            for (Piece piece : pieces) {
+                local.op(piece.x1() - x, piece.y1() - y, piece.x2() - x, piece.y2() - y, Region.Op.UNION);
+            }
+            local.op(0, 0, width, height, Region.Op.INTERSECT);
+            return local;
+        }
+    }
 
     static VolumeRail volumeRail(String pkg, CharSequence title, int left, int top, int right, int bottom,
         int screenWidth, int screenHeight, SystemSheetNode root) {
@@ -1836,7 +1865,11 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             if (root == null) continue;
             VolumeRail rail = volumeRail(nodeText(root.getPackageName()), window.getTitle(),
                 bounds.left, bounds.top, bounds.right, bounds.bottom, width, height, new AccessibilitySystemSheetNode(root));
-            if (rail != null) return rail;
+            if (rail == null) continue;
+            if (Build.VERSION.SDK_INT < 33) return rail;
+            Region shape = new Region();
+            window.getRegionInScreen(shape);
+            if (!shape.isEmpty()) return shape.isRect() ? rail : rail.withShape(shape);
         }
         return null;
     }
