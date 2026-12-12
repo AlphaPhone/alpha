@@ -1,17 +1,17 @@
 import { discoverStories, runQaCommand } from "vibestack/qa";
 import { asRecord, parseJsonPayload, type CliContext, type CommandResult, type FlagSpecs, type FlagValues } from "../../runner.ts";
 
-export const STORY_QA_SUBCOMMANDS = ["plan", "stories", "status", "record", "clean"] as const;
+export const STORY_QA_SUBCOMMANDS = ["trace", "plan", "stories", "status", "record", "clean"] as const;
 export type StoryQaSubcommand = (typeof STORY_QA_SUBCOMMANDS)[number];
 
 export const storyQaFlags = {
   stories: { kind: "boolean", description: "run: execute cached story-driven QA from spec/**/*.md instead of the agent matrix" },
   changed: { kind: "boolean", description: "plan, stories, run: scope to stories affected by git changes or uncached fingerprints" },
   base: { kind: "string", description: "plan, stories, run: git base ref for --changed diff (for example origin/develop)" },
-  story: { kind: "string", description: "plan, stories, run, record: filter or target stories by id, slug, title, or spec substring" },
+  story: { kind: "string", description: "trace, plan, stories, run, record: filter or target stories by id, slug, title, or spec substring" },
   all: { kind: "boolean", description: "plan, stories, run: include all stories regardless of git changes" },
   "no-cache": { kind: "boolean", description: "stories, run: bypass cached passing receipts or scripted-model results and re-run" },
-  branch: { kind: "string", description: "plan, stories, run, status, record: override git branch name for QA receipts" },
+  branch: { kind: "string", description: "trace, plan, stories, run, status, record: override git branch name for QA receipts" },
   summary: { kind: "boolean", description: "plan, stories, run, status: omit per-story metadata array from JSON output for compact summaries" },
   status: { kind: "string", description: "record: QA receipt verdict (pass or fail)" },
   evidence: { kind: "string", description: "record: path to exploratory or visual QA evidence directory" },
@@ -66,6 +66,9 @@ function buildStoryQaArgs(
     if (flags.branch !== undefined) args.push("--branch", flags.branch);
     if (flags.summary) args.push("--summary");
     if (targetSub === "run" && flags["no-cache"]) args.push("--no-cache");
+  } else if (targetSub === "trace") {
+    if (flags.story !== undefined) args.push("--story", flags.story);
+    if (flags.branch !== undefined) args.push("--branch", flags.branch);
   } else if (targetSub === "status") {
     if (flags.branch !== undefined) args.push("--branch", flags.branch);
     if (flags.summary) args.push("--summary");
@@ -94,6 +97,7 @@ function storyFailureMessage(
 ): string {
   const obj = asRecord(data);
   if (typeof obj?.error === "string" && obj.error.length > 0) return obj.error;
+  if (Array.isArray(obj?.problems) && typeof obj.problems[0] === "string") return obj.problems[0];
   if (Array.isArray(obj?.evidence) && obj.evidence.length > 0) {
     return `${String(obj.evidence.length)} story QA check(s) failed`;
   }
@@ -174,7 +178,7 @@ export function summarizeSpecStories(rootDir: string): SpecStoryCoverage {
 
 export function specStoryCoverageLines(summary: SpecStoryCoverage): string[] {
   const out = [
-    `spec stories: ${String(summary.total)} total, ${String(summary.covered)} covered by citing tests/QA, ${String(summary.uncovered)} uncovered`,
+    `spec stories: ${String(summary.total)} total, ${String(summary.covered)} covered by active journeys, ${String(summary.uncovered)} uncovered`,
   ];
   if (summary.uncoveredStories.length > 0) {
     const preview = summary.uncoveredStories.slice(0, 10);

@@ -11,7 +11,7 @@ import { runQaTasks } from "./tasks.ts";
 import { run } from "./run.ts";
 import { runningServices, stopServices } from "./services.ts";
 import { insideHeavy } from "./shell.ts";
-import { hasStoryRunFlags, isStoryQaSubcommand, runStoryQa, storyQaFlags } from "./stories.ts";
+import { hasStoryRunFlags, isStoryQaSubcommand, runStoryQa, STORY_QA_SUBCOMMANDS, storyQaFlags } from "./stories.ts";
 import { qaSurface } from "./surface.ts";
 import { runQaVoice, voiceFlags } from "./voice.ts";
 
@@ -37,10 +37,12 @@ function conflictingMatrixDeviceFlags(flags: {
   return found;
 }
 
+const subcommands = [...STORY_QA_SUBCOMMANDS, "run", "rebuild", "services", "device", "native", "tasks", "voice", "lint", "coverage", "surface"];
+
 export const qaCommand = defineCommand({
   name: "qa",
   summary: "Run story-driven cached QA from specs, or run the agent QA matrix over a fake or real phone",
-  usage: "pnpm cli qa <plan|stories|status|record|clean|run|rebuild|services|device|native|tasks|voice|lint|coverage|surface> [options] [--json]",
+  usage: `pnpm cli qa <${subcommands.join("|")}> [options] [--json]`,
   flags: {
     ...storyQaFlags,
     ...deviceFlags,
@@ -138,6 +140,6 @@ export const qaCommand = defineCommand({
       const summary = `${pass} passed (${report.unjudged} of them with the state left to a person), ${fail} failed, ${unset} need setup, ${error} could not run, ${skipped} skipped of ${report.results.length} on model ${report.model} in ${Math.round(report.ms / 1000)} s; report ${path.join(report.out, "report.json")}`;
       return fail + error + unset === 0 ? { ok: true, data: report.results, lines: [summary] } : { ok: false, message: summary, data: report.results };
     }
-    return { ok: false, message: `Unknown qa subcommand "${sub ?? ""}": plan, stories, status, record, clean, run, rebuild, services, device, tasks, voice, lint, coverage or surface`, exitCode: 2 };
+    return { ok: false, message: `Unknown qa subcommand "${sub ?? ""}". Choose one of ${subcommands.join(", ")}.`, exitCode: 2 };
   },
 });

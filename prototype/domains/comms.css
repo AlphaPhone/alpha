@@ -156,6 +156,17 @@
   gap: 0.625rem;
 }
 
+.phone-main:has(> .call-stage-card[role="group"]) > .asst-sheet-scrim {
+  z-index: var(--z-assistant-sheet);
+}
+
+.phone-main > .call-stage-card[role="group"] {
+  z-index: var(--z-sheet);
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+
 .call-stage-controls {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
