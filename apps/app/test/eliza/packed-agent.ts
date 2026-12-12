@@ -80,17 +80,10 @@ export function startOfflineLocalAgent(stateDir: string, launchFile: string, pre
   const terminate = async () => {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill("SIGTERM");
-      const deadline = setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-      }, 3000);
-      try {
-        await exited;
-      } finally {
-        clearTimeout(deadline);
-      }
-    } else {
-      await exited;
+      await Effect.runPromise(Effect.timeoutOption(Effect.promise(() => exited), "3 seconds"));
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     }
+    await exited;
   };
   const stop = () => stopping ??= terminate();
   onTestFinished(stop);
