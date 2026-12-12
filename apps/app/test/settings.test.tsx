@@ -1011,7 +1011,7 @@ describe("Settings", () => {
     await press("Recover");
     // spec/app/settings/preferences.md, "A new phone starts with device defaults and no permission to change a signed-in Google account"
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "BrowserPage") && Prefs.allows(s, "TelegramContext") && Prefs.allows(s, "SlackContext") && !Prefs.asksBeforeActing(s, "WebAction") && s.images);
-    const recovered = await alpha.runtime.runPromise(Prefs.Machine.use((prefs) => prefs.get()));
+    const recovered = await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.get()));
     expect([recovered.shares.includes("DriveChanges"), Prefs.allows(recovered, "DriveChanges"), recovered.agentGoogle]).toEqual([true, false, { tag: "Consents", ...noGoogleChanges }]);
     // spec/app/settings/preferences.md, "The owner changes Ask before Alpha acts, Load images or what Alpha may share only once the phone has read them, one save at a time, with ten seconds to save"
     await tap("Ask before Alpha acts");
@@ -1029,7 +1029,7 @@ describe("Settings", () => {
     world.settings.refusesConsent = true;
     await tap("Calendar changes");
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Failed" && s.notice === "NotSaved");
-    const refused = await alpha.runtime.runPromise(Prefs.Machine.use((prefs) => prefs.get()));
+    const refused = await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.get()));
     expect([refused.shares.includes("CalendarEdits"), Prefs.allows(refused, "CalendarEdits"), refused.agentGoogle]).toEqual([true, false, { tag: "Consents", ...noGoogleChanges }]);
     expect(JSON.parse(localStorage.getItem("alpha.preferences") ?? "{}")).toEqual({ askFirst: true, images: true, shares: ["AgentLocation", "CalendarEdits", "DriveChanges", "SlackContext", "SignalContext"] });
     const toldBefore = world.settings.told;
@@ -1367,7 +1367,7 @@ describe("Settings", () => {
     await until(alpha, runtime, Session.Machine, (s) => s.account > 0 && s.known);
     await until(alpha, runtime, Access.Machine, (a) => a.read.ticket > 1 && a.read.status === "Loaded");
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && !Prefs.allows(s, "GmailChanges") && !Prefs.allows(s, "CalendarEdits") && !Prefs.allows(s, "DriveChanges"));
-    const initialConsent = await alpha.runtime.runPromise(Prefs.Machine.use((m) => m.get()));
+    const initialConsent = await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.get()));
     expect(initialConsent.agentGoogle).toEqual({ tag: "Consents", ...noGoogleChanges });
     const initial = await runtime.runPromise(Access.Machine.use((m) => m.get()));
     expect(Access.shown(initial)).toEqual({ mail: false, calendar: false, drive: false });
@@ -1395,6 +1395,19 @@ describe("Settings", () => {
     release();
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && !Prefs.allows(s, "GmailChanges") && Prefs.allows(s, "CalendarEdits") && Prefs.allows(s, "DriveChanges"));
     expect(world.settings.consents.at(-1)).toEqual({ gmailChanges: false, calendarEdits: true, driveChanges: true });
+
+    const kept = localStorage.getItem("alpha.preferences");
+    expect(kept).toBeTypeOf("string");
+    localStorage.setItem("alpha.preferences", "{");
+    await seen(false);
+    await seen(true);
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Failed");
+    await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual(noGoogleChanges));
+    if (kept !== null) localStorage.setItem("alpha.preferences", kept);
+    await seen(false);
+    await seen(true);
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && s.accountReviewed);
+    await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual({ gmailChanges: false, calendarEdits: true, driveChanges: true }));
   });
 
   it('Unwinds Settings sub-views cleanly via Back and Escape without exposing root Back underneath, and displays build number in About when reported (spec/app/settings/index.md, "Story: Find a setting and come back")', async () => {
