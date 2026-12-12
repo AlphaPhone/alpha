@@ -20,6 +20,11 @@ class AlphaSettingsPlatformBridgeTest {
             "POST" to AccountBillingController.PATH_SUBSCRIPTION_CANCEL,
             "POST" to AccountBillingController.PATH_SUBSCRIPTION_CANCEL_UNDO,
             "GET" to AccountBillingController.PATH_SUBSCRIPTION_CANCEL_UNDO_REVIEW,
+            "POST" to "/api/v1/subscriptions/upgrade/review",
+            "POST" to "/api/v1/subscriptions/upgrade/confirm",
+            "POST" to "/api/v1/subscriptions/downgrade/review",
+            "POST" to "/api/v1/subscriptions/downgrade/confirm",
+            "POST" to "/api/v1/subscriptions/upgrade/cmd_416c8219b65f76fe23792a2d5cba5832/payment",
         )) {
             assertEquals(CloudBinding(session = "credential"), bind(method, path, "credential"))
             assertNull(bind(method, path, null))
@@ -29,6 +34,8 @@ class AlphaSettingsPlatformBridgeTest {
         assertEquals(CloudBinding(key = "credential"), bind("POST", AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT, "credential"))
         assertEquals(CloudBinding(key = "credential"), bind("GET", AccountBillingController.PATH_BILLING_INVOICES, "credential"))
         assertEquals(CloudBinding(), bind("GET", AccountBillingController.PATH_SUBSCRIPTION_PLANS, null))
+        assertNull(bind("POST", "/api/v1/subscriptions/upgrade/cmd_invalid/payment", "credential")?.session)
+        assertNull(bind("POST", "/api/v1/subscriptions/upgrade/review/other", "credential")?.session)
     }
 
     @Test

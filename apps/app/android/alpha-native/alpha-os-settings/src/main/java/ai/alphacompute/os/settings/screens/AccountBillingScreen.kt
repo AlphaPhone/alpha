@@ -14,6 +14,8 @@ import ai.alphacompute.os.settings.account.AgentRecoveryStatus
 import ai.alphacompute.os.settings.account.GoogleAccountLink
 import ai.alphacompute.os.settings.account.SignInAccountInfo
 import ai.alphacompute.os.settings.account.SubscriptionControl
+import ai.alphacompute.os.settings.account.PlanSwitchReview
+import ai.alphacompute.os.settings.account.formatCents
 import ai.alphacompute.os.settings.account.formatShortDate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -70,6 +72,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+
+@Composable
+internal fun PlanSwitchDialog(
+    review: PlanSwitchReview?,
+    onDecision: (PlanSwitchReview, Boolean) -> Unit,
+    onLeave: () -> Unit,
+) {
+    LifecycleResumeEffect(Unit) { onPauseOrDispose { onLeave() } }
+    review ?: return
+    val due = formatCents(review.dueNowCents, review.offer.currency)
+    val starts = if (review.direction == SubscriptionControl.DOWNGRADE) {
+        "The change takes effect on ${formatShortDate(review.effectiveAt)}."
+    } else "The change takes effect immediately."
+    AlertDialog(
+        onDismissRequest = { onDecision(review, false) },
+        title = { Text("Switch to ${review.offer.name}?") },
+        text = { Text("$due due now. Estimated renewal at ${review.offer.formattedPrice}. $starts") },
+        confirmButton = {
+            TextButton(onClick = { onDecision(review, true) }) { Text("Confirm change") }
+        },
+        dismissButton = {
+            TextButton(onClick = { onDecision(review, false) }) { Text("Not now") }
+        },
+    )
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -601,7 +629,7 @@ fun AccountBillingScreen(
                                 if (state.hasBillingCustomer) {
                                     Button(
                                         onClick = onOpenBillingPortal,
-                                        enabled = !anyBusy && !state.awaitingPortalReturn,
+                                        enabled = !anyBusy && !state.awaitingBillingPageReturn,
                                         modifier = Modifier.weight(1f),
                                     ) {
                                         Icon(
@@ -628,20 +656,26 @@ fun AccountBillingScreen(
                     }
 
                     if (plan != null && !plan.lifetimePro) state.offers.forEach { offer ->
-                        val isCurrent = plan.subscriptionPlanKey == offer.key
+                        val isCurrent = plan.planSource != "free" && plan.subscriptionPlanKey == offer.key
+                        val available = state.canChoosePlan(offer)
                         item {
                             SettingsActionRow(
                                 title = offer.name,
                                 summary = offer.priceAndUsage,
                                 leadingIcon = Icons.Rounded.CreditCard,
-                                enabled = !anyBusy && !isCurrent,
-                                onClick = if (isCurrent) null else {
+                                enabled = available,
+                                onClick = if (!available) null else {
                                     { onChoosePlan(offer.key) }
                                 },
                                 trailingContent = {
                                     StatusPill(
-                                        label = if (isCurrent) "Current" else "Choose",
-                                        tone = if (isCurrent) StatusTone.Ok else StatusTone.Active,
+                                        label = when {
+                                            isCurrent -> "Current"
+                                            !available -> "Unavailable"
+                                            plan.planSource == "free" -> "Choose"
+                                            else -> "Review"
+                                        },
+                                        tone = if (isCurrent) StatusTone.Ok else if (available) StatusTone.Active else StatusTone.Neutral,
                                     )
                                 },
                             )
