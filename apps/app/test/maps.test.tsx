@@ -1038,7 +1038,7 @@ describe("Maps in a browser", () => {
   it('Keeps the active route while a replacement is pending, then rejects a late reroute after End (spec/app/maps/navigation.md, "Story: Reroute")', async () => {
     const world = { ...scene(), phone: true };
     const { alpha, runtime } = await startHarbourGuidance(world, (s) => s.trip.service === "Running");
-    const trip = async () => (await runtime.runPromise(Screen.use((m) => m.get()))).trip;
+    const trip = async () => (await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).trip;
     const atlas = runtime.runSync(Atlas);
     const asked = () => world.maps.asked.filter((entry) => entry.path === "/api/v1/maps/routes");
     const original = await trip();
