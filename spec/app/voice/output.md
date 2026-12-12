@@ -9,7 +9,8 @@ stopped. Alpha's spoken replies in a conversation belong to
 ## Story: Listen to a message, a note or a page
 
 > As the owner, I want Alpha to read something to me, stop when I ask, and
-> never talk over itself.
+> never talk over itself. A reading stays quiet while I dictate. An
+> earlier reading cannot stop a replay of the same message.
 
 ### The speaker holds what it is reading, the ticket of that reading, its stage, whether earlier audio is still being stopped, and how the last reading ended
 
@@ -83,6 +84,9 @@ pure def ready(s: Speaker, ticket: int, ok: bool): Speaker =
   else { ...s, stage: Silent, retiring: true, outcome: if (s.text == Note) Unavailable else Failed }
 
 pure def canEnded(s: Speaker, ticket: int, ok: bool): bool = s.stage == Playing and ticket == s.ticket
+
+pure def lawOnlyTheActiveReadingCanFinish(s: Speaker, ticket: int, ok: bool): bool =
+  ticket != s.ticket implies (not(canReady(s, ticket, ok)) and not(canEnded(s, ticket, ok)))
 
 pure def ended(s: Speaker, ticket: int, ok: bool): Speaker =
   { ...s, stage: Silent, retiring: true, outcome: if (ok) Finished else Failed }

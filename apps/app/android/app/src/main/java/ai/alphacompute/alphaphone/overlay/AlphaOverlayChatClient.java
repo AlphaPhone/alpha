@@ -174,15 +174,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     /** A new recording can reuse the delivery path and its launch guard, never the previous words. */
     private record VoiceRoute(VoiceScope scope, Consumer<String> deliver, BooleanSupplier permitted,
-        AlphaHeadlessViewOpenHandler.ViewOrigin launch) {
+        AlphaHeadlessViewOpenHandler.ViewOrigin launch, boolean draftOnly) {
         VoiceRoute moveTo(VoiceScope next, Consumer<String> destination) {
-            return new VoiceRoute(next, destination, permitted, launch);
+            return new VoiceRoute(next, destination, permitted, launch, draftOnly);
         }
 
         VoiceRoute bindIfServing(AgentChannel channel) {
             if (launch != null) return this;
             var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel);
-            return origin.epoch() > 0 ? new VoiceRoute(scope, deliver, permitted, origin) : this;
+            return origin.epoch() > 0 ? new VoiceRoute(scope, deliver, permitted, origin, draftOnly) : this;
         }
 
         boolean sameLaunch() {
@@ -1509,7 +1509,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     /** A locally started recording can begin offline. A bound one must stay with its original resident. */
     private VoiceRoute nativeVoiceRoute(VoiceScope scope, Consumer<String> deliver) {
         Object owner = voiceOwner;
-        return new VoiceRoute(scope, deliver, () -> owner == voiceOwner, null);
+        return new VoiceRoute(scope, deliver, () -> owner == voiceOwner, null, false);
     }
 
     private void toggleVoiceInput(VoiceScope scope, Consumer<String> deliver) {
@@ -1550,7 +1550,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     void continueHandedOffVoice(String conversation, String heardBefore, Consumer<String> deliver,
         ResultReceiver finalWords, BooleanSupplier current) {
-        var route = new VoiceRoute(VoiceScope.AMBIENT, deliver, current, null);
+        continueHandedOffVoice(conversation, heardBefore, deliver, finalWords, current, false);
+    }
+
+    void continueHandedOffVoice(String conversation, String heardBefore, Consumer<String> deliver,
+        ResultReceiver finalWords, BooleanSupplier current, boolean draftOnly) {
+        var route = new VoiceRoute(VoiceScope.AMBIENT, deliver, current, null, draftOnly);
         if (closed.get() || voiceCapture != null || voicePaused.get() || !route.current()) {
             AlphaVoiceContinuation.decline(finalWords);
             return;
@@ -4040,7 +4045,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (!capture.route.current()) return;
         String text = (capture.heardBefore + " " + completion.recognized()).trim();
         if (text.isEmpty()) return;
-        if (capture.unverifiedPrefix || completion.recognized().isEmpty()) listener.onVoiceDraft(text);
+        if (capture.route.draftOnly() || capture.unverifiedPrefix || completion.recognized().isEmpty()) listener.onVoiceDraft(text);
         else capture.route.deliver().accept(text);
     }
 

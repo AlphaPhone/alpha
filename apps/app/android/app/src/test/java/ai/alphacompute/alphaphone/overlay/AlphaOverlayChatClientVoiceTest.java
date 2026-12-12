@@ -1383,6 +1383,27 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    // spec/app/voice/index.md, "Story: Hold a spoken conversation"
+    @Test
+    @Config(shadows = FrameworkResultReceiver.class)
+    public void aQuotedDictationStaysADraftThroughAnotherSheetAndBack() {
+        var listener = new RecordingListener();
+        var prefix = new AlphaVoiceContinuation.Sender(() -> {});
+        try (var client = continuingClient(listener)) {
+            client.continueHandedOffVoice("", "Let me", listener.transcripts::add, prefix.transport(), () -> true, true);
+            ShadowLooper.shadowMainLooper().idle();
+            prefix.complete("Let me check");
+            ShadowLooper.shadowMainLooper().idle();
+            assertTrue(client.handoffConfirmed());
+            client.toggleVoiceInput(listener.transcripts::add);
+            client.carrySheetVoiceCapture(listener.transcripts::add);
+            assertTrue(client.finishAmbientRecording());
+            ShadowLooper.shadowMainLooper().idle();
+            assertEquals(List.of("Let me check my calendar"), listener.drafts);
+            assertTrue(listener.transcripts.isEmpty());
+        }
+    }
+
     @Test
     @Config(shadows = FrameworkResultReceiver.class)
     public void aMissingPrefixBecomesADraftAndRetiredOrMutedSessionsCannotReceiveWords() {

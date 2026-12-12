@@ -807,12 +807,17 @@ public final class AlphaFloatingOverlayControllerTest {
         var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host.get()));
         AlphaOverlayChatClient client = getField(overlay, "chatClient");
         var calls = new ArrayList<String>();
-        client.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> calls.add(method));
+        client.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
+            calls.add(method);
+            if ("cancelRecording".equals(method)) resolve.accept(new JSONObject());
+            return true;
+        });
         var handler = shadowOf(Looper.getMainLooper());
+        var sameOwner = new AtomicBoolean(true);
         Runnable enterSplit = () -> {
             overlay.onForegroundWindowChanged(AlphaFloatingOverlayController.NATIVE_OVERLAY_PACKAGE, "Sheet", false, false);
             handler.idle();
-            overlay.continueVoiceFromHandoff("alpha-overlay", "", "part", false, () -> true);
+            overlay.continueVoiceFromHandoff("alpha-overlay", "", "part", false, sameOwner::get);
         };
         Runnable enterOther = () -> {
             overlay.onForegroundWindowChanged("another.app", "Editor", false, false);
@@ -820,8 +825,17 @@ public final class AlphaFloatingOverlayControllerTest {
         };
         try {
             enterSplit.run();
-            assertTrue(calls.isEmpty());
+            assertEquals(List.of(), calls);
             enterOther.run();
+            enterOther.run();
+            assertEquals(List.of("startRecording"), calls);
+            client.stopActiveVoiceSession();
+            calls.clear();
+
+            overlay.onForegroundWindowChanged(AlphaFloatingOverlayController.NATIVE_OVERLAY_PACKAGE, "Sheet", false, false);
+            handler.idle();
+            overlay.continueVoiceFromHandoff("alpha-overlay-draft", "", "part", false, () -> true);
+            assertEquals(List.of(), calls);
             enterOther.run();
             assertEquals(List.of("startRecording"), calls);
             client.stopActiveVoiceSession();
@@ -830,19 +844,24 @@ public final class AlphaFloatingOverlayControllerTest {
             enterSplit.run();
             overlay.collapseToPill();
             enterOther.run();
+            assertEquals(List.of(), calls);
             enterSplit.run();
             overlay.onResidentChanged();
             enterOther.run();
+            assertEquals(List.of(), calls);
             enterSplit.run();
             overlay.onForegroundWindowChanged("protected", "Login", true, false);
             enterOther.run();
+            assertEquals(List.of(), calls);
             enterSplit.run();
-            overlay.continueVoiceFromHandoff("alpha-overlay", "", "changed", false, () -> false);
+            sameOwner.set(false);
             enterOther.run();
+            assertEquals(List.of(), calls);
+            sameOwner.set(true);
             enterSplit.run();
             handler.idleFor(java.time.Duration.ofMillis(AlphaFloatingOverlayController.PENDING_EXPAND_TTL_MS));
             enterOther.run();
-            assertTrue(calls.isEmpty());
+            assertEquals(List.of(), calls);
         } finally {
             client.close();
             host.pause().stop().destroy();
@@ -921,6 +940,10 @@ public final class AlphaFloatingOverlayControllerTest {
             .putExtra("handoff_owner_scope", "current")
             .putExtra("handoff_epoch", 8L)
             .putExtra("requested_elapsed_ms", 1_000L);
+        assertTrue(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 6_000L));
+        request.putExtra("handoff_source", "unknown");
+        assertFalse(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 6_000L));
+        request.putExtra("handoff_source", "alpha-overlay-draft");
         assertTrue(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 6_000L));
         assertFalse(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 6_001L));
         assertFalse(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 999L));
