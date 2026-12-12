@@ -102,11 +102,14 @@ press a visible control or fill a field unambiguously, the planner
 can require the corresponding offered tool for that request. A search
 field can be named by its purpose only when exactly one matches on a
 complete screen. Tapping the search bar and typing a value is one fill
-of that field. It submits nothing. On Home, a request to add, move or
-remove a tile gets the owner's editing instructions without opening
-an app or moving a tile. The phone still checks the proposed action against the
-current view and asks for review where required. Saying a change was
-made never counts as performing it.
+of that field. It submits nothing. If the person also asks to search or
+submit, the planner withholds the fill. On Home, a request to add, move
+or remove a tile gets editing instructions without opening an app or
+moving a tile. The planner recognizes the Home screen or a tile by name,
+or an app by its visible button or declared view. A place called home
+alone does not identify a tile. The phone still checks the proposed
+action against the current view and asks for review where required.
+Saying a change was made never counts as performing it.
 
 The prompt directs the agent to
 Calendar's day read, new-event form, or edit form when the phone offers
@@ -171,7 +174,7 @@ three-dots menu in Notes, a block option in Phone), or did the thing instead
 (switched dark mode, made a wallet, read the day), so the Alpha product plugin
 holds the guide to Alpha's apps by their own on-screen labels, from Clock's Add
 alarm to Settings → General → Carrier & SIM setup (`ALPHA_APP_GUIDE_SECTIONS`,
-22 structured sections queried on demand through `tool_search(kind="app_guide")`),
+23 structured sections queried on demand through `tool_search(kind="app_guide")`),
 keeping the Layer-0 system prompt compact and prefix-cache-stable while folding
 the voice-vs-typed reply rule directly into Layer 0. The prompt tells the agent
 that a question how or where the owner does something asks for the way and not
@@ -192,9 +195,10 @@ volatile context providers behind owner-exclusive `get_live_context` scopes
 and on-demand `tool_search` discovery; safe, non-destructive Clock, Reminders,
 and non-blocked `NOTES_CREATE` mutations set `turnComplete: true` for 1-hop
 completion without bypassing `askFirst` confirmations (`NOTES_DELETE`) or
-outward review cards. The model still decides what
-a request means; nothing matches the owner's words, and nothing is taken out of
-a reply. The words are in `apps/agent/host/character.json`.
+outward review cards. The planner can recognize the explicit screen
+commands and Home editing requests above. The model interprets other
+requests. The planner never extracts actions from a reply. The system
+prompt is in `apps/agent/host/character.json`.
 
 For a new email the agent calls `INBOX_COMPOSE_EMAIL` directly on the
 owner's phone. It copies supplied addresses or their masked references
