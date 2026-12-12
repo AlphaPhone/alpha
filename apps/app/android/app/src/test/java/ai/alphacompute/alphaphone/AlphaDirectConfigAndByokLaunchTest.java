@@ -100,7 +100,14 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         assertFalse(AlphaCorePluginDispatch.confirmedLlmSelection(app, request, reply));
         assertFalse(AlphaCorePluginDispatch.confirmedLlmSelection(app, request, reply.put("activeModelId", "stale")));
 
-        var saved = saveDirect("csk-first-9876");
+        var original = saveDirect("csk-first-9876");
+        var legacy = original.toSafeJson().put("apiKey", original.apiKey());
+        legacy.remove("updatedAtMs");
+        var file = app.getNoBackupFilesDir().toPath().resolve("direct-config/config.enc");
+        Files.write(file, AlphaDirectConfigStore.encryptWithKey(testKey,
+            new JSONObject().put("llm", legacy).toString().getBytes(StandardCharsets.UTF_8)));
+        var saved = saveDirect(original.apiKey());
+        assertTrue(saved.updatedAtMs() > 0);
         var revision = new JSONObject().put("version", saved.version()).put("updatedAtMs", saved.updatedAtMs());
         var selection = new JSONObject().put("mode", "own-key").put("directConfig", revision);
         var policy = AlphaSuitePolicy.defaults();
@@ -131,7 +138,7 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         beforeDecrypt = () -> {
             beforeDecrypt = () -> {};
             try {
-                Files.write(app.getNoBackupFilesDir().toPath().resolve("direct-config/config.enc"), encrypted);
+                Files.write(file, encrypted);
             } catch (java.io.IOException failure) {
                 throw new AssertionError(failure);
             }
