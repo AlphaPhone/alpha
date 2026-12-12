@@ -29,6 +29,8 @@ import java.util.concurrent.RejectedExecutionException;
 public final class AlphaRecognitionService extends RecognitionService {
     private static final int SAMPLE_RATE_HZ = 16_000;
     private static final int MAX_CAPTURE_SAMPLES = SAMPLE_RATE_HZ * 30;
+    private static final float PCM16_SCALE = 32768.0f;
+    private static final float MUTED_PEAK_TO_PEAK = 16f / PCM16_SCALE;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "AlphaRecognitionWorker");
@@ -115,8 +117,13 @@ public final class AlphaRecognitionService extends RecognitionService {
     }
 
     static boolean hasSignal(float[] audio) {
+        if (audio.length < 2) return false;
+        float low = audio[0];
+        float high = low;
         for (int index = 1; index < audio.length; index++) {
-            if (audio[index] != audio[0]) return true;
+            low = Math.min(low, audio[index]);
+            high = Math.max(high, audio[index]);
+            if (high - low > MUTED_PEAK_TO_PEAK) return true;
         }
         return false;
     }
@@ -178,7 +185,7 @@ public final class AlphaRecognitionService extends RecognitionService {
                 }
                 buffered += read;
                 if (buffered < frameSize) continue;
-                for (int i = 0; i < buffered; i++) samples[count++] = chunk[i] / 32768.0f;
+                for (int i = 0; i < buffered; i++) samples[count++] = chunk[i] / PCM16_SCALE;
                 var decision = noiseGate.processFrame(chunk, buffered, false);
                 buffered = 0;
                 deliverRmsChanged(session.listener, recognizerDb(decision.fullRms()));
@@ -186,7 +193,7 @@ public final class AlphaRecognitionService extends RecognitionService {
                 if (decision.shouldEndSpeech()) break;
             }
             if (session.cancelled) return null;
-            for (int i = 0; i < buffered; i++) samples[count++] = chunk[i] / 32768.0f;
+            for (int i = 0; i < buffered; i++) samples[count++] = chunk[i] / PCM16_SCALE;
             if (count < samples.length) return Arrays.copyOf(samples, count);
             float[] complete = samples;
             samples = null;

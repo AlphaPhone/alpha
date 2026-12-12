@@ -49,10 +49,114 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowChoreographer;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 35)
 public final class AlphaFloatingOverlayControllerTest {
+    @Test public void accessibilityDisconnectRehostsPlainDraftWithoutOldScreenOrAutoSend() {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        assertTrue(AlphaIpcContract.isInteractiveAndUnlocked(app));
+        var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(5, "owner");
+        var overlay = new AlphaFloatingOverlayController(app, () -> owner);
+        var handler = shadowOf(Looper.getMainLooper());
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);
+        try {
+            overlay.onForegroundWindowChanged("ai.alphacompute.native.notes", "Notes", false, false);
+            overlay.attachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            overlay.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, null);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertTrue(overlay.isSheetExpanded());
+            EditText original = getField(overlay, "inputField");
+            String text = "  review this exact draft  ";
+            original.setText(text);
+            original.setSelection(2, 8);
+            overlay.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
+                "private.app", "private label", "https://private.example", false, false, "private summary", 1, 42));
+            setField(overlay, "activeWindowType", android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
+            overlay.onAccessibilityDisconnected();
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertTrue(overlay.isSheetExpanded());
+            EditText replacement = getField(overlay, "inputField");
+            assertTrue(replacement != original);
+            assertEquals(text, replacement.getText().toString());
+            assertEquals(2, replacement.getSelectionStart());
+            assertEquals(8, replacement.getSelectionEnd());
+            assertFalse(overlay.hasPendingExpand());
+            assertNull(getField(overlay, "capturedScreen"));
+            assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+        } finally {
+            overlay.detachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
+            AlphaOverlayChatClient client = getField(overlay, "chatClient");
+            client.close();
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test public void delayedRehostRejectsChangedOwnerEpochConversationAndScreenOff() {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        assertTrue(AlphaIpcContract.isInteractiveAndUnlocked(app));
+        var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(5, "owner");
+        var serving = new AtomicReference<>(owner);
+        var overlay = new AlphaFloatingOverlayController(app, serving::get);
+        var handler = shadowOf(Looper.getMainLooper());
+        AlphaOverlayChatClient client = getField(overlay, "chatClient");
+        try {
+            for (String change : List.of("owner", "epoch", "thread", "screen", "expire")) {
+                org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);
+                serving.set(owner);
+                overlay.onForegroundWindowChanged("ai.alphacompute.native.notes", "Notes", false, false);
+                overlay.attachFallbackService(app);
+                handler.idleFor(java.time.Duration.ofMillis(32));
+                overlay.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, null);
+                handler.idleFor(java.time.Duration.ofMillis(32));
+                EditText original = getField(overlay, "inputField");
+                assertTrue(change, overlay.isSheetExpanded());
+                assertNotNull(change, original);
+                original.setText("unsent");
+                setField(overlay, "activeWindowType", android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
+                org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
+                overlay.onAccessibilityDisconnected();
+                handler.idleFor(java.time.Duration.ofMillis(32));
+                assertTrue(change, overlay.hasPendingExpand());
+                switch (change) {
+                    case "owner" -> serving.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(5, "other"));
+                    case "epoch" -> serving.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(6, "owner"));
+                    case "thread" -> client.adoptConversation("other-thread");
+                    case "screen" -> {
+                        android.content.BroadcastReceiver off = getField(overlay, "screenReceiver");
+                        off.onReceive(app, new Intent(Intent.ACTION_SCREEN_OFF));
+                    }
+                    case "expire" -> handler.idleFor(java.time.Duration.ofMillis(AlphaFloatingOverlayController.PENDING_EXPAND_TTL_MS));
+                }
+                org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);
+                overlay.attachFallbackService(app);
+                handler.idleFor(java.time.Duration.ofMillis(32));
+                assertFalse(change, overlay.hasPendingExpand());
+                assertFalse(change, overlay.isSheetExpanded());
+                EditText next = getField(overlay, "inputField");
+                assertTrue(change, next == null || next.length() == 0);
+            }
+        } finally {
+            overlay.detachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
+            client.close();
+            ShadowChoreographer.reset();
+        }
+    }
+
     @Test public void delayedLockAndScreenOffCancelPendingAssistWithoutReplayingOnWake() {
         var host = Robolectric.buildActivity(Activity.class).setup();
         var app = host.get().getApplication();

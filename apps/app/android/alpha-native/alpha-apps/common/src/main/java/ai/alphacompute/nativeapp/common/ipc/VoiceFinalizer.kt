@@ -8,10 +8,10 @@ import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
 
 class VoiceFinalizer internal constructor(
-    private val listener: RecognitionListener,
+    listener: RecognitionListener,
     private val stop: () -> Unit,
     private val release: () -> Unit,
-) : RecognitionListener by listener {
+) : RecognitionListener {
     constructor(recognizer: SpeechRecognizer, listener: RecognitionListener) : this(
         listener,
         recognizer::stopListening,
@@ -21,53 +21,87 @@ class VoiceFinalizer internal constructor(
         },
     )
 
-    interface Ticket : AutoCloseable {
-        fun attach(intent: Intent)
+    class Ticket internal constructor(private val pending: AlphaVoiceContinuation.Sender) : AutoCloseable {
+        private var dispatched = false
+
+        fun attach(intent: Intent) {
+            intent.putExtra(AlphaVoiceContinuation.EXTRA, pending.transport())
+        }
+
+        fun onDispatched() {
+            dispatched = true
+        }
+
+        fun releaseHost() {
+            if (!dispatched) close()
+        }
+
+        override fun close() = pending.close()
     }
 
+    private var listener: RecognitionListener? = listener
     private var sender: AlphaVoiceContinuation.Sender? = null
     private var heardSpeech = false
     private var ended = false
 
+    override fun onReadyForSpeech(params: Bundle?) {
+        listener?.onReadyForSpeech(params)
+    }
+
+    override fun onRmsChanged(rmsdB: Float) {
+        listener?.onRmsChanged(rmsdB)
+    }
+
+    override fun onBufferReceived(buffer: ByteArray?) {
+        listener?.onBufferReceived(buffer)
+    }
+
+    override fun onEvent(eventType: Int, params: Bundle?) {
+        listener?.onEvent(eventType, params)
+    }
+
     override fun onBeginningOfSpeech() {
         heardSpeech = true
-        if (sender == null) listener.onBeginningOfSpeech()
+        listener?.onBeginningOfSpeech()
     }
 
     override fun onPartialResults(partialResults: Bundle?) {
         if (partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.any { it.isNotBlank() } == true) {
             heardSpeech = true
         }
-        if (sender == null) listener.onPartialResults(partialResults)
+        listener?.onPartialResults(partialResults)
     }
 
     override fun onEndOfSpeech() {
         ended = true
-        sender?.onAudioEnded() ?: listener.onEndOfSpeech()
+        sender?.onAudioEnded() ?: listener?.onEndOfSpeech()
     }
 
     fun detach(): Ticket {
         check(sender == null)
         val pending = AlphaVoiceContinuation.Sender(release)
+        listener = null
         sender = pending
         if (ended) pending.onAudioEnded() else runCatching(stop).onFailure { pending.close() }
-        return object : Ticket {
-            override fun attach(intent: Intent) {
-                intent.putExtra(AlphaVoiceContinuation.EXTRA, pending.transport())
-            }
-
-            override fun close() = pending.close()
-        }
+        return Ticket(pending)
     }
 
     override fun onResults(results: Bundle?) {
-        val pending = sender ?: return listener.onResults(results)
+        val pending = sender
+        if (pending == null) {
+            listener?.onResults(results)
+            return
+        }
         val words = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
         pending.complete(words?.takeUnless { heardSpeech && it.isBlank() })
     }
 
     override fun onError(error: Int) {
-        val pending = sender ?: return listener.onError(error)
+        val pending = sender
+        if (pending == null) {
+            listener?.onError(error)
+            return
+        }
         if (!heardSpeech && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
             pending.complete("")
         } else {

@@ -207,7 +207,11 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
         runCatching { current.destroy() }
     }
 
-    override fun release() = endCapture()
+    override fun release() {
+        outgoing?.releaseHost()
+        outgoing = null
+        endCapture()
+    }
 }
 
 class AndroidTextToSpeechOutput(context: Context) : AssistantSpeechOutput {

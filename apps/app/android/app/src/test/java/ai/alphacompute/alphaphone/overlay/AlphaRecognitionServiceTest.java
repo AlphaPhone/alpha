@@ -110,11 +110,38 @@ public final class AlphaRecognitionServiceTest {
         assertEquals(1, releases.get());
     }
 
-    @Test public void mutedAndStuckMicrophonesDoNotInvokeInferenceOrSuppressQuietSpeech() {
+    // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    @Test public void mutedAndStuckMicrophonesDoNotInvokeInference() {
         assertFalse(AlphaRecognitionService.hasSignal(new float[0]));
+        assertFalse(AlphaRecognitionService.hasSignal(new float[] { 0.5f }));
         assertFalse(AlphaRecognitionService.hasSignal(new float[16_000 * 30]));
         assertFalse(AlphaRecognitionService.hasSignal(new float[] { 0.002f, 0.002f, 0.002f }));
-        assertTrue(AlphaRecognitionService.hasSignal(new float[] { 0f, 0.0001f, -0.0001f }));
+        assertFalse(AlphaRecognitionService.hasSignal(new float[] { 0f, 0.0001f, -0.0001f }));
+    }
+
+    @Test public void digitalMuteRejectsSixteenPcmStepsEvenWithAnOffsetButAcceptsSeventeen() {
+        for (int offset : new int[] { 0, 2048, -2048 }) {
+            var samples = new float[16_000];
+            for (int i = 0; i < samples.length; i++) {
+                samples[i] = (offset + 7 - (i / 8) % 16) / 32768f;
+            }
+            assertFalse(AlphaRecognitionService.hasSignal(samples));
+            samples[0] = (offset + 8) / 32768f;
+            assertFalse(AlphaRecognitionService.hasSignal(samples));
+            samples[0] = (offset + 9) / 32768f;
+            assertTrue(AlphaRecognitionService.hasSignal(samples));
+            samples[0] = (offset + 8) / 32768f;
+            samples[samples.length - 1] = (offset - 9) / 32768f;
+            assertTrue(AlphaRecognitionService.hasSignal(samples));
+        }
+    }
+
+    @Test public void acceptsAQuietVoicedTailAfterNearlyThirtySecondsOfSilence() {
+        var samples = new float[16_000 * 30];
+        for (int i = samples.length - 1600; i < samples.length; i++) {
+            samples[i] = Math.round(9 * Math.sin(2 * Math.PI * 200 * i / 16_000)) / 32768f;
+        }
+        assertTrue(AlphaRecognitionService.hasSignal(samples));
     }
 
     @Test public void speechIsVisibleToAndroidRecognizerClientsAndSilenceCannotClipTheMeter() {

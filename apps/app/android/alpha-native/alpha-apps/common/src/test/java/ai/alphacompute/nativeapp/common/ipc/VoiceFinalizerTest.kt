@@ -27,6 +27,7 @@ class VoiceFinalizerTest {
     private class Capture(prepare: (VoiceFinalizer) -> Unit = {}) {
         var stops = 0
         var releases = 0
+        var levels = 0
         val words = mutableListOf<String?>()
         val listener = VoiceFinalizer(
             object : RecognitionListener {
@@ -34,7 +35,7 @@ class VoiceFinalizerTest {
                 override fun onError(error: Int) = throw AssertionError("Detached failure reached the old composer")
                 override fun onReadyForSpeech(params: Bundle?) = Unit
                 override fun onBeginningOfSpeech() = Unit
-                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onRmsChanged(rmsdB: Float) { levels++ }
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
                 override fun onEndOfSpeech() = Unit
                 override fun onPartialResults(partialResults: Bundle?) = Unit
@@ -69,6 +70,70 @@ class VoiceFinalizerTest {
             assertEquals(1, capture.stops)
             assertEquals(1, capture.releases)
         }
+    }
+
+    @Test
+    fun destroyingTheSourceBeforeOrAfterTheRequestKeepsOnlyTheDispatchedTranscript() {
+        val main = shadowOf(Looper.getMainLooper())
+        for (claimed in listOf(false, true)) {
+            val capture = Capture { it.onRmsChanged(8f) }
+            capture.ticket.onDispatched()
+            if (claimed) {
+                capture.receive()
+                main.idle()
+            }
+            capture.ticket.releaseHost()
+            if (!claimed) capture.receive()
+            capture.listener.onRmsChanged(9f)
+            capture.listener.onEndOfSpeech()
+            main.idleFor(Duration.ofSeconds(7))
+            assertEquals(1, capture.levels)
+            assertEquals(0, capture.releases)
+            capture.transcript("before activity destruction")
+            capture.transcript("duplicate")
+            main.idle()
+            assertEquals(listOf("before activity destruction"), capture.words)
+            assertEquals(1, capture.releases)
+        }
+    }
+
+    @Test
+    fun hostDestructionDoesNotBypassCancellationRejectionOrConnectionTimeout() {
+        val main = shadowOf(Looper.getMainLooper())
+        val failedStart = Capture()
+        failedStart.ticket.releaseHost()
+        failedStart.receive()
+        main.idle()
+        assertEquals(listOf(null), failedStart.words)
+        assertEquals(1, failedStart.releases)
+
+        val cancelled = Capture()
+        cancelled.ticket.onDispatched()
+        cancelled.receive()
+        main.idle()
+        cancelled.ticket.close()
+        cancelled.ticket.releaseHost()
+        cancelled.transcript("late")
+        main.idle()
+        assertEquals(listOf(null), cancelled.words)
+        assertEquals(1, cancelled.releases)
+
+        val refused = Capture()
+        refused.ticket.onDispatched()
+        refused.ticket.releaseHost()
+        AlphaVoiceContinuation.decline(refused.source)
+        main.idle()
+        assertEquals(1, refused.releases)
+
+        val orphan = Capture { it.onEndOfSpeech() }
+        orphan.ticket.onDispatched()
+        orphan.ticket.releaseHost()
+        main.idleFor(Duration.ofSeconds(6))
+        assertEquals(1, orphan.releases)
+        orphan.receive()
+        orphan.transcript("late")
+        main.idle()
+        assertEquals(listOf(null), orphan.words)
     }
 
     @Test

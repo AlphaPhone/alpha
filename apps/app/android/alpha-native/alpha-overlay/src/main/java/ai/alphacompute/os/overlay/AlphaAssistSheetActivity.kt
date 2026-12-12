@@ -492,6 +492,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         finalWords?.attach(handoff)
         runCatching { checkNotNull(startForegroundService(handoff)) }
             .recoverCatching { checkNotNull(startService(handoff)) }
+            .onSuccess { finalWords?.onDispatched() }
             .onFailure {
                 finalWords?.close()
                 android.util.Log.w("AlphaAssist", "Core could not continue voice")
@@ -508,11 +509,11 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         screenOff?.close()
         if (isFinishing) camera.finish(false)
         activeChatJob?.cancel()
-        agentClient.unbind()
-        mainHandler.removeCallbacksAndMessages(null)
         if (::voiceController.isInitialized) {
             voiceController.release()
         }
+        agentClient.unbind()
+        mainHandler.removeCallbacksAndMessages(null)
         pendingReadAloud = null
         ttsEngine?.let { engine ->
             runCatching { engine.stop() }

@@ -258,6 +258,8 @@ class OverlayVoiceController(
 
     /** Releases the underlying Android `SpeechRecognizer` cleanly on Activity destroy. */
     fun release() {
+        outgoing?.releaseHost()
+        outgoing = null
         stopSystemRecognition()
         currentState = VoiceCaptureState()
     }

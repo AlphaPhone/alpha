@@ -4176,6 +4176,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return conversationId;
     }
 
+    record DraftRoute(long turn, long epoch, String conversation, String handed, boolean fresh) {}
+
+    DraftRoute draftRoute() {
+        return new DraftRoute(activeTurnGeneration.get(), conversationEpoch, conversationId, handedConversation, freshConversation);
+    }
+
     /** Resets conversation state so the next message opens a fresh chat thread. */
     void startNewConversation() {
         cancelActiveTurn();

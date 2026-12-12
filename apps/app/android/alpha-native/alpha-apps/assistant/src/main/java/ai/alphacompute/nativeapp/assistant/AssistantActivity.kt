@@ -364,6 +364,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                 Log.w(TAG, "Voice hand-off refused as a foreground start; asking the running overlay", refused)
                 checkNotNull(startService(handoff))
             }
+            .onSuccess { finalWords?.onDispatched() }
             .onFailure {
                 finalWords?.close()
                 Log.w(TAG, "Voice hand-off to Core failed", it)

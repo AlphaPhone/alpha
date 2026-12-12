@@ -2,6 +2,7 @@ package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.ipc.AlphaVoiceContinuation;
 import android.os.ResultReceiver;
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
 import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
@@ -92,6 +93,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.function.Consumer;
 
 /**
@@ -556,15 +558,22 @@ public final class AlphaFloatingOverlayController implements
         }
     };
 
+    private record DraftBinding(AlphaAgentService.Session owner, AlphaOverlayChatClient.DraftRoute route) {}
+
+    private record RehostDraft(DraftBinding binding, String text, int start, int end) {}
+
     private record PendingExpand(
         String initialQuery,
         PillAction action,
         AlphaVoiceInteractionSession.CoreAssistVisit visit,
         AlphaOverlayChatClient.ScreenSnapshot openingScreen,
         long expires,
-        long generation
+        long generation,
+        RehostDraft draft
     ) {}
 
+    private final Supplier<AlphaAgentService.Session> servingSession;
+    private DraftBinding draftBinding;
     private AlphaAccessibilityService accessibilityHost;
     private Context fallbackServiceHost;
     private WindowManager activeWindowManager;
@@ -828,7 +837,12 @@ public final class AlphaFloatingOverlayController implements
     private Runnable keyguardPollTask;
 
     private AlphaFloatingOverlayController(Context context) {
+        this(context, null);
+    }
+
+    AlphaFloatingOverlayController(Context context, Supplier<AlphaAgentService.Session> servingSession) {
         this.appContext = context.getApplicationContext();
+        this.servingSession = servingSession != null ? servingSession : () -> AlphaAgentService.servingSession(appContext);
         this.chatClient = new AlphaOverlayChatClient(this.appContext, this);
         this.keyguardHidden = isDeviceLocked();
         this.customPosition = AlphaDockLayoutPolicy.load(this.appContext);
@@ -900,9 +914,11 @@ public final class AlphaFloatingOverlayController implements
             if (fallbackServiceHost == serviceContext) {
                 fallbackServiceHost = null;
                 if (activeWindowType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY) {
-                    detachWindow();
+                    if (accessibilityHost == null) detachWindow();
+                    else detachForHostChange();
                 }
-                ensureWindowAttached();
+                ensureWindowAttached(pendingExpand != null);
+                flushPendingExpandIfAttached();
             }
         });
     }
@@ -1137,7 +1153,7 @@ public final class AlphaFloatingOverlayController implements
                     return;
                 }
                 coreAssistVisit = null;
-                queuePendingExpand(new PendingExpand(initialQuery, action, visit, openingScreen, expires, generation));
+                queuePendingExpand(new PendingExpand(initialQuery, action, visit, openingScreen, expires, generation, null));
                 if (serviceComing && !AlphaFloatingOverlayService.start(appContext)
                     && AlphaAccessibilityService.live() == null) {
                     clearPendingExpand();
@@ -1185,6 +1201,13 @@ public final class AlphaFloatingOverlayController implements
             return;
         }
         keyguardHidden = isDeviceLocked();
+        RehostDraft draft = queued.draft();
+        if (draft != null && (keyguardHidden || protectedForeground || isSensitiveHidden() || inputField == null || composerBusy()
+            || AlphaControlPolicy.isBlockedTarget(foregroundPackage, foregroundActivity) || !draft.binding().equals(currentDraftBinding()))) {
+            pendingTransientSurface = false;
+            applyVisibilityState();
+            return;
+        }
         if (keyguardHidden || !canOpenAssist(queued.visit()) || queued.generation() != interactionGeneration.get()
             || SystemClock.elapsedRealtime() >= queued.expires() || !AlphaFloatingOverlayService.isForegroundPrimaryUser(appContext)) {
             if (queued.visit() != null) queued.visit().dismiss();
@@ -1195,7 +1218,12 @@ public final class AlphaFloatingOverlayController implements
         sensitiveHidden = false;
         endAssist();
         coreAssistVisit = queued.visit();
-        expandSheet(queued.initialQuery(), queued.action(), queued.openingScreen());
+        if (draft != null) {
+            inputField.setText(draft.text());
+            if (draft.start() >= 0 && draft.end() >= 0) inputField.setSelection(
+                Math.min(inputField.length(), draft.start()), Math.min(inputField.length(), draft.end()));
+        }
+        expandSheet(queued.initialQuery(), queued.action(), queued.openingScreen(), draft != null);
     }
 
     private void clearPendingExpand() {
@@ -1784,6 +1812,9 @@ public final class AlphaFloatingOverlayController implements
             String activeAct = !cleanCurrentAct.isEmpty()
                 ? cleanCurrentAct
                 : (activePkg.equals(foregroundPackage) ? foregroundActivity : "");
+            if (pendingExpand != null && pendingExpand.draft() != null && AlphaControlPolicy.isBlockedTarget(activePkg, activeAct)) {
+                clearPendingExpand();
+            }
             setupHidden = isCurrentSurfaceOnboarding(activePkg, activeAct);
             assistantForegroundHidden = isFullScreenAssistantSurface(activePkg);
             if (rootView == null
@@ -1797,6 +1828,31 @@ public final class AlphaFloatingOverlayController implements
         });
     }
 
+    private DraftBinding currentDraftBinding() {
+        try {
+            var owner = servingSession.get();
+            var route = chatClient.draftRoute();
+            return owner == null || (route.epoch() != 0L && route.epoch() != owner.epoch())
+                ? null : new DraftBinding(owner, route);
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private void detachForHostChange() {
+        PendingExpand restore = null;
+        if (mode == Mode.SHEET && !sheetDismissing && !isDeviceLocked() && !isSensitiveHidden() && !protectedForeground
+            && draftBinding != null && inputField != null && inputField.length() > 0
+            && !hasPendingComposerWork() && draftBinding.equals(currentDraftBinding())) {
+            var draft = new RehostDraft(draftBinding, inputField.getText().toString(),
+                inputField.getSelectionStart(), inputField.getSelectionEnd());
+            restore = new PendingExpand(null, sheetWantsKeyboard ? PillAction.TYPE : PillAction.OPEN, null, null,
+                SystemClock.elapsedRealtime() + PENDING_EXPAND_TTL_MS, interactionGeneration.get(), draft);
+        }
+        detachWindow();
+        if (restore != null) queuePendingExpand(restore);
+    }
+
     @Override public void onAccessibilityDisconnected() {
         mainHandler.post(() -> {
             clearPendingVoiceHandoff();
@@ -1808,7 +1864,7 @@ public final class AlphaFloatingOverlayController implements
             systemOverlayHidden = false;
             externalImeVisible = false;
             if (activeWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) {
-                detachWindow();
+                detachForHostChange();
             }
             if (fallbackServiceHost != null) refreshFallbackSurface();
             else applyVisibilityState();
@@ -3495,6 +3551,8 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void detachWindow() {
+        draftBinding = null;
+        capturedScreen = null;
         AlphaAccessibilityService.clearAssistWebUri();
         uiTurnEpoch.incrementAndGet();
         clearLeasePrompt();
@@ -4764,9 +4822,15 @@ public final class AlphaFloatingOverlayController implements
         input.setMaxLines(4);
         input.setPadding(dp(6), dp(6), dp(6), dp(6));
         input.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            private boolean startedEmpty;
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+                startedEmpty = s.length() == 0;
+            }
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
+                if (inputField != input) return;
+                if (s.length() == 0) draftBinding = null;
+                else if (startedEmpty) draftBinding = currentDraftBinding();
                 updateComposerActionButton();
             }
         });
@@ -6207,12 +6271,21 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private boolean composerBusy() {
-        return (inputField != null && inputField.length() > 0) || !pendingAttachments.isEmpty()
+        return (inputField != null && inputField.length() > 0) || hasPendingComposerWork();
+    }
+
+    private boolean hasPendingComposerWork() {
+        return !pendingAttachments.isEmpty()
             || !quotedMessageText.isEmpty() || !editingMessageId.isEmpty() || pendingLease != null
             || pendingScreenReview != null || turnInFlight || isVoiceSessionActive();
     }
 
     private void expandSheet(String initialQuery, PillAction action, AlphaOverlayChatClient.ScreenSnapshot openingScreen) {
+        expandSheet(initialQuery, action, openingScreen, false);
+    }
+
+    private void expandSheet(String initialQuery, PillAction action, AlphaOverlayChatClient.ScreenSnapshot openingScreen,
+        boolean restoringDraft) {
         if (rootView == null) return;
         if (inputField != null && inputField.length() > 0) initialQuery = null;
         if ((action == PillAction.SEND || action == PillAction.TALK) && composerBusy()) {
@@ -6227,7 +6300,7 @@ public final class AlphaFloatingOverlayController implements
         if (sheetCard != null) sheetCard.animate().cancel();
         refreshThemePalette();
         refreshSeeScreenPreference();
-        capturedScreen = seeScreenEnabled && openingScreen != null && openingScreen.prepared != null
+        capturedScreen = restoringDraft ? null : seeScreenEnabled && openingScreen != null && openingScreen.prepared != null
             ? openingScreen : chatClient.captureUnderlyingScreen(seeScreenEnabled);
         sheetDetent = AlphaOverlaySheetPhysics.SheetDetent.HALF;
         AlphaOverlaySheetPhysics.SheetBounds bounds = computeSheetBounds();
