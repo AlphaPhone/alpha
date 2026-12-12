@@ -522,7 +522,9 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     const admittedPilot = await checkPilot();
     expect(admittedPilot, admittedPilot.ok ? undefined : admittedPilot.said).toMatchObject({ ok: true, value: { verified: true } });
     pilotUpdater(true, 37);
-    expect(await checkPilot()).toMatchObject({ ok: false, said: expect.stringContaining("package version differs") });
+    const mismatchedPilot = await checkPilot();
+    expect(mismatchedPilot.ok).toBe(false);
+    expect(mismatchedPilot.ok ? undefined : mismatchedPilot.said).toContain("package version differs");
     pilotUpdater(false);
     const disabledPilot = await checkPilot();
     expect(disabledPilot.ok ? undefined : disabledPilot.said).toContain("must be enabled");

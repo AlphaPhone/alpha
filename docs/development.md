@@ -196,9 +196,9 @@ field, flow, state, question and CRUD operation of each area, with the cases and
 it. `qa surface` prints what has no case, the CRUD operations no case covers and the creates no
 delete follows, and fails on a name that points at nothing or a case that no capability claims.
 
-### Native JVM unit tests (Robolectric Android 35)
+### Native JVM unit tests (Robolectric)
 
-To preload the verified Robolectric Android 35 framework jar (avoiding Maven Central rate limits on CI):
+The native suite, Core and launcher use Android APIs 29, 34, 35 and 36. CI preloads these Robolectric frameworks from either Maven Central mirror and verifies each SHA-256 before running tests. The same step works locally.
 
 ```sh
 bash scripts/ci/prepare-robolectric-android.sh "${HOME}/.m2/repository"
