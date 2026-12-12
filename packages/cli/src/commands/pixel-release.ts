@@ -892,7 +892,7 @@ export async function publishedFieldPairs(app: string, work: string) {
 
 async function historicalPair(app: string, work: string) {
   const policy = await readJson(path.join(app, "aosp/pixel10a-bridge-sources.json"), "previous Pixel releases");
-  if (policy.schema !== "alpha-pixel-bridge-sources/v1" || (!Array.isArray(policy.sources) || policy.sources.length !== 2)) throw new Error("Unrecognized Pixel bridge policy");
+  if (policy.schema !== "alpha-pixel-bridge-sources/v1" || !Array.isArray(policy.sources) || policy.sources.length !== 2) throw new Error("Unrecognized Pixel bridge policy");
   const loaded = [];
   for (const item of policy.sources) loaded.push(await loadBridgeRelease(item, work));
   const pair = objectFrom(policy.retainedPair, "reviewed historical bridge pair");
@@ -1104,7 +1104,7 @@ export const pixelReleaseCommand = defineCommand({
     const request = readRequest(flags, positionals);
     const { run } = request;
     let data;
-    if (request.action === "historical" || request.action === "field") {
+    if (!("receipt" in request)) {
       const signer = await signerProvenance(request.signer);
       if (signer.privateBridgeSelection !== (request.action === "historical" ? "original-v1508-v1532" : "field")) throw new Error("Private signing requires the same protected source selection");
       const guest = await readGuestIdentity(ctx.rootDir, run, signer.toolCommit, true);
