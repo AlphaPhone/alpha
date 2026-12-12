@@ -434,7 +434,9 @@ public final class AlphaHeadlessViewOpenHandler {
     public static final class SseViewScanner {
         private final String expectedClientId;
         private final String turnPrompt;
-        private final String streamScope = UUID.randomUUID().toString();
+        private String turnKey;
+        private String takenBrowserKey;
+        private boolean terminal;
         private final ByteArrayOutputStream lineBuffer = new ByteArrayOutputStream();
         private boolean lineOverflow;
         private PreparedView latest;
@@ -460,10 +462,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 if (data[end] != '\n') continue;
                 appendBounded(data, start, end - start);
                 PreparedView parsed = flushLine();
-                if (parsed != null) {
-                    latest = parsed;
-                    found = parsed;
-                }
+                if (parsed != null) found = parsed;
                 start = end + 1;
             }
             appendBounded(data, start, data.length - start);
@@ -471,9 +470,7 @@ public final class AlphaHeadlessViewOpenHandler {
         }
 
         public PreparedView finish() {
-            PreparedView parsed = flushLine();
-            if (parsed != null) latest = parsed;
-            return parsed;
+            return flushLine();
         }
 
         public PreparedView latest() {
@@ -482,6 +479,18 @@ public final class AlphaHeadlessViewOpenHandler {
 
         public PreparedBrowserOpen latestBrowserOpen() {
             return latestBrowserOpen;
+        }
+
+        // spec/app/browser/index.md, "Story: Let the agent open a page"
+        public PreparedBrowserOpen takeBrowserOpen(boolean ended) {
+            var open = latestBrowserOpen;
+            if (open == null || open.requestKey().equals(takenBrowserKey) || (!open.atOnce() && !(terminal && ended))) return null;
+            takenBrowserKey = open.requestKey();
+            return open;
+        }
+
+        public boolean hasHandoff() {
+            return latest != null || latestBrowserOpen != null;
         }
 
         public PreparedMapsHandoff latestMapsHandoff() {
@@ -507,10 +516,25 @@ public final class AlphaHeadlessViewOpenHandler {
             }
             String line = new String(lineBuffer.toByteArray(), StandardCharsets.UTF_8).trim();
             lineBuffer.reset();
-            JSONObject obj = parseSsePayloadObject(line);
-            if (obj == null) return null;
+            return acceptEvent(parseSsePayloadObject(line));
+        }
+
+        /** The stored reply can be announced without message IDs before the same actions arrive on done. */
+        public PreparedView acceptEvent(JSONObject obj) {
+            if (terminal || obj == null || obj.optBoolean("provisional", false)) return null;
+            String type = obj.optString("type", "");
+            if ("error".equals(type) || !obj.optString("failureKind", "").isBlank() || obj.has("cutOffEffect")) {
+                terminal = true;
+                latestBrowserOpen = null;
+                return null;
+            }
+            if (!"reply_ready".equals(type)) {
+                if (!type.isEmpty() && !"done".equals(type) && !"message".equals(type) && !"final".equals(type)) return null;
+                terminal = !type.isEmpty() || obj.has("actionResults");
+            }
             JSONArray actionResults = obj.optJSONArray("actionResults");
-            String turnKey = extractTurnKey(obj, streamScope);
+            if (actionResults == null || actionResults.length() == 0) return null;
+            if (turnKey == null) turnKey = extractTurnKey(obj, UUID.randomUUID().toString());
             PreparedBrowserOpen browserOpen = extractPreparedBrowserOpen(actionResults, expectedClientId, turnKey);
             if (browserOpen != null) {
                 latestBrowserOpen = browserOpen;
@@ -519,7 +543,10 @@ public final class AlphaHeadlessViewOpenHandler {
             if (mapsHandoff != null) {
                 latestMapsHandoff = mapsHandoff;
             }
-            return extractPreparedView(actionResults, expectedClientId, turnKey, turnPrompt);
+            PreparedView prepared = extractPreparedView(actionResults, expectedClientId, turnKey, turnPrompt);
+            if (prepared == null || (latest != null && latest.requestId().equals(prepared.requestId()))) return null;
+            latest = prepared;
+            return prepared;
         }
     }
 

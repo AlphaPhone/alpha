@@ -3368,9 +3368,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                             endedCleanly.set(ended && failedStatus < 400);
                             if (speakReply && !finalText.isEmpty()) speakTurnReply(finalText);
                             listener.onAssistantDone(finalText, speakReply && !finalText.isEmpty());
-                            AlphaHeadlessViewOpenHandler.PreparedBrowserOpen pendingBrowser = reply.pendingBrowserOpen;
-                            if (ended && pendingBrowser != null && reply.viewOrigin != null && current.getAsBoolean()) {
-                                reply.pendingBrowserOpen = null;
+                            var pendingBrowser = ended && reply.views != null ? reply.views.takeBrowserOpen(true) : null;
+                            if (pendingBrowser != null && reply.viewOrigin != null && current.getAsBoolean()) {
                                 AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(
                                     appContext,
                                     reply.viewOrigin,
@@ -3390,7 +3389,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                                     reply.calendarDraftAllowed);
                                 devClient.pollAndReviewPendingProposalsAsync(channel, listener::onTrackedProposalReview, filesTurn);
                             }
-                            if (ended && reply.viewOrigin != null && current.getAsBoolean() && !reply.dispatchedPreparedView && replyBody != null && replyBody.length > 0) {
+                            if (ended && reply.viewOrigin != null && current.getAsBoolean() && (reply.views == null || !reply.views.hasHandoff())
+                                && replyBody != null && replyBody.length > 0) {
                                 AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
                                     appContext,
                                     reply.viewOrigin,
@@ -3485,7 +3485,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         boolean sawToolOrMutation;
         boolean ready;
         volatile boolean done;
-        boolean dispatchedPreparedView;
+        AlphaHeadlessViewOpenHandler.SseViewScanner views;
         volatile AlphaHeadlessViewOpenHandler.ViewOrigin viewOrigin;
         AlphaDriveReview drive;
         AlphaFilesReply filesReply = AlphaFilesReply.EMPTY;
@@ -3495,7 +3495,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         BooleanSupplier filesSource = () -> false;
         final String turnScope = UUID.randomUUID().toString();
         final AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurnReviews;
-        AlphaHeadlessViewOpenHandler.PreparedBrowserOpen pendingBrowserOpen;
         LeaseRequest leaseRequest;
         AlphaHeadlessReviewCoordinator.EmailDraft pendingEmailDraft;
         final List<AlphaHeadlessReviewCoordinator.PendingReviewDecision> pendingReviewDecisions = new ArrayList<>();
@@ -3506,7 +3505,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 || ranTool
                 || stepCount > 0
                 || sawToolOrMutation
-                || pendingBrowserOpen != null
                 || pendingEmailDraft != null
                 || !pendingReviewDecisions.isEmpty()
                 || leaseRequest != null;
@@ -3664,25 +3662,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 }
             }
             if (reply.viewOrigin != null && reply.viewOrigin.current()) {
-                String turnKey = AlphaHeadlessViewOpenHandler.extractTurnKey(obj, reply.turnScope);
-                AlphaHeadlessViewOpenHandler.PreparedView preparedView =
-                    AlphaHeadlessViewOpenHandler.extractPreparedView(actionResults, headlessViewClientId, turnKey, reply.prompt);
+                if (reply.views == null) reply.views = new AlphaHeadlessViewOpenHandler.SseViewScanner(headlessViewClientId, reply.prompt);
+                var preparedView = reply.views.acceptEvent(obj);
                 if (preparedView != null) {
-                    reply.dispatchedPreparedView = true;
                     AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, reply.viewOrigin, preparedView);
                 }
-                AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen =
-                    AlphaHeadlessViewOpenHandler.extractPreparedBrowserOpen(
-                        actionResults,
-                        headlessViewClientId,
-                        turnKey
-                    );
+                var browserOpen = reply.views.takeBrowserOpen(false);
                 if (browserOpen != null) {
-                    if (browserOpen.atOnce()) {
-                        AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(appContext, reply.viewOrigin, browserOpen, null);
-                    } else {
-                        reply.pendingBrowserOpen = browserOpen;
-                    }
+                    AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(appContext, reply.viewOrigin, browserOpen, null);
                 }
             }
         } else if (!reply.ready && (type.isEmpty() || "token".equals(type) || "chunk".equals(type) || "delta".equals(type))) {
