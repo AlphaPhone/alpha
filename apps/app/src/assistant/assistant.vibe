@@ -213,9 +213,9 @@ export function holds(composer: Composer.Composer): boolean {
   return composer.away !== "Free" || Composer.attached(composer.editor) || composer.draft.sync !== "Kept"
 }
 
-/** Whether the conversation showing may give way to another: no turn in flight (`replying`), and nothing `held` there by the composer. */
-export function freedom(replying: boolean, held: boolean, chosen: number) {
-  return { replying, holding: chosen > 0 && held }
+/** Only the chat created for a draft can take what the composer is holding before a conversation exists. */
+export function startConversation(replying: boolean, held: boolean, chosen: number) {
+  return { type: "start", replying, holding: chosen > 0 && held } as const
 }
 
 effect function readOptionalSupport(): { readonly ok: boolean; readonly takes: boolean }!!Agent {
@@ -1723,10 +1723,11 @@ effect function listed(ticket: number): Chats.Event!!(Agent | Talk) {
 }
 
 /** The list read after the page `page` of `conversation` answered 404, with whether the turn and the composer are free when it is answered. */
-effect function newest(page: number, conversation: number): Chats.Event!!(Agent | Talk | Chats.Machine | Conversation.Machine | Composer.Machine) {
+effect function newest(page: number, conversation: number): Chats.Event!!(Agent | Talk | Conversation.Machine | Composer.Machine) {
   const read = try listed(page)
-  const free = freedom(Conversation.inFlight((try (try Conversation.Machine).get()).turn), holds(try (try Composer.Machine).get()), (try (try Chats.Machine).get()).chosen)
-  return read.type === "listed" ? { type: "latest", page, ok: read.ok, ids: read.ids, conversation, ...free } : read
+  const replying = Conversation.inFlight((try (try Conversation.Machine).get()).turn)
+  const holding = holds(try (try Composer.Machine).get())
+  return read.type === "listed" ? { type: "latest", page, ok: read.ok, ids: read.ids, conversation, replying, holding } : read
 }
 
 const historyRadius = 100
@@ -1859,9 +1860,10 @@ effect function making(ticket: number, request: HttpClientRequest.HttpClientRequ
     if (!(try ownsSeat(board, seat))) return { type: "made", ticket, confirmed: false, known: true, conversation: chats.chosen + 1 }
     const { conversation } = try ask(Agent, request, made())
     if (!(try ownsSeat(board, seat))) return { type: "made", ticket, confirmed: false, known: false, conversation: chats.chosen + 1 }
+    if (chats.ids.includes(board.conversationNamed(conversation.id))) return { type: "made", ticket, confirmed: false, known: false, conversation: chats.chosen + 1 }
     const number = board.numberOf({ id: conversation.id, roomId: conversation.roomId } as ConversationRecord, conversation.title)
     // spec/app/assistant/composer.md, "A message written before its conversation existed moves into the new one, then its old slot is cleared on the exact revision read"
-    if (chats.chosen === 0 && chats.make.id === ticket && !chats.ids.includes(number)) {
+    if (chats.chosen === 0 && chats.make.id === ticket) {
       board.createdChat = { ticket, conversation: number }
     }
     return { type: "made", ticket, confirmed: true, known: true, conversation: number }
@@ -2174,8 +2176,9 @@ effect function found(words: string, from: number, ticket: number): Search.Event
 // spec/app/assistant/search.md, "Opening a hit closes search and opens its conversation around its message, and another conversation only while the turn and the composer are free"
 effect function opened(conversation: number, message: number, origin: Search.Origin): void!!(Chats.Machine | Conversation.Machine | Composer.Machine | Shell | Contacts.Machine) {
   const chats = try Chats.Machine
-  const free = freedom(Conversation.inFlight((try (try Conversation.Machine).get()).turn), holds(try (try Composer.Machine).get()), (try chats.get()).chosen)
-  const hit = { type: "openHit", conversation, message, ...free } as const
+  const replying = Conversation.inFlight((try (try Conversation.Machine).get()).turn)
+  const holding = holds(try (try Composer.Machine).get())
+  const hit = { type: "openHit", conversation, message, replying, holding } as const
   if (!Chats.enabled(try chats.get(), hit)) return
   if (origin.tag === "ContactDock") {
     if (!(try contactSearchCurrent(origin))) return
@@ -2222,7 +2225,7 @@ const chatNotices = started(effect {
       const state = try chats.get()
       const conversation = board.conversationNamed(named)
       if (!state.ids.includes(conversation) || (message === undefined && conversation === state.chosen)) return true
-      const free = freedom(Conversation.inFlight((try talking.get()).turn), holds(try composer.get()), state.chosen)
+      const free = { replying: Conversation.inFlight((try talking.get()).turn), holding: holds(try composer.get()) }
       const open: Chats.Event = message === undefined
         ? { type: "choose", conversation, ...free }
         : { type: "openHit", conversation, message: board.messageNumber(message), ...free }
@@ -2676,9 +2679,9 @@ export effect function askComms(request: CommsRequest): void!!(Chats.Machine | C
     return
   }
   const ticket = (try chats.get()).make.id + 1
-  const free = freedom(Conversation.inFlight(conversation.turn), holds(try (try Composer.Machine).get()), 0)
+  const start = startConversation(Conversation.inFlight(conversation.turn), holds(try (try Composer.Machine).get()), 0)
   board.waitingRequest = { ...request, ticket }
-  if (!(try contained(chats.send({ type: "start", ...free }), "opening a conversation for the request")) && board.waitingRequest?.ticket === ticket) {
+  if (!(try contained(chats.send(start), "opening a conversation for the request")) && board.waitingRequest?.ticket === ticket) {
     board.waitingRequest = undefined
   }
 }

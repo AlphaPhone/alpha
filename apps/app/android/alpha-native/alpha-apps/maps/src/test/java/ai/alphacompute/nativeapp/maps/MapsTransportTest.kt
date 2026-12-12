@@ -145,6 +145,7 @@ class MapsTransportTest {
                 {"name":"Clamped","lat":"-91","lon":"-122"},
                 {"name":"Invalid","lat":"NaN","lon":"-122"},
                 {"name":"Local","lat":"36","lon":"-122"}]""",
+            near = null,
         )
         for (rows in listOf(cloud.places, osm)) {
             assertEquals(listOf("Local"), rows.map { it.name })

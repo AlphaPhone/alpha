@@ -361,12 +361,15 @@ public final class AlphaLocalChatTemplate {
         return rawContent.toString();
     }
 
-    static int safeDeltaEnd(StringBuilder text, int from, int end) {
-        for (String marker : PRIVATE_STARTS) {
-            int start = text.indexOf(marker, from);
-            if (start >= 0) end = Math.min(end, start);
+    static int safeDeltaEnd(String visible, List<String> stops) {
+        int start = visible.lastIndexOf('<');
+        if (start >= 0 && !visible.endsWith(">")) {
+            String suffix = visible.substring(start);
+            for (String marker : PRIVATE_STARTS) if (marker.startsWith(suffix)) return start;
+            for (String stop : stops) if (stop.startsWith(suffix)) return start;
         }
-        return end;
+        int end = visible.length();
+        return end > 0 && Character.isHighSurrogate(visible.charAt(end - 1)) ? end - 1 : end;
     }
 
     static String stripPrivateChannels(String text) {

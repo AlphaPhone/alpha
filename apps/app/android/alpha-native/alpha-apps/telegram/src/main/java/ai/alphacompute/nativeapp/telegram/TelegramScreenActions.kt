@@ -52,10 +52,9 @@ internal fun TelegramUiState.needsSecureWindow(): Boolean =
         pendingProposal != null || editProfileOpen || forwardingMessage != null || savingProfile ||
         (newChatDialogOpen && OtpRedactionGuard.containsCredential(newChatUsername)) ||
         if (activeChatId == null) OtpRedactionGuard.containsCredential(searchQuery)
-        else loadingMessages || loadedChatId != activeChatId || activeChat?.let { TelegramStore.isChatSensitive(it, messages) } != false ||
+        else loadingMessages || loadedChatId != activeChatId || activeChat?.let { hasSensitiveConversation(it) } != false ||
             OtpRedactionGuard.containsCredential(composerText) ||
-            (inChatSearchOpen && (OtpRedactionGuard.containsCredential(inChatSearchQuery) ||
-                (inChatSearchQuery.isNotBlank() && activeChat?.let { TelegramStore.isChatSensitive(it, inChatSearchHits) } != false)))
+            (inChatSearchOpen && OtpRedactionGuard.containsCredential(inChatSearchQuery))
 
 internal fun TelegramUiState.canOfferScreen(): Boolean =
     !needsSecureWindow() && !notOffered && !unreachable && !photoViewerOpen && actionTarget == null &&

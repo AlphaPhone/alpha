@@ -90,14 +90,19 @@ function currentAuthority(identity = accountShelfSnapshot().identity): string {
 service PrefsTurn {
   readonly lock: Semaphore.Semaphore
   readonly reviewed: Ref.Ref<{ ticket: number; authority: string }>
-  readonly restoreFor: Ref.Ref<string>
 }
 
 const prefsTurn = Layer.effect(PrefsTurn, effect {
   const reviewed = try Ref.make({ ticket: 0, authority: "" })
-  const restoreFor = try Ref.make("")
-  return { lock: Semaphore.makeUnsafe(1), reviewed, restoreFor }
+  return { lock: Semaphore.makeUnsafe(1), reviewed }
 })
+
+/** Account writes share the consent turn with Settings whenever both are running. */
+export effect function inPreferencesTurn<A, R>(work: A!!R): A!!R {
+  const turn = try Effect.serviceOption(PrefsTurn)
+  if (Option.isNone(turn)) return try work
+  return try turn.value.lock.withPermits(1)(work)
+}
 
 effect function documentRead(docRead: number): Event!!(KeyValueStore.KeyValueStore | PrefsTurn) {
   const { lock, reviewed } = try PrefsTurn
@@ -272,7 +277,7 @@ const large = applying(Prefs.Machine, Prefs.largeText, effect (on) => {
  */
 const consented = applying(Prefs.Machine, (state) => ({ read: state.document.read, consent: state.agentGoogle }), effect (fact) => {
   if (!canWriteSharedAccountPreferences() || (fact.read.status !== "Loaded" && fact.read.status !== "Failed")) return
-  const { lock, reviewed, restoreFor } = try PrefsTurn
+  const { lock, reviewed } = try PrefsTurn
   try lock.withPermits(1)(effect {
     const state = try (try Prefs.Machine).get()
     const read = state.document.read
@@ -290,13 +295,13 @@ const consented = applying(Prefs.Machine, (state) => ({ read: state.document.rea
     if (authority === "") return
     const expectedCredentialId = identity.credentialId
     if (read.status === "Failed") {
-      if (try device.agentConsent({ gmailChanges: false, calendarEdits: false, driveChanges: false, expectedCredentialId })) try Ref.set(restoreFor, authority)
+      try ignore(device.agentConsent({ gmailChanges: false, calendarEdits: false, driveChanges: false, expectedCredentialId }))
       return
     }
-    if (!state.accountReviewed || (try Ref.get(restoreFor)) !== authority) return
+    if (!state.accountReviewed) return
     const access = try googleAccessOf(identity)
     if (authority !== currentAuthority() || said.gmailChanges !== access.mail || said.calendarEdits !== access.calendar || said.driveChanges !== access.drive) return
-    if (try device.agentConsent({ gmailChanges: access.mail, calendarEdits: access.calendar, driveChanges: access.drive, expectedCredentialId })) try Ref.set(restoreFor, "")
+    try ignore(device.agentConsent({ gmailChanges: access.mail, calendarEdits: access.calendar, driveChanges: access.drive, expectedCredentialId }))
   })
 })
 

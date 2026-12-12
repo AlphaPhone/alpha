@@ -97,6 +97,13 @@ data class TelegramUiState(
             return (local + contactMatches + searchResults?.chats.orEmpty()).distinctBy { it.chat }
         }
 
+    internal val visibleSearchHits: List<TelegramMessage>?
+        get() = inChatSearchHits.takeIf { inChatSearchOpen && inChatSearchQuery.isNotBlank() }
+
+    internal fun hasSensitiveConversation(chat: TelegramChat): Boolean =
+        TelegramStore.isChatSensitive(chat, messages) ||
+            visibleSearchHits?.let { TelegramStore.isChatSensitive(chat, it) } == true
+
     val activeChat: TelegramChat?
         get() = activeChatId?.let { id ->
             chats.firstOrNull { it.chat == id }
@@ -902,7 +909,7 @@ class TelegramStore(
         val state = _uiState.value
         val chat = state.activeChat ?: return false
         if (state.draftingReply || state.sendingMessage) return false
-        if (isChatSensitive(chat, state.messages)) {
+        if (state.hasSensitiveConversation(chat)) {
             _uiState.update { it.copy(statusMessage = "AI reply draft is withheld on verification threads.") }
             return false
         }
@@ -1612,7 +1619,10 @@ class TelegramStore(
 
         fun isChatSensitive(chat: TelegramChat, messages: List<TelegramMessage>): Boolean =
             OtpRedactionGuard.containsCredential(chat.title) || OtpRedactionGuard.containsCredential(chat.lastMessage?.previewText) ||
-                messages.any { it.chat != chat.chat } ||
+                messages.any {
+                    it.chat != chat.chat || OtpRedactionGuard.containsCredential(it.fromName) ||
+                        OtpRedactionGuard.containsCredential(it.media?.displayLabel)
+                } ||
                 OtpRedactionGuard.looksLikeSensitiveThread(chat.chat, messages.map { it.previewText })
     }
 }

@@ -1631,11 +1631,7 @@ private fun TelegramConversationScreen(
             }
         },
     ) { innerPadding ->
-        val displayMessages = if (uiState.inChatSearchOpen && uiState.inChatSearchQuery.isNotBlank()) {
-            uiState.inChatSearchHits
-        } else {
-            uiState.messages
-        }
+        val displayMessages = uiState.visibleSearchHits ?: uiState.messages
         LazyColumn(
             state = listState,
             modifier = Modifier

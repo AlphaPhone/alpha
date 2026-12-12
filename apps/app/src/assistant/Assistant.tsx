@@ -55,7 +55,7 @@ import type { Documents } from "../platform/index.vibe";
 import type { Telephony } from "../platform/index.vibe";
 import { AttachmentSources, type AttachmentSourceRow } from "./AttachmentSources.tsx";
 import { AttachmentPicker, choosePickerRow, clearPickerChoice, importPickerFiles, openAttachmentPicker, openContactAttachmentPicker, pickSystemDocument, selectPickerVolume, upPickerFolder } from "./attachment-picker.vibe";
-import { askComms, draftCardOf, freedom, holdAndSend, openChatSearch, openDockSheet, restTyping, startAndSend } from "./assistant.vibe";
+import { askComms, draftCardOf, holdAndSend, openChatSearch, openDockSheet, restTyping, startAndSend, startConversation } from "./assistant.vibe";
 import { contactChatActionsId } from "./contact-chat-id.ts";
 import { acceptedFiles, acceptedPhotos, attachmentAuthority, pictureOf, previewFile, removeContactFile, removeFile, retireBrowserPage, retireTranscript, sameBinding } from "./attachments.vibe";
 import { chip, HistorySheets, type MessageActions, useSeen } from "./history.tsx";
@@ -530,7 +530,7 @@ export function Assistant({ runtime, inferenceNotice, messageActions, speech, ca
   const quoted = quotedLine === undefined ? undefined : quotedWords(quotedLine);
   if (conversation.cause || chats.cause || composer.cause || reply.cause) return <Alert variant="destructive" className="m-4">Couldn’t open Ask Alpha</Alert>;
   if (!talking || !shown || !writing || search.state === undefined) return null;
-  const startNew = { type: "start", ...freedom(inFlight(talking.turn), false, 0) } as const;
+  const startNew = startConversation(inFlight(talking.turn), false, 0);
   const newChat = shown.chosen === 0;
   const sends = askable(talking) ? writing.sendsWhenAskable : writing.sendsWhenNot;
   const request = subject === undefined ? "" : (comms.state?.requests.find((draft) => draft.about === subject)?.request ?? "");

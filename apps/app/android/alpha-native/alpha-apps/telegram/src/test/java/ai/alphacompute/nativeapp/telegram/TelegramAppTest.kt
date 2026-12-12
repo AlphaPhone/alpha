@@ -231,7 +231,11 @@ class TelegramAppTest {
                 "/api/telegram/account/search" -> BrokerResponseFrame(
                     frame.callId,
                     200,
-                    """{"chats":[],"messages":[{"id":20,"chat":"user:2","date":1700000200,"text":"Dinner at 7?","out":false,"fromName":"Alex Rivera"}]}""",
+                    if (frame.path.substringAfter("query=").substringBefore('&') == "code") {
+                        """{"chats":[],"messages":[{"id":7,"chat":"user:2","date":1700000100,"text":"Login code 123456","out":false}]}"""
+                    } else {
+                        """{"chats":[],"messages":[{"id":20,"chat":"user:2","date":1700000200,"text":"Dinner at 7?","out":false,"fromName":"Alex Rivera"}]}"""
+                    },
                 )
                 "/api/telegram/account/resolve" -> BrokerResponseFrame(
                     frame.callId,
@@ -581,6 +585,8 @@ class TelegramAppTest {
             chat.copy(lastMessage = sent.copy(text = credential)) to sent,
             chat to sent.copy(text = "tg://login?token=synthetic"),
             chat to sent.copy(text = "", media = TelegramMessageMedia("file", "media", "text/plain", name = credential)),
+            chat to sent.copy(out = false, fromName = credential),
+            chat to sent.copy(text = "See attached", media = TelegramMessageMedia("file", "media", "image/png", name = credential)),
             chat to sent.copy(chat = "user:3"),
         )) {
             val protectedState = ordinary.copy(chats = listOf(thread), messages = listOf(message))
@@ -593,7 +599,24 @@ class TelegramAppTest {
             assertTrue(api.requestReplyDraft(thread, protectedState.messages) is ReplyDraftResult.Failed)
         }
         assertEquals(before, probe.requestTimeouts.size)
-        assertFalse(requireNotNull(frames.frame(ordinary)).visit === first.visit)
+        val restored = requireNotNull(frames.frame(ordinary))
+        assertFalse(restored.visit === first.visit)
+        store.setInChatSearchOpen(true)
+        store.updateInChatSearchQuery("code")
+        assertTrue(store.runInChatSearch())
+        val searching = store.uiState.value
+        assertEquals(credential, searching.inChatSearchHits.single().text)
+        assertEquals(ordinary.messages, searching.messages)
+        assertTrue(searching.needsSecureWindow())
+        assertNull(frames.frame(searching))
+        val withheld = TelegramContextBuilder.fromState(searching)
+        assertTrue(withheld.sensitive)
+        assertNull(withheld.focusedEntityId)
+        assertFalse(withheld.toBoundedSnapshotJson().contains(credential))
+        assertFalse(store.generateAiDraftReply())
+        store.updateInChatSearchQuery("")
+        assertFalse(store.uiState.value.needsSecureWindow())
+        assertFalse(requireNotNull(frames.frame(store.uiState.value)).visit === restored.visit)
     }
 
     // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"

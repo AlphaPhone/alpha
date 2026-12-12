@@ -270,16 +270,19 @@ public final class AlphaLocalLlmTest {
             (url, resumeFrom) -> { throw new IOException("No network in offline UDS test"); }
         );
 
+        CountDownLatch preview = new CountDownLatch(1);
         AtomicInteger closedContexts = new AtomicInteger(0);
         AlphaLocalInferenceHost.NativeLlmEngine fakeEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
             private int step;
             private final List<String> pieces = List.of(
                 "<|chan",
                 "nel>thought\n<|tool_call>call:DEVICE_CONTROL{}<tool_call|>",
-                "<channel|>Opening ",
+                "<chan",
+                "nel|>Opening <thi",
+                "nk>hidden</think>",
                 "Firefox ",
                 "<|tool_call>call:DEVICE_CONTROL{\"op\":{\"type\":\"ui_click\",\"nodeId\":\"w1_n0\"}}<tool_call|>",
-                "<turn|>discard"
+                "<tur", "n|>discard"
             );
 
             @Override public boolean isAvailable() { return true; }
@@ -296,6 +299,9 @@ public final class AlphaLocalLlmTest {
                 String text = pieces.get(step++);
                 boolean done = step >= pieces.size();
                 try {
+                    if (text.equals("Firefox ") && !preview.await(5, TimeUnit.SECONDS)) {
+                        throw new IOException("The public preview did not resume after a private channel");
+                    }
                     return new JSONObject().put("text", text).put("done", done).put("nout", 2).toString();
                 } catch (Exception e) {
                     throw new RuntimeException(e);
@@ -331,6 +337,7 @@ public final class AlphaLocalLlmTest {
                     JSONObject frame = new JSONObject(line);
                     if ("delta".equals(frame.optString("event"))) {
                         deltas.add(frame.getString("text"));
+                        if (String.join("", deltas).equals("Opening ")) preview.countDown();
                     } else if ("done".equals(frame.optString("event"))) {
                         done = frame;
                         break;
@@ -342,6 +349,8 @@ public final class AlphaLocalLlmTest {
                 String visible = String.join("", deltas);
                 assertTrue(visible.startsWith("Opening Firefox "));
                 assertFalse(visible.contains("channel"));
+                assertFalse(visible.contains("hidden"));
+                assertFalse(visible.contains("thought"));
                 assertFalse(visible.contains("discard"));
                 assertEquals("tool_calls", done.getString("finishReason"));
                 assertEquals(1, done.getJSONArray("toolCalls").length());

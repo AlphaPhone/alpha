@@ -57,7 +57,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     private val sessions = probe.ownerSession
     private val custody = probe.alertSession
     val visits = MapsVisits({ sessions.value }, { custody.value?.ownerScope })
-    private fun current() = visits.accepts(visits.current.value)
+    private fun current() = visits.workIsCurrent()
     private val remote = HybridMapsRemoteService(AndroidMapsPlatformBrokerProbe(application, ::current), isCurrent = ::current)
     val store = MapsStore(remote, SqliteSavedPlacesPersistence(database), elapsedMs = SystemClock::elapsedRealtime)
     val tiles = AndroidMapsTileLoader(application)
@@ -83,11 +83,9 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
 
     private fun refreshOwner(leaving: Boolean = false) {
         val running = scope != null
-        val changed = visits.refresh(store, leaving) {
-            stopWork()
-            recenterAfterGrant = false
-        }
-        if (changed && running && !leaving) startWork()
+        if (!visits.refresh(store, leaving, ::stopWork)) return
+        recenterAfterGrant = false
+        if (running && scope == null && !leaving) startWork()
     }
 
     fun start() {
@@ -242,7 +240,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
             } else {
                 val parsed = MapsIntentParser.parseUri(intent.dataString) ?: return@launch
                 work.launch {
-                    if (visits.accepts(visit)) store.handleParsedIntent(parsed) { tracker.awaitInitialLocation(15_000L) }
+                    if (work === scope && current()) store.handleParsedIntent(parsed) { tracker.awaitInitialLocation(15_000L) }
                 }
             }
         }
