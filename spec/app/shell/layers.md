@@ -18,7 +18,9 @@ with none.
 
 An ordinary action menu can keep Ask Alpha in its focus scope while its
 named actions are in front. Arrow keys move among the actions and Tab can
-reach the composer. Typing there chooses no menu action. Escape lowers
+reach the composer. When the keyboard leaves less room, the actions scroll
+above the composer so the draft and Send stay within reach.
+Typing there chooses no menu action. Escape lowers
 Ask Alpha before closing the menu and returning focus to its button. A
 nonmodal menu lets a press outside reach the page. A withheld menu shares
 neither its actions nor its focus scope with Ask Alpha.
