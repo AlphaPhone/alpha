@@ -61,6 +61,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     fun start() {
         if (scope == null) {
             scope = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
+            tiles.start()
             remote.connect()
         }
         if (!syncLocation()) return
@@ -180,6 +181,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         lastRerouteMs = null
         store.retireRequest()
         locationLost()
+        tiles.stop()
         remote.disconnect()
     }
 

@@ -6,6 +6,7 @@ import java.net.URL
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -90,6 +91,107 @@ class MapsTransportTest {
         val bounded = Reply(URL(url), length = limit.toLong(), data = ByteArray(limit))
         assertEquals(limit, AndroidMapsHttpGateway { bounded }.getText(url)?.length)
         assertTrue(bounded.closed)
+    }
+
+    private val tile = TileCacheKey(MapTileStyle.DARK, TileCoord(7, 60, 51))
+
+    @Test
+    fun rasterTilesRejectUnexpectedFormatsDimensionsAndRedirects() = runTest {
+        assertEquals(1, TileDownload.sampleSize("image/png", 256, 256))
+        assertEquals(2, TileDownload.sampleSize("image/png", 512, 512))
+        assertNull(TileDownload.sampleSize("image/jpeg", 256, 256))
+        assertNull(TileDownload.sampleSize("image/png", 256, 512))
+        assertNull(TileDownload.sampleSize("image/png", 32768, 32768))
+        assertNull(TileDownload.sampleSize(null, -1, -1))
+        val connection = Reply(URL(tile.style.buildPrimaryUrl(tile.coord)), code = 302)
+        assertNull(TileDownload { connection }.fetch(tile, fallback = false))
+        assertFalse(connection.instanceFollowRedirects)
+        assertFalse(connection.read)
+        assertTrue(connection.closed)
+    }
+
+    @Test
+    fun tileSizeIsEnforcedBeforeAndDuringDownloadForBothProviders() = runTest {
+        val limit = TileDownload.MAX_BYTES
+        val url = URL(tile.style.buildPrimaryUrl(tile.coord))
+        val declared = Reply(url, length = limit + 1L)
+        assertNull(TileDownload { declared }.fetch(tile, fallback = false))
+        assertFalse(declared.read)
+        assertTrue(declared.closed)
+        val streamed = Reply(url, data = ByteArray(limit + 1))
+        assertNull(TileDownload { streamed }.fetch(tile, fallback = true))
+        assertTrue(streamed.read)
+        assertTrue(streamed.closed)
+        val exact = Reply(url, length = limit.toLong(), data = ByteArray(limit))
+        assertEquals(limit, TileDownload { exact }.fetch(tile, fallback = false)?.size)
+        assertTrue(exact.closed)
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun onlyVisibleTilesRetryAndThemeChangesDoNotDuplicateWork() = runTest {
+        var attempts = 0
+        val output = mutableListOf<TileCoord>()
+        val requests = VisibleTileRequests(this, { if (++attempts == 1) null else "tile" }) { coord, _ -> output += coord }
+        val dark = mapOf(tile.coord to tile)
+        requests.show(dark)
+        testScheduler.runCurrent()
+        assertEquals(0, attempts)
+        requests.start()
+        requests.show(dark)
+        testScheduler.runCurrent()
+        requests.show(mapOf(tile.coord to tile.copy(style = MapTileStyle.LIGHT)))
+        testScheduler.advanceTimeBy(9_999)
+        assertEquals(1, attempts)
+        assertTrue(output.isEmpty())
+        testScheduler.advanceUntilIdle()
+        assertEquals(2, attempts)
+        assertEquals(listOf(tile.coord), output)
+    }
+
+    @Test
+    fun scrollingOrStoppingRetiresPendingRequestsWithoutLatePublicationOrRetries() = runTest {
+        var attempts = 0
+        var cancelled = 0
+        val requests = VisibleTileRequests<String>(this, {
+            attempts++
+            try {
+                awaitCancellation()
+            } finally {
+                cancelled++
+            }
+        }) { _, _ -> throw AssertionError("retired tile") }
+        val missing = mapOf(tile.coord to tile)
+        requests.start()
+        requests.show(missing)
+        testScheduler.runCurrent()
+        requests.show(emptyMap())
+        requests.show(missing)
+        testScheduler.runCurrent()
+        requests.stop()
+        requests.show(missing)
+        testScheduler.advanceUntilIdle()
+        assertEquals(2, attempts)
+        assertEquals(2, cancelled)
+    }
+
+    @Test
+    fun failedTilesHaveOnlyOneAutomaticRetryAndNoRetryAfterStop() = runTest {
+        var attempts = 0
+        val requests = VisibleTileRequests<String>(this, {
+            attempts++
+            null
+        }) { _, _ -> throw AssertionError("missing tile") }
+        requests.start()
+        val missing = mapOf(tile.coord to tile)
+        requests.show(missing)
+        testScheduler.advanceUntilIdle()
+        assertEquals(2, attempts)
+        requests.show(missing)
+        testScheduler.runCurrent()
+        requests.stop()
+        testScheduler.advanceUntilIdle()
+        assertEquals(3, attempts)
     }
 
     private class Probe(private val reply: suspend () -> CloudProxyResponse?) : MapsCloudBrokerProbe {

@@ -351,6 +351,7 @@ private fun MapsSlippyCanvas(
             renderTileSize = renderTileSize,
         )
 
+        val missing = mutableMapOf<TileCoord, TileCacheKey>()
         for (placement in placements) {
             val key = TileCacheKey(style = tileStyle, coord = placement.coord)
             val bitmap = tileLoader.peekBitmap(key)
@@ -366,7 +367,7 @@ private fun MapsSlippyCanvas(
                     colorFilter = tileColorFilter,
                 )
             } else {
-                tileLoader.requestTile(key)
+                missing[key.coord] = key
                 val parentDrawn = drawParentTileFallback(
                     tileLoader = tileLoader,
                     style = tileStyle,
@@ -386,6 +387,7 @@ private fun MapsSlippyCanvas(
             }
         }
 
+        tileLoader.requestVisible(missing)
         val route = uiState.activeRoute
         if (route != null && route.geometry.size >= 2) {
             val path = Path()
