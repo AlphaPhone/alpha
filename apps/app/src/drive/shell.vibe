@@ -683,15 +683,10 @@ effect function runDownloadEffect(
   const { mimeType, ext } = exportMimeAndExt(format)
 
   const res = try Effect.result(effect {
-    if (viaLongOp && isWorkspace) {
-      const payload = try client.downloadWorkspaceFile(file.id, { mimeType }, scope)
-      if (!store.isCurrent()) throw new MissingTarget({ detail: "download access changed" })
-      const bytes = base64ToBytes(payload.dataBase64)
-      triggerBrowserDownload(ext ? `${file.name}.${ext}` : file.name, bytes, payload.mimeType)
-      return
-    }
     if (isWorkspace) {
-      const payload = try client.exportFile(file.id, mimeType, { sourceMimeType: file.mimeType }, scope)
+      const payload = viaLongOp
+        ? try client.downloadWorkspaceFile(file.id, { mimeType }, scope)
+        : try client.exportFile(file.id, mimeType, { sourceMimeType: file.mimeType }, scope)
       if (!store.isCurrent()) throw new MissingTarget({ detail: "download access changed" })
       const bytes = base64ToBytes(payload.dataBase64)
       triggerBrowserDownload(ext ? `${file.name}.${ext}` : file.name, bytes, payload.mimeType)

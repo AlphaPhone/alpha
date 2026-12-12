@@ -102,6 +102,17 @@ async function openDriveWorld(configure?: (w: Scene) => void) {
   return { world, alpha, rt, close: opened.close };
 }
 
+async function openDriveWithChanges(configure?: (w: Scene) => void) {
+  const opened = await openDriveWorld(configure);
+  const { alpha, rt } = opened;
+  const store = rt.runSync(DriveStore);
+  await until(alpha, rt, Prefs, (state) => state.document.read.status === "Loaded");
+  await until(alpha, rt, AgentDrive, (a) => !a.driveChangesEnabled);
+  await rt.runPromise(Effect.flatMap(Prefs, (m) => m.send({ type: "setShare", share: "DriveChanges", on: true, at: untimed }, From.owner)));
+  await until(alpha, rt, AgentDrive, (a) => a.driveChangesEnabled);
+  return { ...opened, store };
+}
+
 describe("Alpha Phone Google Drive app", () => {
   it("Restores the exact pending search on reconnect and forgets it on read revocation (spec/app/drive/index.md)", () => {
     const account = { type: "accountUpdated", account: 3, signedIn: true, grant: { read: true, write: true }, online: true } as const;
@@ -718,13 +729,7 @@ describe("Alpha Phone Google Drive app", () => {
   });
 
   it(`Enforces Agentic approval gate, untrusted-data framing <=64 KiB, Shared Drive EmptyTrash refusal, live revocation abort, and deep linking (spec/app/drive/agent.md)`, async () => {
-    const { world, alpha, rt } = await openDriveWorld();
-    const store = rt.runSync(DriveStore);
-
-    await until(alpha, rt, Prefs, (state) => state.document.read.status === "Loaded");
-    await until(alpha, rt, AgentDrive, (a) => !a.driveChangesEnabled);
-    await rt.runPromise(Effect.flatMap(Prefs, (m) => m.send({ type: "setShare", share: "DriveChanges", on: true, at: untimed }, From.owner)));
-    await until(alpha, rt, AgentDrive, (a) => a.driveChangesEnabled);
+    const { world, alpha, rt, store } = await openDriveWithChanges();
 
     const readOk = await rt.runPromise(proposeDriveAgentAction({
       act: "ActReadFile",
@@ -881,17 +886,12 @@ describe("Alpha Phone Google Drive app", () => {
   });
 
   it(`Verifies canonical agent approval digest, fails closed on missing share email, truncates multi-byte UTF-8 safely, and enforces decoded viewer byte caps (spec/app/drive/agent.md; spec/app/drive/viewer.md)`, async () => {
-    const { world, alpha, rt } = await openDriveWorld((w) => {
+    const { world, alpha, rt, store } = await openDriveWithChanges((w) => {
       w.drive.contents.set("txt-notes", {
         mimeType: DRIVE_MIME_TYPES.plainText,
         bytes: new TextEncoder().encode("x".repeat(2_200_000)),
       });
     });
-    const store = rt.runSync(DriveStore);
-    await until(alpha, rt, Prefs, (state) => state.document.read.status === "Loaded");
-    await until(alpha, rt, AgentDrive, (a) => !a.driveChangesEnabled);
-    await rt.runPromise(Effect.flatMap(Prefs, (m) => m.send({ type: "setShare", share: "DriveChanges", on: true, at: untimed }, From.owner)));
-    await until(alpha, rt, AgentDrive, (a) => a.driveChangesEnabled);
 
     const validDigest = canonicalDriveApprovalDigest({
       operation: "ActShareFile",
