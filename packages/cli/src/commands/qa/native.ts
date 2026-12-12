@@ -803,13 +803,14 @@ export async function liveWindow(adb: Pick<Adb, "shell" | "host">, pkg: string, 
     throw new LivePrerequisite("Window inspection can interrupt accessibility services. Use a disposable emulator with those services off and permission for Core to display over other apps.");
   }
   const xml = await adb.host(["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => "");
-  return parseLiveWindow(xml, pkg, expected);
+  const bar = pkg === nativePackage("Files") ? restingDock(windowBlocks(await adb.shell("dumpsys window windows"))) : undefined;
+  return parseLiveWindow(xml, pkg, expected, bar);
 }
 
 const fullDate = new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone: "UTC" });
 
 /** Only a complete, package-matched window can establish a live checkpoint. */
-export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview) {
+export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview, bar?: Frame) {
   if (!xml.includes("</hierarchy>")) return undefined;
   const nodes = [...windowNodes(xml)].filter((node) => node.sized && node.pkg === pkg);
   if (nodes.length === 0) return undefined;
@@ -890,7 +891,18 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     return [{ iso, month: iso.slice(0, 7), day: Number(iso.slice(-2)), today: !!day[2], selected: node.includes('checked="true"') }];
   }) : [];
   const selectedDates = dates.filter((date) => date.selected);
-  return { labels, has, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
+  const folderRows = bar && pkg === nativePackage("Files") && has("AlphaRows5594") ? controls.flatMap(({ text, parent }) => {
+    const row = /^Row (\d{2})$/u.exec(text);
+    if (!row || !parent?.includes('clickable="true"')) return [];
+    const bounds = frameNamed(parent.replace('bounds="', 'bounds='), "bounds");
+    if (!bounds || bounds.left >= bar.right || bounds.right <= bar.left) return [];
+    return [{ position: Number(row[1]), top: bounds.top, bottom: bounds.bottom }];
+  }) : [];
+  const lastClear = bar && folderRows.findLast((row) => row.bottom <= bar.top);
+  const covered = bar && folderRows.some(({ top, bottom }) => top <= centre(bar).y && bottom > centre(bar).y);
+  const lastVisibleFolder = lastClear && covered && folderRows.every((row, index) => row.position === index + 1)
+    ? lastClear.position : undefined;
+  return { lastVisibleFolder, labels, has, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
     selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
@@ -1317,6 +1329,21 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press New folder", reply: /^Done\.$/, after: newFolder },
       { prompt: "What controls are visible", reply: /^New folder\s+Visible controls include (?=.*Folder name)(?=.*Cancel)/u, after: newFolder },
     ],
+  },
+  {
+    id: "live-files-clearance", app: "Files",
+    initial: ({ has, lastVisibleFolder }) => has("Parent folder") && lastVisibleFolder !== undefined,
+    criterion: "Ask Alpha lists the last unobstructed folder and excludes folder rows overlapping the resting bar",
+    steps: [({ lastVisibleFolder }) => {
+      if (lastVisibleFolder === undefined) throw new LivePrerequisite("Open AlphaRows5594 at the start of the list with the full Ask Alpha bar visible.");
+      const visible = Array.from({ length: lastVisibleFolder }, (_, index) => "Open folder in position " + (index + 1));
+      return {
+        prompt: "What controls are visible right now",
+        after: (ui) => ui.lastVisibleFolder === lastVisibleFolder && ui.has("Parent folder"),
+        reply: new RegExp("^Files\\s+Visible controls include "
+          + "(?:Parent folder|Files options|Refresh)(?:, (?:Parent folder|Files options|Refresh))*, " + visible.join(", ") + "\\.$", "u"),
+      };
+    }],
   },
   {
     id: "live-files-scroll", app: "Files", initial: deepFolders,
