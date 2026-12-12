@@ -833,7 +833,8 @@ class AccountBillingController(
     private suspend fun matchesReviewedAccount(reviewed: SignInAccountInfo): Boolean {
         if (_state.value.signIn != reviewed || _state.value.loading) return false
         val current = parseSignInStatus(bridge.signInCall("status", PRODUCTION_ENV_JSON))
-        return current.signedIn && current.credentialId == reviewed.credentialId &&
+        return _state.value.signIn == reviewed && !_state.value.loading &&
+            current.signedIn && current.credentialId == reviewed.credentialId &&
             current.userId == reviewed.userId && current.organizationId == reviewed.organizationId
     }
 
@@ -858,8 +859,10 @@ class AccountBillingController(
                 return@launchAction
             }
             val stop = bridge.agentLifecycle("stop")
-            if (!stopped(stop) || !matchesReviewedAccount(reviewed)) {
-                if (stop.isSuccess) bridge.agentLifecycle("start")
+            val didStop = stopped(stop)
+            val sameOwner = stop.isSuccess && matchesReviewedAccount(reviewed)
+            if (!didStop || !sameOwner) {
+                if (sameOwner) bridge.agentLifecycle("start")
                 _state.update { it.copy(errorMessage = "Could not verify the account and stop Alpha. Review the account and try again.") }
                 return@launchAction
             }
@@ -905,7 +908,7 @@ class AccountBillingController(
                 }
                 onSignOutCompleted()
             } else {
-                bridge.agentLifecycle("start")
+                if (matchesReviewedAccount(reviewed)) bridge.agentLifecycle("start")
                 _state.update {
                     it.copy(errorMessage = reply?.str("message") ?: "Sign-out could not be completed.")
                 }

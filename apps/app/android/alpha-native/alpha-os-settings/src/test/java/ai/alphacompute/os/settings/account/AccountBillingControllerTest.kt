@@ -863,6 +863,46 @@ class AccountBillingControllerTest {
     }
 
     @Test
+    fun signOutRollbackNeverStartsAReplacementOwnersAgent() = runTest {
+        for (replaceDuringStop in listOf(true, false)) {
+            var user = "first"
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { method, _ ->
+                    when (method) {
+                        "status" -> """{"signedIn":true,"credentialId":"cred-$user","account":{"signedIn":true,"userId":"$user","organizationId":"org","credentialId":"cred-$user"}}"""
+                        "signOut" -> {
+                            user = "second"
+                            """{"ok":false,"error":"unavailable"}"""
+                        }
+                        else -> """{"ok":true}"""
+                    }
+                }
+                lifecycleHandler = { command ->
+                    if (command == "stop" && replaceDuringStop) user = "second"
+                    SettingsBrokerReply(status = 200, body = """{"state":"stopped"}""")
+                }
+                agentHandler = { _, _, _ ->
+                    SettingsBrokerReply(status = 200, body = """{"identity":{"id":"$user"},"access":{"role":"OWNER","mode":"cloud"}}""")
+                }
+                cloudHandler = { _, _, _, _, _ -> SettingsBrokerReply(status = 200, body = """{"data":{"id":"$user"}}""") }
+            }
+            val controller = AccountBillingController(
+                bridge = bridge, dispatcher = StandardTestDispatcher(testScheduler), retryDelayMs = 0L,
+            )
+            controller.start()
+            advanceUntilIdle()
+            assertEquals("cred-first", controller.state.value.signIn.credentialId)
+            controller.signOut()
+            advanceUntilIdle()
+            assertEquals("second", user)
+            assertEquals(listOf("stop"), bridge.recordedLifecycleCalls)
+            assertEquals(if (replaceDuringStop) 0 else 1, bridge.recordedSignInCalls.count { it.first == "signOut" })
+            assertTrue(bridge.recordedConsentCalls.isEmpty())
+            controller.close()
+        }
+    }
+
+    @Test
     fun failedSignOutReleasesHeldAgentAndSignInSettledRecoversNewSession() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         var signOutShouldFail = true
