@@ -16,8 +16,22 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocketFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+
+internal sealed interface InboxAvatarLoadOutcome {
+    data class Hit(val bitmap: Bitmap) : InboxAvatarLoadOutcome
+    data object PermanentMiss : InboxAvatarLoadOutcome
+    data object TransientFailure : InboxAvatarLoadOutcome
+}
+
+internal sealed interface InboxRemoteImageFetchResult {
+    data class Success(val bytes: ByteArray) : InboxRemoteImageFetchResult
+    data object PermanentMiss : InboxRemoteImageFetchResult
+    data object TransientFailure : InboxRemoteImageFetchResult
+}
 
 internal class InboxRemoteImageLoader(
     maxCacheKilobytes: Int = DEFAULT_CACHE_KB,
@@ -68,29 +82,50 @@ internal class InboxRemoteImageLoader(
         url: String,
         maxDimensionPx: Int = AVATAR_MAX_DIMENSION_PX,
         minDimensionPx: Int = AVATAR_MIN_DIMENSION_PX,
-    ): Bitmap? {
-        if (!MailRemoteImageParser.isSafeHttpsImageUrl(url)) return null
+    ): Bitmap? = (loadAvatarBitmapOutcome(url, maxDimensionPx, minDimensionPx) as? InboxAvatarLoadOutcome.Hit)?.bitmap
+
+    suspend fun loadAvatarBitmapOutcome(
+        url: String,
+        maxDimensionPx: Int = AVATAR_MAX_DIMENSION_PX,
+        minDimensionPx: Int = AVATAR_MIN_DIMENSION_PX,
+    ): InboxAvatarLoadOutcome {
+        if (!MailRemoteImageParser.isSafeHttpsImageUrl(url)) return InboxAvatarLoadOutcome.PermanentMiss
         val cacheKey = "avatar:$url"
-        cache.get(cacheKey)?.let { return it }
+        cache.get(cacheKey)?.let { return InboxAvatarLoadOutcome.Hit(it) }
         val started = generation.get()
         return withContext(Dispatchers.IO) {
-            cache.get(cacheKey)?.let { return@withContext it }
-            val bytes = fetcher.fetch(url) ?: return@withContext null
+            cache.get(cacheKey)?.let { return@withContext InboxAvatarLoadOutcome.Hit(it) }
+            var fetchOutcome = fetcher.fetchResult(url, timeoutMs = AVATAR_TIMEOUT_MS)
+            if (fetchOutcome is InboxRemoteImageFetchResult.TransientFailure) {
+                delay(AVATAR_RETRY_DELAY_MS)
+                if (generation.get() != started) {
+                    return@withContext InboxAvatarLoadOutcome.TransientFailure
+                }
+                fetchOutcome = fetcher.fetchResult(url, timeoutMs = AVATAR_TIMEOUT_MS)
+            }
+            val bytes = when (fetchOutcome) {
+                is InboxRemoteImageFetchResult.Success -> fetchOutcome.bytes
+                InboxRemoteImageFetchResult.PermanentMiss -> return@withContext InboxAvatarLoadOutcome.PermanentMiss
+                InboxRemoteImageFetchResult.TransientFailure -> return@withContext InboxAvatarLoadOutcome.TransientFailure
+            }
             val bitmap = decodeBoundedBitmap(
                 bytes = bytes,
                 maxDimensionPx = maxDimensionPx,
                 preserveAlpha = true,
                 minDimensionPx = minDimensionPx,
-            ) ?: return@withContext null
+            ) ?: return@withContext InboxAvatarLoadOutcome.PermanentMiss
             if (!InboxBrandLogoValidator.isUsableBitmap(bitmap)) {
                 bitmap.recycle()
-                return@withContext null
+                return@withContext InboxAvatarLoadOutcome.PermanentMiss
             }
             synchronized(cache) {
-                if (generation.get() != started) return@withContext null
+                if (generation.get() != started) {
+                    bitmap.recycle()
+                    return@withContext InboxAvatarLoadOutcome.TransientFailure
+                }
                 cache.put(cacheKey, bitmap)
             }
-            bitmap
+            InboxAvatarLoadOutcome.Hit(bitmap)
         }
     }
 
@@ -137,6 +172,8 @@ internal class InboxRemoteImageLoader(
         private const val MAX_DIMENSION_PX = 1_080
         private const val AVATAR_MAX_DIMENSION_PX = 192
         private const val AVATAR_MIN_DIMENSION_PX = InboxBrandLogoValidator.MIN_DIMENSION_PX
+        private const val AVATAR_TIMEOUT_MS = 4_000
+        private const val AVATAR_RETRY_DELAY_MS = 250L
         private const val MAX_INLINE_BYTES = 4 * 1024 * 1024
     }
 }
@@ -145,41 +182,87 @@ internal class InboxRemoteImageLoader(
 internal class InboxRemoteImageFetcher(
     private val open: (URL) -> HttpsURLConnection = { url -> url.openConnection(Proxy.NO_PROXY) as HttpsURLConnection },
 ) {
-    fun fetch(initialUrl: String): ByteArray? {
+    fun fetch(initialUrl: String): ByteArray? =
+        (fetchResult(initialUrl) as? InboxRemoteImageFetchResult.Success)?.bytes
+
+    fun fetchResult(
+        initialUrl: String,
+        timeoutMs: Int = TIMEOUT_MS,
+    ): InboxRemoteImageFetchResult {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
-            if (!MailRemoteImageParser.isSafeHttpsImageUrl(currentUrl)) return null
-            val uri = runCatching { URI(currentUrl) }.getOrNull() ?: return null
-            val conn = runCatching { open(URL(currentUrl)) }.getOrNull()
-                ?: return null
+            if (!MailRemoteImageParser.isSafeHttpsImageUrl(currentUrl)) {
+                return InboxRemoteImageFetchResult.PermanentMiss
+            }
+            val uri = try {
+                URI(currentUrl)
+            } catch (_: Exception) {
+                return InboxRemoteImageFetchResult.PermanentMiss
+            }
+            val conn = try {
+                open(URL(currentUrl))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: IOException) {
+                return InboxRemoteImageFetchResult.TransientFailure
+            } catch (_: Exception) {
+                return InboxRemoteImageFetchResult.PermanentMiss
+            }
             try {
                 conn.sslSocketFactory = publicPeerSockets
                 conn.instanceFollowRedirects = false
-                conn.connectTimeout = TIMEOUT_MS
-                conn.readTimeout = TIMEOUT_MS
+                conn.connectTimeout = timeoutMs
+                conn.readTimeout = timeoutMs
                 conn.requestMethod = "GET"
-                conn.setRequestProperty("Accept", "image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5")
+                conn.setRequestProperty(
+                    "Accept",
+                    "image/webp,image/png,image/jpeg,image/gif,image/x-icon,image/vnd.microsoft.icon,*/*;q=0.5",
+                )
                 val code = conn.responseCode
                 if (code in REDIRECT_CODES) {
-                    if (hop >= MAX_REDIRECTS) return null
+                    if (hop >= MAX_REDIRECTS) return InboxRemoteImageFetchResult.PermanentMiss
                     val location = conn.getHeaderField("Location")?.trim().orEmpty()
-                    if (location.isEmpty()) return null
-                    currentUrl = runCatching { uri.resolve(location).toString() }.getOrNull() ?: return null
+                    if (location.isEmpty()) return InboxRemoteImageFetchResult.PermanentMiss
+                    currentUrl = try {
+                        uri.resolve(location).toString()
+                    } catch (_: Exception) {
+                        return InboxRemoteImageFetchResult.PermanentMiss
+                    }
                     continue
                 }
-                if (code !in 200..299) return null
+                if (code in TRANSIENT_HTTP_CODES) {
+                    return InboxRemoteImageFetchResult.TransientFailure
+                }
+                if (code !in 200..299) {
+                    return InboxRemoteImageFetchResult.PermanentMiss
+                }
                 val contentType = conn.contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
-                if (!isAllowedRasterMime(contentType)) return null
+                if (!isAllowedRasterMime(contentType)) {
+                    return InboxRemoteImageFetchResult.PermanentMiss
+                }
                 val declaredLen = conn.contentLengthLong
-                if (declaredLen > MAX_IMAGE_BYTES) return null
-                return conn.inputStream.use { stream -> readBounded(stream, MAX_IMAGE_BYTES) }
+                if (declaredLen > MAX_IMAGE_BYTES) {
+                    return InboxRemoteImageFetchResult.PermanentMiss
+                }
+                val bytes = conn.inputStream.use { stream -> readBounded(stream, MAX_IMAGE_BYTES) }
+                return if (bytes != null) {
+                    InboxRemoteImageFetchResult.Success(bytes)
+                } else {
+                    InboxRemoteImageFetchResult.PermanentMiss
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: BlockedPeerAddressException) {
+                return InboxRemoteImageFetchResult.PermanentMiss
+            } catch (_: IOException) {
+                return InboxRemoteImageFetchResult.TransientFailure
             } catch (_: Exception) {
-                return null
+                return InboxRemoteImageFetchResult.PermanentMiss
             } finally {
                 conn.disconnect()
             }
         }
-        return null
+        return InboxRemoteImageFetchResult.PermanentMiss
     }
 
     private val publicPeerSockets = PublicPeerSocketFactory(HttpsURLConnection.getDefaultSSLSocketFactory())
@@ -198,11 +281,13 @@ internal class InboxRemoteImageFetcher(
             requirePublicPeer(delegate.createSocket(address, port, localAddress, localPort))
     }
 
+    private class BlockedPeerAddressException(message: String) : IOException(message)
+
     private fun requirePublicPeer(socket: Socket): Socket {
         val peer = socket.inetAddress
         if (peer != null && isPublicAddress(peer)) return socket
         socket.close()
-        throw IOException("Remote image host is not a public address")
+        throw BlockedPeerAddressException("Remote image host is not a public address")
     }
 
     private fun isPublicAddress(addr: InetAddress): Boolean =
@@ -247,6 +332,7 @@ internal class InboxRemoteImageFetcher(
         private const val MAX_REDIRECTS = 3
         private const val MAX_IMAGE_BYTES = 4 * 1024 * 1024
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+        private val TRANSIENT_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)
 
         internal fun isAllowedRasterMime(contentType: String): Boolean {
             if (!contentType.startsWith("image/")) return false
