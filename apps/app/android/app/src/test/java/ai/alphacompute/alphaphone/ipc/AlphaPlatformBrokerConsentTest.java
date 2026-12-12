@@ -6,6 +6,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
@@ -17,13 +18,20 @@ import ai.alphacompute.alphaphone.UnavailableVoiceBundle;
 import ai.alphacompute.alphaphone.overlay.AlphaOverlayChatClient;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.IAlphaCloudCallback;
 import ai.eliza.plugins.signin.CloudRequestPolicy;
+import ai.eliza.plugins.signin.CloudRequests;
+import ai.eliza.plugins.signin.CredentialPolicy;
+import ai.eliza.plugins.signin.DeviceCredentialStore;
 import android.Manifest;
 import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.ParcelFileDescriptor;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -133,6 +141,143 @@ public final class AlphaPlatformBrokerConsentTest {
             AlphaCorePluginDispatch.invokeSyncJson(app, policy, "AlphaLocalLlm", "setMode", "{\"mode\":\"cloud\"}")
         );
         assertTrue(restoreCloud.getBoolean("ok"));
+    }
+
+    private static CloudRequests.Custody emptyCloud() {
+        DeviceCredentialStore.Slots slots = new DeviceCredentialStore.Slots() {
+            private final Map<String, String> values = new HashMap<>();
+            @Override public String read(String slot) { return values.get(slot); }
+            @Override public void write(String slot, String value) { values.put(slot, value); }
+            @Override public void remove(String slot) { values.remove(slot); }
+        };
+        return new CloudRequests.Custody(new DeviceCredentialStore(slots,
+            DeviceCredentialStore.authorityDigest("https://cloud.alphaphone.dev"), System::currentTimeMillis), null, null);
+    }
+
+    private static String activate(CloudRequests.Custody cloud, String user) {
+        var store = cloud.credentials();
+        int attempt = store.beginSignIn();
+        String id = "cred-" + attempt;
+        long expires = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(30);
+        var token = new DeviceCredentialStore.Token(id, "synthetic-" + id, new CredentialPolicy.Account(user, "org"), expires);
+        assertEquals(DeviceCredentialStore.Kept.KEPT, store.tokenAnswered(attempt, token));
+        assertEquals(DeviceCredentialStore.Outcome.ACCEPTED, store.acknowledged(attempt, id, expires));
+        return id;
+    }
+
+    private static final class CloudReply extends IAlphaCloudCallback.Stub {
+        int calls;
+        String failure;
+        byte[] body;
+        @Override public void onError(String id, String code, String message) {
+            calls++;
+            failure = code;
+        }
+        @Override public void onResponse(String id, int status, String headers, byte[] bytes, ParcelFileDescriptor fd) {
+            calls++;
+            body = bytes;
+        }
+        void assertRejected() {
+            assertEquals(1, calls);
+            assertEquals("sign-in-required", failure);
+            assertNull(body);
+        }
+    }
+
+    private static CloudRequests.Answered reply(String text) {
+        return new CloudRequests.Answered(200, null, "text/plain", null, null, text.getBytes(StandardCharsets.UTF_8), null);
+    }
+
+    @Test
+    public void cloudAdmissionPinsKeyAndFreshSessionWithoutApplyingADeviceKeyToMailOrOrdinarySessions() {
+        var cloud = emptyCloud();
+        String id = activate(cloud, "first");
+        var permit = new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, null, null);
+        assertEquals(new AlphaPlatformBrokerService.CloudBinding(id, false), permit.binding(CloudRequestPolicy.Auth.KEY_OR_SESSION));
+        assertEquals(new AlphaPlatformBrokerService.CloudBinding(id, true), permit.binding(CloudRequestPolicy.Auth.FRESH_SESSION));
+        for (var auth : new CloudRequestPolicy.Auth[] {CloudRequestPolicy.Auth.MAIL, CloudRequestPolicy.Auth.SESSION, CloudRequestPolicy.Auth.PUBLIC}) {
+            assertEquals(new AlphaPlatformBrokerService.CloudBinding(null, false), permit.binding(auth));
+        }
+        assertThrows(SecurityException.class, () -> new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, "stale", null));
+        assertThrows(SecurityException.class, () -> new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, null, "stale"));
+        assertThrows(SecurityException.class, () -> new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, "other", id));
+        assertThrows(SecurityException.class, () -> new AlphaPlatformBrokerService.CloudScope(cloud, () -> false, id, null));
+    }
+
+    @Test
+    public void signedOutPublicCallWorksButCannotAcquireANewOwnerWhileQueued() {
+        var broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
+        var cloud = emptyCloud();
+        var permit = new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, null, null);
+        assertNull(permit.binding(CloudRequestPolicy.Auth.PUBLIC).credentialId());
+        assertThrows(SecurityException.class, () -> permit.binding(CloudRequestPolicy.Auth.KEY_OR_SESSION));
+        var ok = new CloudReply();
+        broker.executeCloud("plans", "GET", "/api/v1/subscriptions/plans", null, null, permit, ok, body -> reply("public"));
+        assertEquals(1, ok.calls);
+        assertArrayEquals("public".getBytes(StandardCharsets.UTF_8), ok.body);
+
+        activate(cloud, "new");
+        var changed = new CloudReply();
+        broker.executeCloud("plans", "GET", "/api/v1/subscriptions/plans", null, null, permit, changed, body -> {
+            throw new AssertionError("Queued request dispatched under a new account");
+        });
+        changed.assertRejected();
+    }
+
+    @Test
+    public void queuedCloudMutationIsRejectedAfterAccountSwitchOrReturnToSameUser() {
+        var broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
+        var cloud = emptyCloud();
+        activate(cloud, "first");
+        var permit = new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, null, null);
+        for (String user : new String[] {"second", "first"}) {
+            cloud.credentials().signOut();
+            activate(cloud, user);
+            var changed = new CloudReply();
+            broker.executeCloud("calendar", "POST", "/api/v1/eliza/google/calendar/events",
+                new byte[] {1}, null, permit, changed, body -> {
+                    throw new AssertionError("An earlier owner's mutation was dispatched");
+                });
+            changed.assertRejected();
+        }
+    }
+
+    @Test
+    public void cloudCallerLossDuringUnpackOrBeforeResponsePreventsDispatchOrDelivery() {
+        var broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
+        var cloud = emptyCloud();
+        activate(cloud, "first");
+        int[] checks = {0};
+        var expiring = new AlphaPlatformBrokerService.CloudScope(cloud, () -> ++checks[0] <= 2, null, null);
+        var changed = new CloudReply();
+        broker.executeCloud("maps", "POST", "/api/v1/maps/routes", new byte[] {1}, null, expiring, changed, body -> {
+            throw new AssertionError("Caller retired while the body was unpacked");
+        });
+        changed.assertRejected();
+
+        boolean[] live = {true};
+        var active = new AlphaPlatformBrokerService.CloudScope(cloud, () -> live[0], null, null);
+        var retired = new CloudReply();
+        broker.executeCloud("maps", "POST", "/api/v1/maps/routes", new byte[] {2}, null, active, retired, body -> {
+            assertArrayEquals(new byte[] {2}, body);
+            live[0] = false;
+            return reply("private");
+        });
+        retired.assertRejected();
+    }
+
+    @Test
+    public void lateCloudAnswerCannotReturnAcrossSignOutOrReplacement() {
+        var broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
+        var cloud = emptyCloud();
+        var permit = new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, null, activate(cloud, "first"));
+        var result = new CloudReply();
+        broker.executeCloud("portal", "POST", "/api/v1/subscriptions/portal", null, null, permit, result, body -> {
+            cloud.credentials().signOut();
+            activate(cloud, "second");
+            return reply("private");
+        });
+        result.assertRejected();
     }
 
     @Test
