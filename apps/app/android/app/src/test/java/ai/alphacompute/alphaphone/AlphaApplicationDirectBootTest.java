@@ -2,11 +2,17 @@ package ai.alphacompute.alphaphone;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.overlay.AlphaBootReceiver;
+import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import android.app.Application;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.os.UserManager;
 import androidx.work.Configuration;
 import androidx.work.WorkManager;
@@ -58,6 +64,7 @@ public final class AlphaApplicationDirectBootTest {
   assertEquals(0, initRuns.get());
   assertFalse(alphaApp.isUnlockedInitCompleted());
   assertFalse(WorkManager.isInitialized());
+  assertThrows(IllegalStateException.class, RuntimeUpdatePause::beforeStart);
   assertFalse(AlphaApplication.ensureUnlockedInit(alphaApp));
 
   AlphaBootReceiver receiver = new AlphaBootReceiver();
@@ -114,6 +121,42 @@ public final class AlphaApplicationDirectBootTest {
   receiver.onReceive(alphaApp, new Intent(Intent.ACTION_BOOT_COMPLETED));
   assertEquals(1, initRuns.get());
   assertFalse(AlphaApplication.ensureUnlockedInit(alphaApp));
+ }
+
+ @Test
+ public void unlockBetweenInitialCheckAndListenerRegistrationCannotStrandStartup() {
+  Application baseApp = RuntimeEnvironment.getApplication();
+  UserManager users = baseApp.getSystemService(UserManager.class);
+  Shadows.shadowOf(users).setUserUnlocked(false);
+  AtomicInteger runs = new AtomicInteger();
+  AlphaApplication app = new AlphaApplication(runs::incrementAndGet);
+  app.attachBaseContext(new ContextWrapper(baseApp) {
+   @Override public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, int flags) {
+    if (filter.hasAction(Intent.ACTION_USER_UNLOCKED)) Shadows.shadowOf(users).setUserUnlocked(true);
+    return super.registerReceiver(receiver, filter, flags);
+   }
+  });
+  assertThrows(IllegalStateException.class, RuntimeUpdatePause::beforeStart);
+  app.onCreate();
+  assertTrue(app.isUnlockedInitCompleted());
+  assertEquals(1, runs.get());
+  RuntimeUpdatePause.beforeStart();
+  assertFalse(app.ensureUnlockedInit());
+ }
+
+ @Test
+ public void missingOrUnavailableUserServiceIsNeverProofOfUnlock() {
+  Application baseApp = RuntimeEnvironment.getApplication();
+  for (boolean unavailable : new boolean[]{false, true}) {
+   Context context = new ContextWrapper(baseApp) {
+    @Override public Object getSystemService(String name) {
+     if (!Context.USER_SERVICE.equals(name)) return super.getSystemService(name);
+     if (unavailable) throw new IllegalStateException("User service not ready");
+     return null;
+    }
+   };
+   assertFalse(AlphaApplication.isUserUnlocked(context));
+  }
  }
 
  @Test

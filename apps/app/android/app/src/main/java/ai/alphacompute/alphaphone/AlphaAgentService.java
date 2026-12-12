@@ -62,6 +62,7 @@ public final class AlphaAgentService extends AgentService {
   private static final String STORE = "alpha-agent";
   private static final String LIFECYCLE_PREFS = "alpha_agent_lifecycle";
   private static final String KEY_OWNER_STOPPED = "owner_stopped";
+  private static final String KEY_STOPPED_ID = "stopped_owner_id";
   static final long AUTO_START_DEBOUNCE_MS = 3_000L;
   private static volatile Boolean ownerStop;
   private static final AtomicLong LAST_AUTO_START_ATTEMPT_MS = new AtomicLong(0L);
@@ -82,7 +83,6 @@ public final class AlphaAgentService extends AgentService {
   private static final String DIRECT_VOICE_ID_ENV = "ALPHA_DIRECT_VOICE_VOICE_ID";
   private static final String LOCAL_LLM_MODE_PATH = "/api/alpha/local-llm/mode";
   private static volatile AlphaAgentCredentials.Owner stoppedOwner;
-  private static volatile boolean stopUntilOwnerKnown;
   private static final Object AI_MODE_LOCK = new Object();
   private static final Object SHARED_SPEECH_LOCK = new Object();
   private static final ExecutorService MODE_SYNC_EXECUTOR = Executors.newSingleThreadExecutor(task -> {
@@ -309,34 +309,16 @@ public final class AlphaAgentService extends AgentService {
   }
 
   private static boolean held(Context context) {
-    if (!AlphaApplication.credentialsReady(context)) return true;
-    if (stopUntilOwnerKnown) {
-      synchronized (AI_MODE_LOCK) {
-        if (stopUntilOwnerKnown) {
-          stoppedOwner = AlphaAgentCredentials.owner(context);
-          stopUntilOwnerKnown = stoppedOwner == null;
-          return true;
-        }
-      }
-    }
-    var owner = stoppedOwner;
-    if (owner == null) return isOwnerStopped(context);
-    var current = AlphaAgentCredentials.owner(context);
-    if (current == null || owner.equals(current)) return true;
-    synchronized (AI_MODE_LOCK) {
-      if (owner != stoppedOwner) return true;
-      clearOwnerStopped(context);
-      return false;
-    }
+    return !AlphaApplication.credentialsReady(context) || isOwnerStopped(context);
   }
 
   public static void stopForOwner(Context context) {
     if (context == null) return;
     synchronized (AI_MODE_LOCK) {
       stoppedOwner = AlphaAgentCredentials.owner(context);
-      stopUntilOwnerKnown = stoppedOwner == null;
       cancelPendingStartModeSyncLocked();
-      markOwnerStopped(context);
+      ownerStop = true;
+      persistOwnerStopped(context, true);
       stopRuntime(context);
     }
   }
@@ -356,37 +338,51 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
-  /** Records whether the owner explicitly stopped the resident agent (cleared on start, boot, or upgrade). */
+  private static String stopIdentity(AlphaAgentCredentials.Owner owner) {
+    return owner.scope() + ":" + owner.generation();
+  }
+
+  /** A stopped owner survives passive reconnects. Unknown custody never releases an outstanding stop. */
   public static boolean isOwnerStopped(Context context) {
-    Boolean stopped = ownerStop;
-    if (stopped != null) return stopped;
+    if (Boolean.FALSE.equals(ownerStop)) return false;
     if (context == null) return true;
     synchronized (AI_MODE_LOCK) {
+      if (Boolean.FALSE.equals(ownerStop)) return false;
+      String saved = null;
       if (ownerStop == null) {
         try {
-          ownerStop = context.getApplicationContext().getSharedPreferences(LIFECYCLE_PREFS, Context.MODE_PRIVATE)
-              .getBoolean(KEY_OWNER_STOPPED, false);
+          var prefs = context.getApplicationContext().getSharedPreferences(LIFECYCLE_PREFS, Context.MODE_PRIVATE);
+          if (!prefs.getBoolean(KEY_OWNER_STOPPED, false)) {
+            ownerStop = false;
+            return false;
+          }
+          saved = prefs.getString(KEY_STOPPED_ID, null);
         } catch (RuntimeException unavailable) {
           return true;
         }
       }
-      return ownerStop;
+      var current = AlphaAgentCredentials.owner(context);
+      if (current == null) return true;
+      if (stoppedOwner != null ? stoppedOwner.equals(current) : saved == null || saved.equals(stopIdentity(current))) {
+        if (stoppedOwner == null) {
+          stoppedOwner = current;
+          ownerStop = true;
+          if (saved == null) persistOwnerStopped(context, true);
+        }
+        return true;
+      }
+      clearOwnerStopped(context);
+      return false;
     }
   }
 
   public static void clearOwnerStopped(Context context) {
     synchronized (AI_MODE_LOCK) {
-      stopUntilOwnerKnown = false;
       stoppedOwner = null;
       ownerStop = false;
       LAST_AUTO_START_ATTEMPT_MS.set(0L);
       persistOwnerStopped(context, false);
     }
-  }
-
-  private static void markOwnerStopped(Context context) {
-    ownerStop = true;
-    persistOwnerStopped(context, true);
   }
 
   private static void persistOwnerStopped(Context context, boolean stopped) {
@@ -396,6 +392,7 @@ public final class AlphaAgentService extends AgentService {
         .getSharedPreferences(LIFECYCLE_PREFS, Context.MODE_PRIVATE)
         .edit()
         .putBoolean(KEY_OWNER_STOPPED, stopped)
+        .putString(KEY_STOPPED_ID, stopped && stoppedOwner != null ? stopIdentity(stoppedOwner) : null)
         .apply();
     } catch (RuntimeException ignored) {
     }
@@ -404,7 +401,6 @@ public final class AlphaAgentService extends AgentService {
   static void resetAutoStartStateForTest() {
     ownerStop = null;
     stoppedOwner = null;
-    stopUntilOwnerKnown = false;
     LAST_AUTO_START_ATTEMPT_MS.set(0L);
   }
 
@@ -882,14 +878,9 @@ public final class AlphaAgentService extends AgentService {
     String normalized = verdict == null ? "" : verdict.trim().toLowerCase(java.util.Locale.ROOT);
     if ("signed-out".equals(normalized)) {
       onCloudCredentialNotice(appContext, false);
-      if (!shouldUseLocalRunner(appContext) && !hasCloudCredentials(appContext)) {
-        synchronized (AI_MODE_LOCK) {
-          markOwnerStopped(appContext);
-        }
-      }
       return;
     }
-    if ("signed-in-as".equals(normalized) || (normalized.isEmpty() && hasCloudCredentials(appContext))) {
+    if (("signed-in-as".equals(normalized) || normalized.isEmpty()) && hasCloudCredentials(appContext)) {
       clearOwnerStopped(appContext);
       onCloudCredentialNotice(appContext, true);
     }

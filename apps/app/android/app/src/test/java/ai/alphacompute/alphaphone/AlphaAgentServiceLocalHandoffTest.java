@@ -569,6 +569,30 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     @Test
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void persistedStopFollowsItsOwnerAndCloudSignOutDoesNotBlockLocalMode() {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        AlphaAgentService.stopForOwner(app);
+        AlphaAgentService.resetAutoStartStateForTest();
+        assertTrue(AlphaAgentService.isOwnerStopped(app));
+        AlphaAgentService.resetAutoStartStateForTest();
+        store.signOut();
+        AlphaAgentService.onCloudSignInSettled(app, "signed-out");
+        assertFalse(AlphaAgentService.isOwnerStopped(app));
+        assertFalse(runner.isActive());
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        assertTrue(runner.isActive());
+        AlphaAgentService.stopForOwner(app);
+        AlphaAgentService.resetAutoStartStateForTest();
+        AlphaAgentService.onCloudSignInSettled(app, "signed-in-as");
+        AlphaAgentService.ensureAgentStarted(app);
+        assertTrue(AlphaAgentService.isOwnerStopped(app));
+        assertFalse(runner.isActive());
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void retryExhaustionDoesNotPreventTheNextOwnerFromStarting() throws Exception {
         var runner = AlphaLocalAgentRunner.shared(app);
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
