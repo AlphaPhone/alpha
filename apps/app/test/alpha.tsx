@@ -290,10 +290,12 @@ export const fill = (name: string, text: string) => drawn(() => {
   typeInto(found, text);
 });
 
-/** The page is hidden, as when the owner leaves Alpha, or shown again: what `Device.visible` tells. */
-export const seen = (visible: boolean) => drawn(() => {
-  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (visible ? "visible" : "hidden") });
-  document.dispatchEvent(new Event("visibilitychange"));
+/** The visibility events Android delivers before Alpha next draws. */
+export const seen = (visible: boolean, ...following: boolean[]) => drawn(() => {
+  for (const shown of [visible, ...following]) {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (shown ? "visible" : "hidden") });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }
 });
 
 /** Hand Alpha a hardware button, as the phone does. */

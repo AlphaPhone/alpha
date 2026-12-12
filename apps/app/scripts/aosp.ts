@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Keep the phone and messages on Alpha's phone"; spec/app/image/index.md, "Story: Let a handed-over phone update its launcher on its own"; spec/app/image/index.md, "Story: Update an Alpha Pixel by cable, and get back"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"; spec/release/os.md, "Story: Enrol the image's updater"; spec/release/os.md, "Story: Update an image by hand"; spec/release/os.md, "Story: Recover an image"; spec/release/os.md, "Story: Run the drills"; spec/release/os.md, "Enrolment is staged only with exactly the pinned profile, and staged disabled"; spec/release/os.md, "A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release"; spec/release/os.md, "A drill's result is recorded by the release owner only once that drill has been run, and a failed drill takes back physical recovery and turns the updater off"
+// spec/release/os.md, "A private bridge qualifies only the retained v1508 to public v1532 installation"; spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Keep the phone and messages on Alpha's phone"; spec/app/image/index.md, "Story: Let a handed-over phone update its launcher on its own"; spec/app/image/index.md, "Story: Update an Alpha Pixel by cable, and get back"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"; spec/release/os.md, "Story: Enrol the image's updater"; spec/release/os.md, "Story: Update an image by hand"; spec/release/os.md, "Story: Recover an image"; spec/release/os.md, "Story: Run the drills"; spec/release/os.md, "Enrolment is staged only with exactly the pinned profile, and staged disabled"; spec/release/os.md, "A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release"; spec/release/os.md, "A drill's result is recorded by the release owner only once that drill has been run, and a failed drill takes back physical recovery and turns the updater off"
 // spec/release/os.md, "A private Pixel qualification image requires every disabled-device drill and an applied published release"
+import reviewedBridgeSources from "../aosp/pixel10a-bridge-sources.json" with { type: "json" };
+import { isDeepStrictEqual } from "node:util";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, createHmac } from "node:crypto";
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,7 +24,7 @@ import {
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
 import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, soongNativePatch } from "./pixel-source.ts";
-import { ReleaseRefused, dispatch, ledger, osKept, runCli } from "./release.ts";
+import { ReleaseRefused, checkImageUpdater, checkPilotUpdater, dispatch, ledger, osKept, runCli } from "./release.ts";
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -423,17 +425,20 @@ const OTA_COMMANDS: Readonly<Record<string, OtaCommand>> = {
 };
 
 const USAGE = [
-  "pnpm aosp stage --target cuttlefish|pixel10a --apk FILE --aosp-source DIR --output NEW_DIR [--development] [--descriptor FILE] [--factory-image FILE (pixel10a)] [--listener-apk FILE --listener-descriptor FILE [--listener-qualification FILE --listener-voice-host FILE --listener-voice-host-sha256 SHA256 --listener-models FILE --listener-models-sha256 SHA256]] [--patch chip|ops|assist|protected-power|soong-memory|sense-policy ...] [--aapt PATH] [--apksigner PATH]",
+  "pnpm aosp stage --target pixel10a --apk FILE --aosp-source DIR --output NEW_DIR [--purpose release|qualification] [--updater-build-date-utc UTC_SECONDS] [--development] [--descriptor FILE] [--factory-image FILE (pixel10a)] [--listener-apk FILE --listener-descriptor FILE [--listener-qualification FILE --listener-voice-host FILE --listener-voice-host-sha256 SHA256 --listener-models FILE --listener-models-sha256 SHA256]] [--patch chip|ops|assist|protected-power|soong-memory|sense-policy ...] [--aapt PATH] [--apksigner PATH]",
   "pnpm aosp source-request --aosp-source DIR --factory-image FILE",
   "pnpm aosp descriptor --apk-sha256 SHA256 --certificate-sha256 SHA256 --output NEW_FILE",
   "pnpm aosp ota check|apply|status|fallback|stock-archive|verify-stock|retain-known-good [eliza's operator options]",
   "pnpm aosp verify --target pixel10a|cuttlefish --serial SERIAL --user N --expected FILE [--adb PATH] [--out NEW_FILE]",
   "pnpm aosp sign --request FILE [--dry-run]",
   "pnpm aosp record --request FILE",
+  "pnpm aosp field-offer",
   "pnpm aosp keys generate --output NEW_DIR --passphrase-file FILE [--organization NAME] [--only a,b] | keys decrypt --input DIR --output NEW_DIR --passphrase-file FILE [--only a,b]",
   "pnpm aosp enroll --checkout DIR --certificate PEM --product-makefile-sha256 HEX --receipt NEW_FILE [--purpose qualification] [--execute]",
   "pnpm aosp enrollment-check",
   "pnpm aosp qualification-check",
+  "pnpm aosp review-ota-journal --journal PRIVATE_SDK_JOURNAL --device-salt PRIVATE_LAB_SALT --output NEW_REVIEW_FILE",
+  "pnpm aosp sign-input-check --target-files FILE",
   "pnpm aosp pilot-input-check --target-files FILE [--aapt2 PATH]",
   "pnpm aosp publication-check --candidate SIGNED_RECORD [--prior PREVIOUS_SIGNED_RECORD]",
   "pnpm aosp os --ledger FILE stage | pass --gate GATE | enable | check --from RECORD|stock --to RECORD | start | interrupt | resume | finish | retain-known-good | fallback --to stock --image FILE | fallback --to known-good | drill --drill DRILL --passed|--failed",
@@ -491,16 +496,21 @@ const productComplete = (target: Target) =>
 const patchReference = (name: string, manifest: string, file: string) =>
   ({ name, manifestFile: place(manifest), manifestSha256: sha256File(place(manifest)), patchFile: place(file) });
 
+function imageTarget(name: string): Target {
+  if (name === "pixel10a") return "Pixel10a";
+  if (name === "cuttlefish") return "Cuttlefish";
+  throw new UsageError({ message: "--target must be cuttlefish or pixel10a" });
+}
+
 /** The stage a command line asks for, read before any APK, descriptor or source. */
 export function stageRequest(argv: readonly string[]) {
   const found = flags(argv, {
-    valued: ["target", "apk", "aosp-source", "output", "descriptor", "factory-image", "listener-apk", "listener-descriptor", "listener-qualification", "listener-voice-host", "listener-voice-host-sha256", "listener-models", "listener-models-sha256", "aapt", "apksigner"],
+    valued: ["target", "apk", "aosp-source", "output", "descriptor", "factory-image", "listener-apk", "listener-descriptor", "listener-qualification", "listener-voice-host", "listener-voice-host-sha256", "listener-models", "listener-models-sha256", "aapt", "apksigner", "purpose", "updater-build-date-utc"],
     switches: ["development"],
     repeated: ["patch"],
   });
   const [targetName = "", apk = "", source = "", output = ""] = required(found, "target", "apk", "aosp-source", "output");
-  if (targetName !== "cuttlefish" && targetName !== "pixel10a") throw new UsageError({ message: "--target must be cuttlefish or pixel10a" });
-  const target: Target = targetName === "pixel10a" ? "Pixel10a" : "Cuttlefish";
+  const target = imageTarget(targetName);
   if (found.values["factory-image"] !== undefined && target !== "Pixel10a") throw new UsageError({ message: "--factory-image belongs to --target pixel10a" });
   if (target === "Pixel10a" && found.values["factory-image"] === undefined) throw new UsageError({ message: "--target pixel10a needs --factory-image" });
   if (found.values["listener-descriptor"] !== undefined && found.values["listener-apk"] === undefined) throw new UsageError({ message: "--listener-descriptor needs --listener-apk" });
@@ -590,10 +600,17 @@ export const stageCameraSource = (
 });
 
 const stage = (argv: readonly string[]) => Effect.gen(function* () {
-  const { found, stage, apk, source, output, speech } = yield* attempt(() => stageRequest(argv));
+  const { found, stage, apk, source, output: requestedOutput, speech } = yield* attempt(() => stageRequest(argv));
   const aapt = found.values.aapt ?? "aapt";
   const apksigner = found.values.apksigner ?? "apksigner";
   const { descriptor, launcher } = yield* launcherDescriptor(found, stage, apk, apksigner);
+  if (stage.target === "Cuttlefish") return yield* new UsageError({ message: CUTTLEFISH_UPDATER_UNAVAILABLE });
+  if (found.values.purpose !== undefined && found.values.purpose !== "release" && found.values.purpose !== "qualification") {
+    return yield* new UsageError({ message: "--purpose must be release or qualification" });
+  }
+  const reviewed = yield* attempt(() => found.values.purpose === "qualification" ? reviewedPixelQualification(app) : reviewedPixelEnrollment(app));
+  const buildDate = found.values["updater-build-date-utc"] === undefined ? Math.floor(Date.now() / 1000) : Number(found.values["updater-build-date-utc"]);
+  if (!Number.isSafeInteger(buildDate) || buildDate <= 0) return yield* new UsageError({ message: "The updater needs a positive OS build date in UTC seconds" });
   const production = stage.mode === "Production" || listenerImage(stage);
   const patches = yield* attempt(() => [...(stage.target === "Pixel10a" ? pixelImagePatches() : [soongNativePatch()]),
     ...(found.repeated.patch ?? []).flatMap((name) => { const known = PATCHES[name]; return known === undefined ? [] : [patchReference(known.patch === "ProtectedPower" ? "power" : name, known.manifest, known.file)]; })]);
@@ -605,8 +622,15 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
   });
   const camera = yield* stageCameraSource(sourceOptions);
   const provisioning = launcherProvisioning(listenerImage(stage));
-  const scratch = yield* attempt(() => mkdtempSync(join(tmpdir(), "alpha-aosp-")));
+  const destination = resolve(requestedOutput);
+  const scratch = yield* attempt(() => {
+    if (existsSync(destination)) throw new UsageError({ message: `Stage output already exists: ${destination}` });
+    mkdirSync(dirname(destination), { recursive: true });
+    return mkdtempSync(join(dirname(destination), ".alpha-aosp-"));
+  });
   return yield* Effect.ensuring(Effect.gen(function* () {
+    const output = join(scratch, "vendor", "alphaphone");
+    yield* attempt(() => mkdirSync(dirname(output), { recursive: true }));
     const descriptorFile = join(scratch, "launcher.json");
     yield* attempt(() => writeFileSync(descriptorFile, `${JSON.stringify(descriptor, null, 2)}\n`, { flag: "wx", mode: 0o600 }));
     const staged = yield* stageLauncher({
@@ -618,6 +642,10 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
     const contribution = yield* prepareProductContribution((features) => Effect.gen(function* () {
       if (stage.target === "Pixel10a") yield* attempt(() => stageStallionVerifiedBoot(source, features));
       yield* writeLauncherPolicy(features, launcher.packageName, tree);
+      yield* attempt(() => {
+        copyFileSync(place("aosp/branding/require-system-updater.mk"), join(features, "require-system-updater.mk"));
+        appendFileSync(join(features, "product.mk"), `\n${PIXEL_UPDATER_REQUIRED}\n`);
+      });
       yield* attempt(() => stageKeyboardAndNavigationDefaults(features));
       yield* requireClockProduct(features);
       yield* writeSecureCameraOverlay(features, camera.source);
@@ -637,12 +665,25 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
         ...(qualification === undefined ? {} : { activation: provisioning, qualification: { file: qualification, sha256: yield* attempt(() => sha256File(qualification)) } }),
       });
     }));
-    const product = yield* composeProduct({
+    const composition = {
       output, descriptor: place(PRODUCTS[stage.target]), source: sourceOptions,
-      purpose: production ? "Production" : "Development", provisioning, contribution, aapt,
-    });
+      purpose: production ? "Production" as const : "Development" as const, provisioning, contribution, aapt,
+      updaterBuildDateUtc: buildDate,
+    };
+    const product = yield* composeProduct(composition);
+    if (product.systemUpdater === null || !("versionCode" in product.systemUpdater) ||
+        typeof product.systemUpdater.versionCode !== "number" || !Number.isSafeInteger(product.systemUpdater.versionCode) || product.systemUpdater.versionCode <= 0) {
+      return yield* new UsageError({ message: "The staged Alpha OS needs a system updater version bound to its build date" });
+    }
     const launcherPolicy = yield* refuseUnheldLauncher(output, launcherApk, source, aapt, launcher.packageName);
-    return { staged: staged.evidence, product, launcherPolicy, claims: "staging only: not an image build, a boot, an update or acceptance" };
+    const enrollment = yield* applyReviewedPixelEnrollment(scratch, place("aosp/signing/public/releasekey.x509.pem"),
+      reviewed, join(output, "enrollment.json"), true);
+    if (enrollment.outcome !== "EnrollmentWritten") return yield* new UsageError({ message: "The stage requires a written OS updater enrollment" });
+    yield* attempt(() => {
+      if (existsSync(destination)) throw new UsageError({ message: `Stage output already exists: ${destination}` });
+      renameSync(output, destination);
+    });
+    return { staged: staged.evidence, product, launcherPolicy, enrollment, claims: "staging only: not an image build, a boot, an update or acceptance" };
   }), Effect.sync(() => rmSync(scratch, { recursive: true, force: true })));
 });
 
@@ -1125,6 +1166,20 @@ function requestOf(argv: readonly string[], switches: readonly string[], reserve
   return { request, switches: found.switches };
 }
 
+/** Uses the image build identity to select the reviewed fleet or private qualification ledger. */
+async function verifyPixelSigningUpdater(archive: string) {
+  const props = execFileSync("unzip", ["-p", resolve(archive), "SYSTEM/build.prop"], { encoding: "utf8", maxBuffer: 1 << 20 });
+  const ids = [...props.matchAll(/^ro\.build\.version\.incremental=([^\s]+)$/gm)];
+  if (ids.length !== 1) throw new Error("Missing or ambiguous Pixel build number");
+  const reviewed = /^alpha\.qual\.[1-9]\d*\.[1-9]\d*$/.test(ids[0]?.[1] ?? "") ? reviewedPixelQualification(app) : reviewedPixelEnrollment(app);
+  return checkImageUpdater(archive, { ...reviewed, product: Os.pinned.product, device: Os.pinned.device });
+}
+
+const signInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
+  const [archive = ""] = yield* attempt(() => required(flags(argv, { valued: ["target-files"] }), "target-files"));
+  return yield* Effect.tryPromise({ try: () => verifyPixelSigningUpdater(archive), catch: cause => new InputUnreadable({ message: String(cause) }) });
+});
+
 const sign = (argv: readonly string[]) => Effect.gen(function* () {
   const signer = yield* attempt(() => json(RELEASE_SIGNER));
   if (!signerRecordAdmitted({ rotation: typeof signer === "object" && signer !== null && Object.hasOwn(signer, "apkSigningRotation") }))
@@ -1136,6 +1191,7 @@ const sign = (argv: readonly string[]) => Effect.gen(function* () {
   const options = yield* signReleaseRequest({ ...request, ...alpha }, switches.has("dry-run"));
   const remapped = sources.find(({ source, role }) => Object.hasOwn(options.keyMap, source) && options.keyMap[source] !== role);
   if (remapped) return yield* new UsageError({ message: `Pixel APK source ${remapped.source} must use its enrolled ${remapped.role} identity` });
+  yield* Effect.tryPromise({ try: () => verifyPixelSigningUpdater(options.targetFiles), catch: cause => new InputUnreadable({ message: String(cause) }) });
   return yield* signRelease(options);
 });
 
@@ -1169,10 +1225,15 @@ const enroll = (argv: readonly string[]) => Effect.gen(function* () {
   if (productMakefileSha256 !== reviewed.productMakefileSha256) {
     return yield* new UsageError({ message: "The Pixel enrollment applies to a different staged product makefile" });
   }
+  return yield* applyReviewedPixelEnrollment(checkout, certificate, reviewed, receipt, found.switches.has("execute"));
+});
+
+function applyReviewedPixelEnrollment(checkout: string, certificate: string, reviewed: ReturnType<typeof reviewedPixelEnrollment>, receipt: string, execute: boolean) {
   const channel = { manifestUrl: reviewed.manifestUrl, hosts: reviewed.hosts, product: Os.pinned.product,
     device: Os.pinned.device, otaCertificateSha256: reviewed.certificateSha256 };
-  return yield* enrollUpdater({ checkout, descriptor: place(PRODUCTS.Pixel10a), channel, certificate, productMakefileSha256, receipt, execute: found.switches.has("execute") });
-});
+  return enrollUpdater({ checkout, descriptor: place(PRODUCTS.Pixel10a), channel, certificate,
+    productMakefileSha256: reviewed.productMakefileSha256, receipt, execute });
+}
 
 const GATES: Readonly<Record<string, Os.Gate>> = {
   "signed-image": "SignedImage", "channel": "ChannelGate", "trust": "Trust", "selinux": "Selinux", "engine": "Engine",
@@ -1228,12 +1289,410 @@ const reviewFile = Schema.Struct({
   file: Schema.String.check(Schema.isPattern(/^aosp\/release-evidence\/[A-Za-z0-9][A-Za-z0-9_.-]*\.json$/)),
   sha256: reviewDigest,
 });
+function reviewedEvidence(root: string, reference: typeof reviewFile.Type) {
+  const file = join(root, reference.file);
+  if (sha256File(file) !== reference.sha256) throw new UsageError({ message: `The reviewed enrollment file changed: ${reference.file}` });
+  return file;
+}
+
 const executionId = Schema.String.check(Schema.isPattern(/^[1-9][0-9]{0,24}$/));
+const sha1 = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/));
+const positiveBytes = Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0));
+const objectRef = Schema.Struct({ bucket: Schema.String, object: Schema.String, generation: executionId, bytes: positiveBytes, sha256: reviewDigest });
+const protectedFile = Schema.Struct({ review: reviewFile, stored: objectRef });
+const attemptOwner = Schema.Struct({ run: executionId, attempt: executionId, signAttempt: executionId, controllerCommit: sha1 });
+const protectedSigning = Schema.Struct({ ...attemptOwner.fields, receipt: protectedFile });
+const sourceIdentity = Schema.Struct({
+  recordSha256: reviewDigest, otaSha256: reviewDigest, signedTargetsSha256: reviewDigest, fingerprint: Schema.String, payloadSha256: reviewDigest,
+});
+const historicalPacket = Schema.Struct({
+  schema: Schema.Literal("alpha-pixel-historical-qualification/v1"), signer: protectedSigning, incrementalRecord: reviewFile,
+  verification: reviewFile, publishedRelease: reviewFile,
+  fullDrills: Schema.optionalKey(Schema.Struct({ correctedRecovery: reviewFile, compilerReceipt: protectedFile, cable: reviewFile, unattended: reviewFile })),
+});
+const bootReading = Schema.Struct({
+  tag: Schema.Literal("OnAndroid"), device: Schema.Literal("stallion"), fingerprint: Schema.String,
+  slot: Schema.Literals(["SlotA", "SlotB"]), selinux: Schema.Literal("Enforcing"), flashLocked: Schema.Boolean,
+  verifiedBoot: Schema.Struct({ tag: Schema.Literal("BootRead"), booted: Schema.Literals(["Orange", "Yellow", "Green"]) }),
+});
+const fallbackSlots = Schema.Struct({ currentSlot: Schema.Literals(["SlotA", "SlotB"]), updatedUnconfirmed: Schema.Literal(true),
+  originalBootable: Schema.Literal(true), snapshot: Schema.Literal("Snapshotted") });
+const journalReading = Schema.Struct({
+  schema: Schema.Literal(1), kind: Schema.Literal("aosp-ota-update-journal"),
+  binding: Schema.Struct({ serial: Schema.String, channel: reviewDigest, installedRecord: reviewDigest, candidateRecord: reviewDigest, ota: reviewDigest }),
+  state: Schema.Struct({ phase: Schema.String, start: Schema.Struct({ originalSlot: Schema.String, installedBuild: Schema.String, candidateBuild: Schema.String }) }),
+  events: Schema.Array(Schema.Struct({ at: Schema.String, phase: Schema.String, observed: Schema.optionalKey(Schema.Unknown), note: Schema.optionalKey(Schema.String) })),
+});
+const deviceRead = Schema.Struct({ deviceSha256: reviewDigest, at: executionId, boot: bootReading, markerSha256: reviewDigest });
+const preservingRead = Schema.Struct({ before: deviceRead, after: deviceRead });
+const journalReview = Schema.Struct({ schema: Schema.Literal("alpha-private-ota-journal-review/v1"), rawSha256: reviewDigest,
+  deviceSha256: reviewDigest, journal: journalReading });
+type ReviewFile = typeof reviewFile.Type;
+type PrivateObject = typeof objectRef.Type;
+type ReadReviewed = (file: ReviewFile) => unknown;
+
+function requireHistorical(ok: unknown, label: string): asserts ok {
+  if (!ok) throw new UsageError({ message: `Historical Pixel qualification: ${label}` });
+}
+
+const signerIdentity = { ...attemptOwner.fields, commit: sha1, signerCommit: sha1, signerImageId: executionId, sdkCommit: sha1 };
+const fullSigningReceipt = Schema.Struct({
+  schema: Schema.Literal("alpha-pixel-signing/v1"), ...signerIdentity, buildAttempt: executionId, builderImageId: executionId, privateBridges: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  privateBridgeSelection: Schema.optionalKey(Schema.String), enrollment: Schema.optionalKey(Schema.Struct({ qualificationSha256: reviewDigest, receipt: objectRef })),
+  record: objectRef, ota: objectRef, targetFiles: objectRef, image: objectRef,
+});
+const historicalSigningReceipt = Schema.Struct({ schema: Schema.Literal("alpha-pixel-historical-signing/v1"), ...signerIdentity,
+  privateBridgeSelection: Schema.Literal("original-v1508-v1532"), privateBridges: Schema.Tuple([Schema.Unknown]),
+});
+
+function protectedSignerBody(raw: typeof protectedSigning.Type, read: ReadReviewed) {
+  const body = read(raw.receipt.review);
+  const receipt = Schema.decodeUnknownSync(attemptOwner)(body);
+  const ref = raw.receipt.stored;
+  const retry = raw.signAttempt === raw.attempt ? "" : `/${raw.signAttempt}`;
+  const bucket = ref.bucket === "alpha-aosp-lab-20261024-private-apks" ? "pixel-builds" :
+    ref.bucket === "alpha-aosp-lab-20261024-pixel-qualification" ? "pixel-qualification" : "";
+  requireHistorical(bucket !== "" && ref.object === `${bucket}/${raw.run}/${raw.attempt}${retry}/sign/receipt.json` &&
+    ref.sha256 === raw.receipt.review.sha256 && receipt.run === raw.run && receipt.attempt === raw.attempt &&
+    receipt.signAttempt === raw.signAttempt && receipt.controllerCommit === raw.controllerCommit, "protected signer receipt differs");
+  return body;
+}
+function protectedPixelSigner(raw: typeof protectedSigning.Type, read: ReadReviewed) {
+  return Schema.decodeUnknownSync(fullSigningReceipt)(protectedSignerBody(raw, read));
+}
+
+function preservedDevice(reading: typeof preservingRead.Type, source: string, target: string, device: string) {
+  const { before, after } = reading;
+  requireHistorical(before.deviceSha256 === device && after.deviceSha256 === device && before.markerSha256 === after.markerSha256 &&
+    BigInt(after.at) > BigInt(before.at) && before.boot.fingerprint === source && after.boot.fingerprint === target &&
+    before.boot.slot !== after.boot.slot && before.boot.flashLocked === after.boot.flashLocked &&
+    before.boot.verifiedBoot.booted === after.boot.verifiedBoot.booted, "no preserving boot on the opposite slot");
+}
+
+function reviewedJournal(reference: ReviewFile, read: ReadReviewed, source: typeof sourceIdentity.Type, target: typeof sourceIdentity.Type,
+  record: string, ota: string, channel: string, reading: typeof preservingRead.Type, phase: "Verified" | "RolledBack") {
+  const review = Schema.decodeUnknownSync(journalReview)(read(reference));
+  const { binding, state, events } = review.journal;
+  const { before, after } = reading;
+  requireHistorical(binding.serial === review.deviceSha256 && review.deviceSha256 === before.deviceSha256 && binding.channel === channel &&
+    binding.installedRecord === source.recordSha256 && binding.candidateRecord === record && binding.ota === ota &&
+    state.phase === phase && state.start.installedBuild === source.fingerprint && state.start.candidateBuild === target.fingerprint &&
+    state.start.originalSlot === before.boot.slot && events.some(event => event.phase === "Sideloading" &&
+      Schema.is(Schema.Struct({ tag: Schema.Literal("InSideload") }))(event.observed)) &&
+    events.some(event => event.phase === "Transferred"), "SDK journal is not bound to the verified archive and installation");
+  const firstBoot = events.find(event => event.phase === "AwaitingSideload" && Schema.is(bootReading)(event.observed));
+  const verified = events.find(event => event.phase === "Verified" && Schema.is(bootReading)(event.observed));
+  const initial = Schema.decodeUnknownSync(bootReading)(firstBoot?.observed);
+  requireHistorical(initial.fingerprint === before.boot.fingerprint && initial.slot === before.boot.slot,
+    "journal lacks the original Android boot");
+  if (phase === "Verified") {
+    const final = Schema.decodeUnknownSync(bootReading)(verified?.observed);
+    requireHistorical(final.fingerprint === after.boot.fingerprint && final.slot === after.boot.slot && firstBoot && verified &&
+      Number(before.at) <= Date.parse(firstBoot.at) && Date.parse(firstBoot.at) <= Date.parse(verified.at) &&
+      Date.parse(verified.at) <= Number(after.at), "journal lacks the verified target Android boot");
+  }
+  return { device: before.deviceSha256, events, binding };
+}
+
+/** Emits the SDK journal fields used in owner review, keeping the serial and command diagnostics private. */
+function reviewOtaJournal(argv: readonly string[]) {
+  return attempt(() => {
+    const found = flags(argv, { valued: ["journal", "output", "device-salt"] });
+    const [file, out, saltFile] = required(found, "journal", "output", "device-salt");
+    const bytes = readFileSync(file);
+    const journal = Schema.decodeUnknownSync(journalReading)(JSON.parse(bytes.toString("utf8")));
+    const salt = statSync(saltFile);
+    requireHistorical(salt.isFile() && salt.size === 32 && (salt.mode & 0o077) === 0, "the private lab salt must be a private 32-byte file");
+    const deviceSha256 = createHmac("sha256", readFileSync(saltFile)).update(journal.binding.serial).digest("hex");
+    const rawSha256 = createHash("sha256").update(bytes).digest("hex");
+    const events = journal.events.map(event => {
+      const observed = Schema.is(bootReading)(event.observed) ? Schema.decodeUnknownSync(bootReading)(event.observed) :
+        Schema.is(Schema.Struct({ tag: Schema.Literal("InSideload") }))(event.observed) ? { tag: "InSideload" } :
+        Schema.is(fallbackSlots)(event.observed) ? Schema.decodeUnknownSync(fallbackSlots)(event.observed) : undefined;
+      return { at: event.at, phase: event.phase, ...(observed && { observed }),
+        ...(/intentionally interrupted|interrupted by (the )?operator/i.test(event.note ?? "") && { note: "operator interrupted sideload" }) };
+    });
+    const receipt = { schema: "alpha-private-ota-journal-review/v1", rawSha256, deviceSha256,
+      journal: { ...journal, events, binding: { ...journal.binding, serial: deviceSha256 } } };
+    writeFileSync(out, JSON.stringify(receipt, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    return { output: out, deviceSha256, rawSha256 };
+  });
+}
+
+const fullPackage = Schema.Struct({ signer: protectedSigning, record: reviewFile });
+const knownSourceRecord = "0194e29e493c6412122fc8354deeda27b4e424076065d725c36b51f8a8d335ec";
+const originalDrillChannel = "f4b031fdf20f441ee6e953534bb4ea122da3911f69504088cf85fa422f9b1dc1";
+const historicalBucket = "alpha-aosp-lab-20261024-private-apks";
+const originalKnownGoodFactory = { bucket: historicalBucket, object:"pixel-builds/48471311755/1/sign/fastboot-image.zip",
+  generation:"1796909288875709",bytes:1897703026,sha256:"36a4da01c50d139dd178467906f285beebcbdbdf2a9ac0bf1251f6e25493183c" };
+const originalKnownGoodSigner = { bucket: historicalBucket, object:"pixel-builds/48471311755/1/sign/receipt.json",
+  generation:"1796909320361426",bytes:2767,sha256:"cd0493293c368488e5b3c1ab2ada7b0858f06333eb6baa83c0bfa7f8de9c53b0" };
+const factoryRollback = Schema.Struct({ mechanism: Schema.Literal("signed-known-good-factory"), before:deviceRead,
+  restored:Schema.Struct({ deviceSha256:reviewDigest,at:executionId,boot:bootReading,priorMarkerAbsent:Schema.Literal(true) }),
+  flash:Schema.Struct({ ledgerSha256:reviewDigest,verificationLedgerSha256:reviewDigest,at:executionId,finishedAt:executionId,
+    step:Schema.Literal("wipe-and-install-bound-factory"),stage:Schema.Literal("known-good"),factorySha256:reviewDigest,factoryBytes:positiveBytes,
+    sourceRecordSha256:reviewDigest,targetRecordSha256:reviewDigest,otaCertificateSha256:reviewDigest,avbPublicKeySha256:reviewDigest,
+    sourceVbmetaSha256:reviewDigest,restoredVbmetaSha256:reviewDigest,snapshot:Schema.Literal("none"),
+    signedSource:Schema.Record(Schema.String,Schema.Int),signedTarget:Schema.Record(Schema.String,Schema.Int),
+    hardwareGetvar:Schema.Record(Schema.String,Schema.NullOr(Schema.String.check(Schema.isPattern(/^(0x[\da-fA-F]+|\d+)$/)))) }) });
+
+function verifiedFactoryRollback(restore: typeof factoryRollback.Type, installed: typeof deviceRead.Type, source: typeof sourceIdentity.Type,
+  target: typeof sourceIdentity.Type) {
+  const { before, restored, flash } = restore;
+  requireHistorical(before.deviceSha256 === installed.deviceSha256 && restored.deviceSha256 === installed.deviceSha256 &&
+    before.markerSha256 === installed.markerSha256 && before.boot.fingerprint === target.fingerprint && before.boot.slot === installed.boot.slot &&
+    before.boot.verifiedBoot.booted === installed.boot.verifiedBoot.booted && before.boot.flashLocked === installed.boot.flashLocked &&
+    restored.boot.fingerprint === source.fingerprint && restored.boot.flashLocked === before.boot.flashLocked &&
+    restored.boot.verifiedBoot.booted === before.boot.verifiedBoot.booted && BigInt(installed.at) <= BigInt(before.at) &&
+    BigInt(before.at) <= BigInt(flash.at) && BigInt(flash.at) < BigInt(flash.finishedAt) && BigInt(flash.finishedAt) < BigInt(restored.at),
+    "known-good factory recovery requires the verified public target boot followed by the restored retained release on this spare");
+  requireHistorical(flash.factorySha256 === originalKnownGoodFactory.sha256 && flash.factoryBytes === originalKnownGoodFactory.bytes &&
+    flash.sourceRecordSha256 === target.recordSha256 && flash.targetRecordSha256 === source.recordSha256 &&
+    flash.sourceVbmetaSha256 === "ca8c4ba2006ddce93ee6e5b466245bdb137d6ac0e41848b7a22a9d10640d1419" &&
+    flash.restoredVbmetaSha256 === "384a0c8dfae4be390bbe8902802ef75f0b7ef3a60e641efdf453b67d8cdf0517" &&
+    flash.otaCertificateSha256 === Os.pinned.certificate && flash.avbPublicKeySha256 === Os.pinned.avb &&
+    flash.ledgerSha256 !== flash.verificationLedgerSha256, "known-good factory or separate verified AVB boot differs");
+  const locations = ["0","1","2","3","4"];
+  requireHistorical([flash.signedSource,flash.signedTarget,flash.hardwareGetvar].every(r => Object.keys(r).sort().join() === locations.join()) &&
+    locations.every(k => flash.signedSource[k] === 1791158400 && flash.signedTarget[k] === flash.signedSource[k] &&
+      (flash.hardwareGetvar[k] === null || BigInt(flash.hardwareGetvar[k]) <= BigInt(flash.signedTarget[k]))),
+    "known-good factory may not lower an installed rollback floor");
+}
+
+const knownPublicFull = "5dc1957565831ce6358bd0465d87bb9869ebf8fc063672d1e32351f0e7cd2bc2";
+
+function historicalQualification(purpose: "fleet" | "qualification", approval: {
+  readonly knownGood: ReviewFile; readonly manifest: ReviewFile; readonly publication: { run: string; attempt: string; commit: string };
+  readonly evidence: Readonly<Record<string, ReviewFile>>;
+}, packetRef: ReviewFile, read: ReadReviewed, manifest: { readonly sha256: string; readonly buildFingerprint: string; readonly buildTimestamp: number }) {
+  requireHistorical(approval.manifest.sha256 === "780da344e2d6ac82c1f3f30e427f71c92cc7fab938ab00c077cff213ae77bd1c" &&
+    approval.publication.run === "48788653797" && approval.publication.attempt === "1" &&
+    approval.publication.commit === "ec4b6ef2ebd4099dd1add969220b5e7264d752f3", "original public v1532 publisher and full manifest are required");
+  const packet = Schema.decodeUnknownSync(historicalPacket)(read(packetRef));
+  const body = protectedSignerBody(packet.signer, read);
+  const schema = Schema.decodeUnknownSync(Schema.Struct({ schema: Schema.String }))(body).schema;
+  const signer = schema === "alpha-pixel-historical-signing/v1"
+    ? Schema.decodeUnknownSync(historicalSigningReceipt, { onExcessProperty: "error" })(body)
+    : Schema.decodeUnknownSync(fullSigningReceipt)(body);
+  if (signer.schema === "alpha-pixel-historical-signing/v1") requireHistorical(signer.commit === signer.controllerCommit, "the retained pair must be admitted on the protected controller revision");
+  requireHistorical(packet.signer.receipt.stored.bucket === "alpha-aosp-lab-20261024-private-apks", "historical delta requires the protected production signer");
+  const source = Schema.decodeUnknownSync(readReleaseSchema)(read(approval.knownGood));
+  const target = Schema.decodeUnknownSync(readReleaseSchema)(read(packet.publishedRelease));
+  const delta = Schema.decodeUnknownSync(readReleaseSchema)(read(packet.incrementalRecord));
+  const proof = Schema.decodeUnknownSync(Schema.Struct({
+    schema: Schema.Literal("alpha-pixel-bridge-verification/v1"), source: sourceIdentity, target: sourceIdentity, bridge: sourceIdentity,
+    avbPublicKeySha256: reviewDigest, otaCertificateSha256: reviewDigest, minorVersion: positiveBytes, blockSize: Schema.Literal(4096),
+    partitions: Schema.Array(Schema.Struct({ name: Schema.String, prior: imageDigest, target: imageDigest, sourceOperations: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+      extents: Schema.Record(Schema.String, Schema.Struct({ start: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)), blocks: positiveBytes })) })),
+  }))(read(packet.verification));
+  const checkIdentity = (observed: typeof sourceIdentity.Type, release: typeof readReleaseSchema.Type, ref: ReviewFile) =>
+    observed.recordSha256 === ref.sha256 && observed.fingerprint === release.build.fingerprint &&
+    observed.signedTargetsSha256 === release.artifacts.signedTargetFiles.sha256 && observed.otaSha256 === release.artifacts.ota.sha256 &&
+    observed.payloadSha256 === release.payload.sha256 && release.certificates.releasekey === Os.pinned.certificate &&
+    release.verifiedBoot.publicKeySha256 === Os.pinned.avb;
+  requireHistorical(checkIdentity(proof.source, source, approval.knownGood) && checkIdentity(proof.target, target, packet.publishedRelease) &&
+    checkIdentity(proof.bridge, delta, packet.incrementalRecord) && target.build.fingerprint === manifest.buildFingerprint &&
+    Number(target.build.dateUtc) === manifest.buildTimestamp && proof.target.otaSha256 === manifest.sha256 &&
+    proof.bridge.fingerprint === proof.target.fingerprint && proof.bridge.signedTargetsSha256 === proof.target.signedTargetsSha256 &&
+    delta.artifacts.ota.type === "incremental" && source.artifacts.ota.type === "full" && target.artifacts.ota.type === "full" &&
+    delta.artifacts.ota.incrementalFrom?.sha256 === proof.source.signedTargetsSha256 && delta.payload.metadata["pre-build"] === proof.source.fingerprint &&
+    proof.otaCertificateSha256 === Os.pinned.certificate && proof.avbPublicKeySha256 === Os.pinned.avb,
+  "retained source, canonical target and transport records do not match");
+  requireHistorical(signer.privateBridgeSelection === "original-v1508-v1532" || signer.privateBridgeSelection === "field-and-original",
+    "the protected signer did not request the original historical pair");
+  const entries = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+    sourceRecord: objectRef, sourceTargets: objectRef, sourceOta: objectRef, targetFiles: objectRef,
+    targetRecord: objectRef, targetOta: objectRef, ota: objectRef, record: objectRef, verification: objectRef,
+  })))(signer.privateBridges);
+  const prior = reviewedBridgeSources.sources.find(row => row.targetFiles.sha256 === reviewedBridgeSources.retainedPair.source);
+  const next = reviewedBridgeSources.sources.find(row => row.targetFiles.sha256 === reviewedBridgeSources.retainedPair.target);
+  requireHistorical(prior && next, "original source and target must be registered");
+  const matches = entries.filter(e => isDeepStrictEqual(e.sourceRecord, prior.record) && isDeepStrictEqual(e.sourceTargets, prior.targetFiles) &&
+    isDeepStrictEqual(e.sourceOta, prior.ota) && isDeepStrictEqual(e.targetRecord, next.record) && isDeepStrictEqual(e.targetFiles, next.targetFiles) &&
+    isDeepStrictEqual(e.targetOta, next.ota) && e.sourceRecord.sha256 === proof.source.recordSha256 && e.targetRecord.sha256 === proof.target.recordSha256 &&
+    e.sourceTargets.sha256 === proof.source.signedTargetsSha256 && e.targetFiles.sha256 === proof.target.signedTargetsSha256 &&
+    e.sourceOta.sha256 === proof.source.otaSha256 && e.targetOta.sha256 === manifest.sha256);
+  const bridge = matches[0];
+  requireHistorical(bridge && matches.length === 1 && bridge.record.sha256 === packet.incrementalRecord.sha256 &&
+    bridge.ota.sha256 === proof.bridge.otaSha256 && bridge.ota.bytes === delta.artifacts.ota.sizeBytes &&
+    bridge.verification.sha256 === packet.verification.sha256, "protected signer did not record this exact private incremental");
+  const owner = [signer.run, signer.attempt, ...(signer.attempt === signer.signAttempt ? [] : [signer.signAttempt])];
+  const attemptKey = createHash("sha256").update(owner.join(":")).digest("hex").slice(0, 32);
+  const prefix = `private/pixel-bridges/${proof.source.signedTargetsSha256}/${proof.target.signedTargetsSha256}/${attemptKey}/`;
+  for (const [ref, name] of [[bridge.ota, "incremental.zip"], [bridge.record, "incremental.json"], [bridge.verification, "verification.json"]] as const) {
+    requireHistorical(ref.bucket === "alpha-aosp-lab-20261024-private-apks" && ref.object === prefix + name, "wrong protected bridge namespace or attempt");
+  }
+  const identities = proof.partitions.map(p => [p.name, p.prior.sizeBytes, p.prior.sha256, p.target.sizeBytes, p.target.sha256].join("\t")).sort();
+  requireHistorical(createHash("sha256").update(identities.join("\n") + "\n").digest("hex") === "1b6ccd5ee0b9ec3a98a63ecaeafa9d3111f587d7ae74773c501f92c0ae9596f1" &&
+    proof.partitions.some(p => p.sourceOperations > 0), "source and target partition identities differ from the published full packages");
+  const dynamic = ["product", "system", "system_dlkm", "system_ext", "vendor", "vendor_dlkm"];
+  requireHistorical(proof.partitions.filter(p => dynamic.includes(p.name)).every(p =>
+    ["hash_tree_data_extent", "hash_tree_extent", "fec_data_extent", "fec_extent"].every(key => {
+      const extent = p.extents[key];
+      return extent && extent.start + extent.blocks <= p.target.sizeBytes / proof.blockSize;
+    })), "protected verification lacks bounded canonical verity on a dynamic partition");
+  const drill = (name: string) => read(approval.evidence[name]);
+  const signed = Schema.decodeUnknownSync(Schema.Struct({ drill: Schema.Literal("signed-update"), result: Schema.Literal("passed"),
+    journal: reviewFile, device: preservingRead }))(drill("signed-update"));
+  const device = signed.device.before.deviceSha256;
+  preservedDevice(signed.device, proof.source.fingerprint, proof.target.fingerprint, device);
+  const applied = reviewedJournal(signed.journal, read, proof.source, proof.target, proof.bridge.recordSha256, bridge.ota.sha256, originalDrillChannel, signed.device, "Verified");
+  const interrupted = Schema.decodeUnknownSync(Schema.Struct({ drill: Schema.Literal("interrupted-update"), result: Schema.Literal("passed"),
+    journal: reviewFile, returned: deviceRead }))(drill("interrupted-update"));
+  requireHistorical(interrupted.journal.sha256 === signed.journal.sha256 && interrupted.returned.deviceSha256 === device &&
+    interrupted.returned.markerSha256 === signed.device.before.markerSha256 && interrupted.returned.boot.fingerprint === proof.source.fingerprint &&
+    interrupted.returned.boot.slot === signed.device.before.boot.slot && applied.events.some((event, i) => event.phase === "AwaitingSideload" &&
+    event.note === "operator interrupted sideload" && Date.parse(event.at) <= Number(interrupted.returned.at) &&
+    applied.events.slice(i + 1).some(after => after.phase === "Sideloading" && Number(interrupted.returned.at) <= Date.parse(after.at))),
+  "interruption was not observed and resumed on the retained installation");
+  const rollback = Schema.decodeUnknownSync(Schema.Struct({ drill:Schema.Literal("compatible-rollback"),result:Schema.Literal("passed"),
+    recovery:Schema.Union([factoryRollback,Schema.Struct({mechanism:Schema.Literal("unconfirmed-slot"),journal:reviewFile,returned:deviceRead})]) }))(drill("compatible-rollback")).recovery;
+  if (rollback.mechanism === "signed-known-good-factory") {
+    verifiedFactoryRollback(rollback, signed.device.after, proof.source, proof.target);
+  } else {
+    const reverted = reviewedJournal(rollback.journal, read, proof.source, proof.target, proof.bridge.recordSha256, bridge.ota.sha256, originalDrillChannel, signed.device, "RolledBack");
+    const reverting = reverted.events.findIndex(e => e.phase === "FallingBack" && Schema.is(fallbackSlots)(e.observed) &&
+      e.observed.currentSlot !== rollback.returned.boot.slot);
+    requireHistorical(reverting >= 0 && reverted.events.slice(0,reverting).some(e => e.phase === "Transferred") &&
+      !reverted.events.some(e => e.phase === "Verified") && rollback.returned.deviceSha256 === device && rollback.returned.markerSha256 === signed.device.before.markerSha256 &&
+      rollback.returned.boot.fingerprint === proof.source.fingerprint && rollback.returned.boot.slot === signed.device.before.boot.slot &&
+      reverted.events.slice(reverting + 1).some(e => e.phase === "RolledBack" && Schema.is(bootReading)(e.observed) && e.observed.fingerprint === proof.source.fingerprint &&
+        e.observed.slot === rollback.returned.boot.slot && Date.parse(e.at) <= Number(rollback.returned.at)), "no observed rollback to the retained slot and data");
+  }
+  const stock = Schema.decodeUnknownSync(Schema.Struct({ drill: Schema.Literal("stock-recovery"), result: Schema.Literal("passed"),
+    device: Schema.Literal("stallion"), deviceSha256: reviewDigest, sourceRelease: Schema.Literal("alpha-v1508"), reviewedStockReceiptSha256: reviewDigest,
+    factory: Schema.Struct({ sha256: reviewDigest, buildId: Schema.Literal("CP3A.261005.005") }),
+    returnedToStock: Schema.Struct({ observedAt: Schema.String, fingerprint: Schema.String, bootComplete: Schema.Literal(true),
+      verifiedBootDigest: reviewDigest, sdkObserved: bootReading, sdkProblems: Schema.Array(Schema.String) }), sourceEvidence: Schema.Record(Schema.String, reviewDigest),
+  }))(drill("stock-recovery"));
+  const stockLogs = Object.keys(stock.sourceEvidence);
+  requireHistorical(stock.factory.sha256 === Os.stockFactoryImage && stock.deviceSha256 === device && stock.returnedToStock.sdkProblems.length === 0 &&
+    stockLogs.some(name => name.startsWith("stock-flash-")) && stockLogs.some(name => name.startsWith("stock-verify-")) &&
+    Number.isFinite(Date.parse(stock.returnedToStock.observedAt)) && stock.returnedToStock.fingerprint === stock.returnedToStock.sdkObserved.fingerprint &&
+    /^google\/stallion\/stallion:17\/CP3A\.261005\.005\/[0-9]+:user\/release-keys$/.test(stock.returnedToStock.fingerprint),
+    "stock recovery receipt does not show the pinned factory and observed stock boot");
+  const signers = [packet.signer];
+  const objects = [packet.signer.receipt.stored, bridge.record, bridge.ota, bridge.verification];
+  if (rollback.mechanism === "signed-known-good-factory") objects.push(originalKnownGoodSigner, originalKnownGoodFactory);
+  if (purpose === "fleet") verifyHistoricalFullDrills(packet.fullDrills, read, device, signers, objects);
+  requireHistorical(Os.qualifiesRetainedBridge({ sourceRecord: proof.source.recordSha256, targetRecord: proof.target.recordSha256,
+    publicFull: manifest.sha256, appliedArchive: bridge.ota.sha256, protectedSigner: true, partitionsVerified: true,
+    preservingInstall: true, physicalDrills: true, slotRollback: rollback.mechanism === "unconfirmed-slot",
+    wipedKnownGoodFactory: rollback.mechanism === "signed-known-good-factory", correctedCableFull: Boolean(packet.fullDrills) && purpose === "fleet",
+    unattendedFull: Boolean(packet.fullDrills) && purpose === "fleet" }, purpose === "fleet"), "this historical application is not authorized");
+  const uniqueSigners = [...new Map(signers.map(s => [s.receipt.review.sha256, s])).values()];
+  const uniqueObjects = [...new Map(objects.map(o => [[o.bucket, o.object, o.generation].join("/"), o])).values()];
+  return { signers: uniqueSigners.map(s => ({ run: s.run, attempt: s.attempt, signAttempt: s.signAttempt, controllerCommit: s.controllerCommit,
+    receiptSha256: s.receipt.review.sha256, qualification: s.receipt.stored.bucket !== "alpha-aosp-lab-20261024-private-apks" })), objects: uniqueObjects };
+}
+
+const imageDigest = Schema.Struct({ sizeBytes: positiveBytes, sha256: reviewDigest });
+const observedArtifact = Schema.Struct({ ...objectRef.fields, observedBytes: positiveBytes, observedSha256: reviewDigest });
+const readReleaseSchema = Schema.Struct({
+  build: Schema.Struct({ fingerprint: Schema.String, dateUtc: Schema.String }), certificates: Schema.Struct({ releasekey: reviewDigest }),
+  verifiedBoot: Schema.Struct({ publicKeySha256: reviewDigest }), payload: Schema.Struct({ sha256: reviewDigest, metadata: Schema.Record(Schema.String, Schema.String) }),
+  downgradeAllowed: Schema.Literal(false),
+  artifacts: Schema.Struct({ signedTargetFiles: imageDigest, ota: Schema.Struct({ ...imageDigest.fields, type: Schema.Literals(["full", "incremental"]),
+    incrementalFrom: Schema.NullOr(Schema.Struct({ sha256: reviewDigest })) }) }),
+});
+
+function verifyHistoricalFullDrills(full: typeof historicalPacket.Type["fullDrills"], read: ReadReviewed, device: string,
+  signers: (typeof protectedSigning.Type)[], objects: PrivateObject[]) {
+  requireHistorical(full && full.cable.sha256 !== full.unattended.sha256, "fleet enrollment needs separate full cable and unattended observations");
+  const attestation = Schema.decodeUnknownSync(Schema.Struct({
+    qualificationBasis: Schema.Literal("protected-compiler"), qualified: Schema.Literal(true), oldEngine: Schema.Literal(false), fingerprint: Schema.String, run: executionId,
+    signReceiptSha256: reviewDigest, buildReceiptSha256: reviewDigest, vendorBootSha256: reviewDigest, otaVendorBootSha256: reviewDigest,
+    patchManifestSha256: Schema.Literal("70e9c48da2223116ea256e5fc5ec5a05e26791c9675317b107aeadf5e8f655a7"),
+    patchSha256: Schema.Literal("4d66038bd4ffcbbea2facd7e8db632fc8970cd6582ab62cf4bba42c0f8accc17"),
+    compiledSourceSha256: Schema.Literal("4446c2868409fa0f73834a9fe63cfd7d6a3308be61d3271de70fcdd231712625"), sdkCommit: sha1, alphaCommit: sha1,
+    engine: Schema.Struct({ elfSha256: reviewDigest, textSha256: reviewDigest, gnuBuildId: Schema.String.check(Schema.isPattern(/^[0-9a-f]{32,64}$/)),
+      mappingDiagnostic: Schema.Literal(true), sideloadMain: Schema.Literal(true) }),
+    symbolsSha256: reviewDigest, codeReferences: Schema.Array(Schema.Struct({ symbol: Schema.String, pc: Schema.String, instruction: Schema.String })),
+    compilerObjects: Schema.Struct({ symbols: observedArtifact, postinstallSource: observedArtifact }),
+    archives: Schema.Struct({ factory: observedArtifact, signedTargetFiles: observedArtifact, ota: observedArtifact, compilerTargetFiles: observedArtifact }),
+  }))(read(full.correctedRecovery));
+  requireHistorical(attestation.engine.elfSha256 !== "02a0f5bc2e9df6a514fd07d5012d7196b3203609488d515f5eb1d800402b3dce" &&
+    attestation.otaVendorBootSha256 === attestation.vendorBootSha256, "full cable source recovery is uncorrected");
+  const common = { from: fullPackage, to: fullPackage, device: preservingRead };
+  const cable = Schema.decodeUnknownSync(Schema.Struct({ ...common, mechanism: Schema.Literal("recovery-sideload-full"),
+    journal: reviewFile, channel: reviewFile, recoveryAttestationSha256: reviewDigest }))(read(full.cable));
+  const automatic = Schema.decodeUnknownSync(Schema.Struct({ ...common, mechanism: Schema.Literal("android-scheduled-update-engine-full"),
+    enrollment: reviewFile, systemJob: Schema.Struct({ component: Schema.Literal("ai.eliza.systemupdater/.SystemUpdateJob"), jobId: Schema.Literal(20851),
+      schedulerStartedAt: executionId, engineCompletedAt: executionId, archiveSha256: reviewDigest, manifestUrl: Schema.String,
+      schedulerHistorySha256: reviewDigest, originTransferLogSha256: reviewDigest, engineStatusEvidenceSha256: reviewDigest,
+      enteredRecovery: Schema.Literal(false), manuallyRequested: Schema.Literal(false), engineStatus: Schema.Literal("UPDATED_NEED_REBOOT") }),
+  }))(read(full.unattended));
+  const packageIdentity = (value: typeof fullPackage.Type) => {
+    const signer = protectedPixelSigner(value.signer, read);
+    const record = Schema.decodeUnknownSync(readReleaseSchema)(read(value.record));
+    requireHistorical(record.artifacts.ota.type === "full" && record.artifacts.ota.incrementalFrom === null &&
+      record.payload.metadata["ota-type"] === "AB" && record.payload.metadata["post-build"] === record.build.fingerprint &&
+      record.payload.metadata["post-timestamp"] === record.build.dateUtc && !["ota-wipe", "ota-downgrade", "spl-downgrade", "pre-build"].some(k => Object.hasOwn(record.payload.metadata,k)) &&
+      signer.record.sha256 === value.record.sha256 && signer.ota.sha256 === record.artifacts.ota.sha256 &&
+      signer.ota.bytes === record.artifacts.ota.sizeBytes && signer.targetFiles.sha256 === record.artifacts.signedTargetFiles.sha256 &&
+      record.certificates.releasekey === Os.pinned.certificate && record.verifiedBoot.publicKeySha256 === Os.pinned.avb,
+    "full physical drill is not bound to the protected signed package");
+    signers.push(value.signer);
+    objects.push(value.signer.receipt.stored, signer.record, signer.ota);
+    return { signer, build: record.build, fingerprint: record.build.fingerprint, recordSha256: value.record.sha256,
+      otaSha256: signer.ota.sha256, signedTargetsSha256: signer.targetFiles.sha256, payloadSha256: record.payload.sha256 };
+  };
+  const compiler = Schema.decodeUnknownSync(Schema.Struct({ schema: Schema.Literal("alpha-pixel-build/v1"), run: executionId, attempt: executionId,
+    buildAttempt: executionId, commit: sha1, sdkCommit: sha1, targetFiles: objectRef, recoveryEvidence: Schema.Struct({ symbols: objectRef, postinstallSource: objectRef }) }))(read(full.compilerReceipt.review));
+  const from = packageIdentity(cable.from);
+  const to = packageIdentity(cable.to);
+  const objectMatches = (observed: typeof observedArtifact.Type, expected: PrivateObject) => observed.observedBytes === expected.bytes &&
+    observed.observedSha256 === expected.sha256 && observed.sha256 === expected.sha256 && observed.bytes === expected.bytes &&
+    observed.bucket === expected.bucket && observed.object === expected.object && observed.generation === expected.generation;
+  const prefix = from.signer.ota.bucket === "alpha-aosp-lab-20261024-pixel-qualification" ? "pixel-qualification" : "pixel-builds";
+  const retry = compiler.buildAttempt === compiler.attempt ? "" : "/" + compiler.buildAttempt;
+  requireHistorical(compiler.run === from.signer.run && compiler.attempt === from.signer.attempt && compiler.buildAttempt === from.signer.buildAttempt &&
+    compiler.commit === from.signer.commit && compiler.sdkCommit === from.signer.sdkCommit && full.compilerReceipt.review.sha256 === attestation.buildReceiptSha256 &&
+    full.compilerReceipt.stored.sha256 === attestation.buildReceiptSha256 && full.compilerReceipt.stored.bucket === cable.from.signer.receipt.stored.bucket &&
+    full.compilerReceipt.stored.object === `${prefix}/${compiler.run}/${compiler.attempt}${retry}/build/receipt.json` &&
+    objectMatches(attestation.archives.compilerTargetFiles, compiler.targetFiles) &&
+    objectMatches(attestation.compilerObjects.symbols, compiler.recoveryEvidence.symbols) && objectMatches(attestation.compilerObjects.postinstallSource, compiler.recoveryEvidence.postinstallSource) &&
+    attestation.symbolsSha256 === compiler.recoveryEvidence.symbols.sha256 && attestation.compiledSourceSha256 === compiler.recoveryEvidence.postinstallSource.sha256 &&
+    attestation.codeReferences.some(r => r.symbol.includes("PostinstallRunnerAction") && r.symbol.includes("PerformAction") &&
+      /^0x[0-9a-f]+$/.test(r.pc) && (r.instruction === "ADR" || r.instruction === "ADRP+ADD")), "missing protected corrected compiler and executable evidence");
+  objects.push(full.compilerReceipt.stored);
+  requireHistorical(cable.recoveryAttestationSha256 === full.correctedRecovery.sha256 && cable.from.signer.receipt.review.sha256 === attestation.signReceiptSha256 &&
+    from.signer.commit === attestation.alphaCommit && from.signer.sdkCommit === attestation.sdkCommit && from.signer.run === attestation.run &&
+    attestation.fingerprint === from.fingerprint && ([[attestation.archives.factory,from.signer.image],
+    [attestation.archives.signedTargetFiles,from.signer.targetFiles], [attestation.archives.ota,from.signer.ota]] as const).every(([a,b]) => objectMatches(a,b)) &&
+    BigInt(to.build.dateUtc) > BigInt(from.build.dateUtc), "wrong corrected recovery source for cable-full observation");
+  preservedDevice(cable.device, from.fingerprint, to.fingerprint, device);
+  Schema.decodeUnknownSync(Schema.Struct({ product: Schema.Literal("alpha_stallion_phone"), device: Schema.Literal("stallion"),
+    otaCertificateSha256: Schema.Literal(Os.pinned.certificate), avbPublicKeySha256: Schema.Literal(Os.pinned.avb),
+    downgradeAllowed: Schema.Literal(false) }))(read(cable.channel));
+  reviewedJournal(cable.journal, read, from, to, to.recordSha256, to.otaSha256, cable.channel.sha256, cable.device, "Verified");
+  const autoFrom = packageIdentity(automatic.from);
+  const autoTo = packageIdentity(automatic.to);
+  const enrolled = autoFrom.signer.enrollment?.receipt;
+  const sourceReceipt = automatic.from.signer.receipt.stored;
+  const buildPrefix = sourceReceipt.object.split("/").slice(0, 3).join("/") +
+    (autoFrom.signer.buildAttempt === autoFrom.signer.attempt ? "" : "/" + autoFrom.signer.buildAttempt);
+  requireHistorical(enrolled && enrolled.bucket === sourceReceipt.bucket && enrolled.object === buildPrefix + "/build/enrollment.json" &&
+    automatic.enrollment.sha256 === enrolled.sha256, "scheduled updater source lacks its protected enrollment receipt");
+  const applied = Schema.decodeUnknownSync(Schema.Struct({ outcome: Schema.Literal("EnrollmentWritten"), product: Schema.Literal("alpha_stallion_phone"),
+    device: Schema.Literal("stallion"), productMakefileBefore: reviewDigest, manifestUrl: Schema.String, otaCertificateSha256: Schema.Literal(Os.pinned.certificate) }))(read(automatic.enrollment));
+  const manifestUrl = applied.manifestUrl === Os.pinned.manifest ? applied.manifestUrl : privateQualificationManifest(applied.manifestUrl);
+  requireHistorical(automatic.systemJob.manifestUrl === manifestUrl, "scheduled updater observed a different feed from the enrolled source");
+  objects.push(enrolled);
+  preservedDevice(automatic.device, autoFrom.fingerprint, autoTo.fingerprint, device);
+  requireHistorical(BigInt(autoTo.build.dateUtc) > BigInt(autoFrom.build.dateUtc) && automatic.systemJob.archiveSha256 === autoTo.otaSha256 &&
+    BigInt(automatic.device.before.at) <= BigInt(automatic.systemJob.schedulerStartedAt) &&
+    BigInt(automatic.systemJob.schedulerStartedAt) < BigInt(automatic.systemJob.engineCompletedAt) &&
+    BigInt(automatic.systemJob.engineCompletedAt) <= BigInt(automatic.device.after.at) &&
+    (BigInt(automatic.device.after.at) < BigInt(cable.device.before.at) || BigInt(cable.device.after.at) < BigInt(automatic.device.before.at)),
+  "unattended update_engine evidence does not identify a separate complete full update");
+}
+
 const approvalFields = {
   schema: Schema.Literal(1), ledger: reviewFile, knownGood: reviewFile, manifest: reviewFile,
   sourceLockSha256: reviewDigest, productMakefileSha256: reviewDigest,
   publication: Schema.Struct({ run: executionId, attempt: executionId, commit: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)) }),
-  evidence: Schema.Record(Schema.String, reviewFile),
+  evidence: Schema.Record(Schema.String, reviewFile), historicalApply: Schema.optionalKey(reviewFile),
 };
 const readEnrollmentApproval = Schema.decodeUnknownSync(Schema.Struct(approvalFields), { onExcessProperty: "error" });
 const readQualificationApproval = Schema.decodeUnknownSync(Schema.Struct({
@@ -1277,11 +1736,7 @@ function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") 
     throw new UsageError({ message: qualification === undefined ? "The Pixel enrollment must link each gate and every physical drill to reviewed evidence"
       : "The private Pixel qualification must link all four physical drills to reviewed evidence" });
   }
-  const reviewed = (reference: typeof approval.ledger) => {
-    const file = join(root, reference.file);
-    if (sha256File(file) !== reference.sha256) throw new UsageError({ message: `The reviewed enrollment file changed: ${reference.file}` });
-    return file;
-  };
+  const reviewed = (reference: typeof approval.ledger) => reviewedEvidence(root, reference);
   const ledgerFile = reviewed(approval.ledger);
   const releaseFile = reviewed(approval.knownGood);
   const manifestFile = reviewed(approval.manifest);
@@ -1330,7 +1785,7 @@ function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") 
       throw new UsageError({ message: "The replayed private qualification does not show four disabled-device drills and an applied public release" });
     }
     const publishesBaseline = manifest.buildTimestamp === baseline.build;
-    const appliedEvidence = qualification.publishedRelease;
+    const appliedEvidence = qualification.publishedRelease ?? (approval.historicalApply && Schema.decodeUnknownSync(historicalPacket)(load(reviewed(approval.historicalApply))).publishedRelease);
     if (publishesBaseline && (release.build.fingerprint !== manifest.buildFingerprint || release.artifacts.ota.sha256 !== manifest.sha256)) {
       throw new UsageError({ message: "The public baseline publication differs from the retained known-good record" });
     }
@@ -1346,12 +1801,24 @@ function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") 
   } else if (!Os.qualifiedForEnrollment(state, baseline, manifest.buildTimestamp)) {
     throw new UsageError({ message: "The replayed enrollment does not qualify the known-good image and the OTA applied during qualification" });
   }
+  const historical = approval.historicalApply && historicalQualification(purpose, approval, approval.historicalApply,
+    ref => load(reviewed(ref)), manifest);
+  if (!historical && approval.knownGood.sha256 === knownSourceRecord && manifest.sha256 === knownPublicFull) {
+    const actual = Schema.decodeUnknownSync(Schema.Struct({ journal: reviewFile }))(load(reviewed(approval.evidence["signed-update"])));
+    const journal = Schema.decodeUnknownSync(journalReview)(load(reviewed(actual.journal))).journal;
+    requireHistorical(journal.state.phase === "Verified" && journal.binding.installedRecord === knownSourceRecord &&
+      journal.binding.ota === knownPublicFull && journal.binding.candidateRecord === "dea12da8a177c8b1826f217ae1bf2b865fb3d9f2ae66ab4bdd90238ce430a813" &&
+      journal.state.start.installedBuild === release.build.fingerprint && journal.state.start.candidateBuild === manifest.buildFingerprint && journal.events.some(event =>
+        event.phase === "Verified" && Schema.is(bootReading)(event.observed) && event.observed.fingerprint === manifest.buildFingerprint &&
+        event.observed.slot !== journal.state.start.originalSlot), "canonical v1532 full was never verified on this spare");
+  }
   const sourceLock = Schema.decodeUnknownSync(Schema.Struct({ sourceLock: Schema.Struct({ sha256: reviewDigest }) }))(load(join(root, RELEASE)));
   if (sourceLock.sourceLock.sha256 !== approval.sourceLockSha256) throw new UsageError({ message: "The Pixel enrollment applies to a different source lock" });
   return {
     qualificationSha256: createHash("sha256").update(bytes).digest("hex"), productMakefileSha256: approval.productMakefileSha256,
     manifestFile, manifestUrl, hosts, certificateSha256: profile.certificate,
     publishRun: approval.publication.run, publishAttempt: approval.publication.attempt, publishCommit: approval.publication.commit,
+    ...(historical && { historical }),
   };
 }
 
@@ -1359,6 +1826,66 @@ function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") 
 export const reviewedPixelEnrollment = (root: string) => reviewedPixelRelease(root, "fleet");
 /** Replays the disabled-device drills and their reviewed private qualification approval. */
 export const reviewedPixelQualification = (root: string) => reviewedPixelRelease(root, "qualification");
+
+const fieldApproval = Schema.Struct({
+  schema: Schema.Literal(1), tag: Schema.String, publication: reviewFile, evidence: Schema.NonEmptyArray(reviewFile),
+});
+const fieldFingerprint = Schema.String.check(Schema.isPattern(/^Alpha\/alpha_stallion_phone\/stallion:17\/[A-Za-z0-9._-]+\/alpha\.[1-9][0-9]*\.[1-9][0-9]*:user\/release-keys$/));
+const fieldSource = Schema.Struct({ fingerprint: fieldFingerprint, versionCode: Schema.Literal(37), sha256: reviewDigest });
+const productionFieldBundle = Schema.Struct({
+  schema: Schema.Literal("alpha-release-bundle/v1"), version: Schema.Int, pixel: Schema.Struct({ fingerprint: Schema.String, buildNumber: Schema.String }),
+  ota: Schema.Struct({ sha256: reviewDigest }), signedRecord: Schema.Struct({ sha256: reviewDigest }),
+  systemUpdater: Schema.Struct({ packageName: Schema.Literal("ai.eliza.systemupdater"), versionCode: Schema.Int,
+    certificateSha256: reviewDigest, sha256: reviewDigest, bytes: Schema.Int }),
+});
+const fieldObservation = Schema.Struct({
+  schema: Schema.Literal(1), source: fieldSource, previousInput: Schema.Struct({
+    keyboard: Schema.Struct({ theme: Schema.Literal(3) }), navigation: Schema.Literal("0"),
+  }), installedUpdaterSha256: reviewDigest,
+  confirmation: Schema.Literal("OwnerConfirmed"), osInstall: Schema.Literal("NativeUnattended"),
+  targetFingerprint: Schema.String, appliedOtaSha256: reviewDigest, markerBefore: reviewDigest, markerAfter: reviewDigest,
+  input: Schema.Struct({ stage: Schema.Literal("public-launcher-ask-input"), ok: Schema.Literal(true), fingerprint: fieldFingerprint,
+    activeIme: Schema.String, keyboard: Schema.Struct({ theme: Schema.Literal(4) }),
+    navigation: Schema.Literal("2"), promptSubmitted: Schema.Literal(true), buttonAboveKeyboard: Schema.Literal(true) }),
+});
+
+/** Derives the field offer from the public production bundle and the reviewed physical result for each admitted source. */
+export function reviewedFieldUpdater(root: string) {
+  const approvalFile = join(root, "aosp/pixel10a-field-update.json");
+  if (!existsSync(approvalFile)) return undefined;
+  const approval = Schema.decodeUnknownSync(fieldApproval)(JSON.parse(readFileSync(approvalFile, "utf8")));
+  const load = (ref: typeof reviewFile.Type): unknown => JSON.parse(readFileSync(reviewedEvidence(root, ref), "utf8"));
+  const published = Schema.decodeUnknownSync(productionFieldBundle)(load(approval.publication));
+  const updater = published.systemUpdater;
+  const descriptor = Schema.decodeUnknownSync(Schema.Struct({ signer: Schema.Struct({ platformCertificateSha256: reviewDigest }) }))(
+    JSON.parse(readFileSync(join(root, RELEASE), "utf8")));
+  if (!publicProductionFingerprint(published.pixel.fingerprint) || !/^alpha\.[1-9][0-9]*\.[1-9][0-9]*$/.test(published.pixel.buildNumber) ||
+      !published.pixel.fingerprint.endsWith("/" + published.pixel.buildNumber + ":user/release-keys") || published.version <= 0 ||
+      (approval.tag !== "alpha-v" + published.version && approval.tag !== "alpha-os-" + published.pixel.buildNumber) || updater.versionCode <= 37 || updater.versionCode > 2147483647 ||
+      updater.bytes <= 0 || updater.bytes > (16 << 20) || updater.certificateSha256 !== descriptor.signer.platformCertificateSha256) {
+    throw new UsageError({ message: "The field offer requires an enrolled production Pixel updater" });
+  }
+  const sources = approval.evidence.map(ref => {
+    const result = Schema.decodeUnknownSync(fieldObservation)(load(ref));
+    if (result.source.fingerprint === result.targetFingerprint ||
+        result.installedUpdaterSha256 !== updater.sha256 || result.targetFingerprint !== published.pixel.fingerprint || result.input.fingerprint !== result.targetFingerprint ||
+        result.appliedOtaSha256 !== published.ota.sha256 || result.markerBefore !== result.markerAfter ||
+        !/^com\.android\.inputmethod\.latin\/(?:com\.android\.inputmethod\.latin)?\.LatinIME$/.test(result.input.activeIme)) {
+      throw new UsageError({ message: "Field evidence must show this confirmed updater, preserved data, and the published native OS on the same source" });
+    }
+    return result.source;
+  });
+  if (new Set(sources.map(row => row.fingerprint)).size !== sources.length) throw new UsageError({ message: "Duplicate field source fingerprint" });
+  reviewedPixelEnrollment(root);
+  return { tag: approval.tag, bundleSha256: approval.publication.sha256, offer: { schema: 1, ...updater, sources } };
+}
+
+const fieldOffer = (argv: readonly string[]) => attempt(() => {
+  flags(argv, { valued: [] });
+  const offer = reviewedFieldUpdater(app);
+  if (!offer) throw new UsageError({ message: "No production field updater has passed the source-device qualification" });
+  return offer.offer;
+});
 
 const enrollmentCheck = (argv: readonly string[]) => attempt(() => {
   flags(argv, { valued: [] });
@@ -1855,6 +2382,9 @@ function writeSuitePrivappPermissions(outputDir: string, apps: readonly SuiteApp
   return ["permissions/privapp-permissions-alpha-suite.xml"];
 }
 
+const CUTTLEFISH_UPDATER_UNAVAILABLE = "Alpha Cuttlefish needs a qualified system update feed and matching OTA certificate before building an OS";
+const PIXEL_UPDATER_REQUIRED = "include vendor/alphaphone/brand/image-features/require-system-updater.mk";
+
 function writeCuttlefishProductFiles(outputDir: string): { readonly androidProducts: string; readonly productMakefile: string } {
   const androidProductsContent = [
     "PRODUCT_MAKEFILES := \\",
@@ -1867,6 +2397,7 @@ function writeCuttlefishProductFiles(outputDir: string): { readonly androidProdu
   ].join("\n");
   const productMakefileContent = [
     "# Alpha NEXT Cuttlefish x86_64 phone product definition.",
+    `$(error ${CUTTLEFISH_UPDATER_UNAVAILABLE})`,
     "alpha_product_dir := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))",
     "",
     "$(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit_only.mk)",
@@ -1945,6 +2476,7 @@ function renderSuiteMakefile(
   const lines: string[] = [
     `# Alpha NEXT multi-APK suite product configuration (${target}).`,
     "alpha_suite_dir := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))",
+    target === "Pixel10a" ? PIXEL_UPDATER_REQUIRED : `$(error ${CUTTLEFISH_UPDATER_UNAVAILABLE})`,
     `$(call inherit-product, $(alpha_suite_dir)/${SUITE_LAUNCHER_DIR}/product.mk)`,
     `$(call inherit-product, $(alpha_suite_dir)/${SUITE_LAUNCHER_POLICY_DIR}/product.mk)`,
     "PRODUCT_PACKAGES += \\",
@@ -2584,10 +3116,10 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
       const requireReleaseSigner = found.switches.has("require-release-signer");
       const aapt = found.values.aapt ?? "aapt";
       const apksigner = found.values.apksigner ?? "apksigner";
-      if (targetName !== "cuttlefish" && targetName !== "pixel10a") {
-        return yield* new UsageError({ message: "--target must be cuttlefish or pixel10a" });
+      const target = yield* attempt(() => imageTarget(targetName));
+      if (target === "Pixel10a" && found.switches.has("with-heliboard")) {
+        return yield* new UsageError({ message: "Alpha Pixel images use the compact dark LatinIME. Remove --with-heliboard." });
       }
-      const target: Target = targetName === "pixel10a" ? "Pixel10a" : "Cuttlefish";
       const checked = yield* attempt(() => validateSuiteFor(found.switches, found.values.registry));
       const withNativeUi = checked.modules.nativeSuite.enabled;
       if (existsSync(output)) {
@@ -2765,6 +3297,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         skippedThinAppIds,
         nativeApps: stagedNativeApps,
         apps: effectiveStagedApps,
+        ...(target === "Cuttlefish" && { buildRefused: CUTTLEFISH_UPDATER_UNAVAILABLE }),
         claims: "suite staging only: not an image build, a boot, an update or acceptance",
       };
       yield* attempt(() => {
@@ -2814,6 +3347,7 @@ const pilotInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
       }
       if (LATIN_IME_APKS.filter(file => existsSync(join(work, file))).length !== 1) throw new Error("Pilot image must have exactly one LatinIME");
     });
+    yield* Effect.tryPromise({ try: () => checkPilotUpdater(archive, found.values.aapt2), catch: cause => new InputUnreadable({ message: cause instanceof Error ? cause.message : String(cause) }) });
     const problems = yield* builtKeyboardAndNavigationProblems(work, found.values.aapt2 ?? "aapt2", true);
     if (problems.length) return yield* new StageRefused({ problems, message: problems.join("; ") });
     return { verified: true };
@@ -2830,7 +3364,7 @@ const publicationCheck = (argv: readonly string[]) => Effect.gen(function* () {
   return { compatible: true };
 });
 
-const commands = { stage, "pilot-input-check": pilotInputCheck, "publication-check": publicationCheck, "launcher-check": launcherCheck, "source-request": pixelSource, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, os, suite } as const;
+const commands = { stage, "sign-input-check": signInputCheck, "pilot-input-check": pilotInputCheck, "publication-check": publicationCheck, "launcher-check": launcherCheck, "source-request": pixelSource, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, "review-ota-journal": reviewOtaJournal, "field-offer": fieldOffer, os, suite } as const;
 
 /** One `pnpm aosp` command, as an effect over Node's services. */
 export const aosp = (argv: readonly string[]) => dispatch(commands, argv, (message) => new UsageError({ message }));

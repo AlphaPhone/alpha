@@ -939,13 +939,13 @@ def verify_pilot_delivery(coordinates, manifest, expected_object, expected_gener
     receipt = decode(files["private-storage-receipt.json"])
     target = receipt.get("inputDefaultsTargetFilesSha256")
     storage = receipt["privateStorage"]
-    require(receipt["schema"] == "alpha-preserving-os-ota/v1" and matches(SHA, target)
+    require(receipt["schema"] == "alpha-preserving-os-ota/v1" and matches(SHA, target) and receipt.get("updaterTargetFilesSha256") == target
             and re.fullmatch(rf"signed/os-ota/{target}/[0-9a-f]{{32}}/ota\.zip", receipt["outputObject"])
             and storage["object"] == receipt["outputObject"] and storage["bucket"] == PRIVATE_APK_BUCKET
             and positive_id(storage["generation"]) and storage["bytes"] == receipt["bytes"] == manifest["sizeBytes"]
             and receipt["sha256"] == manifest["sha256"] and receipt["targetFingerprint"] == manifest["buildFingerprint"]
             and receipt["wipeData"] is False and receipt["platformAPEXOrAVBKeysRotated"] is False,
-            "Pilot publisher requires a signed OTA matching the checked keyboard and gesture target files")
+            "Pilot publisher requires a signed OTA matching the checked updater, keyboard and gesture target files")
     if expected_object or expected_generation:
         require(storage["object"] == expected_object and storage["generation"] == expected_generation,
                 "Pilot signing receipt names a different stored object or generation")

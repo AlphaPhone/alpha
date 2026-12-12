@@ -6,11 +6,12 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
+import { executePixelDeploy } from "../src/commands/alpha-next-pixel-deploy-exec.ts";
 import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
 import { judged, type Observed } from "../src/commands/qa/evaluate.ts";
-import { pixelBuildMakeCommand, pixelObjectPrefix, pixelOtaAttemptKey, verifyCompiledUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
+import { pixelBuildMakeCommand, pixelObjectPrefix, pixelOtaAttemptKey, verifiedUpdaterPackage, verifyCompiledUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
 import { bundleParts, openStable, stableRollout } from "../src/commands/pixel-bundle.ts";
-import type { PixelPublication } from "../src/commands/pixel-stable.ts";
+import { stableOsHosts, stableOsManifest, type PixelPublication } from "../src/commands/pixel-stable.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources } from "../src/commands/pixel-release-mapping.ts";
 import { type Expect, type Placement, ruleOf, voiceCases } from "../src/commands/qa/voice-cases.ts";
 import { playbackOf } from "../src/commands/qa/voice-dumpsys.ts";
@@ -44,7 +45,6 @@ import {
   mergeLocalSelfTestStages,
   oklchToHex,
   parsePixelPackageSummary,
-  renderGcpBootstrapScript,
   renderInstalledModelsManifest,
   renderLocalModelStateJson,
   resolveAapt2Path,
@@ -63,7 +63,7 @@ import {
   type ValidateReport,
   type WalkthroughReport,
 } from "../src/index.ts";
-import { createRecorder, parseJson } from "./helpers.ts";
+import { createRecorder, parseJson, parseJsonObject } from "./helpers.ts";
 
 const templateRoot = path.resolve(import.meta.dirname, "../../..");
 const mainPath = path.resolve(import.meta.dirname, "../src/main.ts");
@@ -302,6 +302,7 @@ esac
         mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
         targetFiles: buildObject("pixel-builds/42/1/2/build/target-files.zip"),
         product: buildObject("pixel-builds/42/1/2/build/physical-product.json"),
+        enrollment: { qualificationSha256: approved, receipt: buildObject("pixel-builds/42/1/2/build/enrollment.json") },
       };
       expect(pixelObjectPrefix("release", "42", "1", "1")).toBe("pixel-builds/42/1");
       expect(pixelObjectPrefix("release", "42", "1", "2")).toBe("pixel-builds/42/1/2");
@@ -336,6 +337,11 @@ esac
           args: ["sign", "--build"], attempt: "1", extra: ["--job-attempt", "2"],
           receipt: { ...retriedBuild, buildAttempt: "3" },
           message: "Build receipt job attempt is outside this Pixel release attempt",
+        },
+        {
+          args: ["sign", "--build"], attempt: "1", extra: ["--job-attempt", "3"],
+          receipt: { ...retriedBuild, enrollment: undefined },
+          message: "Invalid build enrollment",
         },
         {
           args: ["sign", "--build"], attempt: "1", extra: ["--job-attempt", "3"],
@@ -436,6 +442,8 @@ esac
         toolCommit: tool, productSdk, builderImageId: "101", signerImageId: "102",
       });
       const refused: Record<string, string>[] = [
+        { PIXEL_LEGACY_OTA: "arbitrary-source" }, { PIXEL_LEGACY_OTA: "field", PIXEL_NATIVE_UI: "true" },
+        { PIXEL_LEGACY_OTA: "original-v1508-v1532", PIXEL_PURPOSE: "qualification" },
         { PIXEL_SOURCE: otherKey, GITHUB_SHA: otherKey }, { PIXEL_SOURCE: otherChannel, GITHUB_SHA: otherChannel },
         { PIXEL_SOURCE: product, GITHUB_SHA: tool }, { PIXEL_PURPOSE: "other" },
         { PIXEL_PURPOSE: "qualification", PIXEL_SOURCE: otherLab, GITHUB_SHA: otherLab },
@@ -518,6 +526,14 @@ sys.exit(2)
     "VENDOR/etc/selinux/vendor_mac_permissions.xml": "a".repeat(64),
     "SYSTEM/etc/selinux/plat_mac_permissions.xml": "b".repeat(64),
   };
+  const fleetCertificate = "66046a0729fe8d14b9bb53051b2225b396f7bcb07b2a757eac6fc799b1aee11e";
+  const fleetReceipt = {
+    schema: 1, outcome: "EnrollmentWritten", product: "alpha_stallion_phone", device: "stallion",
+    manifestUrl: stableOsManifest, hosts: stableOsHosts, otaCertificateSha256: fleetCertificate,
+  };
+  const retainedUpdater = (targetFilesSha256: string, apk: { object: string; bucket: string; generation: string; bytes: number; sha256: string }) => ({
+    packageName: "ai.eliza.systemupdater", versionCode: 123456, signerSha256: "4".repeat(64), targetFilesSha256, apk,
+  });
   const finalImagePolicy = (files: { targetFiles: { sha256: string }; image: { sha256: string }; ota: { sha256: string }; record: { sha256: string } }) => ({
     schema: 1, policyCount: 2, targetFilesSha256: files.targetFiles.sha256, factorySha256: files.image.sha256, otaSha256: files.ota.sha256,
     releaseRecordSha256: files.record.sha256, macPermissionsSha256: createHash("sha256").update(JSON.stringify({
@@ -549,7 +565,8 @@ sys.exit(2)
       const buildNumber = "alpha." + run + ".1";
       const shared = { run, attempt: "1", commit: pixel, sdkCommit: sdk, buildNumber, purpose };
       const targetFiles = stored(pixelObjectPrefix("release", run, "1", buildAttempt ?? "1") + "/build/target-files.zip", Buffer.from("unsigned target files " + run));
-      const build = { ...shared, ...(buildAttempt ? { buildAttempt } : {}), schema: "alpha-pixel-build/v1", launcherSha256: digest(apk), sourceLockSha256: inventory,
+      const enrollment = { qualificationSha256: "f".repeat(64), receipt: stored(pixelObjectPrefix("release", run, "1", buildAttempt ?? "1") + "/build/enrollment.json", Buffer.from(JSON.stringify(fleetReceipt))) };
+      const build = { ...shared, enrollment, ...(buildAttempt ? { buildAttempt } : {}), schema: "alpha-pixel-build/v1", launcherSha256: digest(apk), sourceLockSha256: inventory,
         targetFiles, inputDefaultsTargetFilesSha256: targetFiles.sha256 };
       const fingerprint = "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/" + buildNumber + ":user/release-keys";
       const objectAttempt = signAttempt ?? "1";
@@ -557,10 +574,11 @@ sys.exit(2)
       const key = pixelOtaAttemptKey(run, "1", objectAttempt);
       const files = { targetFiles: stored(prefix + "signed-target-files.zip", Buffer.from("signed target files " + run)),
         image: stored(prefix + "fastboot-image.zip", Buffer.from("signed fastboot image " + run)),
-        record: stored(prefix + "release-record.json", Buffer.from(JSON.stringify({ build: { fingerprint }, macPermissions, inputs: { unsignedTargetFilesSha256: targetFiles.sha256 } }))),
+        record: stored(prefix + "release-record.json", Buffer.from(JSON.stringify({ build: { fingerprint }, macPermissions, certificates: { releasekey: fleetCertificate, platform: "4".repeat(64) }, inputs: { unsignedTargetFilesSha256: targetFiles.sha256 } }))),
         avb: stored(prefix + "avb_pkmd.bin", avb), ota: stored("signed/os-ota/" + digest(ota) + "/" + key + "/ota.zip", ota) };
-      const signed = { ...shared, ...(signAttempt ? { buildAttempt: buildAttempt ?? "1", signAttempt } : {}), schema: "alpha-pixel-signing/v1", fingerprint,
-        launcherSha256: digest(apk), ...files, finalImagePolicy: finalImagePolicy(files) };
+      const signed = { ...shared, enrollment, ...(signAttempt ? { buildAttempt: buildAttempt ?? "1", signAttempt } : {}), schema: "alpha-pixel-signing/v1", fingerprint,
+        launcherSha256: digest(apk), ...files, finalImagePolicy: finalImagePolicy(files),
+        systemUpdater: retainedUpdater(files.targetFiles.sha256, stored(prefix + "system-updater.apk", Buffer.from("field updater"))) };
       put("pins.json", { run, attempt: "1", signAttempt: signAttempt ?? "2", launcher: source, source: pixel, sdk, inventory, avb: digest(avb), otaObject: signed.ota.object, otaGeneration: "77" });
       put("manifest.json", { schema: 1, product: "alpha_stallion_phone", device: "stallion", sizeBytes: ota.length, sha256: digest(ota), buildFingerprint: fingerprint,
         url: "https://github.com/AlphaPhone/alpha/releases/download/os-pilot/approved.zip" });
@@ -655,6 +673,10 @@ sys.exit(2)
       expect((await execute("--check")).message).toContain("Different Pixel production attempt");
       const { signed: retriedSigned, build: retriedBuild } = prepare("77", { buildAttempt: "2", signAttempt: "3" });
       expect((await execute("--check")).code).toBe(0);
+      put("sign-receipt.json", { ...retriedSigned, systemUpdater: undefined });
+      expect((await execute("--check")).message).toContain("Missing retained system updater");
+      put("sign-receipt.json", { ...retriedSigned, systemUpdater: { ...retriedSigned.systemUpdater, targetFilesSha256: "0".repeat(64) } });
+      expect((await execute("--check")).message).toContain("retained updater differs");
       put("sign-receipt.json", { ...retriedSigned, signAttempt: "2" });
       expect((await execute("--check")).message).toContain("Different Pixel production attempt");
       put("sign-receipt.json", { ...retriedSigned, buildAttempt: "1" });
@@ -774,7 +796,7 @@ sys.exit(2)
     } finally {
       vi.unstubAllGlobals(); vi.unstubAllEnvs(); fs.rmSync(dir, { recursive: true, force: true });
     }
-  }, 90_000);
+  }, 180_000);
 
   const createStableOtaHarness = (versions: readonly number[]) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-stable-durable-ota-"));
@@ -787,7 +809,7 @@ sys.exit(2)
       status: "completed", conclusion: "success", run_attempt: 1, repository: repoRef, head_repository: repoRef, ...extra,
     });
     const githubFile = path.join(dir, "github.json");
-    type FakeRelease = { id: number; draft: boolean; target_commitish: string; tag_name: string; assets: { id: number; name: string; state: string; size: number; digest: string | null }[] };
+    type FakeRelease = { id: number; draft: boolean; prerelease?: boolean; target_commitish: string; tag_name: string; assets: { id: number; name: string; state: string; size: number; digest: string | null }[] };
     const readGithub = () => JSON.parse(fs.readFileSync(githubFile, "utf8")) as { last: number; latest?: number; writes: string[]; releases: FakeRelease[]; runs: Record<string, unknown>[] };
     const writeGithub = (state: ReturnType<typeof readGithub>) => fs.writeFileSync(githubFile, JSON.stringify(state));
     const gcs = new Map<string, Buffer>();
@@ -829,10 +851,14 @@ sys.exit(2)
       const prefix = pixelObjectPrefix("release", run, "1", "1") + "/sign/";
       const otaKey = pixelOtaAttemptKey(run, "1", "1");
       const targetFiles = storeGcs(`pixel-builds/${run}/1/build/target-files.zip`, Buffer.from(`unsigned-${run}`));
+      const enrollmentFor = (applied: typeof fleetReceipt) => ({
+        qualificationSha256: "e".repeat(64), receipt: storeGcs(`pixel-builds/${run}/1/build/enrollment.json`, Buffer.from(JSON.stringify(applied))),
+      });
+      const enrollment = enrollmentFor(fleetReceipt);
       const signedTargetFiles = storeGcs(prefix + "signed-target-files.zip", Buffer.from(`signed-tf-${run}`));
       const delivery = { ...storeGcs(`delivered/31-1/alpha-phone-${version}.apk`, apk), number: version, public: false };
       const releaseRecord = storeGcs(prefix + "release-record.json", Buffer.from(JSON.stringify({
-        macPermissions, inputs: { sourceLockSha256: inventory, unsignedTargetFilesSha256: targetFiles.sha256 },
+        macPermissions, certificates: { releasekey: fleetCertificate, platform: "4".repeat(64) }, inputs: { sourceLockSha256: inventory, unsignedTargetFilesSha256: targetFiles.sha256 },
         build: { fingerprint, dateUtc: timestamp },
         artifacts: { signedTargetFiles: { sha256: signedTargetFiles.sha256 }, ota: { sha256: otaSha, sizeBytes: otaBytesOverride ?? otaBytes.length, type: "full" } },
       })));
@@ -845,17 +871,18 @@ sys.exit(2)
         pins: { run, attempt: "1", signAttempt: "1", launcher: source, source: pixel, sdk, inventory, avb: digest(avb), otaObject: otaStored.object, otaGeneration: "91" },
         delivery,
         build: { schema: "alpha-pixel-build/v1", commit: pixel, sdkCommit: sdk, run, attempt: "1", buildNumber, sourceLockSha256: inventory, launcherSha256: digest(apk), targetFiles,
-          inputDefaultsTargetFilesSha256: targetFiles.sha256 },
+          enrollment, inputDefaultsTargetFilesSha256: targetFiles.sha256 },
         sign: {
           schema: "alpha-pixel-signing/v1", commit: pixel, sdkCommit: sdk, run, attempt: "1", buildNumber, fingerprint, launcherSha256: digest(apk),
-          ...signedFiles, finalImagePolicy: finalImagePolicy(signedFiles),
+          enrollment, ...signedFiles, finalImagePolicy: finalImagePolicy(signedFiles),
+          systemUpdater: retainedUpdater(signedTargetFiles.sha256, storeGcs(prefix + "system-updater.apk", Buffer.from("field updater"))),
         },
         manifest: {
           schema: 1, product: "alpha_stallion_phone", device: "stallion", buildFingerprint: fingerprint, buildTimestamp: timestamp,
           url: `https://github.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-${run}-1.zip`, sha256: otaSha, sizeBytes: otaBytesOverride ?? otaBytes.length,
         },
       };
-      return { publication, localOta, otaBytes, otaSha, assetName: `alpha-os-${run}-1.zip`, timestamp, fingerprint };
+      return { publication, enrollment, enrollmentFor, localOta, otaBytes, otaSha, assetName: `alpha-os-${run}-1.zip`, timestamp, fingerprint };
     };
 
     const runAppTool = (script: string, args: string[]) => {
@@ -967,7 +994,27 @@ sys.exit(2)
           rootDir: templateRoot, cwd: dir, io: captured.io });
         return { code, message: captured.err() + captured.out() };
       },
-      readGithub,
+      readGithub, writeGithub, storeGcs,
+      latestTag: () => {
+        const state = readGithub();
+        return state.releases.find(release => release.id === state.latest)?.tag_name;
+      },
+      editBundle(version: number, change: (index: Record<string, unknown>, pixel: object, updater: object) => void) {
+        const state = readGithub();
+        const asset = state.releases.find(r => r.tag_name === "alpha-v" + version)?.assets.find(a => a.name === "alpha-release-bundle.json");
+        if (!asset) throw new Error("Missing published Pixel bundle fixture");
+        const file = path.join(dir, String(asset.id));
+        const index = parseJsonObject(fs.readFileSync(file, "utf8"));
+        const { pixel, systemUpdater } = index;
+        if (!pixel || typeof pixel !== "object" || !systemUpdater || typeof systemUpdater !== "object") throw new Error("Expected the qualified Pixel index");
+        change(index, pixel, systemUpdater);
+        const bytes = Buffer.from(JSON.stringify(index, null, 2) + "\n");
+        fs.writeFileSync(file, bytes);
+        asset.size = bytes.length;
+        asset.digest = "sha256:" + digest(bytes);
+        writeGithub(state);
+      },
+      hasReservation: (parent: string) => gcs.has("pixel-stable-publications/v1/next/" + parent + ".json"),
       buildCandidate,
       runAppTool,
       armPointerFailure: () => { failNextPointerUpload = true; },
@@ -984,18 +1031,44 @@ sys.exit(2)
     };
   };
 
-  test('Publishes consecutive stable whole OTAs on versioned releases while keeping os-stable at one manifest asset (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
-    const harness = createStableOtaHarness([1009, 1010, 1008, 11000]);
-    const { dir, digest, readGithub, buildCandidate, runAppTool } = harness;
+  test('Refuses unqualified production receipts before reserving or publishing a stable Pixel update (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
+    const harness = createStableOtaHarness([1009]);
+    const { dir, readGithub, buildCandidate, runAppTool } = harness;
     try {
       const first = buildCandidate(1009, "77", 1796400001);
       const beforePolicyAdmission = readGithub();
+      const withEnrollment = (build: unknown, sign: unknown) => ({
+        ...first.publication, build: { ...first.publication.build, enrollment: build }, sign: { ...first.publication.sign, enrollment: sign },
+      });
+      const checkEnrollment = async (build: unknown, sign: unknown, problem: RegExp) => {
+        await expect(stableRollout(dir, templateRoot, withEnrollment(build, sign), first.localOta, { otaAssetName: first.assetName, runAppTool }))
+          .rejects.toThrow(problem);
+        expect(readGithub().writes).toEqual(beforePolicyAdmission.writes);
+        expect(harness.hasReservation("genesis")).toBe(false);
+      };
+      await checkEnrollment(undefined, undefined, /matching protected Pixel fleet enrollment/);
+      await checkEnrollment(first.enrollment, { ...first.enrollment, qualificationSha256: "b".repeat(64) }, /matching protected Pixel fleet enrollment/);
+      const otherRun = { ...first.enrollment, receipt: { ...first.enrollment.receipt, object: "pixel-builds/78/1/build/enrollment.json" } };
+      await checkEnrollment(otherRun, otherRun, /Unexpected production object/);
+      for (const override of [
+        { outcome: "EnrollmentPlanned" }, { manifestUrl: "https://qual.example.test/private.json" },
+        { otaCertificateSha256: "a".repeat(64) }, { hosts: ["github.com"] },
+      ]) {
+        const receipt = first.enrollmentFor({ ...fleetReceipt, ...override });
+        await checkEnrollment(receipt, receipt, /differs from the fleet channel/);
+      }
+      first.enrollmentFor(fleetReceipt);
       for (const inputDefaultsTargetFilesSha256 of [undefined, "a".repeat(64)]) {
         const incoming = { ...first.publication, build: { ...first.publication.build, inputDefaultsTargetFilesSha256 } };
         await expect(stableRollout(dir, templateRoot, incoming, first.localOta, { otaAssetName: first.assetName, runAppTool }))
           .rejects.toThrow(/input defaults evidence/);
         expect(readGithub().writes).toEqual(beforePolicyAdmission.writes);
       }
+      const missingUpdater = { ...first.publication, sign: { ...first.publication.sign, systemUpdater: undefined } };
+      await expect(stableRollout(dir, templateRoot, missingUpdater, first.localOta, { otaAssetName: first.assetName, runAppTool }))
+        .rejects.toThrow("Missing retained system updater");
+      expect(readGithub()).toEqual(beforePolicyAdmission);
+      expect(harness.hasReservation("genesis")).toBe(false);
       const proof = first.publication.sign.finalImagePolicy;
       if (!proof || typeof proof !== "object") throw new Error("Incomplete Pixel signing fixture");
       for (const invalid of [undefined, { ...proof, schema: 2 }, { ...proof, policyCount: 3 }, { ...proof, macPermissionsSha256: "f".repeat(64) },
@@ -1004,29 +1077,69 @@ sys.exit(2)
         await expect(stableRollout(dir, templateRoot, incoming, first.localOta, { otaAssetName: first.assetName, runAppTool })).rejects.toThrow(/Pixel.*policy/);
         expect(readGithub()).toEqual(beforePolicyAdmission);
       }
+    } finally {
+      harness.cleanup();
+    }
+  }, 180_000);
+
+  test('Publishes consecutive stable whole OTAs on versioned releases while keeping os-stable at one manifest asset (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
+    const harness = createStableOtaHarness([1009, 1010]);
+    const { dir, digest, latestTag, readGithub, buildCandidate, runAppTool } = harness;
+    try {
+      const first = buildCandidate(1009, "77", 1796400001);
       const manifest1Out = path.join(dir, "published-1.json");
       await stableRollout(dir, templateRoot, first.publication, first.localOta, { otaAssetName: first.assetName, manifestOut: manifest1Out, runAppTool });
       const written1 = JSON.parse(fs.readFileSync(manifest1Out, "utf8")) as { url: string; sha256: string };
       expect(written1.url).toBe("https://github.com/AlphaPhone/alpha/releases/download/alpha-v1009/alpha-os-77-1.zip");
-      const latestTag = () => {
-        const state = readGithub();
-        return state.releases.find(release => release.id === state.latest)?.tag_name;
-      };
       expect(latestTag()).toBe("alpha-v1009");
       expect(readGithub().releases.find(r => r.tag_name === "os-stable")?.assets.map(a => a.name)).toEqual(["alpha-os-update.json"]);
+      const completedWrites = readGithub().writes;
+      first.enrollmentFor({ ...fleetReceipt, outcome: "EnrollmentPlanned" });
+      await expect(stableRollout(dir, templateRoot, first.publication, first.localOta, { otaAssetName: first.assetName, runAppTool }))
+        .rejects.toThrow(/object digest differs|Truncated release file/);
+      expect(readGithub().writes).toEqual(completedWrites);
+      first.enrollmentFor(fleetReceipt);
 
+      const historical = { ...first.publication, sign: { ...first.publication.sign }, build: { ...first.publication.build },
+        manifest: parseJsonObject(fs.readFileSync(manifest1Out, "utf8")) };
+      delete historical.sign.systemUpdater;
+      delete historical.build.inputDefaultsTargetFilesSha256;
+      harness.storeGcs("pixel-stable-publications/v1/next/genesis.json", Buffer.from(JSON.stringify({
+        schema: 1, parent: "genesis", publication: historical,
+      })));
+      harness.editBundle(1009, (index, pixel) => { delete index.systemUpdater; Reflect.deleteProperty(pixel, "inputDefaultsTargetFilesSha256"); });
+      await expect(stableRollout(dir, templateRoot, historical, first.localOta, { runAppTool })).rejects.toThrow("asset-free installation notice");
+      expect(readGithub().writes).toEqual(completedWrites);
+      const held = readGithub();
+      const notice = { id: ++held.last, draft: false, prerelease: false, tag_name: "pixel-installation-notice-20261211", target_commitish: held.releases[0].target_commitish, assets: [] };
+      held.releases.push(notice);
+      harness.writeGithub(held);
+      await stableRollout(dir, templateRoot, historical, first.localOta, { runAppTool });
+      expect(readGithub().writes.slice(held.writes.length)).toEqual(["latest:" + notice.tag_name]);
+      expect(latestTag()).toBe(notice.tag_name);
+      held.latest = notice.id;
+      held.writes.push("latest:" + notice.tag_name);
+      harness.writeGithub({ ...held, releases: held.releases.map(r => r.id === notice.id ? { ...r, assets: [held.releases[0].assets[0]] } : r) });
+      await expect(stableRollout(dir, templateRoot, historical, first.localOta, { runAppTool })).rejects.toThrow("asset-free installation notice");
+      harness.writeGithub(held);
+      await stableRollout(dir, templateRoot, historical, first.localOta, { runAppTool });
+      expect(readGithub()).toEqual(held);
       expect((await harness.checkClaim(manifest1Out, "genesis")).code).toBe(1);
       const second = buildCandidate(1010, "78", 1796400002);
       const manifest2Out = path.join(dir, "pending-2.json");
       fs.writeFileSync(path.join(dir, "interrupt-alpha-os-78-1.zip"), "");
       await expect(stableRollout(dir, templateRoot, second.publication, second.localOta, { otaAssetName: second.assetName, manifestOut: manifest2Out, runAppTool })).rejects.toThrow();
-      expect((await harness.checkClaim(manifest2Out, harness.digest(fs.readFileSync(manifest1Out)))).code).toBe(0);
+      const predecessor = harness.digest(fs.readFileSync(manifest1Out));
+      second.enrollmentFor({ ...fleetReceipt, outcome: "EnrollmentPlanned" });
+      expect((await harness.checkClaim(manifest2Out, predecessor)).code).toBe(1);
+      second.enrollmentFor(fleetReceipt);
+      expect((await harness.checkClaim(manifest2Out, predecessor)).code).toBe(0);
       expect((await harness.checkClaim(manifest2Out, "f".repeat(64))).code).toBe(1);
       const pointerAfterInterrupt = readGithub().releases.find(r => r.tag_name === "os-stable")?.assets.find(a => a.name === "alpha-os-update.json");
       expect(pointerAfterInterrupt).toBeDefined();
       const pointerDoc = JSON.parse(fs.readFileSync(path.join(dir, String(pointerAfterInterrupt?.id)), "utf8")) as { url: string };
       expect(pointerDoc.url).toBe(written1.url);
-      expect(latestTag()).toBe("alpha-v1009");
+      expect(latestTag()).toBe(notice.tag_name);
 
       const third = buildCandidate(1010, "79", 1796400003);
       const manifest3Out = path.join(dir, "published-3.json");
@@ -1048,18 +1161,49 @@ sys.exit(2)
         expect(body.length, url).toBe(expectedBytes);
         expect(digest(body), url).toBe(expectedSha);
       }
-      const late = buildCandidate(1008, "84", 1796400004);
-      await stableRollout(dir, templateRoot, late.publication, late.localOta, { otaAssetName: late.assetName, runAppTool });
+    } finally {
+      harness.cleanup();
+    }
+  }, 180_000);
+
+  test('Revalidates and repairs the newest qualified Pixel download on stable channel readback (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
+    const harness = createStableOtaHarness([1010, 1008, 11000]);
+    const { dir, latestTag, readGithub, buildCandidate, runAppTool } = harness;
+    try {
+      const selected = buildCandidate(1010, "78", 1796400002);
+      await stableRollout(dir, templateRoot, selected.publication, selected.localOta, { otaAssetName: selected.assetName, runAppTool });
+      const olderLauncher = buildCandidate(1008, "84", 1796400004);
+      await stableRollout(dir, templateRoot, olderLauncher.publication, olderLauncher.localOta, { otaAssetName: olderLauncher.assetName, runAppTool });
       expect(latestTag()).toBe("alpha-v1010");
+      const latestIndex = readGithub().releases.find(r => r.tag_name === "alpha-v1010")?.assets.find(a => a.name === "alpha-release-bundle.json");
+      if (!latestIndex) throw new Error("Missing selected Latest index");
+      const indexBytes = fs.readFileSync(path.join(dir, String(latestIndex.id)));
+      const healthy = readGithub();
+      for (const field of ["updater", "keyboard", "missing"] as const) {
+        harness.editBundle(1010, (index, pixel, updater) => {
+          if (field === "keyboard") Object.assign(pixel, { inputDefaultsTargetFilesSha256: "0".repeat(64) });
+          else if (field === "missing") delete index.systemUpdater;
+          else Object.assign(updater, { versionCode: 123457 });
+        });
+        await expect(stableRollout(dir, templateRoot, olderLauncher.publication, olderLauncher.localOta, { otaAssetName: olderLauncher.assetName, runAppTool }))
+          .rejects.toThrow("differs from its protected stable publication");
+        expect(readGithub().writes).toEqual(healthy.writes);
+        fs.writeFileSync(path.join(dir, String(latestIndex.id)), indexBytes);
+        harness.writeGithub(healthy);
+      }
       const drift = readGithub();
       drift.latest = drift.releases.find(r => r.tag_name === "os-stable")?.id;
       const damaged = { ...drift, releases: drift.releases.map(r => r.tag_name !== "alpha-v1010" ? r :
-        { ...r, assets: r.assets.filter(asset => asset.name !== second.assetName) }) };
+        { ...r, assets: r.assets.filter(asset => asset.name !== selected.assetName) }) };
       fs.writeFileSync(path.join(dir, "github.json"), JSON.stringify(damaged));
-      await expect(stableRollout(dir, templateRoot, late.publication, late.localOta, { otaAssetName: late.assetName, runAppTool })).rejects.toThrow("Incomplete public release");
+      await expect(stableRollout(dir, templateRoot, olderLauncher.publication, olderLauncher.localOta, { otaAssetName: olderLauncher.assetName, runAppTool })).rejects.toThrow("Incomplete public release");
       expect(latestTag()).toBe("os-stable");
       fs.writeFileSync(path.join(dir, "github.json"), JSON.stringify(drift));
-      await stableRollout(dir, templateRoot, late.publication, late.localOta, { otaAssetName: late.assetName, runAppTool });
+      selected.enrollmentFor({ ...fleetReceipt, outcome: "EnrollmentPlanned" });
+      await expect(stableRollout(dir, templateRoot, olderLauncher.publication, olderLauncher.localOta, { otaAssetName: olderLauncher.assetName, runAppTool })).rejects.toThrow(/object digest differs|Truncated release file/);
+      expect(latestTag()).toBe("os-stable");
+      selected.enrollmentFor(fleetReceipt);
+      await stableRollout(dir, templateRoot, olderLauncher.publication, olderLauncher.localOta, { otaAssetName: olderLauncher.assetName, runAppTool });
       expect(latestTag()).toBe("alpha-v1010");
       expect(readGithub().writes.slice(drift.writes.length)).toEqual(["latest:alpha-v1010"]);
     } finally {
@@ -1108,7 +1252,7 @@ sys.exit(2)
     }
   }, 180_000);
 
-  test(`Verifies stable and qualification download hosts in a compiled updater APK (spec/release/os.md, "Story: Enrol the image's updater")`, () => {
+  test(`Verifies the compiled updater and its signed installable copy (spec/release/os.md, "Story: Enrol the image's updater")`, () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-compiled-updater-"));
     const aapt2 = resolveAapt2Path();
     if (!aapt2) throw new Error("Android build tools are required to compile updater resources");
@@ -1124,25 +1268,41 @@ sys.exit(2)
     const stable = "https://github.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-update.json";
     const lab = "https://pixel-lab.example.test/alpha-os-update.json";
     const github = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
-    const build = (manifestUrl: string, hosts: readonly string[]) => {
-      const resource = '<resources><bool name="os_update_enabled">true</bool><string name="os_update_manifest">' + manifestUrl +
+    const product = "alpha_stallion_phone", device = "stallion";
+    const build = (manifestUrl: string, hosts: readonly string[], enabled = true, builtProduct = product, builtDevice = device) => {
+      const resource = '<resources><bool name="os_update_enabled">' + enabled + '</bool><string name="os_update_product">' + builtProduct + '</string><string name="os_update_device">' + builtDevice + '</string><string name="os_update_manifest">' + manifestUrl +
         '</string><string name="os_update_ota_certificate">' + certificateSha256 + '</string><string name="os_update_owner_certificate">' +
         cert.toString("base64") + '</string><string-array name="os_update_hosts">' + hosts.map(host => "<item>" + host + "</item>").join("") + "</string-array></resources>";
       fs.writeFileSync(path.join(xml, "config.xml"), resource);
       const compiled = path.join(directory, "resources.zip"), apk = path.join(directory, "updater.apk");
       execFileSync(aapt2, ["compile", "--dir", path.join(directory, "res"), "-o", compiled]);
       execFileSync(aapt2, ["link", "--manifest", manifest, "-I", path.join(sdk, "platforms", platform, "android.jar"), "-o", apk, compiled]);
-      return () => verifyCompiledUpdater(apk, directory, { manifestUrl, certificateSha256 });
+      return () => verifyCompiledUpdater(apk, directory, { manifestUrl, certificateSha256, hosts: manifestUrl === stable ? github : ["pixel-lab.example.test"], product, device });
     };
     try {
       fs.mkdirSync(xml, { recursive: true });
-      fs.writeFileSync(manifest, '<manifest package="ai.eliza.systemupdater"><application/></manifest>');
+      const writeManifest = (version: number) => fs.writeFileSync(manifest, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ai.eliza.systemupdater" android:versionCode="${version}"><uses-sdk android:minSdkVersion="30"/><application/></manifest>`);
+      writeManifest(37);
       vi.stubEnv("PATH", tools + path.delimiter + process.env.PATH);
       expect(build(stable, github)).not.toThrow();
+      const apk = path.join(directory, "updater.apk");
+      expect(() => verifiedUpdaterPackage(apk, directory, certificateSha256)).toThrow("newer than the shipped");
+      writeManifest(1509);
+      expect(build(stable, github)).not.toThrow();
+      expect(() => verifiedUpdaterPackage(apk, directory, certificateSha256)).toThrow();
+      const store = path.join(directory, "test-updater.p12");
+      execFileSync("keytool", ["-genkeypair", "-alias", "updater", "-keyalg", "RSA", "-dname", "CN=Test updater", "-keystore", store, "-storetype", "PKCS12", "-storepass", "fixture-only", "-keypass", "fixture-only"], { stdio: "pipe" });
+      execFileSync(path.join(tools, "apksigner"), ["sign", "--ks", store, "--ks-pass", "pass:fixture-only", apk]);
+      const signer = createHash("sha256").update(execFileSync("keytool", ["-exportcert", "-alias", "updater", "-keystore", store, "-storepass", "fixture-only"])).digest("hex");
+      expect(verifiedUpdaterPackage(apk, directory, signer)).toEqual({ packageName: "ai.eliza.systemupdater", versionCode: 1509, signerSha256: signer });
+      expect(() => verifiedUpdaterPackage(apk, directory, certificateSha256)).toThrow("platform certificate");
       expect(build(stable, github.slice(0, 1))).toThrow("different download host list");
       expect(build(stable, [...github, "storage.googleapis.com"])).toThrow("different download host list");
       expect(build(lab, ["pixel-lab.example.test"])).not.toThrow();
       expect(build(lab, github)).toThrow("different download host list");
+      expect(build(stable, github, false)).toThrow("must be enabled");
+      expect(build(stable, github, true, "other")).toThrow("different channel");
+      expect(build(stable, github, true, product, "other")).toThrow("different channel");
     } finally { vi.unstubAllEnvs(); fs.rmSync(directory, { recursive: true, force: true }); }
   });
 
@@ -1853,104 +2013,60 @@ sys.exit(2)
     }
   });
 
-  test("alpha-next gcp-aosp plan and bootstrap-script generate deterministic Pixel 10a build artifacts", async () => {
-    const planRec = createRecorder();
-    expect(await runCli({
-      argv: [
-        "alpha-next",
-        "gcp-aosp",
-        "plan",
-        "--project",
-        "alpha-demo",
-        "--zone",
-        "us-central1-a",
-        "--machine",
-        "c3-standard-44",
-        "--bucket",
-        "gs://alpha-demo-aosp",
-        "--spot",
-        "--json",
-      ],
-      commands,
-      rootDir: templateRoot,
-      cwd: templateRoot,
-      io: planRec.io,
-    })).toBe(0);
-    const planPayload = parseJson(planRec.out()) as { readonly ok: boolean; readonly data: GcpAospReport };
-    expect(planPayload.ok).toBe(true);
-    expect(planPayload.data.plan.aospTag).toBe("android-17.0.0_r1");
-    expect(planPayload.data.plan.deviceCodename).toBe("stallion");
-    expect(planPayload.data.plan.lunchTarget).toBe("alpha_stallion_phone-cp2a-userdebug");
-    expect(planPayload.data.plan.spot).toBe(true);
-    expect(planPayload.data.plan.gmsCompatRepos).toHaveLength(3);
-    expect(planPayload.data.plan.commands.provision).toContain("--provisioning-model=SPOT");
+  test(`alpha-next gcp-aosp routes image requests to an enrolled release before cloud access and keeps teardown (spec/release/os.md, "Story: Enrol the image's updater")`, async () => {
+    async function invoke(...args: string[]) {
+      const rec = createRecorder();
+      const code = await runCli({
+        argv: ["alpha-next", "gcp-aosp", ...args, "--json"],
+        commands,
+        rootDir: templateRoot,
+        cwd: templateRoot,
+        io: rec.io,
+      });
+      return { code, ...parseJson(rec.out()) as { readonly ok: boolean; readonly data: GcpAospReport } };
+    }
+    const pixel = await invoke("plan", "--project", "alpha-demo", "--zone", "us-central1-a", "--machine", "c3-standard-44", "--bucket", "gs://alpha-demo-aosp", "--spot");
+    expect(pixel).toMatchObject({ code: 0, ok: true, data: { executed: false, plan: {
+      target: "pixel10a", project: "alpha-demo", zone: "us-central1-a", bucket: "gs://alpha-demo-aosp", spot: true,
+      aospTag: "android-17.0.0_r1", deviceCodename: "stallion", lunchTarget: "alpha_stallion_phone-cp2a-userdebug",
+      image: { kind: "protected-release", workflow: "https://github.com/AlphaPhone/alpha/actions/workflows/release-pixel.yml" },
+    } } });
+    expect(pixel.data.plan.gmsCompatRepos).toHaveLength(3);
+    const cuttlefish = await invoke("plan", "--target", "cuttlefish");
+    expect(cuttlefish).toMatchObject({ code: 0, ok: true, data: { plan: {
+      target: "cuttlefish", project: "elizaos-pixel11-20260825", zone: "us-east1-b",
+      instanceName: "elizaos-pixel11-builder", machine: { machineType: "n2-highmem-64" },
+      lunchTarget: "alpha_cf_x86_64_phone-trunk_staging-userdebug", image: { kind: "unavailable" },
+    } } });
+    expect(cuttlefish.data.plan.commands.sshTunnel).toEqual(expect.arrayContaining(["16520:127.0.0.1:6520", "8443:127.0.0.1:8443"]));
 
-    const script = renderGcpBootstrapScript(planPayload.data.plan);
-    expect(script).toContain("fetch-gmscompat.py");
-    expect(script).toContain("fetch-heliboard.py");
-    expect(script).toContain("fetch-seedvault.py");
-    expect(script).toContain("--with-heliboard");
-    expect(script).toContain("--with-seedvault");
-    expect(script).toContain("suite stage");
-    expect(script).toContain("alpha_stallion_phone-cp2a-userdebug");
-    expect(script).toContain("sudo shutdown -h now");
-
-    const scriptRec = createRecorder();
-    expect(await runCli({
-      argv: ["alpha-next", "gcp-aosp", "bootstrap-script", "--dry-run", "--json"],
-      commands,
-      rootDir: templateRoot,
-      cwd: templateRoot,
-      io: scriptRec.io,
-    })).toBe(0);
-    const scriptPayload = parseJson(scriptRec.out()) as { readonly ok: boolean; readonly data: GcpAospReport };
-    expect(scriptPayload.ok).toBe(true);
-    expect(scriptPayload.data.bootstrapScript).toContain("android-17.0.0_r1");
-
-    const badAction = createRecorder();
-    expect(await runCli({
-      argv: ["alpha-next", "gcp-aosp", "invalid", "--json"],
-      commands,
-      rootDir: templateRoot,
-      cwd: templateRoot,
-      io: badAction.io,
-    })).toBe(2);
-
-    const cfPlanRec = createRecorder();
-    expect(await runCli({
-      argv: ["alpha-next", "gcp-aosp", "plan", "--target", "cuttlefish", "--json"],
-      commands,
-      rootDir: templateRoot,
-      cwd: templateRoot,
-      io: cfPlanRec.io,
-    })).toBe(0);
-    const cfPlan = parseJson(cfPlanRec.out()) as { readonly ok: boolean; readonly data: GcpAospReport };
-    expect(cfPlan.ok).toBe(true);
-    expect(cfPlan.data.plan.target).toBe("cuttlefish");
-    expect(cfPlan.data.plan.project).toBe("elizaos-pixel11-20260825");
-    expect(cfPlan.data.plan.zone).toBe("us-east1-b");
-    expect(cfPlan.data.plan.instanceName).toBe("elizaos-pixel11-builder");
-    expect(cfPlan.data.plan.machine.machineType).toBe("n2-highmem-64");
-    expect(cfPlan.data.plan.lunchTarget).toBe("alpha_cf_x86_64_phone-trunk_staging-userdebug");
-    expect(cfPlan.data.plan.commands.provision).toContain("--enable-nested-virtualization");
-    expect(cfPlan.data.plan.commands.sshTunnel).toContain("16520:127.0.0.1:6520");
-    expect(cfPlan.data.plan.commands.sshTunnel).toContain("8443:127.0.0.1:8443");
-    const cfScript = renderGcpBootstrapScript(cfPlan.data.plan);
-    expect(cfScript).toContain("--target cuttlefish");
-    expect(cfScript).toContain("alpha_cf_x86_64_phone-trunk_staging-userdebug");
-    expect(cfScript).toContain("cvd start --start_webrtc=true");
-
-    const badTarget = createRecorder();
-    expect(await runCli({
-      argv: ["alpha-next", "gcp-aosp", "plan", "--target", "bogus", "--json"],
-      commands,
-      rootDir: templateRoot,
-      cwd: templateRoot,
-      io: badTarget.io,
-    })).toBe(2);
+    const output = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-gcp-image-"));
+    const oldPath = process.env.PATH;
+    const attempted = path.join(output, "gcloud-attempt");
+    try {
+      fs.writeFileSync(path.join(output, "gcloud"), '#!/bin/sh\ntouch "$(dirname "$0")/gcloud-attempt"\nexit 19\n', { mode: 0o755 });
+      process.env.PATH = [output, oldPath].filter(Boolean).join(path.delimiter);
+      const script = path.join(output, "bootstrap.sh");
+      for (const { data: { plan } } of [pixel, cuttlefish]) {
+        for (const action of ["bootstrap-script", "provision", "fetch"]) {
+          const result = await invoke(action, "--target", plan.target, "--out", script);
+          expect(result).toMatchObject({ code: 1, ok: false, data: { action, mode: "live", executed: false, plan: { image: plan.image } } });
+        }
+        expect([fs.existsSync(script), fs.existsSync(attempted)]).toEqual([false, false]);
+        const teardown = await invoke("teardown", "--target", plan.target, "--dry-run");
+        expect(teardown).toMatchObject({ code: 0, ok: true, data: { mode: "dry-run", executed: false } });
+        expect(teardown.data.plan.commands.teardown).toContain(plan.target === "pixel10a" ? "delete" : "stop");
+      }
+    } finally {
+      if (oldPath === undefined) delete process.env.PATH;
+      else process.env.PATH = oldPath;
+      fs.rmSync(output, { recursive: true, force: true });
+    }
+    expect((await invoke("invalid")).code).toBe(2);
+    expect((await invoke("plan", "--target", "bogus")).code).toBe(2);
   });
 
-  test("alpha-next pixel-deploy parses installed Pixel state, flags cert/version mismatches, and stays read-only", async () => {
+  test(`alpha-next pixel-deploy inspects the installed Pixel and preserves OS updates during deployment (spec/release/os.md, "Story: Enrol the image's updater")`, async () => {
     const parsedCore = parsePixelPackageSummary([
       "Package [ai.alphacompute.alphaphone] (abc):",
       "  codePath=/product/priv-app/AlphaPhone",
@@ -2010,8 +2126,46 @@ sys.exit(2)
 
       const steps = buildPixelDeploySteps("67091JEA313850", localApks, compat, discovered);
       expect(steps.some((step) => step.includes("AlphaPhone.v703.bak.apk"))).toBe(true);
-      expect(steps.some((step) => step.includes("pm disable-user --user 0 ai.eliza.systemupdater"))).toBe(true);
-      expect(steps.some((step) => step.includes("pm enable ai.eliza.systemupdater"))).toBe(true);
+      expect(steps.some((step) => step.includes("ai.eliza.systemupdater"))).toBe(false);
+      const adbPath = path.join(tmpModels, "adb");
+      fs.writeFileSync(adbPath, [
+        "#!/bin/sh",
+        'cd "$(dirname "$0")" || exit 1',
+        'case "$3:$4" in',
+        '  root:*|wait-for-device:*|shell:"dumpsys package "*) ;;',
+        '  shell:"test -f "*) echo yes ;;',
+        '  shell:*"update_engine_client --follow"*) cat update-status ;;',
+        '  shell:"pm list packages ai.eliza.systemupdater"*) echo package:ai.eliza.systemupdater ;;',
+        '  shell:"pm disable-user "*"ai.eliza.systemupdater"*) echo disabled > updater-state; echo cancelled > updater-job ;;',
+        '  shell:"pm enable ai.eliza.systemupdater"*) echo enabled > updater-state ;;',
+        '  install:*) echo installed > local-install ;;',
+        '  *) exit 17 ;;',
+        'esac',
+      ].join("\n"), { mode: 0o755 });
+      const observed = (file: string) => fs.readFileSync(path.join(tmpModels, file), "utf8").trim();
+      const engine = path.join(tmpModels, "update-status");
+      fs.writeFileSync(engine, "onStatusUpdate(UPDATE_STATUS_DOWNLOADING (3), 0.5)");
+      const deployment = { adbPath, serial: device.serial, rootDir: templateRoot, device, localApks, compatibility: compat, discoveredModels: discovered, screenshotDir: tmpModels };
+      for (const ownerState of ["enabled", "disabled"]) {
+        fs.writeFileSync(path.join(tmpModels, "updater-state"), ownerState);
+        fs.writeFileSync(path.join(tmpModels, "updater-job"), "scheduled");
+        const busy = await executePixelDeploy(deployment);
+        const busyStage = busy.stages.at(-1);
+        expect(busyStage).toMatchObject({ stage: "deploy-core-apk", status: "failed" });
+        expect(busyStage?.detail).toContain("UPDATE_STATUS_DOWNLOADING");
+        expect(fs.existsSync(path.join(tmpModels, "local-install"))).toBe(false);
+        expect([observed("updater-state"), observed("updater-job")]).toEqual([ownerState, "scheduled"]);
+      }
+      fs.writeFileSync(engine, "");
+      const unknown = await executePixelDeploy(deployment);
+      const unknownStage = unknown.stages.at(-1);
+      expect(unknownStage).toMatchObject({ stage: "deploy-core-apk", status: "failed" });
+      expect(unknownStage?.detail).toContain("no update status");
+
+      const signed = { ...localApks, coreCertSha256: parsedCore.certSha256, coreVersionCode: 704 };
+      const direct = await executePixelDeploy({ ...deployment, localApks: signed, compatibility: evaluatePixelCompatibility(device, signed, discovered) });
+      expect(direct.stages).toContainEqual(expect.objectContaining({ stage: "install-thin-apks", status: "passed" }));
+      expect([observed("local-install"), observed("updater-state"), observed("updater-job")]).toEqual(["installed", "disabled", "scheduled"]);
       expect(steps.some((step) => step.includes("set-bypassing-role-qualification true"))).toBe(true);
       expect(steps.some((step) => step.includes("AlphaPhone.auth.bak"))).toBe(true);
       expect(steps.some((step) => step.includes("disable-verity"))).toBe(true);

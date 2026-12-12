@@ -41,6 +41,8 @@
  <uses-feature android:name="android.hardware.location" android:required="false" />
  <uses-feature android:name="android.hardware.wifi" android:required="false" />
  <queries>
+  <package android:name="ai.eliza.systemupdater" />
+  <package android:name="com.android.packageinstaller" />
   <package android:name="com.android.systemui" />
   <package android:name="com.android.launcher3" />
   <package android:name="ai.alphacompute.alphaphone.sense" />

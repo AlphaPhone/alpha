@@ -111,6 +111,7 @@ const SCENARIOS = [
   ["startup", "Startup Access"],
   ["startup-failure", "Startup Failure"],
   ["update", "System Update"],
+  ["field-updater", "Enable system updates"],
   ["passwords", "Passwords Vault"],
   ["wallet-off", "Wallet Off"],
   ["wallet-unavailable", "Wallet Keys Locked"],
