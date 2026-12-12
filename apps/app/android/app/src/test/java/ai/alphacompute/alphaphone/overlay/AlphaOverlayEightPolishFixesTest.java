@@ -210,6 +210,18 @@ public class AlphaOverlayEightPolishFixesTest {
         });
     }
 
+    private static View mountSheet(android.app.Activity host, AlphaFloatingOverlayController controller) {
+        setField(controller, "keyguardHidden", false);
+        View root = org.robolectric.util.ReflectionHelpers.callInstanceMethod(controller, "buildSheetView",
+            org.robolectric.util.ReflectionHelpers.ClassParameter.from(android.content.Context.class, host));
+        setField(controller, "sheetScrim", root);
+        setField(controller, "rootView", root);
+        setField(controller, "sheetPresentation", new Object());
+        setField(controller, "mode", AlphaFloatingOverlayController.Mode.SHEET);
+        host.setContentView(root);
+        return root;
+    }
+
     @Test
     public void windowScreenshotKeepsTheVisibleDraftAndDoesNotSend() {
         try (var activity = org.robolectric.Robolectric.buildActivity(android.app.Activity.class).setup()) {
@@ -218,14 +230,7 @@ public class AlphaOverlayEightPolishFixesTest {
             var owner = new AlphaAgentService.Session(5, "owner");
             var serving = new AtomicReference<AlphaAgentService.Session>();
             var controller = new AlphaFloatingOverlayController(host, serving::get);
-            setField(controller, "keyguardHidden", false);
-            View root = org.robolectric.util.ReflectionHelpers.callInstanceMethod(controller, "buildSheetView",
-                org.robolectric.util.ReflectionHelpers.ClassParameter.from(android.content.Context.class, host));
-            setField(controller, "sheetScrim", root);
-            setField(controller, "rootView", root);
-            setField(controller, "sheetPresentation", new Object());
-            setField(controller, "mode", AlphaFloatingOverlayController.Mode.SHEET);
-            host.setContentView(root);
+            View root = mountSheet(host, controller);
             activity.visible();
             var editor = (android.widget.EditText) root.findViewById(R.id.alpha_overlay_input);
             var source = new ai.alphacompute.control.AlphaAccessibilityService.CapturedObservation(
@@ -319,36 +324,24 @@ public class AlphaOverlayEightPolishFixesTest {
 
     @Test
     public void screenshotTileNeedsAnObservedWindowAndSurfacesSettingsNoticeWhenUnavailable() {
-        runWithExpandedSheet(controller -> {
-            View root = controller.debugRootView();
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        Shadows.shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        try (var activity = org.robolectric.Robolectric.buildActivity(android.app.Activity.class).setup()) {
+            var owner = new AlphaAgentService.Session(5, "owner");
+            var controller = new AlphaFloatingOverlayController(activity.get(), () -> owner);
+            View root = mountSheet(activity.get(), controller);
+            activity.visible();
             View attachBtn = root.findViewById(R.id.alpha_overlay_attach);
             View attachSheet = root.findViewById(R.id.alpha_overlay_attach_sheet);
             View messagesList = ((ViewGroup) root.findViewById(R.id.alpha_overlay_messages)).getChildAt(0);
-            attachBtn.performClick();
-            settleMainLooper();
+            controller.setSeeScreenEnabledForTest(true);
+            controller.setCapturedScreenForTest(null);
+            assertTrue("Attach button hidden", attachBtn.isShown());
+            assertTrue(attachBtn.performClick());
+            assertTrue("Tray hidden", attachSheet.isShown());
 
             View screenshotTile = findDescendant(attachSheet, "Capture screenshot", null);
             assertNotNull(screenshotTile);
-
-            controller.setSeeScreenEnabledForTest(true);
-            controller.setCapturedScreenForTest(null);
-            settleMainLooper();
-            assertTrue(screenshotTile.isEnabled());
-            assertTrue(screenshotTile.getAlpha() < 1f);
-            assertTrue(screenshotTile.getAlpha() > 0.7f);
-
-            screenshotTile.performClick();
-            settleMainLooper();
-            View openSettingsPill = findDescendant(messagesList, null, "Open Settings");
-            assertNotNull(openSettingsPill);
-            openSettingsPill.performClick();
-            settleMainLooper();
-            Intent started = Shadows.shadowOf(app).getNextStartedActivity();
-            assertNotNull(started);
-            assertEquals(Settings.ACTION_ACCESSIBILITY_SETTINGS, started.getAction());
-
-            controller.expandFromAssist("launcher", "", false);
-            settleMainLooper();
             controller.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
                 "ai.alphacompute.native.browser",
                 "Browser",
@@ -358,11 +351,27 @@ public class AlphaOverlayEightPolishFixesTest {
                 "Private",
                 1
             ));
-            controller.setSeeScreenEnabledForTest(true);
-            settleMainLooper();
             assertFalse(screenshotTile.isEnabled());
             assertTrue(screenshotTile.getAlpha() < 0.6f);
-        });
+            controller.setCapturedScreenForTest(null);
+            assertTrue(screenshotTile.isEnabled());
+            assertTrue(screenshotTile.getAlpha() < 1f);
+            assertTrue(screenshotTile.getAlpha() > 0.7f);
+
+            assertTrue("Screenshot tile hidden", screenshotTile.isShown());
+            assertTrue("Overlay hidden", controller.isRootVisible());
+            assertTrue("Screen action not bound", screenshotTile.performClick());
+            assertEquals(View.GONE, attachSheet.getVisibility());
+            View openSettingsPill = findDescendant(messagesList, null, "Open Settings");
+            assertNotNull(openSettingsPill);
+            openSettingsPill.performClick();
+            settleMainLooper();
+            Intent started = Shadows.shadowOf(app).getNextStartedActivity();
+            assertNotNull(started);
+            assertEquals(Settings.ACTION_ACCESSIBILITY_SETTINGS, started.getAction());
+
+            controller.chatClientForTest().close();
+        }
     }
 
     @Test
