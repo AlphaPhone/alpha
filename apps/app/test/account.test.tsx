@@ -1164,7 +1164,7 @@ describe("Account", () => {
     const ready = { ok: true, loaded: true, activeModelId: modelId, activeStatus: "ready" };
     let response: unknown;
     const { runtime } = await bootFreeAccount({
-      localLlm: () => ({ activate: async () => response }),
+      localLlm: () => ({ activate: () => Promise.resolve(response) }),
     });
     const selection = async () => [await runtime.runPromise(readStoredLlmMode()), await runtime.runPromise(readStoredLocalModel())];
     const original = await selection();
