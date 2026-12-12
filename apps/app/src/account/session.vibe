@@ -141,6 +141,7 @@ effect function notifyNewSignIn(signIn: number): void!!(Device | KeyValueStore.K
   }
   try syncAgentConsentForSignIn(signIn, session.account)
   try contained(google.send({ type: "reset", signIn }), "google reset")
+  // spec/app/account/access.md, "Story: Keep the switches to their sign-in, across a restart and an erase"
   try contained(access.send({ type: "reset", signIn }, From.phone), "access reset")
   try refreshProfileIfPresent()
 }
@@ -462,6 +463,7 @@ function stored(key: string, start = SignIn.initial) {
 
 /** Interactive sign-in flow machine supporting email OTP, E.164 phone OTP, Google browser tab, 2FA, and Back interruption. */
 export const signInMachine = together(
+  // spec/app/account/signIn.md, "Story: Restart in the middle of signing in"
   reacting({ ...SignIn, stored }, { keep: 1, open: [{ type: "restart" }], carry: carrySignIn, timers: signInTimers }),
   watchSignInSettled,
   tellAccountTime,

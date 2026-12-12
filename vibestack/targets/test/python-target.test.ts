@@ -82,8 +82,8 @@ async function runRuff(cwd: string, target = "gen"): Promise<void> {
 
 async function runStrictPyrightOnGen(cwd: string): Promise<void> {
   const ver = await runCommandAsync("pyright", ["--version"], { cwd });
-  if (process.env.CI) expect(ver.status, ver.stderr).toBe(0);
-  if (ver.missing || ver.status !== 0) return;
+  if (ver.missing) return;
+  expect(ver.status, ver.stderr).toBe(0);
   const cfgPath = path.join(cwd, ".pyright-gen-check.json");
   fs.writeFileSync(
     cfgPath,
@@ -1112,7 +1112,7 @@ describe("Mode-1 Python native emitter and TargetBackend", () => {
   it.concurrent("requires CrossHair to confirm real contract conditions, including after cache invalidation", async ({ skip }) => {
     const ownerDir = makeTempDir("vs-py-crosshair-");
     const version = await runCommandAsync("crosshair", ["check", "--help"], { cwd: ownerDir });
-    if (version.missing && !process.env.CI) skip();
+    if (version.missing) skip();
     expect(version.status, version.stderr).toBe(0);
     fs.writeFileSync(path.join(ownerDir, "vibestack.json"), JSON.stringify({ defaults: { lang: "python" }, stages: { verify: "crosshair" } }));
     const { checkTargetToolchains } = await import("../../doctor.ts");
@@ -1148,7 +1148,7 @@ describe("Mode-1 Python native emitter and TargetBackend", () => {
   it.concurrent("checks every Dafny #@ postcondition on the actual Python function alongside native CrossHair contracts", async ({ skip }) => {
     const root = makeTempDir("vs-py-contracts-");
     const version = await runCommandAsync("crosshair", ["check", "--help"], { cwd: root });
-    if (version.missing && !process.env.CI) skip();
+    if (version.missing) skip();
     expect(version.status, version.stderr).toBe(0);
     const ownerDir = path.join(root, "apps", "api");
     const src = path.join(ownerDir, "src");

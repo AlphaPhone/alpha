@@ -30,11 +30,12 @@ export function quoteCommandBin(binPath: string): string | undefined {
   return shellQuote(binPath);
 }
 
+declare const VIBESTACK_STUDIO_BUNDLE: boolean;
 let tsModule: typeof TS | undefined;
 /** Load TypeScript lazily so commands that never touch it skip its startup cost. */
 export const tsApi = (): typeof TS => (tsModule ??= (
   // eslint-disable-next-line @typescript-eslint/no-require-imports -- esbuild needs a literal require to bundle TypeScript lazily for standalone Studio.
-  typeof require === "function" ? require("typescript") : createRequire(import.meta.url)("typescript")
+  typeof VIBESTACK_STUDIO_BUNDLE !== "undefined" && VIBESTACK_STUDIO_BUNDLE ? require("typescript") : createRequire(import.meta.url)("typescript")
 ) as typeof TS);
 
 export const digest = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -1282,7 +1283,7 @@ function citationMatches(file: string, text: string, specDir: string, includeDoc
   else if (file.endsWith(".py")) {
     const { comments, docstrings } = scanPythonLines(text.split("\n"));
     ranges = includeDocs ? [...comments, ...docstrings].sort(([a], [b]) => a - b) : comments;
-  } else if (/\.(?:[cm]?[jt]sx?|vibex?)$/i.test(file)) ranges = scriptCitationRanges(file, text, script);
+  } else if (/\.(?:[cm]?[jt]sx?|vibex?|java)$/i.test(file)) ranges = scriptCitationRanges(file, text, script);
   else ranges = [[0, text.length]];
   const pattern = citationMatcher(specDir).global;
   let line = 1;
@@ -1290,11 +1291,18 @@ function citationMatches(file: string, text: string, specDir: string, includeDoc
   for (const [from, to] of ranges) {
     const part = text.slice(from, to);
     if (!part.includes(specDir + "/")) continue;
-    for (const row of part.matchAll(/[^\n]+/g)) {
+    const escapes: number[] = [];
+    const title = part.startsWith('"') && (script || isTestFile(file))
+      ? part.replace(/\\(["\\])/g, (_, value: string, offset: number) => {
+        escapes.push(offset - escapes.length);
+        return value;
+      }) : part;
+    const offset = (index: number) => from + index + escapes.filter((at) => at < index).length;
+    for (const row of title.matchAll(/[^\n]+/g)) {
       for (const match of row[0].matchAll(pattern)) {
-        const start = from + row.index + match.index;
+        const start = offset(row.index + match.index);
         while (pos < start) if (text[pos++] === "\n") line++;
-        found.push({ start, end: start + match[0].length, citation: { at: file + ":" + line, spec: match[1], heading: match[2].replace(/\\(["\\])/g, "$1") } });
+        found.push({ start, end: offset(row.index + match.index + match[0].length), citation: { at: file + ":" + line, spec: match[1], heading: match[2].replace(/\\(["\\])/g, "$1") } });
       }
     }
   }
@@ -1393,11 +1401,13 @@ export function packageFiles(root: string, keep: (file: string) => boolean,
         if (keep(rel)) out.push(rel);
         continue;
       }
-      if (!e.isDirectory() || UNREAD.test(e.name)) continue;
+      if (!e.isDirectory() || (UNREAD.test(e.name) && rel !== "src/build")) continue;
       if (rel === "gen") continue;
       const isDeclared = Boolean(declaredOwners?.has(rel));
       const isCargoMember = cargoMembers.has(rel) && !isDeclared && !fs.existsSync(path.join(root, rel, specDir));
-      const nested = isDeclared || (!isCargoMember && OWNER_MANIFEST_FILES.some((file) => fs.existsSync(path.join(root, rel, file))));
+      const androidSource = (rel === "android" || rel.startsWith("android/")) && !fs.existsSync(path.join(root, rel, specDir));
+      const nested = isDeclared || (!isCargoMember && OWNER_MANIFEST_FILES.some((file) =>
+        !(androidSource && file.startsWith("build.gradle")) && fs.existsSync(path.join(root, rel, file))));
       const skip = nested && (e.name === "gen" || !fixtures || !/(?:^|\/)test\//.test(rel));
       if (!skip && enters(rel)) walk(rel);
     }
@@ -1405,7 +1415,7 @@ export function packageFiles(root: string, keep: (file: string) => boolean,
   walk(dir);
   return out.sort();
 }
-export const CODE_EXT = /\.(?:[cm]?[jt]sx?|vibex?|rs|py|sol|swift|kt)$/;
+export const CODE_EXT = /\.(?:[cm]?[jt]sx?|vibex?|rs|py|sol|swift|kt|java)$/;
 /** A package's code (`packageFiles`): its scripts and VibeLang, not what a compiler writes beside them nor what git ignores and does not track, as build output is. */
 export function packageCode(root: string): string[] {
   const ignored = gitIgnored(root);

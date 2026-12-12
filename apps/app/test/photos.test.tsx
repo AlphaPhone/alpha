@@ -121,14 +121,17 @@ it("Allow Photos and browse the library (spec/app/photos/index.md, \"Story: Give
   const { alpha } = await open(world, only("home", "view:Photos", "notice"));
   await press("Photos");
   const runtime = photosArea.runtime(alpha);
+  // spec/app/photos/index.md, "Story: See what Alpha took without library access"
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.rows.length === 1);
   expect([Boolean(button("Camera.jpg")), Boolean(button("Park.jpg"))]).toEqual([true, false]);
 
   await press("Allow access");
+  // spec/kit/permission.md, "Story: Ask for access"
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.access.grant === "Granted");
   await press("Show more");
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.rows.length === 3);
   // spec/app/photos/index.md, "The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it": Android shows the Library when its host has no Photo Graph.
+  // spec/app/photos/actor.md, "Story: Know who did what"
   expect(await runtime.runPromise(agentAsks({ type: "photos_filter" }))).toEqual({ kind: "photos_filter", shown: 3, more: false });
   // spec/app/photos/index.md, "Story: Browse the library": the Library is headed by day as v121 headed it, counted back from Alpha's time
   expect([...document.querySelectorAll("[data-alpha-app-scroll=photos] section h2")].map((heading) => heading.textContent)).toEqual(["Yesterday"]);

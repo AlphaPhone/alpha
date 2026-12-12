@@ -182,23 +182,19 @@ describe("doctor Chromium skipping and polyglot target toolchains", () => {
     });
     expect(projectNeedsChromium(backendOnlyTs)).toBe(false);
 
-    const repoRoot = makeTempDir("vs-doc-owners-");
-    writeJson(path.join(repoRoot, "examples/order/package.json"), { dependencies: { effect: "^3" } });
-    writeJson(path.join(repoRoot, "template/apps/app/package.json"), { dependencies: { react: "^19" } });
-    writeJson(path.join(repoRoot, "template/package.json"), { workspaces: ["apps/*"] });
-    writeJson(path.join(repoRoot, "examples/fullstack/package.json"), { dependencies: { effect: "^3", react: "^19" } });
-    for (const [example, lang] of [["everything-dev", "ts"], ["rust-game", "rust"], ["python-llm", "python"]]) {
-      writeJson(path.join(repoRoot, "examples", example, "vibestack.json"), {
-        defaults: { lang },
-        explore: { command: "start", page: "index.html" },
-      });
+    const examples = path.join(VIBESTACK_PKG_DIR, "vibestack", "examples");
+    expect(projectNeedsChromium(path.join(examples, "order"))).toBe(false);
+    expect(projectNeedsChromium(path.join(examples, "dashboard"))).toBe(false);
+    expect(projectNeedsChromium(path.join(examples, "fullstack"))).toBe(true);
+    for (const [lang, command, page] of [
+      ["ts", "pnpm --filter @every/counter-api run serve:explore", "apps/app/ui/index.html"],
+      ["rust", "cargo run -- serve --port 0", "crates/game/assets/index.html"],
+      ["python", "uv run python -m mini_llm.server --port 0", "src/mini_llm/web/index.html"],
+    ]) {
+      const project = makeTempDir("vs-explore-" + lang + "-");
+      writeJson(path.join(project, "vibestack.json"), { defaults: { lang }, explore: { command, page, spec: "test/bombadil.ts" } });
+      expect(projectNeedsChromium(project)).toBe(true);
     }
-    expect(projectNeedsChromium(path.join(repoRoot, "examples/order"))).toBe(false);
-    expect(projectNeedsChromium(path.join(repoRoot, "template"))).toBe(true);
-    expect(projectNeedsChromium(path.join(repoRoot, "examples/fullstack"))).toBe(true);
-    expect(projectNeedsChromium(path.join(repoRoot, "examples/everything-dev"))).toBe(true);
-    expect(projectNeedsChromium(path.join(repoRoot, "examples/rust-game"))).toBe(true);
-    expect(projectNeedsChromium(path.join(repoRoot, "examples/python-llm"))).toBe(true);
   });
 
   it("stops before installing tools for an invalid owner instead of assuming a Node project", async () => {
@@ -960,7 +956,7 @@ describe("init --lang, target-aware .gitignore, doctor polyglot --install, devic
 
   it("skips checkLint on polyglot repos without ESLint config or dependency even under a parent with node_modules/eslint", async () => {
     const parent = makeTempDir("vs-lint-parent-");
-    const repoNodeModules = path.resolve(VIBESTACK_PKG_DIR, "node_modules");
+    const repoNodeModules = path.join(VIBESTACK_PKG_DIR, "node_modules");
     fs.symlinkSync(repoNodeModules, path.join(parent, "node_modules"), "dir");
     fs.writeFileSync(path.join(parent, "eslint.config.js"), "export default [];\n", "utf8");
 

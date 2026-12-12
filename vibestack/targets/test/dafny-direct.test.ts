@@ -16,7 +16,7 @@ import { fileDigest, readSrc } from "../../util.ts";
 import { createBatchAuditor, LIB_FILE, prove, referencedImports } from "../../prove.ts";
 import { generated, proofUnits, typecheckAll } from "../../units.ts";
 
-const REPO_ROOT = path.resolve(import.meta.dirname, "../../../../..");
+const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 const LIB_TEXT = fs.readFileSync(LIB_FILE, "utf8");
 const SUITE_CACHE = fs.mkdtempSync(path.join(os.tmpdir(), "vibestack-dafny-suite-"));
 const SHARED_MEMORY: Memory = { root: SUITE_CACHE, fresh: false, used: new Set() };
@@ -175,9 +175,9 @@ for x in values:
     expect(check(valid.replace("x: int", "\n    x: int,\n"))()[0]?.python?.clauses).toHaveLength(1);
   });
 
-  it.concurrent("verifies existing repo .proof.dfy specs (std/net, template echo & app) with zero edits and zero lsc calls", async () => {
-    const templateDir = path.join(REPO_ROOT, "template");
-    const res = await proveProjectSpecs(templateDir, ["net.ts", "app__echo.ts", "app__tally.ts", "app.ts"]);
+  it.concurrent("verifies existing repo .proof.dfy specs (examples/assistant) with zero edits and zero lsc calls", async () => {
+    const assistantDir = path.join(REPO_ROOT, "vibestack", "examples", "assistant");
+    const res = await proveProjectSpecs(assistantDir, ["assistant.ts"]);
     for (const [name, proof] of res) {
       expect(proof.errors, `${name} errors`).toEqual([]);
       expect(proof.unproved, `${name} unproved`).toEqual([]);
@@ -186,7 +186,7 @@ for x in values:
   }, 180_000);
 
   it.concurrent("verifies examples/fullstack server.proof.dfy (imports, seq_ escaping, ProofLib.Filter) directly", async () => {
-    const fullstackDir = path.join(REPO_ROOT, "examples", "fullstack");
+    const fullstackDir = path.join(REPO_ROOT, "vibestack", "examples", "fullstack");
     const res = await proveProjectSpecs(fullstackDir, ["server.ts"]);
     const server = res.get("server.ts")!;
     expect(server.errors).toEqual([]);

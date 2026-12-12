@@ -615,7 +615,8 @@ function planQaBatches(
 
 function qaCommands(cwd: string, root: string, flags: ParsedFlags, tracing = false) {
   const target = flags.positionals.length ? " " + shellQuote(root) : "";
-  const command = target && localBin("vibestack", path.resolve(cwd)) ? "pnpm exec vibestack"
+  const command = fs.existsSync(path.resolve(cwd, "vibestack/spec.ts")) ? "node vibestack/spec.ts"
+    : target && localBin("vibestack", path.resolve(cwd)) ? "pnpm exec vibestack"
     : fs.existsSync(path.join(root, "package.json")) ? "pnpm" + (target ? " --dir" + target : "") + " exec vibestack"
     : "vibestack";
   const branch = flags.branch?.trim();

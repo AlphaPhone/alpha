@@ -365,6 +365,7 @@ export function SignalChatsView({
   return (
     <div
       data-signal-surface="chats"
+      data-story='spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"' data-quint="signalShowsChats"
       className="relative flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-foreground"
     >
       <SignalChatsHeader

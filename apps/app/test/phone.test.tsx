@@ -213,6 +213,17 @@ describe("Phone on an Alpha image", () => {
     await until(alpha, alpha.runtime, Phone, (s) => s.tab === "Recents" && s.recents.status === "Failed" && s.log.grant === "Denied" && s.rows === 0);
     expect(button("Call New caller")).toBeUndefined();
     expect(button("Retry call history")).toBeUndefined();
+    // spec/app/phone/index.md, "Story: Give Alpha the call log"
+    await press("Allow");
+    await until(alpha, alpha.runtime, Phone, (s) => s.log.asked && s.log.grant === "Granted" && s.recents.status === "Loaded");
+    expect(button("Call New caller")).toBeDefined();
+    await tab("Keypad");
+    await until(alpha, alpha.runtime, Phone, (s) => s.tab === "Keypad");
+    world.telephony.callLog = "denied";
+    await tab("Recents");
+    await until(alpha, alpha.runtime, Phone, (s) => s.recents.status === "Failed" && s.log.grant === "Denied");
+    expect(button("Allow")).toBeUndefined();
+    expect(button("Open Settings")).toBeDefined();
     await hardware("home");
     await until(alpha, alpha.runtime, Phone, (s) => !s.front && s.rows === 0);
   });
@@ -850,6 +861,7 @@ describe("The call strip on an Alpha image", () => {
     });
     await until(alpha, alpha.runtime, Strip, () => world.telephony.returned.length === 1);
     expect(world.telephony.returned).toEqual(["c1"]);
+    // spec/app/phone/comms.md, "Story: Never lose End"
     await press("End call");
     await until(alpha, alpha.runtime, Strip, (s) => !s.shown);
     expect(world.telephony.ended).toEqual(["c1"]);

@@ -951,6 +951,7 @@ effect function enrolled(
   const slot = try tryPromise(() => slotFor([origin, owner, offer.agentId]))
   const { key } = try tryPromise(() => enrollment().enrollmentKey({ slot }))
   if (!/^[a-f0-9]{64}$/.test(key)) throw new EnrollmentRefused({ reason: "Invalid enrollment key" })
+  // spec/app/assistant/context.md, "Story: Be offered only what this phone can do"
   const capabilities = [
     ...(registered("ElizaCamera") ? cameraCapabilities : []),
     ...(registered("AlphaPhotoLibrary") ? photosCapabilities : []),

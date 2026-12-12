@@ -193,6 +193,7 @@ export function pixelBundleInputs(input: { run: string; attempt: string; signAtt
   const urlParts = otaAssetUrl.exec(url);
   const otaTag = urlParts?.[1];
   const assetName = urlParts?.[2];
+  // spec/release/index.md, "Story: Download the launcher and Pixel image for a version"
   const versionedTags = new Set(["alpha-v" + version, "alpha-os-" + buildNumber]);
   const hostedOnVersioned = otaTag !== undefined && versionedTags.has(otaTag) && isVersionedPixelTag(otaTag);
   if (!otaTag || !assetName || (!hostedOnVersioned && !osChannelTagPattern.test(otaTag)) || assetName === image.name) {

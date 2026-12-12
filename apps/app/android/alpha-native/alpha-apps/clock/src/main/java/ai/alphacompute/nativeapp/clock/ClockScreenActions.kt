@@ -149,7 +149,7 @@ internal class ClockScreenFrames(private val visible: (ClockScreenPage) -> Map<S
     }
 }
 
-// spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+// spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: ClockScreenFrames): ScreenSurface? {
     suspend fun changeAndConfirm(receiptLabel: String, change: () -> Unit): Boolean? {
         if (frames.current(uiState.value) !== frame) return false

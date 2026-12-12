@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { type DefaultTreeAdapterMap, parse } from "parse5";
 import type * as TS from "typescript";
 import { loadConfig, OWNER_MANIFEST_FILES } from "../config.ts";
 import { DEFAULT_MANIFEST_PATH } from "../emulate/registry.ts";
@@ -292,9 +293,10 @@ const KNOWN_EXACT_EXT_RE = /\.(?:[cm]?ts|tsx|vibex?|css|json|mjs|cjs)$/;
 const FROM_IMPORT_RE = /\b(?:import|export)\s+(?:type\s+)?[^;"'=(]*?\s+from\s+(["'])([^"'\r\n]+)\1/g;
 const SIDE_EFFECT_IMPORT_RE = /\bimport\s+(["'])([^"'\r\n]+)\1/g;
 const CALL_IMPORT_RE = /\b(?:import|require)\s*\(\s*(["'])([^"'\r\n]+)\1/g;
-const SCANNABLE_CODE_FILE = /\.(?:[cm]?[jt]sx?|vibex?|rs|py|sol|swift|kt)$/;
+const SCANNABLE_CODE_FILE = /\.(?:html?|[cm]?[jt]sx?|vibex?|rs|py|sol|swift|kt)$/;
 const IGNORED_UNMAPPED = /^(?:\.cache\/|\.spec-cache\/|\.studio\/|gen\/|spec\/lock\.json$|pnpm-lock\.yaml$|package-lock\.json$|yarn\.lock$|Cargo\.lock$|uv\.lock$|Package\.resolved$|gradle\.lockfile$|\.gitignore$)/;
 const STORY_CONFIG_FILES = [
+  "eliza.lock.json",
   "vibestack.json",
   "package.json",
   "tsconfig.json",
@@ -1433,7 +1435,24 @@ export function extractDirectImports(
   let hasUnresolvedImport = false;
   const ext = path.extname(absFile).toLowerCase();
 
-  if (ext === ".rs") {
+  if (ext === ".html" || ext === ".htm") {
+    const visit = (node: DefaultTreeAdapterMap["node"]) => {
+      if ("attrs" in node) {
+        const attr = (name: string) => node.attrs.find((a) => a.name === name)?.value;
+        const url = node.tagName === "script" ? attr("src") :
+          node.tagName === "link" && attr("rel")?.toLowerCase().split(/\s+/).includes("stylesheet") ? attr("href") : undefined;
+        if (url && !/^(?:[a-z][\w+.-]*:|\/\/|#)/i.test(url)) {
+          const local = url.split(/[?#]/, 1)[0];
+          const asset = local.startsWith("/") ? path.resolve(resolvedRoot, "." + local) : path.resolve(path.dirname(absFile), local);
+          const target = resolveExactWithinRoot(resolvedRoot, asset, activeMemo);
+          if (target) found.add(target);
+          else hasUnresolvedImport = true;
+        }
+      }
+      if ("childNodes" in node) for (const child of node.childNodes) visit(child);
+    };
+    visit(parse(text));
+  } else if (ext === ".rs") {
     const code = rustCodeLines(text).join("\n");
     hasUnresolvedImport = extractRustImports(resolvedRoot, absFile, code, text, activeMemo, found);
     for (const include of rustIncludes(text, code)) {

@@ -1,4 +1,4 @@
-// spec/app/browser/address.md, "Story: Watch a page load"; spec/app/browser/share.md, "Story: Open the page in another browser"; spec/app/browser/site.md, "Story: Let a site use the camera, microphone or location"
+// spec/app/browser/address.md, "Story: Watch a page load"; spec/app/browser/share.md, "Story: Open the page in another browser"
 package ai.alphacompute.alphaphone.browser;
 
 import static org.junit.Assert.assertEquals;

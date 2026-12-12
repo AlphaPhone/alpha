@@ -179,6 +179,7 @@ const alphaOwned = (name: string) => name.startsWith("@repo/") || name.startsWit
  * started service on each call. A service that is not registered stays absent. This belongs upstream in
  * `@elizaos/plugin-workflow`, which should look its services up when it uses them.
  */
+// spec/agent/index.md, "Story: Give the plugins the phone's device services, and say plainly which it cannot give yet"
 const hostServices = [
   'import { workflowDeviceOffer } from "../../packages/agent-host/dist/src/device-actions/workflow-offer.js"',
   'import { Service } from "@elizaos/core"',

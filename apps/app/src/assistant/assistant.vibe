@@ -529,6 +529,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
       : succeed(undefined),
     seeSelection && view === "messages" ? captureSmsSelection() : succeed(undefined),
     seeSelection && view === "files" ? effect { return try (try FileContext).selected() } : succeed(undefined),
+    // spec/app/assistant/context.md, "Story: Let my agent see what Maps shows when I ask about it"
     seeSelection && view === "maps" ? effect { return try (try MapsContext).selected() } : succeed(undefined),
     seeSelection && view === "browser" ? pageInFront(true, browserShareAllowed, now) : succeed(undefined),
     wantsNotesFolders ? notesFolders() : succeed(undefined),

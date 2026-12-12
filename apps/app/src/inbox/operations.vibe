@@ -193,6 +193,7 @@ function tellDraft(queue: Queue.Queue<DraftEvent>, event: DraftEvent): Job<Event
   return stop("draft")
 }
 
+// spec/app/inbox/access.md, "Story: Tell who acts"
 function carry(fx: Out, draftEvents: Queue.Queue<DraftEvent>): Job<Event, Cloud | Mail | Letters | Inbox.Machine | Earlier, SentBy<Actor>> {
   return match (fx) {
     when { tag: "ReadRecord", let attempt, let kind, let account }:
@@ -312,6 +313,7 @@ const draftRelay = Layer.unwrap(effect {
     })
   }, "telling the composer")
   return together(
+    // spec/app/inbox/sending.md, "Story: Start over"
     reacting(Sending, { keep: operationStoreVersion, open: [{ type: "restart" }, From.world], carry: (fx) => carry(fx, draftEvents) }),
     deliverDrafts,
   )

@@ -212,6 +212,27 @@ describe("qa stories discovery", () => {
 });
 
 describe("qa caching and surgical invalidation", () => {
+  it("invalidates a linked journey when a loaded prototype script or stylesheet changes", () => {
+    const root = makeTwoStoryProject();
+    writeFile(root, "prototype/index.html", [
+      '<link href="./theme.css?v=3" rel="stylesheet">',
+      '<script src="app.js#bundle"></script>',
+      '<script src="https://example.org/remote.js"></script>',
+      '<button data-story=\'spec/index.md, "Story: Create item"\'>Create</button>',
+    ].join("\n"));
+    writeFile(root, "prototype/theme.css", "body { color: navy }");
+    writeFile(root, "prototype/app.js", 'import "./input.js";');
+    writeFile(root, "prototype/input.js", "export const initial = 1;");
+    writeFile(root, "eliza.lock.json", '{"commit":"first"}');
+    const entry = () => planQa(root).stories.find((s) => s.story.title === "Story: Create item")!;
+    for (const file of ["prototype/theme.css", "prototype/app.js", "prototype/input.js", "eliza.lock.json"]) {
+      const before = entry();
+      expect(before.trackedFiles).toContain(file);
+      fs.appendFileSync(path.join(root, file), "\n");
+      expect(entry().fingerprint).not.toBe(before.fingerprint);
+    }
+  });
+
   it("follows a deep cyclic dependency and tracks conformance files without treating a driver as a journey", () => {
     const root = makeTwoStoryProject();
     for (let n = 0; n < 7; n++) {
@@ -592,11 +613,21 @@ async function invoke(args: string[], root: string) {
 }
 
 describe("qa CLI commands", () => {
+  it("keeps trace follow-up commands executable in a vendored workspace", async () => {
+    const root = makeTwoStoryProject();
+    writeFile(root, "vibestack/spec.ts", "");
+    const result = await invoke(["trace", "--branch", "preview", "--json"], root);
+    expect(result.code).toBe(0);
+    const { next } = JSON.parse(result.stdout) as { next: string };
+    expect(next).toContain("node vibestack/spec.ts qa run --changed --branch=preview");
+    expect(next).toContain("node vibestack/spec.ts qa trace --branch=preview");
+    expect(next).toContain("node vibestack/spec.ts check");
+  });
 
   it("keeps the invoking workspace launcher for nested package and native trace actions", async () => {
     const workspace = makeProject({ "package.json": '{"name":"workspace","private":true}' });
     const bin = path.join(workspace, "node_modules/.bin/vibestack");
-    const cli = path.resolve(import.meta.dirname, "../../../bin/spec.js");
+    const cli = path.resolve(import.meta.dirname, "../../spec.ts");
     fs.mkdirSync(path.dirname(bin), { recursive: true });
     if (process.platform === "win32") fs.writeFileSync(bin + ".cmd", `@node "${cli}" %*\r\n`);
     else fs.symlinkSync(cli, bin);

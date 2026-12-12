@@ -199,6 +199,7 @@ export effect function photoAction(input: DeviceOperation): (Receipt | undefined
       if (grid.filter === narrowing && grid.query === query) {
         return { kind: "photos_filter", shown: grid.rows.length, more: grid.more }
       }
+      // spec/app/photos/actor.md, "Story: Know who did what"
       const selected = try exit(library.send({ type: "narrow", narrowing, query }, From.agent))
       if (!Exit.isSuccess(selected)) return undefined
       const ticket = selected.value.state.library.ticket

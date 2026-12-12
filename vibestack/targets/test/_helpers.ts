@@ -227,3 +227,5 @@ export function emitAndRunPythonScript(
   }
   return r.stdout;
 }
+
+export const HAS_FORGE = spawnSync("forge", ["--version"], { stdio: "ignore" }).status === 0;

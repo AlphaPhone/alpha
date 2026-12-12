@@ -510,7 +510,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
   // spec/index.md, "Story: Edit, then publish"; spec/outline.md, "Story: Shape the outline"; spec/outline.md, "Story: Group rules under stories"; spec/outline.md, "Story: Publish only what reads as a spec"
   it.live("an invalid outline cannot publish and discarding restores the story and rule order", effect () => { provide services { try scoped(effect {
     const fs = try FileSystem.FileSystem
-    const text = try fs.readFileString(`${REPO_ROOT}/selftest/fixtures/door.md`)
+    const text = try fs.readFileString(`${REPO_ROOT}/vibestack/fixtures/door.md`)
     const root = try scratch({ "spec/door.md": text })
     const { url } = try studioOn(root)
     const { page, on, bound } = try browse(url)
@@ -614,10 +614,12 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
     })
   }) } })
 
-  // spec/components.md, "Story: Inspect a component and its stories"
+  // spec/components.md, "Story: Inspect a component and its stories"; spec/index.md, "Story: Preview the app"
   it.live("a model-bound preview follows the simulation in the split view", effect () => { provide services { try scoped(effect {
     const fs = try FileSystem.FileSystem
     const spawner = try ChildProcessSpawner
+    const door = try fs.readFileString(`${REPO_ROOT}/vibestack/fixtures/door.md`)
+    const unlock = "A locked door must be unlocked before it opens"
     const catalog: ComponentIndex = { version: 1, components: [{
       id: "DoorView", name: "DoorView", package: "fixture", title: "DoorView", description: "", source: { file: "src/DoorView.tsx", line: 1 },
       props: [{ name: "door", kind: "object", required: true }], diagnostics: [],
@@ -625,7 +627,9 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
       stories: [{ id: "DoorView-model", name: "Model", kind: "model", args: { door: { mode: "Closed", opened: 0, alarm: false } } }],
     }] }
     const root = try scratch({
-      "spec/door.md": try fs.readFileString(`${REPO_ROOT}/vibestack/fixtures/door.md`), "generated/stories/catalog.json": JSON.stringify(catalog),
+      "spec/door.md": door.replace("### " + unlock, "## Story: Unlock the door\n\n### " + unlock),
+      "generated/stories/catalog.json": JSON.stringify(catalog),
+      "prototype/index.html": '<!doctype html><title>Door</title><button data-story="spec/door.md, &quot;Story: Use the door&quot;" data-quint="setAlarm">Alarm</button><button data-story="spec/door.md, &quot;Story: Unlock the door&quot;" data-quint="move">Unlock</button>',
       "src/DoorView.tsx": 'export function DoorView({ door }: { door: { alarm: boolean } }) { return <output>{door.alarm ? "alarm on" : "alarm off"}</output>; }\n',
     })
     const generated = try spawner.exitCode(ChildProcess.make(NODE, [`${TOOLS}/spec.ts`, "gen"], { cwd: root, stdout: "ignore", stderr: "inherit" }))
@@ -643,6 +647,16 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
     const traversal = (try previewApi.get("/@studio-preview/meta?file=../../package.json")).body as { metaFile: string | null }
     const crossOrigin = (try previewApi.get("/@studio-preview/meta?file=src/DoorView.tsx", { origin: "https://evil.example" })).status
     try check(() => assert.deepStrictEqual({ generated, before, traversal: traversal.metaFile, crossOrigin }, { generated: 0, before: "alarm off", traversal: null, crossOrigin: 403 }))
+    try on(() => page.getByRole("tab", { name: /^Prototypes/ }).click())
+    try on(() => page.getByRole("combobox", { name: "Open linked story" }).selectOption('spec/door.md, "Story: Unlock the door"'))
+    const story = () => page.getByRole("region", { name: "Story: Unlock the door", exact: true })
+    try on(() => story().getByRole("button", { name: "move", exact: true }).click())
+    const inspector = () => page.getByRole("complementary", { name: "State machine inspector" })
+    try on(() => inspector().getByText(unlock, { exact: true }).waitFor())
+    try on(() => inspector().getByRole("button", { name: "View in Story" }).click())
+    try on(() => story().getByRole("button", { name: unlock, expanded: true }).waitFor())
+    try on(() => story().getByRole("button", { name: "Open prototype Door" }).click())
+    try on(() => page.frameLocator("iframe").getByRole("button", { name: "Unlock", exact: true }).waitFor())
   }) } }, 120_000)
 
   // spec/index.md, "Story: Edit, then publish"; spec/outline.md, "Story: Publish only what reads as a spec"
@@ -789,6 +803,10 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
       const name = pkg ? (try Effect.try(() => JSON.parse(pkg))).name : path.basename(root)
       const projects = (try page.get("/api/projects")).body
       const current = try page.project()
+      if (expected === STUDIO_ROOT) {
+        const story = current.graphs["spec/index.md"].stories["## Story: Edit, then publish"]
+        try check(() => assert.include(story.tests, "test/studio.test.vibe"))
+      }
       const specs: string[][] = []
       for (const s of try Effect.try(() => readSpecs(root))) if (s.file.startsWith("spec/")) specs.push([s.file, try fs.readFileString(path.join(root, s.file))])
       const other = (try page.get("/api/project?project=examples/order")).status
@@ -844,7 +862,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
   it.live('prototypes appear live without rechecking specs, support click-to-comment notes, and sync in-frame navigation (spec/index.md, "Story: Preview the app"; spec/index.md, "A change to the specs on disk makes the last verdict unknown")', effect () => { provide services { try scoped(effect {
     const fs = try FileSystem.FileSystem
     const http = try HttpClient.HttpClient
-    const root = try scratch({ "spec/door.md": try fs.readFileString(`${REPO_ROOT}/selftest/fixtures/door.md`), "vibestack.json": "{}" })
+    const root = try scratch({ "spec/door.md": try fs.readFileString(`${REPO_ROOT}/vibestack/fixtures/door.md`), "vibestack.json": "{}" })
     const { url, get, post, project, settled } = try studioOn(root)
     const base = url.replace("localhost", "127.0.0.1")
 

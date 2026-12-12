@@ -770,19 +770,22 @@ fn secret_redacts_debug_and_uses_opaque() -> Result<(), String> {
     expect(kaniRes?.summary).toContain("cargo-kani is not installed");
   });
 
-  it.skipIf(!kani && !process.env.CI)("checks the generated Vaultbound counters against wider arithmetic with Kani", async () => {
-    const source = path.resolve(import.meta.dirname, "../../../../../examples/rust-game");
-    const root = makeTempDir("vs-game-proof-");
-    fs.cpSync(path.join(source, "spec"), path.join(root, "spec"), { recursive: true });
-    fs.copyFileSync(path.join(source, "vibestack.json"), path.join(root, "vibestack.json"));
+  it("checks the generated door counter against wider arithmetic in Cargo and Kani", async () => {
+    const root = makeTempDir("vs-door-proof-");
+    fs.mkdirSync(path.join(root, "spec"));
+    fs.copyFileSync(path.join(import.meta.dirname, "../../fixtures/door.md"), path.join(root, "spec/door.md"));
+    fs.appendFileSync(path.join(root, "spec/door.md"), [
+      "", "### Arm with a secret key", "", "```quint", "type SecretKey = str",
+      'pure def arm(d: Door, key: SecretKey): Door = { ...d, alarm: true }',
+      "```", "",
+    ].join("\n"));
+    fs.writeFileSync(path.join(root, "vibestack.json"), JSON.stringify({ defaults: { lang: "rust" } }));
     execFileSync(process.execPath, [path.resolve(import.meta.dirname, "../../spec.ts"), "gen", root]);
     const pkg = readRawCargoPackageName(path.join(root, "gen/Cargo.toml"));
     expect(pkg).toBeTruthy();
-    expect(fs.readFileSync(path.join(root, "gen/src/game.rs"), "utf8")).toContain('#[repr(u8)]\n#[serde(tag = "type")]\npub enum Event');
-    fs.copyFileSync(path.join(source, "test/counters.rs"), path.join(root, "counters.rs"));
-    fs.copyFileSync(path.join(source, "Cargo.lock"), path.join(root, "Cargo.lock"));
+    expect(fs.readFileSync(path.join(root, "gen/src/door.rs"), "utf8")).toContain('#[repr(u8)]\n#[serde(tag = "type")]\npub enum Event');
     fs.writeFileSync(path.join(root, "Cargo.toml"), `[package]
-name = "vaultbound-proof"
+name = "door-proof"
 version = "0.1.0"
 edition = "2024"
 
@@ -790,27 +793,66 @@ edition = "2024"
 path = "counters.rs"
 
 [dependencies]
-examples_rust_game_gen = { package = "${pkg}", path = "gen", default-features = false }
-serde = { version = "1", default-features = false, features = ["alloc"] }
+door_gen = { package = "${pkg}", path = "gen", default-features = false }
 `);
+    const modes = ["Open", "Closed", "Locked"];
+    const cases = modes.flatMap((from) => modes.map((to) => {
+      const allowed = from !== to && !(from === "Locked" && to === "Open");
+      return {
+        name: `${from}_to_${to}`.toLowerCase(),
+        input: `Mode::${from}, Event::Move { target: Mode::${to} }, ${allowed}, Mode::${allowed ? to : from}, ${allowed && to === "Open" ? 1 : 0}, false`,
+      };
+    }));
+    for (const on of [false, true]) {
+      cases.push({ name: `set_alarm_${on}`, input: `Mode::Closed, Event::SetAlarm { on: ${on} }, true, Mode::Closed, 0, ${on}` });
+    }
+    fs.writeFileSync(path.join(root, "counters.rs"), `
+#[cfg(any(test, kani))]
+mod audit {
+    use door_gen::{_machine::SAFE_INT_MAX, door::{self, Door, Event, Mode}};
+    fn check(from: Mode, event: Event, allowed: bool, next: Mode, delta: i128, alarm: bool) {
+        #[cfg(kani)]
+        let opened = kani::any::<i64>();
+        #[cfg(kani)]
+        kani::assume(opened >= 0 && opened <= SAFE_INT_MAX - 2 && (from != Mode::Open || opened > 0));
+        #[cfg(not(kani))]
+        let opened = SAFE_INT_MAX - 2;
+        let prior = Door { opened, mode: from, alarm: false };
+        #[cfg(kani)]
+        let after = door::prove_step_case(&prior, &event, allowed);
+        #[cfg(not(kani))]
+        let after = {
+            assert_eq!(door::enabled(&prior, &event), allowed);
+            door::step(&prior, &event)
+        };
+        assert!(door::inv(&prior) && door::inv(&after));
+        assert!(after.mode == next && after.alarm == alarm);
+        assert_eq!(i128::from(after.opened), i128::from(opened) + delta);
+        if !allowed { assert!(after == prior); }
+    }
+${cases.map(({ name, input }) => `
+    #[cfg_attr(kani, kani::proof)]
+    #[cfg_attr(kani, kani::unwind(8))]
+    #[cfg_attr(not(kani), test)]
+    fn ${name}() { check(${input}); }
+`).join("")}
+}
+`);
+    const native = await runCargoCmd(["test", "--lib"], root);
+    expect(native).toContain(`test result: ok. ${cases.length} passed`);
+    if (!kani) return;
     const report = await runCargoCmd([
       "kani", "--output-format", "terse", "--jobs", "2", "-Z", "unstable-options", "--harness-timeout", "180s",
     ], root);
-    const expected = [
-      "vault_counters", "combat_counters", "surviving_guardian", "surviving_guardian_refused",
-      "pickup_counters", "pickup_accepted", "pickup_refused", "health_and_movement", "reset_and_initial", "submit_once", "submit_again",
-    ];
-    for (const name of expected) {
-      expect(report).toContain(`Checking harness audit::${name}...`);
-    }
-    expect(report).toContain(`Complete - ${expected.length} successfully verified harnesses, 0 failures, ${expected.length} total.`);
+    for (const { name } of cases) expect(report).toContain(`Checking harness audit::${name}...`);
+    expect(report).toContain(`Complete - ${cases.length} successfully verified harnesses, 0 failures, ${cases.length} total.`);
     fs.appendFileSync(path.join(root, "counters.rs"), `
 #[cfg(kani)]
 #[kani::proof]
 #[kani::unwind(8)]
 fn wrong_guard() {
-    use examples_rust_game_gen::game::{initial, prove_step_case, Event, Role};
-    let _ = prove_step_case(&initial(), &Event::ResetGame, Role::Player, true);
+    use door_gen::door::{initial, prove_step_case, Event, Mode};
+    let _ = prove_step_case(&initial(), &Event::Move { target: Mode::Closed }, true);
 }
 `);
     const rejected = await runCargoCommand(["kani", "--output-format", "terse", "--exact", "--harness", "wrong_guard"], root);
@@ -819,7 +861,7 @@ fn wrong_guard() {
     expect(rejected.output).toContain("assertion failed: enabled(");
   }, 660_000);
 
-  it.skipIf(!kani && !process.env.CI)("verifies actual generated Rust with Kani, cites counterexamples and refuses partial or empty proof runs", async () => {
+  it.skipIf(!kani)("verifies actual generated Rust with Kani, cites counterexamples and refuses partial or empty proof runs", async () => {
     const root = makeTempDir("vs-rust-kani-");
     fs.writeFileSync(path.join(root, "Cargo.toml"), '[workspace]\nmembers = ["gen"]\nresolver = "3"\n');
     const owner = makeRustOwnerConfig({
@@ -2115,14 +2157,11 @@ fn emulate_client_roundtrips_control_endpoints() -> Result<(), String> {
       "utf8",
     );
 
-    const pricerFile = "pricer.md";
-    const pricerStory = "Story: Quote and charge orders";
-    const pricerCitation = `// spec/${pricerFile}, "${pricerStory}"`;
     fs.writeFileSync(
-      path.join(root, "spec", pricerFile),
+      path.join(root, "spec", "pricer.md"),
       `# Pricer
 
-## ${pricerStory}
+## Story: Quote and charge orders
 
 > As a user, I want to charge orders using an external fee schedule and record an audit event.
 
@@ -2213,7 +2252,7 @@ pure def lawIdentity(a: int): bool = a + 0 == a
       path.join(root, "crates", "app", "src", "lib.rs"),
       [
         "#![forbid(unsafe_code)]",
-        pricerCitation,
+        '// spec/pricer.md, "Story: Quote and charge orders"',
         "",
         "pub fn flat_fee(amount: i64) -> i64 {",
         "    if amount > 0 { 2 } else { 0 }",
@@ -2226,7 +2265,7 @@ pure def lawIdentity(a: int): bool = a + 0 == a
     fs.writeFileSync(
       path.join(root, "crates", "app", "tests", "pricer.rs"),
       [
-        pricerCitation,
+        '// spec/pricer.md, "Story: Quote and charge orders"',
         "",
         "use pricer_app::flat_fee;",
         "",

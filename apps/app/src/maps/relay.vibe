@@ -101,6 +101,7 @@ effect function carriedOut(operation: DeviceNavigationOperation, onlyWhileShown?
     const here = store.snapshot().here
     const taken = store.seenAt()
     const ageMs = taken === undefined ? maxFixAgeMs + 1 : Math.max(0, Math.round((try (try Time).now()) - taken))
+    // spec/app/maps/navigation.md, "Story: Reroute"
     try told({ type: "agentReroute", precise: here !== undefined && !here.approximate, ageMs, accuracy: Math.round(here?.accuracy ?? 0) }, "No guidance is running to reroute.")
     return { state: "navigating" }
   }

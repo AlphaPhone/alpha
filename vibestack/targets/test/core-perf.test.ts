@@ -1087,7 +1087,7 @@ describe("runtime lazy-loading, manifest scoping, and zero-oracle TS debloat", (
   const pkgDir = path.resolve(import.meta.dirname, "../../..");
   const entryFor = (relBase: string) => {
     const distPath = path.join(pkgDir, "dist", `${relBase}.js`);
-    return fs.existsSync(distPath) ? distPath : path.join(pkgDir, "src", `${relBase}.ts`);
+    return fs.existsSync(distPath) ? distPath : path.join(pkgDir, "vibestack", `${relBase}.ts`);
   };
 
   it("imports gen-fast without loading polyglot target backends, emitters, or typescript", () => {

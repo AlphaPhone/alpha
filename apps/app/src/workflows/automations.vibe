@@ -473,6 +473,7 @@ const choosing = applying(Listing.Machine, (state) => ({ owner: state.owner, row
   effect ({ owner, row, status }: { owner: number; row: number; status: string }) => {
     const machine = try Model.Machine
     const state = try machine.get()
+    // spec/app/workflows/automations.md, "Story: Keep automations through a restart and to their owner"
     if (state.owner !== owner) try ignore(machine.send({ type: "ownerChanged", owner }))
     if (state.row !== row) try ignore(machine.send({ type: "focusRow", row }))
     if (status === "Loading") try ignore(machine.send({ type: "invalidateAutomationList" }))

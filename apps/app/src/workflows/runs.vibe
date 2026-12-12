@@ -160,6 +160,7 @@ const opened = applying(Listing.Machine, (state) => ({ owner: state.owner, row: 
   effect ({ owner, row }: { owner: number; row: number }) => {
     const machine = try Model.Machine
     const current = try machine.get()
+    // spec/app/workflows/runs.md, "Story: Keep runs to their owner and through a restart"
     if (current.owner !== owner) try ignore(machine.send({ type: "ownerChanged", owner }))
     const selected = try (try Rows).row(owner, row)
     if (selected?.kind !== "Routine") {

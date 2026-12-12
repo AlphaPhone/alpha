@@ -162,6 +162,7 @@ type Fetch = Extract<Library.Effect, { readonly tag: "Fetch" }>
 async function phonePage(phone: PhotosClient, request: Fetch, cursor: MediaPage["next"], album?: ListedAlbum): Promise<MediaPage> {
   const before = cursor ?? undefined
   if (album !== undefined) return phone.list({ before, album: album.target, limit: pageLimit, thumbnails: false })
+  // spec/app/photos/index.md, "Story: See what Alpha took without library access"
   if (request.own) return phone.list({ before, limit: pageLimit, thumbnails: false })
   if (request.filter === "Favorites") return phone.list({ before, album: "favorites", limit: pageLimit, thumbnails: false })
   return phone.listPermitted({ before, thumbnails: false, query: request.filter === "Matching" ? request.query : undefined, kind: request.filter === "Videos" ? "video" : undefined })
@@ -684,6 +685,7 @@ const lifecycle = started(effect {
     }
     if (!state.visible) {
       const scope = handoffScope(try peekHandoff())
+      // spec/app/photos/index.md, "Story: Look at what I just took on the lock screen"
       const only = scope.secure ? try cache.lookup(scope.only) : []
       try ignore(photos.send({ type: "showView", secure: scope.secure, only }, From.phone))
     } else if (access === undefined) try ignore(photos.send({ type: "libraryChanged" }, From.phone))

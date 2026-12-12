@@ -31,13 +31,16 @@ export type DriveTopBarProps = {
 export function DriveTopBar({ account, onOpenDrawer, onOpenSearch, onOpenAccountSwitcher, searchPlaceholder = "Search in Drive", className }: DriveTopBarProps) {
   return (
     <header className={cn("flex shrink-0 items-center gap-1.5 bg-drive-bg px-3 pt-[max(--spacing(3),var(--alpha-safe-top))] pb-1.5", className)}>
-      <button type="button" data-alpha-drive-navigation="" onClick={onOpenDrawer} aria-label="Open navigation drawer" className={iconBtn}>
+      <button
+        data-story='spec/app/drive/index.md, "Story: Browse my Google Drive"' data-quint="openDrawer"
+        type="button" data-alpha-drive-navigation="" onClick={onOpenDrawer} aria-label="Open navigation drawer" className={iconBtn}>
         <MenuIcon aria-hidden className="size-5.5" />
       </button>
       <button
         type="button"
         data-alpha-drive-navigation=""
         onClick={onOpenSearch}
+        data-story='spec/app/drive/index.md, "Story: Browse my Google Drive"' data-quint="openSearch"
         className={cn(focusRing, "flex h-12.5 min-w-0 flex-1 items-center rounded-full bg-drive-surface px-4 text-left text-prose text-drive-muted transition-colors duration-fast ease-standard hover:bg-drive-surface-high")}
       >
         <span className="truncate">{searchPlaceholder}</span>

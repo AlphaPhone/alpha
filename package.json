@@ -15,6 +15,7 @@
     "check": "node vibestack/spec.ts check",
     "gen": "node vibestack/spec.ts gen",
     "accept": "node vibestack/spec.ts accept",
+    "qa": "node vibestack/spec.ts qa",
     "new": "node vibestack/spec.ts new",
     "demo": "pnpm -C vibestack/examples/order demo",
     "selftest": "node vibestack/spec.ts tasks //#selftest:tools:a //#selftest:tools:b //#selftest:tools:c //#selftest:tools:rest //#selftest:docs //#selftest:examples:assistant //#selftest:examples:dashboard //#selftest:examples:fullstack //#selftest:examples:order",

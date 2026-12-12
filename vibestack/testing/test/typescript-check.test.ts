@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { readSpecs } from "../../parse.ts";
 import { createTempTracker } from "../../targets/test/_helpers.ts";
-import { fileCitations } from "../../util.ts";
+import { fileCitations, fileCitationSpans, packageCode } from "../../util.ts";
 import { forwardedVitest, tests, typeScriptTestCitations } from "../check.ts";
 
 const temps = createTempTracker();
@@ -31,6 +31,36 @@ function project(lines: string[], file = "test/greet.test.ts") {
 }
 
 describe("TypeScript test evidence", () => {
+  it("tracks escaped live titles by raw source span and excludes skipped and inert strings", () => {
+    const file = "test/greet.test.vibe";
+    const escaped = JSON.stringify(story).slice(1, -1);
+    const lines = [
+      'import { it } from "@effect/vitest";',
+      'import { greet } from "../src/greet.ts";',
+      'const inert = "' + escaped + '";',
+      'it.skip("' + escaped + '", () => greet("Ada")); it.live("say \\"hi\\" (' + escaped + ')", () => greet("Ada"));',
+    ];
+    const text = lines.join("\n");
+    const { evidence } = project(lines, file);
+    expect(fileCitationSpans(file, text, "spec").map(({ start, end }) => text.slice(start, end))).toEqual([escaped, escaped]);
+    expect(evidence()).toEqual([4]);
+  });
+
+  it("reads source under src/build and Java comments without accepting generated output or Java strings", () => {
+    const root = temps.makeTempDir("vs-source-build-");
+    for (const dir of ["build", "src/build", "android/build", "android/src/main/java"]) {
+      fs.mkdirSync(path.join(root, dir), { recursive: true });
+      fs.writeFileSync(path.join(root, dir, "Entry.java"), cite);
+    }
+    fs.writeFileSync(path.join(root, "android/build.gradle"), "");
+    fs.mkdirSync(path.join(root, "android/feature/spec"), { recursive: true });
+    fs.writeFileSync(path.join(root, "android/feature/build.gradle.kts"), "");
+    fs.writeFileSync(path.join(root, "android/feature/Other.java"), cite);
+    expect(packageCode(root)).toEqual(["android/src/main/java/Entry.java", "src/build/Entry.java"]);
+    expect(fileCitations("Entry.java", "class Entry { String title = " + JSON.stringify(story) + "; }\n" + cite))
+      .toEqual([{ at: "Entry.java:2", spec: "spec/index.md", heading: "Story: Greet" }]);
+  });
+
   it("shares only an exact pnpm forward with an active Vitest owner and keeps root diagnostics", async () => {
     const { abs } = project(['it("missing citation", () => greet("Ada"));']);
     const root = path.dirname(path.dirname(abs));
