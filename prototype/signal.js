@@ -29,14 +29,17 @@ function createInitialSignalState() {
   return {
     stage: "authenticated", // onboarding | register | link-secondary | migrate | authenticated
     linkOnly: false,
-    accountMode: "primary", // primary | linked
+    accountMode: P.nativeSuite ? "linked" : "primary",
+    screenVisit: 0,
+    syncPending: false,
+    syncAfter: 0, // primary | linked
     profile: {
       name: "Alex Rivera",
       about: "Hardware & systems",
       initials: "AR",
       phone: "+1 (415) 555-0199",
       username: "alex.42",
-      deviceId: 1,
+      deviceId: P.nativeSuite ? 2 : 1,
     },
     profileDraft: null, // { name, about, username }
     pinDraft: { pin: "", error: null },
@@ -110,7 +113,7 @@ function createInitialSignalState() {
     sheet: null, // new-chat | new-group | chat-info | safety-number | linked-devices | settings | attach | disappearing | default-timer | forward | msg-info | profile-edit | pin-lock
     alphaPanelOpen: false,
     alphaDraft: "",
-    alphaMessages: [
+    alphaMessages: P.nativeSuite ? [] : [
       {
         id: "sa-1",
         role: "assistant",
@@ -118,7 +121,7 @@ function createInitialSignalState() {
         proposalId: "sp-1",
       },
     ],
-    proposals: [
+    proposals: P.nativeSuite ? [] : [
       {
         id: "sp-1",
         revision: 1,
@@ -130,7 +133,10 @@ function createInitialSignalState() {
         status: "pending", // pending | approved | declined
       },
     ],
-    devices: [
+    devices: P.nativeSuite ? [
+      { id: 1, name: "Primary phone", kind: "primary", lastSeen: "Active now", created: "Nov 12, 2026" },
+      { id: 2, name: "Alpha Phone", kind: "linked", lastSeen: "Active now", created: "Nov 18, 2026" },
+    ] : [
       { id: 1, name: "Alpha Phone", kind: "primary", lastSeen: "Active now", created: "Nov 12, 2026" },
       { id: 2, name: "MacBook Pro · Desktop", kind: "linked", lastSeen: "Today · 9:14 AM", created: "Nov 18, 2026" },
       { id: 3, name: "iPad mini", kind: "linked", lastSeen: "Yesterday", created: "Nov 24, 2026" },
@@ -764,9 +770,41 @@ function renderMigrate(S) {
 }
 
 // ── 5. Signal Chats List ─────────────────────────────────────────────────────
+function signalCredential(value) {
+  return /(?:sgnl:\/\/(?:linkdevice|transfer)\?|signalcaptcha:\/\/|tg:\/\/login\?)/i.test(value || "")
+    || (/(?:code|verification|verify|otp|passcode|2fa|one[- ]time|sign-in|auth)/i.test(value || "")
+      && /(?<!\p{Nd})(?:\p{Nd}{3}[-\p{Zs}]\p{Nd}{3}|\p{Nd}{4,8})(?!\p{Nd})/u.test(value));
+}
+
+function nativeSignalScreen(S, chat) {
+  const sig = S.signal;
+  if (!P.nativeSuite || !signalScreenAvailable(sig) || sig.overflowOpen || sig.alphaPanelOpen || sig.syncPending ||
+      sig.clearChatConfirm || sig.deleteChatConfirm || sig.unlinkConfirmId != null || sig.stagedDraft ||
+      sig.composerMode !== "chat" || S.scenario === "signed-out" || S.scenario === "offline") return false;
+  if (!chat) {
+    return !sig.activeChatId && !signalCredential(sig.searchQuery) && (S.scenario === "empty" ||
+      !sig.chats.some(c => signalCredential(c.title) || signalCredential(messageSnippet(c.messages.at(-1)))));
+  }
+  return canComposeSignal(sig, chat) && !signalCredential(chat.title) && !signalCredential(sig.composerText)
+    && !signalCredential(sig.pendingAttachment?.name) && !signalCredential(sig.inChatSearchQuery)
+    && !chat.messages.some(msg => signalCredential(msg.text) || signalCredential(msg.attachment?.name));
+}
+
+function signalControl(sig, label, review = false) {
+  if (!P.nativeSuite || !label) return "";
+  return ` data-native-control="${esc(label)}" data-native-visit="${sig.screenVisit}"${review ? ' data-native-review="true"' : ""}`;
+}
+
+function signalClearSearch(available, value) {
+  if (!P.nativeSuite || !value) return "";
+  return ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "sig-clear-search", id: "signal-clear-search",
+    attrs: ui.native(available && "Clear search") });
+}
+
 function renderChatsList(S) {
   const sig = S.signal;
-  const reqCount = sig.chats.filter((c) => c.requestState === "pending").length;
+  const controls = nativeSignalScreen(S);
+  const reqCount = P.nativeSuite && S.scenario === "empty" ? 0 : sig.chats.filter((c) => c.requestState === "pending").length;
   const unreadTotal = sig.chats.filter((c) => !c.archived && c.requestState === "accepted").reduce((sum, c) => sum + c.unread, 0);
   const q = sig.searchQuery.trim().toLowerCase();
 
@@ -788,10 +826,10 @@ function renderChatsList(S) {
   const pendingProposal = S.scenario === "empty" ? null : sig.proposals.find((p) => p.status === "pending");
   const filterTabs = [
     ["all", "All", 0],
-    ["unread", "Unread", unreadTotal],
+    ["unread", "Unread", P.nativeSuite && S.scenario === "empty" ? 0 : unreadTotal],
     ["groups", "Groups", 0],
-    ["requests", "Requests", reqCount],
-    ["archived", "Archived", 0],
+    ...(!P.nativeSuite || reqCount ? [["requests", "Requests", reqCount]] : []),
+    ...(P.nativeSuite ? [] : [["archived", "Archived", 0]]),
   ];
 
   const rowsHtml = filtered.length === 0
@@ -829,18 +867,21 @@ function renderChatsList(S) {
         </button>`;
       }).join("");
 
-  return `<div class="sig-shell" data-proto-id="signal-chats">
+  return `<div class="sig-shell" data-proto-id="signal-chats"${controls ? ' data-native-title="Signal chats"' : ""}>
     <header class="sig-header" data-proto-id="signal-chats-header">
       <button type="button" class="sig-avatar-btn" data-act="sig-open-sheet" data-sheet="settings" aria-label="Signal settings" data-proto-id="signal-owner-avatar">
         <span class="sig-avatar note">${esc(sig.profile.initials)}</span>
       </button>
       <h1 class="sig-header-title">Signal</h1>
-      <button type="button" class="icon-btn" data-act="sig-toggle-search" aria-label="Search Signal" data-proto-id="signal-search-toggle">${icon("search")}</button>
-      <button type="button" class="sig-alpha-trigger" data-act="sig-alpha-open" aria-label="Ask Alpha in Signal" data-proto-id="signal-chats-alpha-btn">
+${P.nativeSuite ? "" : `      <button type="button" class="icon-btn" data-act="sig-toggle-search" aria-label="Search Signal" data-proto-id="signal-search-toggle">${icon("search")}</button>`}
+      <button type="button" class="sig-alpha-trigger" data-act="${P.nativeSuite ? "asst-open-typing" : "sig-alpha-open"}" aria-label="Ask Alpha in Signal" data-proto-id="signal-chats-alpha-btn">
         <span class="sig-alpha-badge">${alphaMark()}</span>
       </button>
       <button type="button" class="icon-btn" data-act="sig-toggle-overflow" aria-label="More options" data-proto-id="signal-overflow-btn">${icon("more")}</button>
       ${sig.overflowOpen ? `<div class="sig-overflow-menu" role="menu" data-proto-id="signal-overflow-menu">
+        ${P.nativeSuite ? `
+          ${sig.accountMode === "linked" ? `<button type="button" class="sig-overflow-item" role="menuitem" data-act="sig-phone-sync" data-proto-id="signal-menu-sync"${sig.syncPending ? " disabled" : ""}>${icon("refresh", "ico-sm")} ${sig.syncPending ? "Syncing…" : "Sync from phone"}</button>` : ""}
+          <button type="button" class="sig-overflow-item" role="menuitem" data-act="sig-filter" data-filter="${sig.filter === "archived" ? "all" : "archived"}" data-proto-id="signal-menu-archive">${icon("archive", "ico-sm")} ${sig.filter === "archived" ? "All chats" : "Archived"}</button>` : ""}
         <button type="button" class="sig-overflow-item" role="menuitem" data-act="sig-open-sheet" data-sheet="new-group" data-proto-id="signal-menu-new-group">${icon("users", "ico-sm")} New group</button>
         <button type="button" class="sig-overflow-item" role="menuitem" data-act="sig-open-sheet" data-sheet="linked-devices" data-proto-id="signal-menu-linked-devices">${icon("laptop", "ico-sm")} Linked devices</button>
         <button type="button" class="sig-overflow-item" role="menuitem" data-act="sig-mark-all-read" data-proto-id="signal-menu-mark-read">${icon("checkCheck", "ico-sm")} Mark all read</button>
@@ -848,15 +889,16 @@ function renderChatsList(S) {
       </div>` : ""}
     </header>
 
-    ${sig.searchOpen ? `<div class="search-wrap" style="margin:8px 14px 4px"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search Signal" aria-label="Search Signal" value="${esc(sig.searchQuery)}" data-input="sig-search" data-proto-id="signal-search-input" /></div>` : ""}
+    ${P.nativeSuite || sig.searchOpen ? `<div class="search-wrap" style="margin:8px 14px 4px"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search Signal" aria-label="Search Signal" value="${esc(sig.searchQuery)}" data-input="sig-search" data-proto-id="signal-search-input"${signalControl(sig, controls && "Search Signal")} />${signalClearSearch(controls, sig.searchQuery)}</div>` : ""}
 
     <div class="sig-filter-bar" role="tablist" aria-label="Filter Signal chats" data-proto-id="signal-filter-tabs">
-      ${filterTabs.map(([k, label, count]) => `<button type="button" class="sig-filter-tab ${sig.filter === k ? "active" : ""}" role="tab" aria-selected="${sig.filter === k}" data-act="sig-filter" data-filter="${k}" data-proto-id="signal-filter-${k}">
+      ${filterTabs.map(([k, label, count]) => `<button type="button" class="sig-filter-tab ${sig.filter === k ? "active" : ""}" role="tab" aria-selected="${sig.filter === k}" data-act="sig-filter" data-filter="${k}" data-proto-id="signal-filter-${k}"${signalControl(sig, controls && sig.filter !== k && label)}>
         ${esc(label)}${count > 0 ? `<span class="sig-count-pill">${count}</span>` : ""}
       </button>`).join("")}
     </div>
 
     ${S.scenario === "offline" ? `<div style="padding:4px 14px"><div class="sig-banner warn"><span>Offline · Showing saved messages</span></div></div>` : ""}
+    ${P.nativeSuite && (sig.syncPending || sig.syncNotice) ? `<div class="sig-banner" role="status" data-proto-id="signal-sync-status"><span>${esc(sig.syncPending ? "Syncing…" : sig.syncNotice)}</span>${!sig.syncPending ? ui.iconBtn({ icon: "x", ariaLabel: "Dismiss", act: "sig-dismiss-sync", id: "signal-dismiss-sync" }) : ""}</div>` : ""}
     ${pendingProposal ? renderProposalCard(pendingProposal, { protoId: "signal-chats-proposal" }) : ""}
 
     <div class="sig-chat-list" data-proto-id="signal-chat-list">${rowsHtml}</div>
@@ -879,6 +921,9 @@ function startSignalVoice(sig) {
 }
 
 function resetSignalComposer(sig) {
+  sig.screenVisit++;
+  sig.syncPending = false;
+  sig.syncNotice = "";
   sig.voiceRecording = null;
   sig.pendingAttachment = null;
   sig.composerText = "";
@@ -906,6 +951,7 @@ function signalComposerLabel(sig, chat) {
 function renderThread(S, chat) {
   const pending = S.signal.pendingAttachment;
   const attaching = pending?.chatId === chat.id;
+  const controls = nativeSignalScreen(S, chat);
   const sig = S.signal;
   const q = sig.inChatSearchQuery.trim();
   const qLower = q.toLowerCase();
@@ -1001,9 +1047,9 @@ function renderThread(S, chat) {
     </div>`;
   }).join("");
 
-  return `<div class="sig-shell" data-proto-id="signal-thread">
+  return `<div class="sig-shell" data-proto-id="signal-thread"${controls ? ' data-native-title="Signal conversation"' : ""}>
     <header class="sig-header" data-proto-id="signal-thread-header">
-      <button type="button" class="icon-btn" data-act="sig-close-chat" aria-label="Back to chats" data-proto-id="signal-thread-back">${icon("chevronLeft")}</button>
+      <button type="button" class="icon-btn" data-act="sig-close-chat" aria-label="Back to chats" data-proto-id="signal-thread-back"${signalControl(sig, controls && !pending && !sig.composerText && "Back to chats", true)}>${icon("chevronLeft")}</button>
       <button type="button" class="sig-thread-head-info" data-act="sig-open-sheet" data-sheet="chat-info" data-proto-id="signal-thread-info-trigger">
         <span class="sig-avatar ${chat.kind === "note" ? "note" : chat.kind === "group" ? "group" : ""}">${chat.kind === "note" ? icon("pencil", "ico-sm") : esc(chat.initials)}</span>
         <span style="min-width:0;display:flex;flex-direction:column">
@@ -1018,14 +1064,14 @@ function renderThread(S, chat) {
           </span>` : ""}
         </span>
       </button>
-      <button type="button" class="icon-btn" data-act="sig-thread-search-toggle" aria-label="Search in chat" data-proto-id="signal-thread-search-btn">${icon("search", "ico-sm")}</button>
-      <button type="button" class="sig-alpha-trigger" data-act="sig-alpha-open" aria-label="Ask Alpha about this chat" data-proto-id="signal-thread-alpha-btn">
+      <button type="button" class="icon-btn" data-act="sig-thread-search-toggle" aria-label="Search in chat" data-proto-id="signal-thread-search-btn"${signalControl(sig, controls && "Search in chat")}>${icon("search", "ico-sm")}</button>
+      <button type="button" class="sig-alpha-trigger" data-act="${P.nativeSuite ? "asst-open-typing" : "sig-alpha-open"}" aria-label="Ask Alpha about this chat" data-proto-id="signal-thread-alpha-btn">
         <span class="sig-alpha-badge">${alphaMark()}</span>
       </button>
     </header>
 
     ${sig.inChatSearchOpen ? `<div class="sig-inchat-search" data-proto-id="signal-inchat-search-bar">
-      <div class="search-wrap" style="flex:1;margin:0"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search messages in chat" aria-label="Search messages in chat" value="${esc(sig.inChatSearchQuery)}" data-input="sig-inchat-search" data-proto-id="signal-inchat-search-input" /></div>
+      <div class="search-wrap" style="flex:1;margin:0"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search messages in chat" aria-label="Search messages in chat" value="${esc(sig.inChatSearchQuery)}" data-input="sig-inchat-search" data-proto-id="signal-inchat-search-input"${signalControl(sig, controls && "Search messages in chat")} />${signalClearSearch(controls, sig.inChatSearchQuery)}</div>
       ${q ? `<span class="tabular" style="font-size:12px;color:var(--muted-foreground);padding:0 4px" data-proto-id="signal-inchat-match-count">${matchIds.length ? `${activeMatchIdx + 1}/${matchIds.length}` : "0"}</span>` : ""}
       <button type="button" class="icon-btn" ${matchIds.length < 2 ? "disabled" : ""} data-act="sig-inchat-prev" aria-label="Previous match" data-proto-id="signal-inchat-prev">${icon("chevronUp", "ico-sm")}</button>
       <button type="button" class="icon-btn" ${matchIds.length < 2 ? "disabled" : ""} data-act="sig-inchat-next" aria-label="Next match" data-proto-id="signal-inchat-next">${icon("chevronDown", "ico-sm")}</button>
@@ -1093,13 +1139,13 @@ function renderThread(S, chat) {
               ${sig.voiceRecording
                 ? signalVoiceBar(sig.voiceRecording)
                 : `<div class="sig-composer-bar ${sig.composerMode === "alpha" ? "alpha-mode" : ""}">
-                    <button type="button" ${attaching ? "disabled" : ""} class="sig-mode-toggle ${sig.composerMode === "alpha" ? "alpha" : ""}" data-act="sig-composer-swap" aria-label="Switch composer between Signal and Ask Alpha" data-proto-id="signal-composer-mode">
+${P.nativeSuite ? "" : `                    <button type="button" ${attaching ? "disabled" : ""} class="sig-mode-toggle ${sig.composerMode === "alpha" ? "alpha" : ""}" data-act="sig-composer-swap" aria-label="Switch composer between Signal and Ask Alpha" data-proto-id="signal-composer-mode">
                       ${sig.composerMode === "alpha"
                         ? `<span style="width:18px;height:18px;display:inline-flex">${alphaMark()}</span><span>Alpha</span>`
                         : `${icon("messages", "ico-sm")}<span>Chat</span>`}
-                    </button>
+                    </button>`}
                     ${sig.composerMode === "chat" && !attaching && !editTarget && !replyTarget ? `<button type="button" class="icon-btn" data-act="sig-open-sheet" data-sheet="attach" aria-label="Attach media" data-proto-id="signal-composer-attach">${icon("plus")}</button>` : ""}
-                    <input class="sig-composer-input" maxlength="4096" placeholder="${sig.composerMode === "alpha" ? `Ask Alpha about ${chat.title}…` : signalComposerLabel(sig, chat)}" value="${esc(sig.composerText)}" data-input="sig-composer" data-enter="sig-composer-send" data-proto-id="signal-composer-input" />
+                    <input class="sig-composer-input" maxlength="4096" placeholder="${sig.composerMode === "alpha" ? `Ask Alpha about ${chat.title}…` : signalComposerLabel(sig, chat)}" value="${esc(sig.composerText)}" data-input="sig-composer" data-enter="sig-composer-send" data-proto-id="signal-composer-input"${signalControl(sig, controls && signalComposerLabel(sig, chat), true)} />
                     ${sig.composerText.trim()
                       ? `<button type="button" class="icon-btn primary" data-act="sig-composer-send" aria-label="${sig.composerMode === "alpha" ? "Ask Alpha" : "Send"}" data-proto-id="signal-composer-send">${icon("arrowUp")}</button>`
                       : attaching || editTarget || replyTarget || sig.composerMode !== "chat" ? "" : `<button type="button" class="icon-btn" data-act="sig-voice-start" aria-label="Record voice message" data-proto-id="signal-composer-mic">${icon("mic")}</button>`}
@@ -2270,6 +2316,25 @@ P.registerDomain("signal", {
 
     // Chats list & thread navigation
     "sig-filter": (S, el) => { S.signal.filter = el.dataset.filter; S.signal.overflowOpen = false; },
+    "sig-clear-search": (S) => {
+      const sig = S.signal;
+      if (sig.activeChatId) {
+        sig.inChatSearchQuery = "";
+        sig.inChatMatchIdx = 0;
+      } else sig.searchQuery = "";
+    },
+    "sig-phone-sync": (S, _el, ctx) => {
+      const sig = S.signal;
+      if (!P.nativeSuite || !sig.overflowOpen || sig.stage !== "authenticated" || sig.activeChatId ||
+          sig.accountMode !== "linked" || sig.sheet || sig.syncPending) return;
+      sig.overflowOpen = false;
+      const now = Date.now();
+      if (S.scenario === "offline") return ctx.showToast("Signal is reconnecting. Try again when connected.");
+      if (now < sig.syncAfter) return ctx.showToast("Wait a moment before requesting another sync.");
+      sig.syncAfter = now + 15_000;
+      sig.syncPending = true;
+    },
+    "sig-dismiss-sync": (S) => { S.signal.syncNotice = ""; },
     "sig-toggle-search": (S) => {
       S.signal.searchOpen = !S.signal.searchOpen;
       if (!S.signal.searchOpen) S.signal.searchQuery = "";
@@ -2955,6 +3020,14 @@ P.registerDomain("signal", {
     "sig-cancel-signout": (S) => { S.signal.signOutConfirm = false; },
     "sig-confirm-signout": (S, _el, ctx) => {
       resetSignalComposer(S.signal);
+      if (P.nativeSuite) {
+        S.signal.syncAfter = 0;
+        S.signal.proposals = [];
+        S.signal.stagedDraft = null;
+        S.signal.searchQuery = "";
+        S.signal.inChatSearchQuery = "";
+        S.signal.inChatSearchOpen = false;
+      }
       S.signal.signOutConfirm = false;
       S.signal.sheet = null;
       S.signal.activeChatId = null;
@@ -3062,7 +3135,10 @@ P.registerDomain("signal", {
         else if (f === "thread-request") S.signal.activeChatId = "sig-req-sam";
         else if (f === "devices") { S.signal.activeChatId = null; S.signal.sheet = "linked-devices"; }
         else if (f === "settings") { S.signal.activeChatId = null; S.signal.sheet = "settings"; }
-        else if (f === "alpha") { S.signal.alphaPanelOpen = true; }
+        else if (f === "alpha") {
+          if (P.nativeSuite) S.assistantDetent = "Typing";
+          else S.signal.alphaPanelOpen = true;
+        }
       }
       syncSignalBadge(S);
     },
@@ -3091,12 +3167,17 @@ P.registerDomain("signal", {
   },
 
   onNavigate: (S, view, opts) => {
-    if (view !== "Signal") S.signal.voiceRecording = null;
+    if (view !== "Signal") {
+      S.signal.voiceRecording = null;
+      S.signal.syncPending = false;
+      S.signal.screenVisit++;
+    }
     if (view === "Signal" && opts && opts.signalStage) {
       resetSignalComposer(S.signal);
       S.signal.stage = opts.signalStage;
       S.signal.sheet = opts.signalSheet || null;
-      S.signal.alphaPanelOpen = Boolean(opts.signalAlpha);
+      S.signal.alphaPanelOpen = !P.nativeSuite && Boolean(opts.signalAlpha);
+      if (P.nativeSuite && opts.signalAlpha) S.assistantDetent = "Typing";
       if ("signalChat" in opts) S.signal.activeChatId = opts.signalChat;
       syncSignalBadge(S);
     }
@@ -3127,6 +3208,14 @@ P.registerDomain("signal", {
     if (S.view !== "Signal") return false;
     const sig = S.signal;
     let dirty = false;
+    if (sig.syncPending) {
+      sig.syncPending = false;
+      if (sig.stage === "authenticated" && sig.accountMode === "linked" && !sig.activeChatId) {
+        sig.syncNotice = S.scenario === "error"
+          ? "Signal did not confirm the sync request." : "Sync requested from your phone.";
+      }
+      dirty = true;
+    }
     if (sig.stage === "link-secondary" && sig.linkSecondary.substep === "qr" && sig.linkSecondary.expiresSec > 0) {
       sig.linkSecondary.expiresSec -= 1;
       dirty = true;

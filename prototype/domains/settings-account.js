@@ -1315,7 +1315,86 @@ function renderSettingsSubPage(S, ctx) {
   return "";
 }
 
+const HUB = [
+  ["Account", "Account", "user"],
+  ["LocalAI", "Resident Agent", "settings"],
+  ["LocalAI", "Local AI", "sparkles"],
+  ["ProviderKeys", "AI engine & API keys", "sliders"],
+  ["Passwords", "Passwords & autofill", "key"],
+  ["SystemUpdates", "System updates", "refresh"],
+  ["PhoneUse", "Phone Use", "phone"],
+  ["Summaries", "Notification summaries", "bell"],
+  ["Themes", "Themes & navigation", "palette"],
+  ["DevicePrivacy", "Device & privacy", "shield"],
+  ["Play", "Sandboxed Google Play", "grid"],
+  ["Linux", "Linux Terminal (AVF)", "terminal"],
+];
+
+const NATIVE_PAGES = {
+  Top: "Alpha OS", LocalAI: "Local AI", Summaries: "Notifications", Play: "Sandboxed Play", Linux: "Linux Terminal",
+};
+
+function renderNativeSettings(S, ctx) {
+  const sys = S.sys;
+  const page = sys.page;
+  const title = NATIVE_PAGES[page] || HUB.find(([id]) => id === page)?.[1];
+  if (!title) return;
+  const top = page === "Top";
+  const row = (label, action, attrs = {}, icon) => ui.listRow({
+    title: esc(label), act: action, attrs: { ...ui.native(label), ...attrs },
+    id: "os-" + label.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+    leading: icon && ui.icon(icon), trailing: action === "sys-page" ? ui.icon("chevronRight") : "",
+  });
+  const choice = (label, active) => row(label, "os-owner-control", { "aria-pressed": String(active), disabled: true });
+  const group = rows => ui.listGroup({ rows: rows.join("") });
+  let body;
+  if (top) {
+    body = group(HUB.map(([id, label, icon]) => row(label, "sys-page", { "data-page": id }, icon)));
+  } else if (page === "Themes") {
+    body = group(P.THEME_PACKS.map(t => row(t.label, "set-theme", {
+      "data-theme": t.id, "aria-pressed": String(t.id === S.themePack), disabled: t.id === S.themePack,
+    }))) + group([choice("Stock Android gestures", true), choice("Focused Home & Back", false)]);
+  } else if (page === "Summaries") {
+    body = group([
+      row("Smart bundles", "os-bundles", { role: "switch", "aria-checked": String(sys.smartBundles !== false) }),
+      row("Notification summaries", "os-owner-control", { role: "switch", "aria-checked": "false", disabled: true }),
+    ]);
+  } else if (page === "PhoneUse") {
+    body = group([
+      row("Accessibility fallback", "os-owner-control", { role: "switch", "aria-checked": "false", disabled: true }),
+      choice("Foreground display", true), choice("Background VirtualDisplay", false),
+      ...["Focus Mode", "Recording Mode"].map(mode => row("Preview diff for " + mode, "os-preview", { "data-mode": mode })),
+    ]);
+    if (sys.preview) body += ui.sheet({
+      title: "Preview: " + sys.preview,
+      id: "os-mode-preview",
+      body: `<div data-native-title="Preview: ${esc(sys.preview)}">Preview only. Your phone settings have not changed.</div>`,
+      actions: ui.button({ label: "Cancel", act: "os-cancel", attrs: ui.native("Cancel"), id: "os-cancel" }),
+    });
+  } else if (page === "Play") {
+    body = group([row("Install Play services", "os-owner-control", { disabled: true })]);
+  } else if (page === "LocalAI" || page === "Linux") {
+    body = group([row(page === "Linux" ? "Refresh status" : "Refresh local AI status", "os-status")])
+      + ui.banner({ text: sys.statusChecked ? "No device connected to this prototype." : "Device status unavailable." });
+  } else if (page === "Account" || page === "Passwords") {
+    body = renderSettingsSubPage(S, ctx);
+  } else if (page === "DevicePrivacy") {
+    body = renderSettingsSubPage({ ...S, sys: { ...sys, page: "Privacy" } }, ctx);
+  } else {
+    body = ui.banner({ text: page === "ProviderKeys" ? "Manage provider access on your phone. This prototype collects no keys."
+      : "Check for updates on your phone." });
+  }
+  return `<div class="view-layer" data-native-title="${esc(title)}" data-proto-id="view-settings-${esc(page.toLowerCase())}">
+    ${ui.header({ title, back: !top, backAct: "sys-back", backAttrs: ui.native("Back"), id: "os-header" })}
+    <div class="screen-scroll"><div class="sys-stack">${body}</div></div>
+  </div>`;
+}
+
 function renderSettingsView(S, ctx) {
+  if (P.nativeSuite) {
+    const settings = renderNativeSettings(S, ctx);
+    if (settings) return settings;
+  }
   const sys = S.sys;
   const p = sys.page;
   const isTop = p === "Top";
@@ -1446,12 +1525,13 @@ P.registerDomain("settings-account", {
   onBack: (S) => {
     if (S.account.sheetOpen) { S.account.sheetOpen = false; return true; }
     if (S.view === "Settings") {
+      if (P.nativeSuite && S.sys.preview) { S.sys.preview = null; return true; }
       if (S.account.signIn.step !== "Closed") {
         S.account.signIn.step = "Closed";
         return true;
       }
       if (S.sys.page !== "Top") {
-        S.sys.page = PARENT_PAGE[S.sys.page] || "Top";
+        S.sys.page = P.nativeSuite && HUB.some(([id]) => S.sys.page === id) ? "Top" : PARENT_PAGE[S.sys.page] || "Top";
         return true;
       }
     }
@@ -1540,8 +1620,18 @@ P.registerDomain("settings-account", {
     "acct-sheet-open": (S) => { S.account.sheetOpen = true; },
     "acct-sheet-close": (S) => { S.account.sheetOpen = false; },
 
-    "sys-page": (S, el) => { S.sys.page = el.dataset.page || "Top"; },
-    "sys-back": (S) => { S.sys.page = PARENT_PAGE[S.sys.page] || "Top"; },
+    "os-bundles": (S) => { S.sys.smartBundles = S.sys.smartBundles === false; },
+    "os-preview": (S, el) => { S.sys.preview = el.dataset.mode; },
+    "os-cancel": (S) => { S.sys.preview = null; },
+    "os-status": (S) => { S.sys.statusChecked = true; },
+    "sys-page": (S, el) => {
+      S.sys.page = el.dataset.page || "Top";
+      S.sys.statusChecked = false;
+      S.sys.preview = null;
+    },
+    "sys-back": (S) => {
+      S.sys.page = P.nativeSuite && HUB.some(([id]) => S.sys.page === id) ? "Top" : PARENT_PAGE[S.sys.page] || "Top";
+    },
     "sys-open-google": (S) => { S.sys.page = "Account"; S.account.tab = "google"; },
 
     "sys-carrier-toggle-ids": (S) => { S.sys.carrier.showIds = !S.sys.carrier.showIds; },

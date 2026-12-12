@@ -220,7 +220,12 @@ function renderComposer(S) {
   const hasInvalid = [...d.to, ...d.cc, ...d.bcc].some((a) => !validEmail(a));
   const canSubmit = d.to.length > 0 && !hasInvalid && canSendGrant;
 
-  const chipField = (field, label) => `<div style="display:flex;flex-direction:column;gap:0.25rem">
+  const untouched = I.composeKind === "Fresh" && !d.subject && !d.body && !d.attachments.length
+    && !["to", "cc", "bcc"].some(field => d[field].length || d[field + "Input"]);
+  const nativeDraft = P.nativeSuite && !I.draftReview && !I.discardConfirm && !I.sendOutcome && !I.contactsPickerOpen;
+  const chipField = (field, label) => P.nativeSuite && field !== "bcc"
+    ? `<input class="field" aria-label="${label}" placeholder="${label}" value="${esc(d[field + "Input"] || d[field].join(", "))}" data-native-control="${label}" data-input="inbox-recipient" data-field="${field}" data-proto-id="compose-${field}-input" />`
+    : `<div style="display:flex;flex-direction:column;gap:0.25rem">
     <div class="recipient-chips" data-proto-id="compose-field-${field}">
       <span style="font-size:var(--text-xs);color:var(--muted-foreground);min-width:2rem">${label}</span>
       ${d[field].map((addr, i) => `<span class="recipient-chip${validEmail(addr) ? "" : " invalid"}" data-proto-id="compose-${field}-chip-${i}">
@@ -305,11 +310,11 @@ function renderComposer(S) {
     ].join(""),
   }) : "";
 
-  return `<div class="full-overlay-pane" data-proto-id="inbox-composer">
+  return `<div class="full-overlay-pane" data-proto-id="inbox-composer"${nativeDraft ? ' data-native-title="Compose email"' : ""}>
     ${ui.header({
       title: titles[I.composeKind] || "New message",
       detail: true,
-      leading: ui.iconBtn({ icon: "chevronLeft", ariaLabel: "Set aside draft", act: "inbox-set-aside", id: "compose-set-aside" }),
+      leading: ui.iconBtn({ icon: "chevronLeft", ariaLabel: P.nativeSuite && untouched ? "Close compose" : "Set aside draft", act: "inbox-set-aside", attrs: ui.native(untouched && "Close compose", true), id: "compose-set-aside" }),
       actions: [
         ui.iconBtn({ icon: "paperclip", ariaLabel: "Attach file", act: "inbox-draft-attach", id: "compose-attach-btn" }),
         ui.iconBtn({ icon: "trash", ariaLabel: "Discard draft", act: "inbox-ask-discard", id: "compose-discard-btn" }),
@@ -349,8 +354,8 @@ function renderComposer(S) {
         ${contactsPicker}
         ${chipField("cc", "Cc")}
         ${chipField("bcc", "Bcc")}
-        <input class="field" aria-label="Subject" placeholder="Subject" value="${esc(d.subject)}" data-input="inbox-draft-subject" data-proto-id="compose-subject" />
-        <textarea class="field" rows="7" aria-label="Message body" placeholder="Write message" data-input="inbox-draft-body" data-proto-id="compose-body">${esc(d.body)}</textarea>
+        <input class="field" aria-label="Subject" placeholder="Subject" value="${esc(d.subject)}" data-input="inbox-draft-subject"${P.nativeSuite ? ' data-native-control="Subject"' : ""} data-proto-id="compose-subject" />
+        <textarea class="field" rows="7" aria-label="Message body" placeholder="Write message" data-input="inbox-draft-body"${P.nativeSuite ? ' data-native-control="Write your message"' : ""} data-proto-id="compose-body">${esc(d.body)}</textarea>
         ${d.attachments.length ? `<div style="display:flex;flex-wrap:wrap;gap:0.375rem" data-proto-id="compose-attachments">
           ${d.attachments.map((f, i) => ui.chip({ label: `${f.name} (${f.size})`, icon: "paperclip", clearAct: "inbox-draft-detach", clearAttrs: { "data-idx": i }, id: `compose-att-${i}` })).join("")}
         </div>` : ""}
@@ -439,12 +444,12 @@ function renderMessageView(S, mail) {
   }) : "";
 
   // Note: Real InboxMessageScreen has NO Star button in the header (Archive, Trash, Mark read/unread, Ask Alpha, Reply, Reply All, Forward)
-  return `<div class="view-layer" data-proto-id="view-inbox-message">
+  return `<div class="view-layer" data-proto-id="view-inbox-message"${P.nativeSuite ? ' data-native-title="Email"' : ""}>
     ${ui.header({
       title: mail.subject || "(no subject)",
       detail: true,
       back: true,
-      backAct: "inbox-close-msg",
+      backAct: "inbox-close-msg", backAttrs: ui.native("Back"),
       backLabel: "Back to Inbox",
       actions: [
         ui.iconBtn({ icon: "archive", ariaLabel: "Archive", act: "inbox-review-change", attrs: { "data-kind": "Archive", "data-ids": mail.id }, id: "inbox-msg-archive" }),
@@ -495,9 +500,9 @@ function renderMessageView(S, mail) {
           </button>`).join("")}
         </div>` : ""}
         <div style="display:flex;flex-wrap:wrap;gap:0.5rem;padding-top:0.5rem" data-proto-id="inbox-msg-actions">
-          ${ui.button({ label: "Reply", icon: "reply", variant: "primary", size: "sm", act: "inbox-compose-reply", attrs: { "data-id": mail.id, "data-kind": "Reply" }, id: "inbox-reply-btn" })}
-          ${replyAllCount > 1 ? ui.button({ label: "Reply all", icon: "reply", variant: "secondary", size: "sm", act: "inbox-compose-reply", attrs: { "data-id": mail.id, "data-kind": "ReplyAll" }, id: "inbox-reply-all-btn" }) : ""}
-          ${ui.button({ label: "Forward", icon: "forward", variant: "secondary", size: "sm", act: "inbox-compose-reply", attrs: { "data-id": mail.id, "data-kind": "Forward" }, id: "inbox-forward-btn" })}
+          ${ui.button({ label: "Reply", icon: "reply", variant: "primary", size: "sm", act: "inbox-compose-reply", attrs: { "data-id": mail.id, "data-kind": "Reply", ...ui.native("Reply") }, id: "inbox-reply-btn" })}
+          ${replyAllCount > 1 ? ui.button({ label: "Reply all", icon: "reply", variant: "secondary", size: "sm", act: "inbox-compose-reply", attrs: { "data-id": mail.id, "data-kind": "ReplyAll", ...ui.native("Reply all") }, id: "inbox-reply-all-btn" }) : ""}
+          ${ui.button({ label: "Forward", icon: "forward", variant: "secondary", size: "sm", act: "inbox-compose-reply", attrs: { "data-id": mail.id, "data-kind": "Forward", ...ui.native("Forward") }, id: "inbox-forward-btn" })}
           ${ui.button({ label: "Ask Alpha", icon: "sparkles", variant: "outline", size: "sm", act: "inbox-ask-alpha", attrs: { "data-id": mail.id }, id: "inbox-ask-alpha-btn" })}
         </div>
       </div>
@@ -521,13 +526,16 @@ function renderInbox(S) {
   const draftsFolder = I.folder === "DraftsFolder";
   const spamOrTrashUnavailable = (I.folder === "Spam" || I.folder === "Trashed") && !I.searchableSpamTrash;
 
-  const q = I.query.trim().toLowerCase();
+  const available = P.nativeSuite && !signedOut && !isLoading && !isOffline && Boolean(acc) && !I.selecting && I.selectedAccount !== 0;
+  const native = (name) => ui.native(available && name);
+  const unreadAction = I.unreadOnly ? "Show all mail" : "Unread only";
+  const q = (P.nativeSuite ? I.submittedQuery || "" : I.query).trim().toLowerCase();
   const visibleMails = (isEmpty || signedOut || !acc || spamOrTrashUnavailable) ? [] : I.mails.filter((m) => {
     if (m.account !== acc.id || I.asideIds.includes(m.id)) return false;
     const folderOk = I.folder === "AllMail" ? m.folder !== "Trashed" && m.folder !== "Spam"
       : I.folder === "Starred" ? m.starred && m.folder !== "Trashed"
         : m.folder === I.folder;
-    if (!folderOk) return false;
+    if (!folderOk || (P.nativeSuite && I.unreadOnly && !m.unread)) return false;
     if (q && !m.subject.toLowerCase().includes(q) && !m.from.toLowerCase().includes(q) && !m.snippet.toLowerCase().includes(q)) return false;
     return true;
   });
@@ -539,26 +547,28 @@ function renderInbox(S) {
   // In-place search header replaces title and hides folder chips (spec/app/inbox/index.md)
   const headerHtml = I.searchOpen
     ? `<header class="inbox-search-header" data-proto-id="inbox-search-header">
-        ${ui.iconBtn({ icon: "chevronLeft", ariaLabel: "Back to inbox", act: "inbox-close-search", id: "inbox-search-back" })}
+        ${ui.iconBtn({ icon: "chevronLeft", ariaLabel: "Back to inbox", act: "inbox-close-search", id: "inbox-search-back", attrs: native("Close search") })}
         <div class="search-wrap" style="flex:1;margin:0">
           <span class="search-ico">${icon("search", "ico-sm")}</span>
-          <input class="search-input" type="search" aria-label="Search mail" placeholder="Search mail" value="${esc(I.query)}" data-input="inbox-query" data-proto-id="inbox-search-input" />
+          <input class="search-input" type="search" aria-label="Search mail" placeholder="Search mail" value="${esc(I.query)}" data-input="inbox-query"${available ? ' data-native-control="Search mail"' : ""} data-proto-id="inbox-search-input" />
         </div>
-        ${I.query ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "inbox-clear-query", id: "inbox-search-clear" }) : ""}
+        ${I.query ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "inbox-clear-query", id: "inbox-search-clear", attrs: native("Clear search") }) : ""}
+        ${available && I.query.trim() ? ui.iconBtn({ icon: "search", ariaLabel: "Search", act: "inbox-submit-query", attrs: native("Search"), id: "inbox-submit-search" }) : ""}
       </header>`
     : ui.header({
         title: "Inbox",
         view: "Inbox",
         actions: [
-          ui.iconBtn({ icon: "search", ariaLabel: "Search email", act: "inbox-open-search", id: "inbox-search-btn" }),
-          ui.iconBtn({ icon: "pencil", ariaLabel: "Compose", act: "inbox-open-compose", variant: "primary", id: "inbox-compose-btn" }),
-          ui.iconBtn({ icon: "ellipsis", ariaLabel: "Mail options", act: "inbox-toggle-options", id: "inbox-options-btn" }),
+          ui.iconBtn({ icon: "search", ariaLabel: "Search email", act: "inbox-open-search", id: "inbox-search-btn", attrs: native("Search mail") }),
+          ui.iconBtn({ icon: "pencil", ariaLabel: "Compose", act: "inbox-open-compose", variant: "primary", id: "inbox-compose-btn", attrs: native("New email") }),
+          ui.iconBtn({ icon: "ellipsis", ariaLabel: "Mail options", act: "inbox-toggle-options", id: "inbox-options-btn", attrs: native("More mail options") }),
         ].join(""),
         id: "inbox-header",
       });
 
-  const optionsMenu = I.optionsOpen ? `<div class="mail-options-menu" role="menu" aria-label="Mail options" data-proto-id="inbox-options-menu">
-    <button type="button" class="mail-menu-item" role="menuitem" data-act="inbox-refresh" data-proto-id="inbox-opt-refresh">${icon("refresh", "ico-sm")}<span>Refresh</span></button>
+  const optionsMenu = I.optionsOpen ? `<div class="mail-options-menu" role="menu" aria-label="Mail options" data-proto-id="inbox-options-menu"${available ? ' data-native-title="Mail options"' : ""}>
+    ${available ? ui.button({ label: unreadAction, act: "inbox-unread", attrs: native(unreadAction), variant: "ghost", id: "inbox-opt-unread" }) : ""}
+    <button type="button" class="mail-menu-item" role="menuitem" data-act="inbox-refresh"${available ? ' data-native-control="Refresh mail"' : ""} data-proto-id="inbox-opt-refresh">${icon("refresh", "ico-sm")}<span>Refresh</span></button>
     <button type="button" class="mail-menu-item" role="menuitem" data-act="inbox-toggle-select" data-proto-id="inbox-opt-select">${icon("checkCircle", "ico-sm")}<span>${I.selecting ? "Done selecting" : "Select messages"}</span></button>
     <div class="list-heading" style="padding:0.375rem 0.75rem 0.125rem">Accounts</div>
     ${I.accounts.map((a) => `<button type="button" class="mail-menu-item" role="menuitem" data-act="inbox-pick-account" data-id="${a.id}" data-proto-id="inbox-opt-acc-${a.id}">
@@ -592,7 +602,7 @@ function renderInbox(S) {
   if (signedOut) {
     body = ui.emptyState({
       icon: "inbox",
-      title: "Sign in to read mail",
+      title: P.nativeSuite ? "Sign in to Alpha" : "Sign in to read mail",
       detail: "Gmail reaches Alpha through your Alpha account. Your language model can stay on this phone.",
       action: ui.button({ label: "Sign in", variant: "primary", act: "inbox-open-account", id: "inbox-signed-out-cta" }),
       id: "inbox-signed-out",
@@ -710,7 +720,7 @@ function renderInbox(S) {
 
       body = `${banners.length ? `<div class="screen-pad" style="padding-bottom:0.5rem">${banners.join("")}</div>` : ""}
         <div role="list" aria-label="Email messages" data-proto-id="inbox-list">${shelfHtml}${mailsHtml}</div>
-        ${I.hasMore && I.folder === "Incoming" && !q ? `<div style="display:flex;justify-content:center;padding:0.75rem">${ui.button({ label: "Load more", size: "sm", variant: "secondary", act: "inbox-load-more", id: "inbox-load-more" })}</div>` : ""}`;
+        ${I.hasMore && I.folder === "Incoming" && !q ? `<div style="display:flex;justify-content:center;padding:0.75rem">${ui.button({ label: "Load more", size: "sm", variant: "secondary", act: "inbox-load-more", id: "inbox-load-more", attrs: native("Load older messages") })}</div>` : ""}`;
     }
   }
 
@@ -778,12 +788,13 @@ function renderInbox(S) {
     ].join(""),
   }) : "";
 
-  return `<div class="view-layer" data-proto-id="view-inbox">
+  return `<div class="view-layer" data-proto-id="view-inbox"${available ? ' data-native-title="' + (I.searchOpen ? "Search mail" : "Inbox") + '"' : P.nativeSuite && signedOut ? ' data-native-title="Sign in to Alpha"' : ""}>
     ${headerHtml}
     ${optionsMenu}
+    ${available && I.unreadOnly ? ui.button({ label: "Clear unread filter", act: "inbox-unread", attrs: native("Clear unread filter"), variant: "ghost" }) : ""}
     ${selectBar}
     ${!I.searchOpen && !signedOut && I.selectedAccount !== 0 ? `<div class="chip-row" data-proto-id="inbox-folder-bar">
-      ${FOLDERS.map(([k, label]) => ui.chip({ label, active: I.folder === k, act: "inbox-folder", attrs: { "data-folder": k }, id: `inbox-folder-${k.toLowerCase()}` })).join("")}
+      ${FOLDERS.map(([k, label]) => ui.chip({ label, active: I.folder === k, act: "inbox-folder", attrs: { "data-folder": k, ...native(k === "Archived" ? "Archive" : k !== "Spam" && label) }, id: `inbox-folder-${k.toLowerCase()}` })).join("")}
     </div>` : ""}
     <div class="screen-scroll">${body}</div>
     ${changeReviewSheet}
@@ -835,13 +846,16 @@ P.registerDomain("inbox", {
     "inbox-open-account": (S, el, ctx) => { ctx.navTo("Settings", { settingsPage: "Account" }); return false; },
     "inbox-folder": (S, el) => {
       S.inbox.folder = el.dataset.folder;
+      if (S.inbox.folder !== "Incoming") S.inbox.unreadOnly = false;
       S.inbox.selecting = false;
       S.inbox.chosenIds = [];
       S.inbox.shelfChosenIds = [];
       S.inbox.optionsOpen = false;
     },
     "inbox-open-search": (S) => { S.inbox.searchOpen = true; S.inbox.selecting = false; S.inbox.optionsOpen = false; },
-    "inbox-close-search": (S) => { S.inbox.searchOpen = false; S.inbox.query = ""; },
+    "inbox-close-search": (S) => { S.inbox.searchOpen = false; S.inbox.query = ""; S.inbox.submittedQuery = ""; },
+    "inbox-submit-query": (S) => { S.inbox.submittedQuery = S.inbox.query; },
+    "inbox-unread": (S) => { S.inbox.unreadOnly = !S.inbox.unreadOnly; S.inbox.optionsOpen = false; },
     "inbox-clear-query": (S) => { S.inbox.query = ""; },
     "inbox-toggle-options": (S) => { S.inbox.optionsOpen = !S.inbox.optionsOpen; },
     "inbox-refresh": (S, el, ctx) => {
@@ -857,6 +871,7 @@ P.registerDomain("inbox", {
     },
     "inbox-pick-account": (S, el) => {
       S.inbox.selectedAccount = Number(el.dataset.id);
+      if (P.nativeSuite) Object.assign(S.inbox, { query: "", submittedQuery: "", searchOpen: false, unreadOnly: false });
       S.inbox.folder = "Incoming";
       S.inbox.optionsOpen = false;
       S.inbox.selecting = false;
@@ -1161,6 +1176,11 @@ P.registerDomain("inbox", {
 
   inputs: {
     "inbox-query": (S, el) => { S.inbox.query = el.value; },
+    "inbox-recipient": (S, el) => {
+      const field = el.dataset.field;
+      S.inbox.draft[field + "Input"] = el.value;
+      S.inbox.draft[field] = el.value.split(/[,;]/).map(value => value.trim()).filter(Boolean);
+    },
     "inbox-draft-rcpt": (S, el) => { S.inbox.draft[`${el.dataset.field}Input`] = el.value; },
     "inbox-draft-subject": (S, el) => { S.inbox.draft.subject = el.value; S.inbox.draft.keeping = "kept"; },
     "inbox-draft-body": (S, el) => { S.inbox.draft.body = el.value; S.inbox.draft.keeping = "kept"; },
