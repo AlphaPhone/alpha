@@ -181,7 +181,7 @@ Alpha registers its frozen ASCII-sorted Layer-0 core tool set (`CLOCK_ALARM`,
 `REMINDERS_MANAGE`, `VIEWS`, `WEB_SEARCH`, `WORKFLOW`, plus `get_live_context`, `run_action`,
 and `tool_search`, and on macOS desktop builds the registered coding/desktop
 tools `COMPUTER_USE`, `EDIT`, `FILE`, `READ`, `SHELL`, `WRITE`) while
-deferring remaining actions, rare device operations, and the 25 registered
+deferring remaining actions, rare device operations, and the 27 registered
 volatile context providers behind owner-exclusive `get_live_context` scopes
 and on-demand `tool_search` discovery; safe, non-destructive Clock, Reminders,
 and non-blocked `NOTES_CREATE` mutations set `turnComplete: true` for 1-hop
@@ -215,7 +215,11 @@ view group (maps, browser) (`packages/agent/src/runtime/core-plugins.ts` there,
 `@elizaos/plugin-personal-assistant` (whose reminders, goals and todos are
 its own subpaths now), `-calendar`, `-inbox`, `-notes`, `-files`,
 `-workflow`, `-maps` and `-browser`, and the pack carries each in the same
-group. Notes exports no plugin, only a module the entry builds
+group. The core group also bundles `@elizaos/plugin-drive`. Alpha applies
+the [Drive approval rules](../app/drive/agent.md) at registration. Both
+Drive providers stay empty, including on owner turns, so the model cannot
+read account details or recent files by requesting background context.
+Notes exports no plugin, only a module the entry builds
 (`notesModule`), so it is hosted rather than bundled. Alpha opens Notes
 with three days of Trash retention. The wallet is eliza's `walletModule`,
 hosted the same way: the old phone's agent never loaded a wallet (the
@@ -341,6 +345,11 @@ eliza's names, and Alpha's `alpha-apps` product plugin registers
 `CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`,
 `REMINDERS_MANAGE`, `DEVICE_CONTROL`, `DECIDE_PENDING_REVIEW`, `MEMORY_GRAPH`,
 `SAFARI_COPILOT`, `CONTACTS_SEARCH`, and `WEATHER_LOOKUP` alongside Signal's resident actions.
+The 30 promoted `DRIVE_*` actions cover navigation, eight reads and 21
+mutations. Copying as a shortcut uses `DRIVE_COPY_FILE`. Every data read
+or change requires an owner tap on the exact, current phone review card.
+`DECIDE_PENDING_REVIEW` cannot settle that card. A write also requires a
+writable grant and the owner's live Drive changes permission.
 `CLOCK_ALARM` tells the model that an alarm rings at a clock time, that
 being woken up is an alarm, and that a reminder never stands in for one,
 as the old phone's agent was told; which tool a request needs stays the
@@ -677,6 +686,9 @@ would refuse to start. So the host file names Home and Alpha's other apps, in th
 phone lists them (`apps/app/src/shell/order.ts`), and eliza's agent service
 writes them into the launch (`spec/os/agentService/config.md`). Each id is
 the app's name in lower case, which the phone's renderer opens as that app.
+Drive uses `drive` with the alias `google drive`. The native handoff opens
+the root Drive activity in Files. A request for a particular account, file,
+tab or folder cannot be substituted for a request to open the root.
 Clock's four tabs follow Clock as views of their own, by a path inside
 Clock: World Clock, Alarms, Timers and Stopwatch, which the phone opens as
 Clock on that tab, so asking for the stopwatch opens the Stopwatch tab and
@@ -1415,8 +1427,8 @@ service clears the receipt only after receiving its proof in that request.
 The page can read pending receipts. It cannot complete them. The phone's
 native route table is admitted only when it is exactly the native routes
 these rules name: the speech scope and live capture, the digest scope,
-status, results and acknowledgement, this cleanup, the five control routes
-and the two recap review routes.
+status, results and acknowledgement, this cleanup, the five control routes,
+the Drive review and the two recap review routes.
 
 ```quint
 pure val nativeNotesCleanup = "/api/alpha-runtime/notes-recording-cleanup"
@@ -1438,6 +1450,18 @@ pure val nativeControlRoutes: List[Route] = List(
   { method: Post, path: nativeControlInterrupt, stream: false },
   { method: Post, path: nativeControlNamed, stream: false },
 )
+```
+
+### The native route inventory includes the phone's private Drive review
+
+Only the native table admits `POST /api/alpha-runtime/drive-review`.
+A phone turn may prepare and decide its current Drive offer, using a
+request of at most 1,024 bytes. A page cannot request an offer or
+approve one. The host must carry exactly this inventory.
+
+```quint
+pure val nativeDriveReview = "/api/alpha-runtime/drive-review"
+pure val nativeDriveReviewLimit = 1024
 pure val nativeRoutes: List[Route] = List(
   { method: Get, path: "/api/alpha-speech/scope", stream: false },
   { method: Post, path: "/api/asr/local-inference/live", stream: false },
@@ -1451,6 +1475,7 @@ pure val nativeRoutes: List[Route] = List(
   { method: Post, path: nativeControlReceipt, stream: false },
   { method: Post, path: nativeControlInterrupt, stream: false },
   { method: Post, path: nativeControlNamed, stream: false },
+  { method: Post, path: nativeDriveReview, stream: false },
   { method: Post, path: nativeMessagesReviewPrepare, stream: false },
   { method: Post, path: nativeMessagesReview, stream: false },
 )

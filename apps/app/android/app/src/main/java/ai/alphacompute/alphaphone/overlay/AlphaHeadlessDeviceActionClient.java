@@ -1073,7 +1073,7 @@ public final class AlphaHeadlessDeviceActionClient {
         sb.append('"');
     }
 
-    private static String sha256Hex(String input) {
+    static String sha256Hex(String input) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] digest = md.digest(input.getBytes(StandardCharsets.UTF_8));

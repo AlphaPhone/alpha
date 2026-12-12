@@ -36,4 +36,5 @@ interface IAlphaPlatformBroker {
     void unregisterSpeechObserver(IAlphaEventCallback cb);
     String beginBrowserDraft(String ownerScope, long epoch);
     boolean commitBrowserDraft(String ticket, IAlphaBrowserDraftSource source);
+    boolean setAgentGoogleConsentForAccount(String expectedCredentialId, boolean gmailChanges, boolean calendarEdits, boolean driveChanges);
 }

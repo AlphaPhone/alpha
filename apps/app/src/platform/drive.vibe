@@ -351,6 +351,7 @@ export effect function uploadDriveBytes(
     readonly description?: string
     readonly idempotencyKey?: string
     readonly existingSessionToken?: string
+    readonly chunkQuantum?: number
     readonly startOffset?: number
     readonly onSession?: (sessionToken: string) => void
     readonly onProgress?: (percent: number, uploadedBytes: number) => void
@@ -367,6 +368,13 @@ export effect function uploadDriveBytes(
       reason: "exceeds_512_mib",
     })
   }
+  const quantum = input.chunkQuantum ?? defaultResumableChunkBytes
+  let offset = input.startOffset ?? 0
+  if (quantum !== defaultResumableChunkBytes || !Number.isSafeInteger(offset) || offset < 0 || offset >= totalBytes || offset % quantum !== 0
+    || (offset !== 0 && !input.existingSessionToken) || (input.existingSessionToken !== undefined && (!input.existingSessionToken.trim() || totalBytes <= multipartMaxBytes))) {
+    throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "invalid_offset", reason: "resumable_offset_mismatch" })
+  }
+  if (input.isCancelled?.() === true) throw new DriveUnreachable({ cause: "upload_cancelled" })
   const commonMeta = {
     name: input.name,
     mimeType: input.mimeType,
@@ -383,11 +391,14 @@ export effect function uploadDriveBytes(
   let chunkSize = defaultResumableChunkBytes
   if (sessionToken === undefined) {
     const session = try client.beginResumableUpload({ ...commonMeta, totalBytes }, scope)
+    if (!session.sessionToken.trim() || session.totalBytes !== totalBytes || session.chunkQuantum !== quantum
+      || !Number.isSafeInteger(session.maxChunkBytes) || session.maxChunkBytes < quantum) {
+      throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "invalid_session", reason: "resumable_session_mismatch" })
+    }
     sessionToken = session.sessionToken
-    chunkSize = Math.max(defaultResumableChunkBytes, Math.min(session.maxChunkBytes, session.chunkQuantum * 4))
+    chunkSize = quantum * Math.min(4, Math.floor(session.maxChunkBytes / quantum))
     input.onSession?.(sessionToken)
   }
-  let offset = input.startOffset ?? 0
   let uploadedFile: DriveFile | null = null
   while (offset < totalBytes) {
     if (input.isCancelled?.() === true) {
@@ -403,7 +414,11 @@ export effect function uploadDriveBytes(
       chunkBytes: size,
       dataBase64: bytesToBase64(slice),
     }, scope)
-    offset = result.uploadedBytes > offset ? result.uploadedBytes : offset + size
+    const end = offset + size
+    if (result.uploadedBytes !== end || result.complete !== (end === totalBytes) || result.complete !== (result.file !== null)) {
+      throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "invalid_receipt", reason: "resumable_receipt_mismatch" })
+    }
+    offset = end
     const percent = Math.min(result.complete ? 100 : 99, Math.max(1, Math.round((offset / totalBytes) * 100)))
     input.onProgress?.(percent, offset)
     if (result.complete && result.file !== null) {

@@ -23,6 +23,7 @@
         android:required="false" />
 
     <queries>
+        <package android:name="ai.alphacompute.os.settings" />
         <package android:name="ai.alphacompute.alphaphone" />
         <package android:name="ai.alphacompute.native.camera" />
         <package android:name="ai.alphacompute.os.overlay" />
@@ -72,6 +73,20 @@
         </activity>
 
         <activity
+            android:name=".drive.DriveActivity"
+            android:exported="true"
+            android:icon="@mipmap/ic_drive"
+            android:label="@string/drive_name"
+            android:launchMode="singleTop"
+            android:taskAffinity="${applicationId}.drive"
+            android:windowSoftInputMode="adjustResize|stateHidden">
+            <intent-filter android:priority="-1">
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
             android:name="ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity"
             android:excludeFromRecents="true"
             android:exported="true"
@@ -81,8 +96,14 @@
             <intent-filter>
                 <action android:name="ai.alphacompute.action.AGENT_OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="alpha" android:host="files" />
-                <data android:scheme="alpha" android:host="native_files" />
+                <data android:scheme="alpha" />
+                <data android:host="files" />
+                <data android:host="native_files" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="ai.alphacompute.action.AGENT_OPEN" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="alpha" android:host="drive" android:path="/" />
             </intent-filter>
         </activity>
 

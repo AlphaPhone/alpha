@@ -475,7 +475,9 @@ public final class AlphaSuitePolicy {
             Set.of("/api/v1/user", "/api/v1/maps/"),
             Set.of(), false);
         put(rules, "native_files", null, "native", "ai.alphacompute.native.files",
-            Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
+            Set.of("/api/health", "/api/status"),
+            Set.of("/api/v1/eliza/google/accounts", "/api/v1/eliza/google/status", "/api/v1/eliza/google/drive/"),
+            Set.of(), false);
         put(rules, "native_workflows", null, "native", "ai.alphacompute.native.workflows",
             Set.of("/api/health", "/api/status", "/api/auth/me", "/api/workflow/", "/api/triggers", "/api/scheduled-tasks", "/api/notifications", "/api/approvals", "/api/lifeops/calendar", "/api/alpha/reminders"),
             Set.of(), Set.of(), false);

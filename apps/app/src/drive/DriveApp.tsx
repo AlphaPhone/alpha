@@ -309,12 +309,13 @@ function DriveBodyContent({ runtime, d, listSummaries, selectedFileIds, onOpenFi
           void runtime.runPromise(Effect.gen(function* () {
             const st = yield* DriveStore;
             const sm = yield* SharingMachine;
-            yield* st.setStagedShare({ proposalId });
+            if (st.snapshot().writeGeneration !== snap.writeGeneration || st.snapshot().activeAccountNum !== openEvt.account) return;
             const cur = yield* sm.get();
             if (!canOpenPanel(cur, openEvt.account, openEvt.grant, openEvt.online, openEvt.itemId, openEvt.inTrash, openEvt.isSharedDrive, openEvt.canShareCap, openEvt.canDeleteCap, openEvt.canDeleteChildrenCap, openEvt.trashCount, "Owner")) return;
             yield* sm.send(openEvt, From.owner);
             yield* Stream.runHead(Stream.filter(sm.changes, (s) => s.permissionsRead.status !== "Loading"));
             const fresh = yield* sm.get();
+            if (fresh.account !== d.account || fresh.itemId !== itemNum || fresh.permissionsRead.ticket !== cur.permissionsRead.ticket + 1) return;
             yield* dispatchProposalDecision(sm, fresh, propNum, requestedRole, decision);
           }).pipe(Effect.ignore));
         }}
@@ -575,7 +576,7 @@ function useDriveAppActions(
       const source = kind === "scan" ? "ScanToPdf" : "UploadLocalFile";
       void pickLocalFiles(kind === "scan" ? "application/pdf,image/*" : undefined).then((picked) => {
         const first = picked[0];
-        if (!first) return;
+        if (!first || store.snapshot().writeGeneration !== snap.writeGeneration) return;
         if (first.bytes.byteLength > maxUploadBytes) {
           updateDriveStore(runtime, (now) => ({ ...now, lastNotice: "File exceeds the 512 MiB upload limit." }));
           return;
@@ -584,6 +585,9 @@ function useDriveAppActions(
         void runtime.runPromise(Effect.gen(function* () {
           const st = yield* DriveStore;
           const dm = yield* DriveMachine;
+          const cur = yield* dm.get();
+          if (cur.account !== d.account || cur.upload.id !== d.upload.id || cur.listing.ticket !== d.listing.ticket
+            || st.snapshot().writeGeneration !== snap.writeGeneration || !canStartUpload(cur, source, first.bytes.byteLength, "Owner")) return;
           yield* st.setStagedUpload({
             name: first.name,
             mimeType: first.mimeType,
@@ -592,10 +596,7 @@ function useDriveAppActions(
             uploadedBytes: 0,
             cancelled: false,
           });
-          const cur = yield* dm.get();
-          if (canStartUpload(cur, source, first.bytes.byteLength, "Owner")) {
-            yield* dm.send({ type: "startUpload", source, sizeBytes: first.bytes.byteLength }, From.owner);
-          }
+          yield* dm.send({ type: "startUpload", source, sizeBytes: first.bytes.byteLength }, From.owner);
         }).pipe(Effect.ignore));
       });
       return;
@@ -623,11 +624,16 @@ function useDriveAppActions(
       canShareCap: false,
       canDeleteCap: true,
       canDeleteChildrenCap: true,
-      trashCount: Math.max(1, snap.files.length),
+      trashCount: snap.files.filter((f) => f.trashed && !f.driveId).length,
     };
+    if (openEvt.trashCount === 0) {
+      updateDriveStore(runtime, (now) => ({ ...now, lastNotice: "No items in My Drive trash" }));
+      return;
+    }
     if (sharing.can(openEvt, "Owner")) {
       void runtime.runPromise(Effect.gen(function* () {
         const sm = yield* SharingMachine;
+        if (store.snapshot().writeGeneration !== snap.writeGeneration) return;
         yield* sm.send(openEvt, From.owner);
         const fresh = yield* sm.get();
         if (canStageEmptyTrash(fresh, "Owner")) yield* sm.send({ type: "stageEmptyTrash" }, From.owner);
@@ -640,6 +646,11 @@ function useDriveAppActions(
 
 /** Main Google Drive screen for Alpha Phone, driven by the 4 proved Drive Quint machines and `@repo/ui` M3 Expressive components. */
 export function DriveApp({ runtime }: { readonly runtime: DriveRuntime }) {
+  const { readGeneration } = useDriveStore(runtime);
+  return <DriveAccountSurface key={readGeneration} runtime={runtime} />;
+}
+
+function DriveAccountSurface({ runtime }: { readonly runtime: DriveRuntime }) {
   const drive = useTimed(runtime, useDrive);
   const viewer = useViewer(runtime);
   const sharing = useSharing(runtime);
@@ -786,10 +797,11 @@ export function DriveApp({ runtime }: { readonly runtime: DriveRuntime }) {
                 void runtime.runPromise(Effect.gen(function* () {
                   const st = yield* DriveStore;
                   const dm = yield* DriveMachine;
-                  const staged = st.stagedUpload();
-                  if (staged) yield* st.setStagedUpload({ ...staged, cancelled: true });
                   const cur = yield* dm.get();
-                  if (canCancelUpload(cur, "Owner")) yield* dm.send({ type: "cancelUpload" }, From.owner);
+                  if (cur.account !== d.account || cur.upload.id !== d.upload.id || !canCancelUpload(cur, "Owner")) return;
+                  yield* st.setStagedUpload(undefined);
+                  yield* st.update((now) => ({ ...now, activeUploadName: null }));
+                  yield* dm.send({ type: "cancelUpload" }, From.owner);
                 }).pipe(Effect.ignore));
               }
             : undefined}

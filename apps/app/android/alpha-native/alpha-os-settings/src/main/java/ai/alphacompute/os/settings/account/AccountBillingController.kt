@@ -147,7 +147,13 @@ data class GoogleAccountLink(
     val canModifyMail: Boolean,
     val canSendMail: Boolean,
     val canUseCalendar: Boolean,
+    val canReadDrive: Boolean = false,
+    val canManageDrive: Boolean = false,
 )
+
+enum class GoogleDriveAccess { READ, MANAGE }
+
+data class AgentGoogleConsent(val gmail: Boolean, val calendar: Boolean, val drive: Boolean)
 
 enum class AgentRecoveryStatus {
     IDLE,
@@ -189,6 +195,7 @@ data class AccountBillingUiState(
     val googleLeaseUpgradeNeeded: Boolean = false,
     val agentGmailChangesAllowed: Boolean = false,
     val agentCalendarEditsAllowed: Boolean = false,
+    val agentDriveChangesAllowed: Boolean = false,
     val cloudPolicyNotice: String? = null,
     val billingManagementNotice: String? = null,
     val statusMessage: String? = null,
@@ -346,8 +353,10 @@ class AccountBillingController(
                 }
             val signInInfo = parseSignInStatus(signInRaw)
             val platformReachable = signInRaw != null || bridge.isPlatformConnected
-            val savedGoogleConsent = if (platformReachable) {
-                parseAgentGoogleConsent(bridge.diagnosticsFactsJson())
+            val savedGoogleConsent = if (signInInfo.signedIn && !signInInfo.credentialId.isNullOrBlank()) {
+                parseAgentGoogleConsent(bridge.diagnosticsFactsJson())?.takeIf {
+                    parseSignInStatus(bridge.signInCall("status", PRODUCTION_ENV_JSON)) == signInInfo
+                }
             } else {
                 null
             }
@@ -548,8 +557,9 @@ class AccountBillingController(
                         current.awaitingGoogleReturn
                     },
                     googleLeaseUpgradeNeeded = if (cloudSignedOut) false else leaseUpgradeNeeded,
-                    agentGmailChangesAllowed = resolvedSignIn.signedIn && savedGoogleConsent?.first == true,
-                    agentCalendarEditsAllowed = resolvedSignIn.signedIn && savedGoogleConsent?.second == true,
+                    agentGmailChangesAllowed = resolvedSignIn.signedIn && savedGoogleConsent?.gmail == true,
+                    agentCalendarEditsAllowed = resolvedSignIn.signedIn && savedGoogleConsent?.calendar == true,
+                    agentDriveChangesAllowed = resolvedSignIn.signedIn && savedGoogleConsent?.drive == true,
                     cloudPolicyNotice = if (cloudSignedOut || !resolvedSignIn.signedIn) null else policyNotice,
                 )
             }
@@ -859,7 +869,7 @@ class AccountBillingController(
             )
             val reply = SettingsJson.parseObject(bridge.signInCall("signOut", args))
             if (isSignOutConfirmed(reply)) {
-                bridge.setAgentGoogleConsent(gmailChanges = false, calendarEdits = false)
+                bridge.setAgentGoogleConsentForAccount(reviewed.credentialId, false, false, false)
                 lastSyncedCredentialId = null
                 wasSignedOutBeforeLogin = true
                 bridge.reconnectAgent()
@@ -882,6 +892,7 @@ class AccountBillingController(
                         agentRecoveryStatus = AgentRecoveryStatus.SIGNED_OUT,
                         agentGmailChangesAllowed = false,
                         agentCalendarEditsAllowed = false,
+                        agentDriveChangesAllowed = false,
                         awaitingGoogleReturn = false,
                         awaitingSignInReturn = false,
                         googleLeaseUpgradeNeeded = false,
@@ -1201,12 +1212,25 @@ class AccountBillingController(
         }
     }
 
-    fun connectGoogleAccount() {
+    fun connectGoogleAccount(
+        drive: GoogleDriveAccess? = null,
+        reviewed: SignInAccountInfo = _state.value.signIn,
+    ) {
+        if (!reviewed.signedIn || reviewed.credentialId.isNullOrBlank() || reviewed != _state.value.signIn) return
         launchAction("connect-google") {
+            if (!matchesReviewedAccount(reviewed)) {
+                refresh(force = true)
+                return@launchAction
+            }
+            val capabilities = when (drive) {
+                null -> DEFAULT_GOOGLE_CAPABILITIES
+                GoogleDriveAccess.READ -> listOf("google.basic_identity", "google.drive.read")
+                GoogleDriveAccess.MANAGE -> listOf("google.basic_identity", "google.drive.read", "google.drive.write")
+            }
             val returnState = idempotencyKeyProvider()
             val redirectUrl = "${AlphaGoogleConnect.RETURN_BASE}?state=$returnState"
             val body = SettingsJson.obj(
-                "capabilities" to SettingsJson.stringArray(DEFAULT_GOOGLE_CAPABILITIES),
+                "capabilities" to SettingsJson.stringArray(capabilities),
                 "redirectUrl" to SettingsJson.quote(redirectUrl),
             )
             val reply = bridge.cloudRequest(
@@ -1215,6 +1239,10 @@ class AccountBillingController(
                 bodyJson = body,
                 expectedCredentialId = null,
             )
+            if (!matchesReviewedAccount(reviewed)) {
+                refresh(force = true)
+                return@launchAction
+            }
             if (!reply.isSuccess) {
                 reportCloudFailure(reply, "Could not start Google account connection.")
                 return@launchAction
@@ -1295,14 +1323,29 @@ class AccountBillingController(
         }
     }
 
-    fun updateAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean) {
+    fun updateAgentGoogleConsent(
+        gmailChanges: Boolean,
+        calendarEdits: Boolean,
+        driveChanges: Boolean = _state.value.agentDriveChangesAllowed,
+        reviewed: SignInAccountInfo = _state.value.signIn,
+    ) {
+        if (!reviewed.signedIn || reviewed.credentialId.isNullOrBlank() || reviewed != _state.value.signIn) return
         launchAction("google-consent") {
-            val saved = bridge.setAgentGoogleConsent(gmailChanges, calendarEdits)
+            if (!matchesReviewedAccount(reviewed)) {
+                refresh(force = true)
+                return@launchAction
+            }
+            val saved = bridge.setAgentGoogleConsentForAccount(reviewed.credentialId, gmailChanges, calendarEdits, driveChanges)
+            if (!matchesReviewedAccount(reviewed)) {
+                refresh(force = true)
+                return@launchAction
+            }
             if (saved) {
                 _state.update {
                     it.copy(
                         agentGmailChangesAllowed = gmailChanges,
                         agentCalendarEditsAllowed = calendarEdits,
+                        agentDriveChangesAllowed = driveChanges,
                         statusMessage = "Updated Google write permissions.",
                     )
                 }
@@ -1491,12 +1534,14 @@ class AccountBillingController(
         fun normalizeCode(raw: String): String =
             raw.trim().replace("-", "").replace(" ", "").uppercase(Locale.ROOT)
 
-        fun parseAgentGoogleConsent(raw: String?): Pair<Boolean, Boolean>? {
+        fun parseAgentGoogleConsent(raw: String?): AgentGoogleConsent? {
             val root = SettingsJson.parseObject(raw) ?: return null
             val consent = root.obj("agentGoogleConsent") ?: return null
+            if (consent.bool("saved") != true) return null
             val gmail = consent.bool("gmailChanges") ?: return null
             val calendar = consent.bool("calendarEdits") ?: return null
-            return gmail to calendar
+            val drive = if ("driveChanges" in consent.entries) consent.bool("driveChanges") ?: return null else false
+            return AgentGoogleConsent(gmail, calendar, drive)
         }
 
         fun parseSignInStatus(raw: String?): SignInAccountInfo {
@@ -1749,6 +1794,8 @@ class AccountBillingController(
                 canModifyMail = modify,
                 canSendMail = send,
                 canUseCalendar = calendar,
+                canReadDrive = "google.drive.read" in caps || "google.drive.write" in caps,
+                canManageDrive = "google.drive.write" in caps,
             )
         }
 

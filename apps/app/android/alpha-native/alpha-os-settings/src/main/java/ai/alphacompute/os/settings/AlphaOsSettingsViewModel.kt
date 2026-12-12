@@ -12,6 +12,7 @@ import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.os.settings.account.AccountBillingController
 import ai.alphacompute.os.settings.account.SignInAccountInfo
 import ai.alphacompute.os.settings.account.AccountBillingUiState
+import ai.alphacompute.os.settings.account.GoogleDriveAccess
 import ai.alphacompute.os.settings.bridge.AndroidSettingsPlatformBridge
 import ai.alphacompute.os.settings.byok.AlphaByokKeyStore
 import ai.alphacompute.os.settings.byok.ProviderKeysController
@@ -385,12 +386,13 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         runCatching { appContext.startActivity(chooser) }
     }
 
-    fun connectGoogleAccount() = accountController.connectGoogleAccount()
+    fun connectGoogleAccount(drive: GoogleDriveAccess?, reviewed: SignInAccountInfo) =
+        accountController.connectGoogleAccount(drive, reviewed)
 
     fun disconnectGoogleAccount(grantId: String) = accountController.disconnectGoogleAccount(grantId)
 
-    fun updateAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean) =
-        accountController.updateAgentGoogleConsent(gmailChanges, calendarEdits)
+    fun updateAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean, reviewed: SignInAccountInfo) =
+        accountController.updateAgentGoogleConsent(gmailChanges, calendarEdits, driveChanges, reviewed)
 
     fun refreshSystemUpdates() = updatesController.refresh()
 

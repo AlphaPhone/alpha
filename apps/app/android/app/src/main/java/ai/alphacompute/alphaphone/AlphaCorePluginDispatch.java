@@ -11,7 +11,6 @@ import ai.alphacompute.localllm.AlphaLocalLlmCatalog;
 import ai.alphacompute.localllm.AlphaLocalLlmPlugin;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
 import ai.alphacompute.ipc.SystemAudioControls;
-import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.plugins.actionjournal.ActionJournal;
 import ai.eliza.plugins.actionjournal.ActionJournalPlugin;
 import ai.eliza.plugins.actionjournal.deletion.DeferredDeletionCoordinator;
@@ -223,6 +222,12 @@ public final class AlphaCorePluginDispatch {
         if (context == null || policy == null || targetPackageOrView == null || targetPackageOrView.isBlank()) {
             return false;
         }
+        if ("drive".equals(AlphaHeadlessViewOpenHandler.resolveAppKeyForView(targetPackageOrView))) {
+            if (rawUri != null && !rawUri.isBlank() && !"alpha://drive/".equals(rawUri)) return false;
+            if (extrasJson != null && !extrasJson.isBlank() && !"{\"view\":\"Drive\"}".equals(extrasJson)) return false;
+            rawUri = "alpha://drive/";
+            extrasJson = "{\"view\":\"Drive\"}";
+        }
         List<AlphaSuitePolicy.AppRule> candidates = resolveLaunchCandidates(policy, targetPackageOrView);
         if (candidates.isEmpty()) return false;
         Uri parsedUri = null;
@@ -248,6 +253,9 @@ public final class AlphaCorePluginDispatch {
                 Intent agentOpen = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, parsedUri)
                     .setPackage(pkg)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if ("alpha://drive/".equals(rawUri)) {
+                    agentOpen.putExtra(AlphaIpcContract.EXTRA_NONCE, java.util.UUID.randomUUID().toString());
+                }
                 if (extrasJson != null && !extrasJson.isBlank()) {
                     agentOpen.putExtra(AlphaIpcContract.EXTRA_PAYLOAD, extrasJson);
                 }
@@ -256,7 +264,7 @@ public final class AlphaCorePluginDispatch {
                     intent = agentOpen;
                 }
             }
-            if (intent == null && noticeOwner != null) continue;
+            if (intent == null && (noticeOwner != null || "alpha://drive/".equals(rawUri))) continue;
             if (intent == null && AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(pkg)) {
                 Intent settingsOpen = new Intent(AlphaHeadlessViewOpenHandler.OS_SETTINGS_OPEN_ACTION)
                     .setPackage(pkg)
@@ -821,18 +829,14 @@ public final class AlphaCorePluginDispatch {
             }
             case "setSystemBarAppearance" -> resolve.accept(new JSONObject());
             case "setAgentGoogleConsent" -> {
-                if (!options.has("gmailChanges") || !options.has("calendarEdits")) {
-                    reject.accept("INVALID", "Choose Gmail changes and Calendar edits.");
-                    return;
-                }
-                boolean gmail = options.optBoolean("gmailChanges", false);
-                boolean calendar = options.optBoolean("calendarEdits", false);
                 try {
-                    if (AlphaAgentService.keep(context, new AgentConfig.GoogleConsent(gmail, calendar))) {
+                    if (AlphaAgentService.keepGoogleChoices(context, options)) {
                         resolve.accept(new JSONObject());
                     } else {
                         reject.accept("FAILED", "Agent consent could not be saved");
                     }
+                } catch (IllegalArgumentException invalid) {
+                    reject.accept("INVALID", "Choose Gmail, Calendar and Drive permissions.");
                 } catch (IllegalStateException unconfigured) {
                     reject.accept("UNAVAILABLE", "The agent service is not configured");
                 }
@@ -1908,6 +1912,10 @@ public final class AlphaCorePluginDispatch {
         String normalized = trimmed.toLowerCase(java.util.Locale.ROOT);
         String aliasedAppKey = AlphaHeadlessViewOpenHandler.resolveAppKeyForView(normalized);
         String canonicalKey = aliasedAppKey != null ? aliasedAppKey : normalized;
+        if ("drive".equals(canonicalKey)) {
+            var files = policy.ruleForId("native_files");
+            return files == null ? List.of() : List.of(files);
+        }
         java.util.ArrayList<AlphaSuitePolicy.AppRule> ordered = new java.util.ArrayList<>(2);
         if ("settings".equals(canonicalKey) || "os_settings".equals(normalized)) {
             AlphaSuitePolicy.AppRule osSettings = policy.ruleForId("os_settings");

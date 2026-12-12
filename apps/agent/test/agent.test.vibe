@@ -154,14 +154,19 @@ describe("Build the pack only from the pinned eliza", () => {
       { method: "POST", path: "/api/alpha-control/receipt", stream: false, maxBodyBytes: 65536 },
       { method: "POST", path: "/api/alpha-control/interrupt", stream: false, maxBodyBytes: 2048 },
       { method: "POST", path: "/api/alpha-control/named", stream: false, maxBodyBytes: 32768 },
+      { method: "POST", path: "/api/alpha-runtime/drive-review", stream: false, maxBodyBytes: 1024 },
       { method: "POST", path: "/api/host/scheduled-messages-review/prepare", stream: false, maxBodyBytes: 4096 },
       { method: "POST", path: "/api/host/scheduled-messages-review", stream: false, maxBodyBytes: 4096 },
     ])
-    expect(listed().some(({ path }) => ["/api/alpha-speech/scope", "/api/asr/local-inference/live", "/api/alpha-runtime/scope", "/api/alpha-runtime/notes-recording-cleanup", "/api/notes/trash/recordings/complete", "/api/alpha-control/observe", "/api/alpha-control/next", "/api/alpha-control/receipt", "/api/alpha-control/interrupt", "/api/alpha-control/named", "/api/host/scheduled-messages-review/prepare", "/api/host/scheduled-messages-review"].includes(path))).toBe(false)
+    expect(listed().some(({ path }) => ["/api/alpha-speech/scope", "/api/asr/local-inference/live", "/api/alpha-runtime/scope", "/api/alpha-runtime/notes-recording-cleanup", "/api/notes/trash/recordings/complete", "/api/alpha-control/observe", "/api/alpha-control/next", "/api/alpha-control/receipt", "/api/alpha-control/interrupt", "/api/alpha-control/named", "/api/alpha-runtime/drive-review", "/api/host/scheduled-messages-review/prepare", "/api/host/scheduled-messages-review"].includes(path))).toBe(false)
     const namedControl = { method: "POST", target: "/api/alpha-control/named", streamed: false, body: encoder.encode(JSON.stringify({
       phase: "probe", packageName: "org.mozilla.firefox", kind: "press", label: "More information", snapshotId: 1,
     })) }
     const nativeGate = defineRoutes(native)
+    const driveReview = { ...namedControl, target: "/api/alpha-runtime/drive-review" }
+    expect([gate.admit(driveReview).tag, nativeGate.admit(driveReview).tag,
+      nativeGate.admit({ ...driveReview, body: encoder.encode(JSON.stringify({ padding: "x".repeat(1025 - emptyBody) })) }).tag])
+      .toEqual(["RouteRefused", "Admitted", "TooLarge"])
     expect([gate.admit(namedControl).tag, nativeGate.admit(namedControl).tag,
       nativeGate.admit({ ...namedControl, body: encoder.encode(JSON.stringify({ padding: "x".repeat(32769 - emptyBody) })) }).tag])
       .toEqual(["RouteRefused", "Admitted", "TooLarge"])

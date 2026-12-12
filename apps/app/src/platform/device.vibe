@@ -12,7 +12,7 @@ module web {
     haptic(options: { kind: string }): Promise<void>
     recommendedTimeout(options: { baseMs: number }): Promise<{ timeoutMs: number }>
     setSystemBarAppearance(options: { dark: boolean }): Promise<void>
-    setAgentGoogleConsent(options: { gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean }): Promise<void>
+    setAgentGoogleConsent(options: { gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean; expectedCredentialId?: string }): Promise<void>
     diagnosticsFacts(): Promise<unknown>
     imageProvisioning(): Promise<{ readonly admitted: boolean }>
     textAsk(): Promise<{ readonly ticket: number }>
@@ -179,6 +179,7 @@ export interface Capabilities {
 
 /** What the owner lets the agent change through Google, as eliza's agent launch names it. */
 export interface GoogleConsent {
+  readonly expectedCredentialId?: string
   readonly gmailChanges: boolean
   readonly calendarEdits: boolean
   readonly driveChanges: boolean

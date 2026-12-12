@@ -149,7 +149,7 @@ type Effect =
   | CopyWebViewLink({ account: int, item: int })
   | HandOffItem({ account: int, item: int, printMode: bool })
   | RunMutation({ attempt: int, account: int, kind: MutationKind, targets: Set[int], dest: int })
-  | RunUpload({ attempt: int, account: int, folder: int, source: UploadSource, sizeBytes: int, resumable: bool })
+  | RunUpload({ attempt: int, account: int, folder: int, source: UploadSource, sizeBytes: int, resumable: bool, chunkQuantum: int })
   | RunDownload({ attempt: int, account: int, item: int, kind: FileKind, format: ExportFormat, acknowledgeAbuse: bool })
   | RunLongDownload({ attempt: int, account: int, item: int, kind: FileKind, format: ExportFormat })
   | CommitTrash({ attempt: int, account: int, targets: Set[int] })
@@ -219,7 +219,7 @@ pure def readableOnline(d: Drive): bool =
 
 pure def readableHere(d: Drive): bool =
   d.signedIn and d.account > 0 and allowsDrive(d.grant, DriveRead)
-    and (d.online or d.drawerView == OfflineView)
+    and (d.online or (d.drawerView == OfflineView and not(d.searching)))
 
 pure def writableOnline(d: Drive): bool =
   d.signedIn and d.online and d.account > 0 and allowsDrive(d.grant, DriveWrite)
@@ -256,7 +256,7 @@ pure val destValues = Set(0, 1, 2)
 pure val queryValues = Set("", "budget")
 pure val nowValues = Set(1000, 1400, 7000)
 pure val progressValues = Set(50, 100)
-pure val sizeBytesValues = Set(0, 1024, 6291456, 15728640)
+pure val sizeBytesValues = Set(0, 1024, 5242880, 5242881, 6291456, 15728640, 536870912, 536870913)
 pure val filtersValues = Set(
   { typeFilter: AnyType, person: 0, modified: AnyTime },
   { typeFilter: FilterDocs, person: 1, modified: Last7Days },
@@ -285,7 +285,7 @@ pure def fetchCurrent(withQuery: bool, cursor: int, d: Drive): Moved =
         cursor: cursor,
         query: if (withQuery and d.searching) d.query else "",
         filters: if (withQuery and d.searching) d.filters else defaultFilters,
-        offlineCache: not(d.online),
+        offlineCache: d.drawerView == OfflineView and not(d.searching),
       })),
     }
   else { state: { ...d, listing: R::drop(d.listing), pageCursor: 0, hasMore: false, searchPause: R::noTypingPause }, out: List() }
@@ -304,7 +304,8 @@ pure def accountUpdated(d: Drive, signedIn: bool, account: int, grant: DriveGran
   val switched = account != d.account or not(signedIn)
   val wasReadableHere = readableHere(d)
   val canReadOnlineNow = signedIn and online and account > 0 and allowsDrive(grant, DriveRead)
-  val canReadHereNow = signedIn and account > 0 and allowsDrive(grant, DriveRead) and (online or d.drawerView == OfflineView)
+  val canReadHereNow = signedIn and account > 0 and allowsDrive(grant, DriveRead) and (online or (d.drawerView == OfflineView and not(d.searching)))
+  val forget = switched or not(allowsDrive(grant, DriveRead))
   val canWriteNow = signedIn and online and account > 0 and allowsDrive(grant, DriveWrite)
   val narrowed = not(switched) and allowsDrive(d.grant, DriveWrite) and not(allowsDrive(grant, DriveWrite))
   val nextMutation = if (canWriteNow and not(switched)) d.mutation else A::cutOff(d.mutation)
@@ -321,9 +322,9 @@ pure def accountUpdated(d: Drive, signedIn: bool, account: int, grant: DriveGran
     else d.transferStatus
   val nextTrashAttempt = if (canWriteNow and not(switched)) d.trashAttempt else A::cutOff(d.trashAttempt)
   val nextFailure =
-    if (not(online)) NetworkOffline
-    else if (signedIn and not(allowsDrive(grant, DriveRead))) GrantRevoked
+    if (signedIn and not(allowsDrive(grant, DriveRead))) GrantRevoked
     else if (narrowed) GrantNarrowed
+    else if (not(online)) NetworkOffline
     else NoFailure
   val base = {
     ...d,
@@ -331,14 +332,14 @@ pure def accountUpdated(d: Drive, signedIn: bool, account: int, grant: DriveGran
     online: online,
     account: account,
     grant: grant,
-    folderStack: if (switched) List() else d.folderStack,
-    selectedIds: if (switched) Set() else d.selectedIds,
-    offlinePinned: if (switched or not(allowsDrive(grant, DriveRead))) Set() else d.offlinePinned,
-    searching: if (switched) false else d.searching,
-    query: if (switched) "" else d.query,
-    filters: if (switched) defaultFilters else d.filters,
+    folderStack: if (forget) List() else d.folderStack,
+    selectedIds: if (forget) Set() else d.selectedIds,
+    offlinePinned: if (forget) Set() else d.offlinePinned,
+    searching: if (forget) false else d.searching,
+    query: if (forget) "" else d.query,
+    filters: if (forget) defaultFilters else d.filters,
     searchPause: if (switched or not(canReadOnlineNow)) R::noTypingPause else d.searchPause,
-    listing: if (switched or not(canReadHereNow)) R::retire(d.listing) else d.listing,
+    listing: if (switched or not(canReadHereNow)) R::drop(d.listing) else d.listing,
     pageCursor: if (switched or not(canReadHereNow)) 0 else d.pageCursor,
     hasMore: if (switched or not(canReadHereNow)) false else d.hasMore,
     failure: nextFailure,
@@ -353,7 +354,10 @@ pure def accountUpdated(d: Drive, signedIn: bool, account: int, grant: DriveGran
     trashTargets: if (canWriteNow and not(switched)) d.trashTargets else Set(),
     trashAttempt: nextTrashAttempt,
   }
-  if (canReadHereNow and (switched or not(wasReadableHere))) fetchCurrent(false, 0, base) else { state: base, out: List() }
+  val refreshed = fetchCurrent(base.searching, 0, base)
+  if (canReadHereNow and (switched or not(wasReadableHere)))
+    { state: { ...refreshed.state, failure: nextFailure }, out: refreshed.out }
+  else { state: base, out: List() }
 
 pure def canRequestWriteUpgrade(d: Drive, by: Actor): bool =
   by == Owner and readiness(d) == ReadOnly
@@ -420,7 +424,7 @@ pure def selectDrawerView(d: Drive, view: DrawerView, by: Actor): Moved =
   })
 
 pure def canLoadMore(d: Drive, by: Actor): bool =
-  by == Owner and readableOnline(d) and d.hasMore and d.listing.status == R::Loaded and d.drawerView != SettingsView
+  by == Owner and readableOnline(d) and d.hasMore and d.listing.status == R::Loaded and d.drawerView != SettingsView and d.drawerView != OfflineView
 
 pure def loadMore(d: Drive, by: Actor): Moved =
   fetchCurrent(d.searching, d.pageCursor + 1, d)
@@ -443,7 +447,7 @@ pure def navigateUp(d: Drive, by: Actor): Moved =
   fetchCurrent(false, 0, { ...d, folderStack: d.folderStack.removeAt(d.folderStack.length() - 1), selectedIds: Set() })
 
 pure def canNavigateBreadcrumbRoot(d: Drive, by: Actor): bool =
-  by == Owner and d.tab == FilesTab and d.drawerView == NoDrawerView and d.folderStack.length() > 0
+  by == Owner and d.tab == FilesTab and d.drawerView == NoDrawerView and not(d.searching) and d.folderStack.length() > 0
 
 pure def navigateBreadcrumbRoot(d: Drive, by: Actor): Moved =
   fetchCurrent(false, 0, { ...d, folderStack: List(), selectedIds: Set() })
@@ -483,7 +487,7 @@ pure def toggleViewMode(d: Drive, by: Actor): Drive =
 
 ```quint
 pure def canOpenSearch(d: Drive, by: Actor): bool =
-  by == Owner and not(d.searching)
+  by == Owner and not(d.searching) and readableOnline(d) and d.drawerView != SettingsView
 
 pure def openSearch(d: Drive, by: Actor): Drive =
   { ...d, searching: true, drawerOpen: false, selectedIds: Set() }
@@ -495,7 +499,7 @@ pure def closeSearch(d: Drive, by: Actor): Moved =
   fetchCurrent(false, 0, { ...d, searching: false, query: "", filters: defaultFilters, searchPause: R::noTypingPause })
 
 pure def canUpdateSearch(d: Drive, query: str, filters: SearchFilters, now: int, by: Actor): bool =
-  by == Owner and d.searching and filters.person >= 0 and now >= 0
+  by == Owner and d.searching and readableOnline(d) and filters.person >= 0 and now >= 0
 
 pure def updateSearch(d: Drive, query: str, filters: SearchFilters, now: int, by: Actor): Drive =
   val asked = R::ask(d.listing)
@@ -665,6 +669,10 @@ pure def mutationEnded(d: Drive, attemptId: int, confirmed: bool, known: bool): 
 
 ### Uploads enforce the 512 MiB cap, use resumable 256 KiB sessions above 5 MiB bound to their original folder, support Scan-to-PDF, and pause or resume cleanly
 
+The effect carries the 256 KiB quantum to the adapter. The managed client
+checks each non-final chunk against it. Progress may advance only to the
+offset acknowledged by the same upload session.
+
 ```quint
 pure def canStartUpload(d: Drive, source: UploadSource, sizeBytes: int, by: Actor): bool =
   by == Owner and writableOnline(d) and createAllowedHere(d)
@@ -686,7 +694,7 @@ pure def startUpload(d: Drive, source: UploadSource, sizeBytes: int, by: Actor):
       uploadStatus: Uploading,
       uploadProgress: 0,
     },
-    out: List(RunUpload({ attempt: att.id, account: d.account, folder: folder, source: source, sizeBytes: sizeBytes, resumable: resumable })),
+    out: List(RunUpload({ attempt: att.id, account: d.account, folder: folder, source: source, sizeBytes: sizeBytes, resumable: resumable, chunkQuantum: uploadChunkBytes })),
   }
 
 pure def canUploadProgressed(d: Drive, attemptId: int, progress: int): bool =
@@ -717,6 +725,7 @@ pure def resumeUpload(d: Drive, by: Actor): Moved =
       source: d.uploadSource,
       sizeBytes: d.uploadSizeBytes,
       resumable: true,
+      chunkQuantum: uploadChunkBytes,
     })),
   }
 
@@ -751,7 +760,7 @@ When a Workspace export exceeds the 10 MiB `files.export` limit (detected
 pre-flight or via async HTTP 403 `exportSizeLimitExceeded`), Drive enters
 `ExportLimitHit` and lets the owner fall back to Google Drive's long-running
 `files.download` operation (`startExportFallback` -> `RunLongDownload`,
-returning a 24 h `downloadUri`) or choose a smaller format. Initial binary
+returning verified bytes through the managed client) or choose a smaller format. Initial binary
 downloads always pass `acknowledgeAbuse: false`; only an explicit owner
 confirmation after Google's malware warning may retry with
 `acknowledgeAbuse: true`.
@@ -821,7 +830,7 @@ pure def startExportFallback(d: Drive, by: Actor): Moved =
   }
 
 pure def canDownloadAbuseFlagged(d: Drive, attemptId: int): bool =
-  A::canConclude(d.transfer, attemptId) and not(d.abuseAcknowledged) and not(d.transferViaDownloadOp)
+  A::canConclude(d.transfer, attemptId) and not(d.abuseAcknowledged) and not(d.transferViaDownloadOp) and not(isWorkspaceKind(d.transferKind))
 
 pure def downloadAbuseFlagged(d: Drive, attemptId: int): Drive =
   {
@@ -834,7 +843,7 @@ pure def downloadAbuseFlagged(d: Drive, attemptId: int): Drive =
 pure def canConfirmAbuseDownload(d: Drive, by: Actor): bool =
   by == Owner and d.transferStatus == AbusePrompt and readableOnline(d)
     and d.transferItem > 0 and canDownloadKind(d.transferKind) and validExportFormat(d.transferKind, d.transferFormat)
-    and (not(isWorkspaceKind(d.transferKind)) or d.transferBytes <= exportLimitBytes)
+    and not(isWorkspaceKind(d.transferKind))
     and not(A::inFlight(d.transfer))
 
 pure def confirmAbuseDownload(d: Drive, by: Actor): Moved =
@@ -987,6 +996,8 @@ pure def lawAgentCannotMutateTrashOrAckAbuse(d: Drive, kind: MutationKind, targe
     and not(canStartExportFallback(d, Agent))
     and not(canToggleOfflinePin(d, itemId, targetKind, Agent))
     and not(canCopyItemLink(d, itemId, Agent))
+    and not(canSendCopyOrPrint(d, itemId, targetKind, true, Agent))
+    and not(canSendCopyOrPrint(d, itemId, targetKind, false, Agent))
     and not(canRequestWriteUpgrade(d, Agent))
 
 pure val eval_refuse_canConfirmAbuseDownload = { by: Agent }

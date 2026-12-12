@@ -2211,7 +2211,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     : AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot.EMPTY;
             AlphaHeadlessReviewCoordinator.attachPendingReviewsMetadata(payload, preTurnReviews);
             attachAskBeforeActingMetadata(payload, askBeforeActingSupplier.getAsBoolean());
-            byte[] requestBody = payload.toString().getBytes(StandardCharsets.UTF_8);
             boolean retriedMissingConversation = false;
             boolean retriedTransientFailure = false;
             while (turnCurrent.getAsBoolean()) {
@@ -2222,6 +2221,17 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     finishLocal(SCREEN_UNAVAILABLE, speakReply);
                     return;
                 }
+                StreamedReply reply = new StreamedReply(prompt, preTurnReviews);
+                if (coordinator != null && !sensitiveTurn && !conversationRoom.isBlank()) {
+                    JSONObject metadata = payload.optJSONObject("metadata");
+                    if (metadata == null) payload.put("metadata", metadata = new JSONObject());
+                    metadata.put("driveReviewTurn", reply.turnScope);
+                    String room = conversationRoom;
+                    reply.drive = coordinator.driveReview(channel, reply.turnScope, room, () ->
+                        turnCurrent.getAsBoolean() && room.equals(conversationRoom) && epoch == channel.policy().servingEpoch()
+                        && reply.viewOrigin != null && !reply.done, reviewPresenter());
+                }
+                byte[] requestBody = payload.toString().getBytes(StandardCharsets.UTF_8);
                 StreamTurnResult result = streamTurnInternal(
                     turnGen,
                     channel,
@@ -2230,7 +2240,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     turnHeaders,
                     seeScreen ? screen : null,
                     speakReply,
-                    new StreamedReply(prompt, preTurnReviews),
+                    reply,
                     CHAT_TIMEOUT_MS,
                     true,
                     !retriedMissingConversation,
@@ -3190,6 +3200,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
         } catch (RuntimeException | Error failed) {
             mapsRelay.close();
+            if (reply.drive != null) reply.drive.close();
             activeCall.compareAndSet(opened, null);
             opened.completeExceptionally(failed);
             throw failed;
@@ -3208,6 +3219,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return StreamTurnResult.SETTLED;
         } finally {
             mapsRelay.close();
+            if (reply.drive != null) reply.drive.close();
             activeCall.compareAndSet(opened, null);
             closeChatCall(call);
         }
@@ -3231,9 +3243,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         boolean ranTool;
         boolean sawToolOrMutation;
         boolean ready;
-        boolean done;
+        volatile boolean done;
         boolean dispatchedPreparedView;
-        AlphaHeadlessViewOpenHandler.ViewOrigin viewOrigin;
+        volatile AlphaHeadlessViewOpenHandler.ViewOrigin viewOrigin;
+        AlphaDriveReview drive;
         final String turnScope = UUID.randomUUID().toString();
         final AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurnReviews;
         AlphaHeadlessViewOpenHandler.PreparedBrowserOpen pendingBrowserOpen;
@@ -3350,6 +3363,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return true;
         }
         if (obj.optBoolean("provisional", false)) return false;
+        if (reply.drive != null) reply.drive.onProgress(obj);
         if ("acknowledgment".equals(type)) {
             if (reply.quiet || reply.ready || reply.words.length() != 0) return false;
             String words = obj.optString("text", "").trim();

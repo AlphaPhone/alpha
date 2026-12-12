@@ -88,6 +88,29 @@ export interface AccountIdentity {
   readonly endsAt: number
 }
 
+/** The sign-in authority includes the credential, even on a same-account renewal. */
+export function authorityOf(identity: Pick<AccountIdentity, "organizationId" | "userId" | "credentialId">): string {
+  return JSON.stringify([identity.organizationId, identity.userId, identity.credentialId])
+}
+
+/** The account display number is a short hash. It cannot prove ownership of a prior write permission. */
+export function googleAccessKey(identity: AccountIdentity): string {
+  return `alpha/account/google-access/${encodeURIComponent(JSON.stringify([identity.organizationId, identity.userId]))}@2`
+}
+
+schema StoredAccess { mail: boolean; calendar: boolean; drive?: boolean }
+
+/** Only the same organization and owner may reuse a decision. Missing or malformed switches stay off. */
+export effect function googleAccessOf(identity: AccountIdentity): { readonly mail: boolean; readonly calendar: boolean; readonly drive: boolean }!!KeyValueStore.KeyValueStore {
+  const off = { mail: false, calendar: false, drive: false }
+  if (!identity.userId || !identity.organizationId || !identity.credentialId) return off
+  const raw = (try KeyValueStore.KeyValueStore).get(googleAccessKey(identity)) catch () => undefined
+  if (raw === undefined) return off
+  const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(StoredAccess))(raw)
+  if (Option.isNone(decoded)) return off
+  return { mail: decoded.value.mail, calendar: decoded.value.calendar, drive: decoded.value.drive === true }
+}
+
 /** Pending verified sign-in held in memory until Session stores or drops it. */
 export interface PendingSignIn {
   readonly account: number
@@ -295,7 +318,12 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   }
 
   function mutate(fn: (now: AccountDetailsSnapshot) => AccountDetailsSnapshot): void {
-    current = fn(current)
+    const before = current.identity
+    const next = fn(current)
+    const changed = before === undefined || next.identity === undefined
+      ? before !== next.identity
+      : authorityOf(before) !== authorityOf(next.identity)
+    current = changed ? { ...next, googleAccounts: [], pausedSyncAccounts: [], forgottenMailAccounts: [] } : next
     notify()
   }
 

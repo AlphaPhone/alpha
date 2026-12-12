@@ -1,6 +1,7 @@
 // spec/app/drive/agent.md, "Story: Classify every Drive agent action and enforce owner approval"; spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds"
 import {
   DRIVE_MIME_TYPES,
+  DriveProtocolFailed,
   buildDocInsertText,
   classifyDriveError,
   extractDocPlainText,
@@ -17,47 +18,56 @@ import { Cloud, cloudDriveClient, decodeUtf8Base64 } from "../platform/index.vib
 import { From, type Job, type SentBy, answer, contained, reacting, run, started, together } from "../runtime/index.vibe"
 import { canonicalDriveApprovalDigest, fileKindOfMime, frameUntrustedDriveData, isExternalEmailForAccount } from "./mapping.ts"
 import { ownerDriveScope as scopeOf } from "./sharing-shell.vibe"
-import { DriveStore, type StagedAgentAction } from "./store.vibe"
+import { DriveStore, driveStoreFor, type StagedAgentAction } from "./store.vibe"
 
 error MissingAgentTarget { readonly detail: string }
 type AgentActor = "Owner" | "Agent"
 type AgentPorts = Cloud | DriveStore | Drive.Machine | Viewer.Machine | AgentDrive.Machine | Prefs.Machine
 
-effect function resolveAgentCtx(accountNum: number, targetItem: number) {
+effect function resolveAgentCtx(accountNum: number, targetItem: number, act: DriveAction, write: boolean) {
   const cloud = try Cloud
-  const store = try DriveStore
-  const client = cloudDriveClient(cloud)
+  const store = driveStoreFor(try DriveStore, accountNum, write)
+  if (!store) return undefined
   const scope = scopeOf(store, accountNum)
-  const staged = store.snapshot().agentPending
-  const file = (staged?.fileId ? store.fileById(staged.fileId) : undefined) ?? (targetItem > 0 ? store.fileByNumber(targetItem) : undefined)
-  return { client, scope, store, staged, file }
+  const snap = store.snapshot()
+  const staged = snap.agentPending
+  if (!scope.grantId || !staged || staged.act !== act || staged.connectionId !== scope.grantId
+    || staged.generation !== (write ? snap.writeGeneration : snap.readGeneration)) return undefined
+  const file = targetItem > 0 ? store.fileByNumber(targetItem) : undefined
+  if (staged.fileId !== file?.id) return undefined
+  const current = () => store.isCurrent() && store.snapshot().agentPending === staged
+  return { client: cloudDriveClient(cloud), scope, store, staged, file, current }
 }
 
 /** Deep-link helper for Ask Alpha / `DRIVE_SHOW` intents: opens a Drive folder or file viewer safely. */
 export effect function openDriveTarget(target: { readonly fileId?: string; readonly folderId?: string; readonly tab?: Drive.RootTab }): boolean!!(Cloud | DriveStore | Drive.Machine | Viewer.Machine) {
-  const store = try DriveStore
   const drive = try Drive.Machine
   const viewer = try Viewer.Machine
   const dState = try drive.get()
-  if (dState.account <= 0 || !dState.grant.read) return false
+  const store = driveStoreFor(try DriveStore, dState.account)
+  if (!store || !dState.grant.read) return false
 
   if (target.tab !== undefined && Drive.canSelectTab(dState, target.tab, "Owner")) {
     try contained(drive.send({ type: "selectTab", tab: target.tab }, From.owner), "deep link drive tab")
   }
+  if (!store.isCurrent()) return false
   if (target.folderId !== undefined && target.folderId !== "") {
     const folderNum = store.fileNumber(target.folderId)
     const cur = try drive.get()
+    if (!store.isCurrent() || cur.account !== dState.account) return false
     if (cur.tab !== "FilesTab" && Drive.canSelectTab(cur, "FilesTab", "Owner")) {
       try contained(drive.send({ type: "selectTab", tab: "FilesTab" }, From.owner), "switch to Files for folder deep link")
     }
     const afterTab = try drive.get()
+    if (!store.isCurrent() || afterTab.account !== dState.account) return false
     if (Drive.canEnterFolder(afterTab, folderNum, "Owner")) {
       const folderId = target.folderId
       const folderName = store.fileById(folderId)?.name ?? "Folder"
       try store.update((now) => ({ ...now, folderTrail: [...now.folderTrail, { numId: folderNum, fileId: folderId, name: folderName }] }))
-      try contained(drive.send({ type: "enterFolder", folderId: folderNum }, From.owner), "enter deep linked folder")
-      return true
+      if (!store.isCurrent()) return false
+      return try contained(drive.send({ type: "enterFolder", folderId: folderNum }, From.owner), "enter deep linked folder")
     }
+    return false
   }
   if (target.fileId !== undefined && target.fileId !== "") {
     let file = store.fileById(target.fileId)
@@ -65,12 +75,12 @@ export effect function openDriveTarget(target: { readonly fileId?: string; reado
       const cloud = try Cloud
       const client = cloudDriveClient(cloud)
       const fetched = client.getFile(target.fileId, scopeOf(store, dState.account)) catch () => undefined
-      if (fetched !== undefined) {
+      if (fetched !== undefined && fetched.id === target.fileId && store.isCurrent()) {
         try store.rememberFiles([fetched])
         file = fetched
       }
     }
-    if (file === undefined) return false
+    if (file === undefined || !store.isCurrent()) return false
     const kind = fileKindOfMime(file.mimeType)
     if (kind === "DriveFolder") {
       return try openDriveTarget({ folderId: file.id })
@@ -79,8 +89,9 @@ export effect function openDriveTarget(target: { readonly fileId?: string; reado
     const revNum = store.revisionNumber(file.id, file.headRevisionId ?? "rev-1")
     const offlineAvail = store.snapshot().offlineFileIds.includes(file.id)
     const vState = try viewer.get()
+    if (!store.isCurrent()) return false
     if (Viewer.canOpenViewer(vState, dState.account, itemNum, kind, dState.grant.write, offlineAvail, file.size ?? 0, revNum, "Owner")) {
-      try contained(viewer.send({
+      return try contained(viewer.send({
         type: "openViewer",
         account: dState.account,
         itemId: itemNum,
@@ -90,10 +101,10 @@ export effect function openDriveTarget(target: { readonly fileId?: string; reado
         sizeBytes: file.size ?? 0,
         revision: revNum,
       }, From.owner), "deep link open drive viewer")
-      return true
     }
+    return false
   }
-  return true
+  return store.isCurrent()
 }
 
 /** Propose an agentic Drive action and verify target metadata, domain, and canonical SHA-256 approval digest on the phone before owner review. */
@@ -107,9 +118,11 @@ export effect function proposeDriveAgentAction(
     readonly approvalDigest?: string
   } = {},
 ): boolean!!(DriveStore | AgentDrive.Machine) {
-  const store = try DriveStore
   const machine = try AgentDrive.Machine
   const state = try machine.get()
+  const write = AgentDrive.deedOf(staged.act) === "DriveWrite"
+  const store = driveStoreFor(try DriveStore, state.account, write)
+  if (!store) return false
   const targetItem = staged.fileId ? store.fileNumber(staged.fileId) : 0
   const itemLimit = Math.max(1, Math.min(50, options.itemLimit ?? 50))
   const extractLimit = Math.max(1, Math.min(65536, options.extractLimit ?? 65536))
@@ -129,8 +142,9 @@ export effect function proposeDriveAgentAction(
   }
 
   const activeAccount = store.accountByNumber(state.account)
-  const phonePublicLink = options.publicLink === true
-  const phoneExternal = isExternalEmailForAccount(staged.email, activeAccount?.email) || options.externalRecipient === true
+  if (!store.isCurrent() || !activeAccount?.connectionId || (staged.fileId && file?.id !== staged.fileId)) return false
+  const phonePublicLink = staged.act === "ActShareFile" && options.publicLink === true
+  const phoneExternal = (staged.email !== undefined && isExternalEmailForAccount(staged.email, activeAccount.email)) || options.externalRecipient === true
   const resolvedDriveId = file?.driveId ?? staged.driveId ?? ""
   const targetLabel = staged.email ?? file?.name ?? staged.fileName ?? ""
   const computedDigest = canonicalDriveApprovalDigest({
@@ -149,30 +163,67 @@ export effect function proposeDriveAgentAction(
   }
 
   const missingShareTarget = staged.act === "ActShareFile" && !phonePublicLink && (!staged.email || staged.email.trim() === "")
-  const summaryParts: string[] = []
+  const summaryParts: string[] = [staged.act.slice(3), activeAccount.email || activeAccount.label || activeAccount.connectionId]
   if (staged.summary.trim().length > 0) summaryParts.push(staged.summary.trim())
-  if (file !== undefined && !staged.summary.includes(file.name)) summaryParts.push(`File: ${file.name} (${file.id})`)
+  if (file !== undefined) summaryParts.push(`File: ${file.name} (${file.id})`)
+  if (staged.fileName) summaryParts.push(`Name: ${staged.fileName}`)
+  if (resolvedDriveId) summaryParts.push(`Drive: ${resolvedDriveId}`)
+  if (staged.folderId) summaryParts.push(`Folder: ${staged.folderId}`)
+  if (staged.sourceFolderId) summaryParts.push(`From: ${staged.sourceFolderId}`)
+  if (staged.permissionId) summaryParts.push(`Permission: ${staged.permissionId}`)
+  if (staged.proposalId) summaryParts.push(`${staged.accept ? "Approve" : "Deny"} request ${staged.proposalId}`)
+  if (staged.query) summaryParts.push(`Search: ${staged.query}`)
+  if (staged.requiredRevisionId) summaryParts.push(`Revision: ${staged.requiredRevisionId}`)
+  if (staged.range) summaryParts.push(`Range: ${staged.range}`)
+  if (staged.findText) summaryParts.push(`Replace: ${staged.findText}`)
+  if (staged.text) summaryParts.push(`Text: ${staged.text}`)
+  if (staged.values) summaryParts.push(JSON.stringify(staged.values))
+  if (staged.mimeType) summaryParts.push(staged.mimeType)
+  if (staged.contentBase64) summaryParts.push(staged.contentBase64)
+  if (staged.act === "ActStarFile") summaryParts.push(file?.starred ? "Remove star" : "Add star")
   if (phonePublicLink) summaryParts.push("Audience: Anyone with the link (public)")
   else if (staged.email) summaryParts.push(`Recipient: ${staged.email}${phoneExternal ? " (external)" : ""}`)
   if (staged.role) summaryParts.push(`Role: ${staged.role}`)
   const verifiedSummary = summaryParts.join(" · ")
-  const verifiedComplete = verifiedSummary.length > 0 && !missingShareTarget
-
+  const requiresFile = staged.act !== "ActListFiles" && staged.act !== "ActSearchFiles" && staged.act !== "ActStorageQuota"
+    && staged.act !== "ActEmptyTrash" && staged.act !== "ActUploadFile" && staged.act !== "ActCreateFolder"
+    && staged.act !== "ActCreateDoc" && staged.act !== "ActCreateSheet" && staged.act !== "ActCreateSlide"
+  const verifiedComplete = staged.summary.trim().length > 0 && !missingShareTarget && (!requiresFile || !!file)
+    && (staged.act !== "ActShareFile" || !!staged.role)
+    && (staged.act !== "ActResolveAccessProposal" || (!!staged.proposalId && staged.accept !== undefined && (!staged.accept || !!staged.role)))
+    && (staged.act !== "ActUpdatePermission" || (!!staged.permissionId && !!staged.role))
+    && (staged.act !== "ActRevokePermission" || !!staged.permissionId)
+    && (staged.act !== "ActMoveFile" || (!!staged.sourceFolderId && !!staged.folderId && staged.folderId !== staged.sourceFolderId))
+    && (staged.act !== "ActRenameFile" || !!staged.fileName?.trim())
+    && (staged.act !== "ActUploadFile" || (!!staged.fileName && !!staged.mimeType && !!staged.contentBase64))
+    && (staged.act !== "ActAddComment" || !!staged.text)
+    && (staged.act !== "ActEditDoc" || (!!staged.requiredRevisionId && !!staged.text))
+    && (staged.act !== "ActEditSlide" || (!!staged.requiredRevisionId && !!staged.findText && staged.text !== undefined))
+    && (staged.act !== "ActEditSheet" || (!!staged.range && !!staged.values?.length))
+  const proposed = try contained(machine.send({ type: "proposeAction", act: staged.act, targetItem, itemLimit, extractLimit }, From.agent), "propose drive agent action")
+  if (!proposed || !store.isCurrent()) return false
+  const targetSharedDrive = Boolean(resolvedDriveId)
+  const targetCanDeleteChildren = !targetSharedDrive || store.snapshot().sharedDrives.some((drive) =>
+    drive.id === resolvedDriveId && drive.capabilities?.canDeleteChildren === true)
+  const afterPropose = try machine.get()
+  if (afterPropose.act !== staged.act || afterPropose.targetItem !== targetItem || afterPropose.account !== state.account
+    || !store.isCurrent() || !AgentDrive.canCardPrepared(afterPropose)) return false
   try store.update((now) => ({
     ...now,
+    agentLastFramed: null,
     agentPending: {
       ...staged,
       summary: verifiedSummary,
+      connectionId: activeAccount.connectionId ?? "",
+      generation: write ? now.writeGeneration : now.readGeneration,
+      expectedStarred: staged.act === "ActStarFile" && !file?.starred,
+      savedRevisionId: undefined,
+      values: staged.values?.map((row) => [...row]),
       ...(file ? { fileName: staged.fileName ?? file.name } : {}),
       ...(resolvedDriveId ? { driveId: resolvedDriveId } : {}),
       approvalDigest: computedDigest,
     },
   }))
-  const proposed = try contained(machine.send({ type: "proposeAction", act: staged.act, targetItem, itemLimit, extractLimit }, From.agent), "propose drive agent action")
-  if (!proposed) return false
-  const targetSharedDrive = Boolean(resolvedDriveId)
-  const targetCanDeleteChildren = file?.capabilities?.canDeleteChildren ?? (resolvedDriveId !== "" ? false : true)
-  const afterPropose = try machine.get()
   if (AgentDrive.canCardPrepared(afterPropose)) {
     try contained(machine.send({
       type: "cardPrepared",
@@ -194,7 +245,9 @@ effect function runAgentReadEffect(
   itemLimit: number,
   extractLimit: number,
 ): Event!!AgentPorts {
-  const { client, scope, store, staged, file } = try resolveAgentCtx(accountNum, targetItem)
+  const ctx = try resolveAgentCtx(accountNum, targetItem, act, false)
+  if (!ctx) return { type: "lookAnswered", ticket, ok: false, itemCount: 0, extractedBytes: 0, framedUntrusted: false }
+  const { client, scope, store, staged, file, current } = ctx
 
   const res = try Effect.result(effect {
     if (act === "ActListFiles" || act === "ActSearchFiles") {
@@ -241,15 +294,20 @@ effect function runAgentReadEffect(
       const pres = try client.getSlide(file.id, scope)
       return { count: 1, text: extractSlideTextAndNotes(pres), label: file.id }
     }
+    if (kind === "GoogleSheet") {
+      if (!staged.range) throw new MissingAgentTarget({ detail: "missing range" })
+      const result = try client.getSheetValues(file.id, staged.range, {}, scope)
+      return { count: 1, text: JSON.stringify(result.values), label: file.id }
+    }
     const content = try client.getFileContent(file.id, { acknowledgeAbuse: false }, scope)
     return { count: 1, text: decodeUtf8Base64(content.dataBase64), label: file.id }
   })
 
-  if (Result.isFailure(res)) {
+  if (Result.isFailure(res) || !current()) {
     return { type: "lookAnswered", ticket, ok: false, itemCount: 0, extractedBytes: 0, framedUntrusted: false }
   }
   const framed = frameUntrustedDriveData(res.success.label, res.success.text, extractLimit)
-  try store.update((now) => ({ ...now, agentLastFramed: framed.framed }))
+  try store.update((now) => now.agentPending === staged ? { ...now, agentLastFramed: framed.framed } : now)
   return {
     type: "lookAnswered",
     ticket,
@@ -269,7 +327,9 @@ effect function runAgentWriteEffect(
   publicLink: boolean,
   externalRecipient: boolean,
 ): Event!!AgentPorts {
-  const { client, scope, store, staged, file } = try resolveAgentCtx(accountNum, targetItem)
+  const ctx = try resolveAgentCtx(accountNum, targetItem, act, true)
+  if (!ctx) return { type: "writeAnswered", attemptId, confirmed: false, known: true }
+  const { client, scope, store, staged, file, current } = ctx
 
   const res = try Effect.result(effect {
     if (act === "ActCreateFolder" || act === "ActCreateDoc" || act === "ActCreateSheet" || act === "ActCreateSlide") {
@@ -282,18 +342,37 @@ effect function runAgentWriteEffect(
         mimeType: mime,
         ...(staged?.folderId ? { parents: [staged.folderId] } : {}),
       }, scope)
-      try store.rememberFiles([created])
+      if (current()) try store.rememberFiles([created])
+      return
+    }
+    if (act === "ActUploadFile" && staged.fileName && staged.mimeType && staged.contentBase64) {
+      const dataBase64 = staged.contentBase64.trim()
+      const padding = dataBase64.endsWith("==") ? 2 : dataBase64.endsWith("=") ? 1 : 0
+      const byteLength = Math.floor((dataBase64.length * 3) / 4) - padding
+      const uploaded = try client.uploadMultipart({
+        name: staged.fileName, mimeType: staged.mimeType, dataBase64, byteLength,
+        ...(staged.folderId ? { parents: [staged.folderId] } : {}),
+      }, scope)
+      if (current()) try store.rememberFiles([uploaded])
       return
     }
     if (act === "ActEmptyTrash") {
+      if (staged.driveId) {
+        const drives = try client.listDrives({ pageSize: 50 }, scope)
+        if (!current() || !drives.drives.some((drive) => drive.id === staged.driveId && drive.capabilities?.canDeleteChildren === true)) {
+          throw new MissingAgentTarget({ detail: "shared drive permission changed" })
+        }
+      }
       try client.emptyTrash({ ownerConfirmed: dangerConfirmed, ...(staged?.driveId ? { driveId: staged.driveId } : {}) }, scope)
       return
     }
     if (file === undefined) throw new MissingAgentTarget({ detail: "missing target file" })
     if (act === "ActRenameFile") {
       try client.updateFile(file.id, { name: staged?.fileName ?? file.name }, scope)
-    } else if (act === "ActStarFile") {
-      try client.updateFile(file.id, { starred: !file.starred }, scope)
+    } else if (act === "ActMoveFile" && staged.sourceFolderId && staged.folderId) {
+      try client.updateFile(file.id, { addParents: [staged.folderId], removeParents: [staged.sourceFolderId] }, scope)
+    } else if (act === "ActStarFile" && staged.expectedStarred !== undefined) {
+      try client.updateFile(file.id, { starred: staged.expectedStarred }, scope)
     } else if (act === "ActTrashFile") {
       try client.updateFile(file.id, { trashed: true }, scope)
     } else if (act === "ActRestoreFile") {
@@ -304,26 +383,37 @@ effect function runAgentWriteEffect(
       try client.createShortcut({ name: staged?.fileName ?? file.name, targetId: file.id, ...(staged?.folderId ? { parents: [staged.folderId] } : {}) }, scope)
     } else if (act === "ActAddComment") {
       try client.createComment(file.id, { content: staged?.text || "Comment" }, scope)
-    } else if (act === "ActEditDoc") {
-      const doc = try client.getDoc(file.id, scope)
-      try client.batchUpdateDoc(file.id, doc.revisionId || "rev-1", [buildDocInsertText(1, staged?.text || "")], scope)
-    } else if (act === "ActEditSheet") {
-      try client.updateSheetValues(file.id, { range: staged?.range || "Sheet1!A1:B2", values: staged?.values ?? [[staged?.text ?? ""]] }, scope)
-    } else if (act === "ActEditSlide") {
-      const pres = try client.getSlide(file.id, scope)
-      try client.batchUpdateSlide(file.id, pres.revisionId || "rev-1", [{ replaceAllText: { containsText: { text: "", matchCase: false }, replaceText: "" } }], scope)
+    } else if (act === "ActEditDoc" && staged.requiredRevisionId && staged.text) {
+      const saved = try client.batchUpdateDoc(file.id, staged.requiredRevisionId, [buildDocInsertText(1, staged.text)], scope)
+      try store.update((now) => now.agentPending === staged && saved.documentId === file.id
+        ? { ...now, agentPending: { ...staged, savedRevisionId: saved.revisionId ?? undefined } } : now)
+    } else if (act === "ActEditSheet" && staged.range && staged.values) {
+      const saved = try client.updateSheetValues(file.id, { range: staged.range, values: staged.values }, scope)
+      if (saved.spreadsheetId !== file.id) throw new MissingAgentTarget({ detail: "wrong spreadsheet" })
+    } else if (act === "ActEditSlide" && staged.requiredRevisionId && staged.findText && staged.text !== undefined) {
+      const saved = try client.batchUpdateSlide(file.id, staged.requiredRevisionId, [
+        { replaceAllText: { containsText: { text: staged.findText, matchCase: true }, replaceText: staged.text } },
+      ], scope)
+      try store.update((now) => now.agentPending === staged && saved.presentationId === file.id
+        ? { ...now, agentPending: { ...staged, savedRevisionId: saved.revisionId ?? undefined } } : now)
+    } else if (act === "ActUpdatePermission" && staged.permissionId && staged.role) {
+      try client.updatePermission(file.id, staged.permissionId, { role: staged.role, ownerConfirmed: dangerConfirmed }, scope)
+    } else if (act === "ActRevokePermission" && staged.permissionId && dangerConfirmed) {
+      try client.deletePermission(file.id, staged.permissionId, scope)
     } else if (act === "ActShareFile") {
       if (!publicLink && (!staged?.email || staged.email.trim() === "")) {
         throw new MissingAgentTarget({ detail: "missing share recipient email" })
       }
-      try client.createPermission(file.id, {
+      const saved = try client.createPermission(file.id, {
         type: publicLink ? "anyone" : "user",
         role: staged?.role ?? "reader",
         ...(publicLink ? {} : { emailAddress: staged?.email }),
         externalRecipient,
         ownerConfirmed: dangerConfirmed,
       }, scope)
-    } else if (act === "ActResolveAccessProposal" && staged?.proposalId) {
+      try store.update((now) => now.agentPending === staged
+        ? { ...now, agentPending: { ...staged, permissionId: saved.id } } : now)
+    } else if (act === "ActResolveAccessProposal" && staged.proposalId && staged.accept !== undefined) {
       try client.resolveAccessProposal(file.id, staged.proposalId, {
         action: staged.accept === false ? "DENY" : "ACCEPT",
         role: staged.role ?? "reader",
@@ -331,9 +421,12 @@ effect function runAgentWriteEffect(
       }, scope)
     } else if (act === "ActDeletePermanently") {
       try client.deleteFilePermanently(file.id, { ownerConfirmed: dangerConfirmed }, scope)
+    } else {
+      throw new MissingAgentTarget({ detail: "incomplete Drive operation" })
     }
   })
 
+  if (!store.isCurrent()) return { type: "writeAnswered", attemptId, confirmed: false, known: false }
   if (Result.isSuccess(res)) {
     return { type: "writeAnswered", attemptId, confirmed: true, known: true }
   }
@@ -344,14 +437,61 @@ effect function runAgentWriteEffect(
 }
 
 effect function runAgentReadBackEffect(ticket: number, accountNum: number, act: DriveAction, targetItem: number): Event!!AgentPorts {
-  const { client, scope, file } = try resolveAgentCtx(accountNum, targetItem)
-  if (act === "ActEmptyTrash" || act === "ActDeletePermanently") {
-    const check = client.listFiles({ trashed: true, pageSize: 5 }, scope) catch () => null
-    return { type: "readBackAnswered", ticket, verified: check !== null }
-  }
-  if (file === undefined) return { type: "readBackAnswered", ticket, verified: true }
-  const check = client.getFile(file.id, scope) catch () => null
-  return { type: "readBackAnswered", ticket, verified: check !== null }
+  const ctx = try resolveAgentCtx(accountNum, targetItem, act, true)
+  if (!ctx) return { type: "readBackAnswered", ticket, verified: false }
+  const { client, scope, file, staged, current } = ctx
+  const checked = try Effect.result(effect {
+    if (act === "ActEmptyTrash") {
+      const page = try client.listFiles({
+        trashed: true, pageSize: 1,
+        ...(staged.driveId ? { driveId: staged.driveId, corpora: "drive" as const } : {}),
+      }, scope)
+      return !page.nextPageToken && !page.incompleteSearch && page.files.length === 0
+    }
+    if (!file) return false
+    if (act === "ActDeletePermanently") {
+      const result = try Effect.result(client.getFile(file.id, scope))
+      return Result.isFailure(result) && result.failure instanceof DriveProtocolFailed
+        && result.failure.code === "http" && result.failure.status === 404
+    }
+    if (act === "ActShareFile" || act === "ActUpdatePermission" || act === "ActRevokePermission") {
+      if (!staged.permissionId) return false
+      const page = try client.listPermissions(file.id, { pageSize: 50 }, scope)
+      const permission = page.permissions.find((row) => row.id === staged.permissionId && !row.deleted)
+      if (act === "ActRevokePermission") return !permission && !page.nextPageToken
+      if (!permission || permission.role !== staged.role) return false
+      if (act === "ActUpdatePermission") return true
+      const state = try (try AgentDrive.Machine).get()
+      return state.publicLink ? permission.type === "anyone" : permission.type === "user" && permission.emailAddress === staged.email
+    }
+    if (act === "ActResolveAccessProposal") {
+      const page = try client.listAccessProposals(file.id, { pageSize: 50 }, scope)
+      return !!staged.proposalId && !page.nextPageToken && !page.accessProposals.some((p) => p.proposalId === staged.proposalId)
+    }
+    if (act === "ActEditSheet") {
+      if (!staged.range || !staged.values) return false
+      const rows = try client.getSheetValues(file.id, staged.range, { valueRenderOption: "FORMULA" }, scope)
+      return JSON.stringify(rows.values) === JSON.stringify(staged.values)
+    }
+    if (act === "ActEditDoc" || act === "ActEditSlide") {
+      if (!staged.savedRevisionId || staged.savedRevisionId === staged.requiredRevisionId) return false
+      if (act === "ActEditDoc") {
+        const document = try client.getDoc(file.id, scope)
+        return document.documentId === file.id && document.revisionId === staged.savedRevisionId
+      }
+      const slides = try client.getSlide(file.id, scope)
+      return slides.presentationId === file.id && slides.revisionId === staged.savedRevisionId
+    }
+    const found = try client.getFile(file.id, scope)
+    if (found.id !== file.id) return false
+    if (act === "ActRenameFile") return found.name === staged.fileName
+    if (act === "ActStarFile") return found.starred === staged.expectedStarred
+    if (act === "ActMoveFile") return found.parents.some((id) => id === staged.folderId) && !found.parents.some((id) => id === staged.sourceFolderId)
+    if (act === "ActTrashFile") return found.trashed
+    if (act === "ActRestoreFile") return !found.trashed
+    return false
+  })
+  return { type: "readBackAnswered", ticket, verified: current() && Result.isSuccess(checked) && checked.success }
 }
 
 function carryAgent(fx: Out): Job<Event, AgentPorts, SentBy<AgentActor>> {
@@ -370,6 +510,9 @@ function carryAgent(fx: Out): Job<Event, AgentPorts, SentBy<AgentActor>> {
       answer("drive-agent-readback", runAgentReadBackEffect(ticket, account, act, targetItem), { type: "readBackAnswered", ticket, verified: false }, From.owner);
     when { tag: "ReportAgentOutcome", let outcome }: run("drive-agent-outcome", effect {
       const store = try DriveStore
+      const agent = try AgentDrive.Machine
+      const state = try agent.get()
+      if (state.stage !== "AgentIdle" || state.outcome !== outcome || state.account !== store.snapshot().activeAccountNum) return
       try store.update((now) => ({
         ...now,
         agentLastOutcome: outcome,

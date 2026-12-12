@@ -4512,6 +4512,15 @@ public final class AlphaSuitePolicyTest {
             assertEquals(cloudUserAllowed, policy.isCloudRouteAllowed(pkg, "/api/v1/user"));
         }
 
+        String files = "ai.alphacompute.native.files";
+        assertTrue(policy.isCloudRouteAllowed(files, "/api/v1/eliza/google/accounts"));
+        assertTrue(policy.isCloudRouteAllowed(files, "/api/v1/eliza/google/status"));
+        assertTrue(policy.isCloudRouteAllowed(files, "/api/v1/eliza/google/drive/files"));
+        assertFalse(policy.isCloudRouteAllowed(files, "/api/v1/eliza/google/gmail/messages"));
+        assertFalse(policy.isCloudRouteAllowed(files, "/api/v1/eliza/google/calendar/events"));
+        assertFalse(policy.isCloudRouteAllowed(files, "/api/v1/eliza/google/disconnect"));
+        assertFalse(policy.isCloudRouteAllowed(files, "/api/v1/eliza/google/drive/../disconnect"));
+
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/chat"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/conversations"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/conversations/conv-1/messages"));

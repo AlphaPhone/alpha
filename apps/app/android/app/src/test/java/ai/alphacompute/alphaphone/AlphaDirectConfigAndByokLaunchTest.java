@@ -385,13 +385,16 @@ public final class AlphaDirectConfigAndByokLaunchTest {
             policyJson,
             Optional.empty(),
             variables,
-            null,
+            new ai.eliza.os.agent.AgentConfig.GoogleConsent(true, false, true),
             directLlm,
             new AgentCredentials.Account("alice", "org")
         );
         assertFalse(launchJson.contains("sk-byok-launch-secret-7788"));
         assertFalse(launchJson.contains("sk_car_voice_launch_secret_3344"));
         JSONObject parsedDoc = new JSONObject(launchJson);
+        assertTrue(parsedDoc.getJSONObject("google").getBoolean("gmailChanges"));
+        assertFalse(parsedDoc.getJSONObject("google").getBoolean("calendarEdits"));
+        assertTrue(parsedDoc.getJSONObject("google").getBoolean("driveChanges"));
         assertEquals("alice", parsedDoc.getJSONObject("account").getString("userId"));
         assertEquals("org", parsedDoc.getJSONObject("account").getString("organizationId"));
         JSONObject model = parsedDoc.getJSONObject("model");

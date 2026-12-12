@@ -1,4 +1,4 @@
-// spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer"; spec/agent/index.md, "The agent changes the owner's mail and calendar through Google only where the launch consents, and the pack's host file consents to neither"
+// spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer"; spec/agent/index.md, "The agent changes the owner's mail and calendar through Google only where the launch consents, and the pack's host file consents to neither"
 package ai.alphacompute.alphaphone.ipc;
 
 import static org.junit.Assert.assertArrayEquals;
@@ -186,6 +186,64 @@ public final class AlphaPlatformBrokerConsentTest {
 
     private static CloudRequests.Answered reply(String text) {
         return new CloudRequests.Answered(200, null, "text/plain", null, null, text.getBytes(StandardCharsets.UTF_8), null);
+    }
+
+    @Test
+    public void drivePinsResidentAndCredentialWhileUsingTheRightGoogleAuthorization() {
+        var cloud = emptyCloud();
+        String owner = ai.eliza.os.agent.AgentDirectories.accountDigest("first", "org");
+        var serving = new AlphaAgentService.Session(17, owner);
+        String reference = "resident:17:" + owner;
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.credential(serving, reference, cloud.credentials().state().custody()));
+        String id = activate(cloud, "first");
+        var active = cloud.credentials().state().custody();
+        assertEquals(id, DriveCloudRequest.credential(serving, reference, active));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.credential(null, reference, active));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.credential(serving, null, active));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.credential(new AlphaAgentService.Session(18, owner), reference, active));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.credential(new AlphaAgentService.Session(17, "other"), "resident:17:other", active));
+        assertEquals(new AlphaPlatformBrokerService.CloudBinding(null, false), DriveCloudRequest.binding("GET", CloudRequestPolicy.Auth.MAIL, id));
+        assertEquals(new AlphaPlatformBrokerService.CloudBinding(null, false), DriveCloudRequest.binding("PATCH", CloudRequestPolicy.Auth.SESSION, id));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.binding("PATCH", CloudRequestPolicy.Auth.SESSION, null));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.binding("PATCH", CloudRequestPolicy.Auth.MAIL, id));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.binding("GET", CloudRequestPolicy.Auth.PUBLIC, id));
+    }
+
+    @Test
+    public void driveRestrictsQueriesAndWritesToTheReviewedShapes() throws Exception {
+        String google = "/api/v1/eliza/google/";
+        String files = google + "drive/files";
+        String json = "{\"content-type\":\"application/json\"}";
+        JSONObject scope = new JSONObject().put("side", "owner");
+        assertNull(DriveCloudRequest.checkedBody("GET", google + "accounts", scope.toString(), "{}", null));
+        scope.put("grantId", "grant");
+        assertNull(DriveCloudRequest.checkedBody("GET", google + "status", scope.toString(), "{}", null));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.checkedBody("GET", files, scope.toString(), "{}", null));
+        scope.put("expectedAccountId", "subject");
+        assertNull(DriveCloudRequest.checkedBody("GET", files + "/root", scope.toString(), "{}", null));
+        scope.put("pageSize", "50");
+        assertNull(DriveCloudRequest.checkedBody("GET", files, scope.toString(), "{}", null));
+        scope.remove("pageSize");
+        scope.put("previewKind", "pdf");
+        assertNull(DriveCloudRequest.checkedBody("GET", files + "/file_1/content", scope.toString(), "{}", null));
+        scope.remove("previewKind");
+        for (String path : new String[] {files + "/id/download", files + "/id/permissions", files + "/id%2Fpart", google + "disconnect"}) {
+            assertThrows(SecurityException.class, () -> DriveCloudRequest.checkedBody("GET", path, scope.toString(), "{}", null));
+        }
+        scope.put("trashed", true);
+        byte[] trash = scope.toString().getBytes(StandardCharsets.UTF_8);
+        assertTrue(new JSONObject(new String(DriveCloudRequest.checkedBody("PATCH", files + "/file", "{}", json, trash),
+            StandardCharsets.UTF_8)).getBoolean("trashed"));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.checkedBody("DELETE", files + "/file", "{}", json, trash));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.checkedBody("PATCH", files + "/file", "{}", "{}", trash));
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.checkedBody("PATCH", files + "/file", "{\"permanent\":true}", json, trash));
+        scope.put("name", "folder");
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.checkedBody("PATCH", files + "/file", "{}", json, scope.toString().getBytes(StandardCharsets.UTF_8)));
+        scope.remove("trashed");
+        scope.put("mimeType", "application/vnd.google-apps.folder").put("parents", new org.json.JSONArray().put("root"));
+        assertTrue(DriveCloudRequest.checkedBody("POST", files, "{}", json, scope.toString().getBytes(StandardCharsets.UTF_8)).length > 0);
+        scope.put("side", "agent");
+        assertThrows(SecurityException.class, () -> DriveCloudRequest.checkedBody("POST", files, "{}", json, scope.toString().getBytes(StandardCharsets.UTF_8)));
     }
 
     @Test
@@ -377,6 +435,7 @@ public final class AlphaPlatformBrokerConsentTest {
         assertFalse(initialConsent.getBoolean("saved"));
         assertFalse(initialConsent.getBoolean("gmailChanges"));
         assertFalse(initialConsent.getBoolean("calendarEdits"));
+        assertFalse(initialConsent.getBoolean("driveChanges"));
 
         assertTrue(broker.keepGoogleConsent(false, true));
         JSONObject updatedFacts = new JSONObject(broker.buildDiagnosticsFactsJson());
@@ -384,6 +443,7 @@ public final class AlphaPlatformBrokerConsentTest {
         assertTrue(updatedConsent.getBoolean("saved"));
         assertFalse(updatedConsent.getBoolean("gmailChanges"));
         assertTrue(updatedConsent.getBoolean("calendarEdits"));
+        assertFalse(updatedConsent.getBoolean("driveChanges"));
 
         AlphaPreferencesProvider.removeForCore(app, AlphaIpcContract.KEY_PREFERENCES);
         assertFalse(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));

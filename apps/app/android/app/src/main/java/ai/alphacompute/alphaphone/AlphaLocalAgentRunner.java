@@ -832,7 +832,8 @@ public final class AlphaLocalAgentRunner {
     if (consent != null) {
       doc.put("google", new JSONObject()
         .put("gmailChanges", consent.gmailChanges())
-        .put("calendarEdits", consent.calendarEdits()));
+        .put("calendarEdits", consent.calendarEdits())
+        .put("driveChanges", consent.driveChanges()));
     } else if (host.has("google")) {
       doc.put("google", host.getJSONObject("google"));
     }

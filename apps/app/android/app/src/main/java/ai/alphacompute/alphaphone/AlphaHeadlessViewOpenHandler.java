@@ -507,6 +507,7 @@ public final class AlphaHeadlessViewOpenHandler {
         new AppFamily("maps", List.of("maps")),
         new AppFamily("notes", List.of("notes")),
         new AppFamily("contacts", List.of("contacts")),
+        new AppFamily("drive", List.of("drive")),
         new AppFamily("files", List.of("files", "downloads", "all-files", "documents", "files-trash")),
         new AppFamily("workflows", List.of("workflows")),
         new AppFamily("wallet", List.of("wallet")),
@@ -590,6 +591,7 @@ public final class AlphaHeadlessViewOpenHandler {
         register(map, new ViewTarget("albums", "photos", "/albums", null, false), "photo albums");
         register(map, new ViewTarget("maps", "maps", "/", null, false));
         register(map, new ViewTarget("notes", "notes", "/", null, false), "notes-editor");
+        register(map, new ViewTarget("drive", "drive", "/", null, false), "google drive");
         register(map, new ViewTarget("files", "files", "/", null, false));
         register(map, new ViewTarget("downloads", "files", "/downloads", null, false));
         register(map, new ViewTarget("all-files", "files", "/browse", null, false), "all files");
@@ -1802,7 +1804,9 @@ public final class AlphaHeadlessViewOpenHandler {
         PreparedView matched = null;
         for (int index = 0; index < actionResults.length(); index++) {
             JSONObject entry = actionResults.optJSONObject(index);
-            if (entry == null || !"VIEWS".equals(entry.optString("action", ""))) continue;
+            if (entry == null) continue;
+            boolean drive = "DRIVE_SHOW_DRIVE".equals(entry.optString("action"));
+            if (!drive && !"VIEWS".equals(entry.optString("action"))) continue;
             JSONObject data = entry.optJSONObject("data");
             if (data == null) continue;
             JSONObject values = data.optJSONObject("values");
@@ -1819,6 +1823,9 @@ public final class AlphaHeadlessViewOpenHandler {
                 continue;
             }
             String subview = values.optString("subview", "").trim();
+            if (drive && (!"drive".equals(viewId) || !"drive".equals(values.opt("viewId"))
+                || !Boolean.TRUE.equals(values.opt("navigationPrepared")) || values.has("subview")
+                || !requestId.equals(values.opt("completedActionHandoffId")))) continue;
             matched = new PreparedView(
                 requestId,
                 clientId,
@@ -2963,7 +2970,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 clearLastLaunchedView();
                 if (confirmed == null || savedNote || !isRootRoute(route)) return false;
             }
-            if (!savedNote && executor.isCurrent() && executor.launchPackage(pkg)) {
+            if (!savedNote && !"drive".equals(route.appKey()) && executor.isCurrent() && executor.launchPackage(pkg)) {
                 recordLaunchedView(route.canonicalViewId(), executor.origin());
                 if (!overlayCollapsed) {
                     if (shouldForceCollapseOverlayForView(route)) {

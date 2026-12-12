@@ -12,7 +12,7 @@ import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import { Cloud, Device, registered } from "../platform/index.vibe"
 import { type Job, Time, answer, contained, due, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
-import { type AccountIdentity, AccountShelf, type NativeVerdict, identityFromSignInAccount, productionEnvironment, readSignInReadiness, readSignInStatus, signInBridge, verdictFromNative } from "./bridge.vibe"
+import { type AccountIdentity, AccountShelf, type NativeVerdict, authorityOf, identityFromSignInAccount, productionEnvironment, readSignInReadiness, readSignInStatus, signInBridge, verdictFromNative } from "./bridge.vibe"
 import { resetBillingFor } from "./billing.vibe"
 import { AccountClock, nowMillis } from "./clock.vibe"
 import { syncAgentConsentForSignIn } from "./google.vibe"
@@ -39,10 +39,6 @@ effect function releaseForSignIn(): void!!Resident.Machine {
   if (Resident.canRelease(try resident.get(), signInChanger)) {
     try contained(resident.send({ type: "release" }, signInChanger), "release agent for sign-in")
   }
-}
-
-function authorityOf(identity: Pick<AccountIdentity, "organizationId" | "userId" | "credentialId">): string {
-  return JSON.stringify([identity.organizationId, identity.userId, identity.credentialId])
 }
 
 // spec/app/account/session.md, "The store's answer is the account signed in: the same native credential keeps its sign-in number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again"

@@ -1,4 +1,4 @@
-// spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/platform/adoption.md, "The earlier store is brought in only for the account that signed in to the earlier Alpha"; spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer"; spec/app/workflows/recap.md, "Story: Let a recap read my Phone Messages"
+// spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/platform/adoption.md, "The earlier store is brought in only for the account that signed in to the earlier Alpha"; spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer"; spec/app/workflows/recap.md, "Story: Let a recap read my Phone Messages"
 package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.contacts.AlphaContactsBridge;
@@ -58,6 +58,7 @@ public final class AlphaAgentService extends AgentService {
   private static final String STORE = "alpha-agent";
   private static final String GMAIL = "google-gmail-changes";
   private static final String CALENDAR = "google-calendar-edits";
+  private static final String DRIVE = "google-drive-changes";
   private static final String GOOGLE_OWNER = "google-consent-owner";
   private static final String GOOGLE_GENERATION = "google-consent-generation";
 
@@ -972,17 +973,45 @@ public final class AlphaAgentService extends AgentService {
     return new ScheduledMessagesTransport.Read(texts, snapshot.partial());
   }
 
+  /** The two-field request predates Drive. A new request must name the exact signed-in credential. */
+  static boolean keepGoogleChoices(Context context, JSONObject request) {
+    if (!(request.opt("gmailChanges") instanceof Boolean gmail)
+        || !(request.opt("calendarEdits") instanceof Boolean calendar)) throw new IllegalArgumentException();
+    if (!request.has("driveChanges") && !request.has("expectedCredentialId")) {
+      return keep(context, new AgentConfig.GoogleConsent(gmail, calendar, false));
+    }
+    if (!(request.opt("driveChanges") instanceof Boolean drive)) throw new IllegalArgumentException();
+    if (!(request.opt("expectedCredentialId") instanceof String expected)) {
+      var owner = AlphaAgentCredentials.owner(context);
+      return !request.has("expectedCredentialId") && !gmail && !calendar && !drive && owner != null && owner.device();
+    }
+    return keepForAccount(context, expected, new AgentConfig.GoogleConsent(gmail, calendar, drive));
+  }
+
+  public static boolean keepForAccount(Context context, String expectedCredentialId, AgentConfig.GoogleConsent consent) {
+    if (expectedCredentialId == null || expectedCredentialId.isBlank() || !isUnlockedForegroundUser(context)
+        || !AlphaIpcContract.isInteractiveAndUnlocked(context)) return false;
+    return keep(context, consent, expectedCredentialId);
+  }
+
   /**
    * Keeps {@code consent} for every launch from now on, restarting an agent that runs or is starting with another. Whether it is kept:
    * where it cannot be saved, or a running agent cannot be restarted with it, what was kept before stays, so the agent and Settings agree.
    */
   public static boolean keep(Context context, AgentConfig.GoogleConsent consent) {
+    return keep(context, consent, null);
+  }
+
+  private static boolean keep(Context context, AgentConfig.GoogleConsent consent, String expectedCredentialId) {
     synchronized (AI_MODE_LOCK) {
-      var owner = AlphaAgentCredentials.owner(context);
+      var owner = AlphaAgentCredentials.owner(context, expectedCredentialId);
       if (owner == null) return false;
       AgentConfig.GoogleConsent before = kept(context, owner);
       if (Objects.equals(consent, before)) return true;
-      if (!save(context, owner, consent)) return false;
+      if (!save(context, owner, consent) || !owner.equals(AlphaAgentCredentials.owner(context, expectedCredentialId))) {
+        save(context, owner, before);
+        return false;
+      }
       if (owner.equals(stoppedOwner)) return true;
       String state = status(context).optString("state");
       if (!state.equals("running") && !state.equals("starting")) return true;
@@ -994,8 +1023,9 @@ public final class AlphaAgentService extends AgentService {
   /** Saves {@code consent}, or forgets the one saved where it is null. */
   private static boolean save(Context context, AlphaAgentCredentials.Owner owner, AgentConfig.GoogleConsent consent) {
     SharedPreferences.Editor edit = context.getSharedPreferences(STORE, Context.MODE_PRIVATE).edit();
-    if (consent == null) edit.remove(GMAIL).remove(CALENDAR).remove(GOOGLE_OWNER).remove(GOOGLE_GENERATION);
+    if (consent == null) edit.remove(GMAIL).remove(CALENDAR).remove(DRIVE).remove(GOOGLE_OWNER).remove(GOOGLE_GENERATION);
     else edit.putBoolean(GMAIL, consent.gmailChanges()).putBoolean(CALENDAR, consent.calendarEdits())
+      .putBoolean(DRIVE, consent.driveChanges())
       .putString(GOOGLE_OWNER, owner.scope()).putInt(GOOGLE_GENERATION, owner.generation());
     return edit.commit();
   }
@@ -1010,7 +1040,8 @@ public final class AlphaAgentService extends AgentService {
       if (owner == null || !owner.scope().equals(store.getString(GOOGLE_OWNER, null))
           || owner.generation() != store.getInt(GOOGLE_GENERATION, -1)
           || !store.contains(GMAIL) || !store.contains(CALENDAR)) return null;
-      return new AgentConfig.GoogleConsent(store.getBoolean(GMAIL, false), store.getBoolean(CALENDAR, false));
+      return new AgentConfig.GoogleConsent(store.getBoolean(GMAIL, false), store.getBoolean(CALENDAR, false),
+          store.getBoolean(DRIVE, false));
     }
   }
 

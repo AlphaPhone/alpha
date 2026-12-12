@@ -135,6 +135,22 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         }
     }
 
+    @Test public void driveUsesOnlyTheDriveHandoffAndNeverFallsBackToFiles() {
+        var policy = AlphaSuitePolicy.defaults();
+        String pkg = "ai.alphacompute.native.files";
+        var executor = new RecordingExecutor(Set.of(pkg));
+        assertEquals(1, AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "google drive").size());
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, executor, "drive", "claim", false, null));
+        assertEquals(List.of(pkg), executor.agentOpenPackages);
+        assertEquals(List.of("alpha://drive/"), executor.agentOpenUris);
+        assertEquals(List.of("{\"view\":\"Drive\"}"), executor.agentOpenPayloads);
+        executor.callbackOutcome = false;
+        assertFalse(AlphaHeadlessViewOpenHandler.launchView(policy, executor, "drive", "claim", false, null));
+        executor.allowAgentOpen = false;
+        assertFalse(AlphaHeadlessViewOpenHandler.launchView(policy, executor, "drive", null, false, null));
+        assertTrue(executor.launchedPackages.isEmpty());
+    }
+
     @Test public void resolvesAllAlphaAppsAndSubviewsToExpectedTargets() {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         Map<String, String> expectedPackages = new LinkedHashMap<>();
@@ -165,6 +181,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         expectedPackages.put("photos", "ai.alphacompute.native.photos");
         expectedPackages.put("photo-library", "ai.alphacompute.native.photos");
         expectedPackages.put("albums", "ai.alphacompute.native.photos");
+        expectedPackages.put("drive", "ai.alphacompute.native.files");
         expectedPackages.put("files", "ai.alphacompute.native.files");
         expectedPackages.put("downloads", "ai.alphacompute.native.files");
         expectedPackages.put("all-files", "ai.alphacompute.native.files");
@@ -1785,6 +1802,22 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         return new JSONObject()
             .put("action", "BROWSER_OPEN")
             .put("data", data);
+    }
+
+    @Test public void driveShowAdmitsOnlyPreparedRootBindingForCurrentRenderer() throws Exception {
+        String request = java.util.UUID.randomUUID().toString();
+        JSONObject result = viewsResult(request, "phone", "drive", null).put("action", "DRIVE_SHOW_DRIVE");
+        JSONArray results = new JSONArray().put(result);
+        JSONObject values = result.getJSONObject("data").getJSONObject("values");
+        assertNull(AlphaHeadlessViewOpenHandler.extractPreparedView(results, "phone", "turn"));
+        values.put("navigationPrepared", true).put("completedActionHandoffId", request);
+        assertNotNull(AlphaHeadlessViewOpenHandler.extractPreparedView(results, "phone", "turn"));
+        assertNull(AlphaHeadlessViewOpenHandler.extractPreparedView(results, "other", "turn"));
+        values.put("subview", "other");
+        assertNull(AlphaHeadlessViewOpenHandler.extractPreparedView(results, "phone", "turn"));
+        values.remove("subview");
+        values.getJSONObject("navigationBinding").put("viewId", "wallet");
+        assertNull(AlphaHeadlessViewOpenHandler.extractPreparedView(results, "phone", "turn"));
     }
 
     private static JSONObject viewsResult(String requestId, String clientId, String viewId, String subview) throws Exception {

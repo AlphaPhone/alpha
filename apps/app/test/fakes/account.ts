@@ -58,6 +58,7 @@ export interface AccountScene {
   googleAccounts: FakeGoogleEntry[];
   googleConnectAuthUrl: string;
   googleConnectRedirectUrls: Array<string | undefined>;
+  googleConnectCapabilities: unknown[];
   googleConnectStatus: number;
   googleStartFails: boolean;
   /** Whether the phone's own sign-in plugin is there: a plain browser page has none. */
@@ -66,7 +67,7 @@ export interface AccountScene {
   googleReauthCalls: Array<{ readonly method: string; readonly email?: string }>;
   openExternalFails: boolean;
   disconnectedGrantIds: string[];
-  agentConsentCalls: Array<{ readonly gmailChanges: boolean; readonly calendarEdits: boolean; readonly driveChanges: boolean }>;
+  agentConsentCalls: Array<{ readonly expectedCredentialId?: string; readonly gmailChanges: boolean; readonly calendarEdits: boolean; readonly driveChanges: boolean }>;
   agentConsentRefused: boolean;
   agentState: "running" | "starting" | "stopped" | "failed" | "unavailable";
   agentFailure: "storage" | "credential" | undefined;
@@ -203,6 +204,7 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     ],
     googleConnectAuthUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-account-test",
     googleConnectRedirectUrls: [],
+    googleConnectCapabilities: [],
     googleConnectStatus: 200,
     googleStartFails: false,
     phoneSignIn: true,
@@ -369,6 +371,7 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
           return Response.json({ error: { code: "invalid_request" } }, { status: 400 });
         }
         scene.googleConnectRedirectUrls.push(redirectUrl);
+        scene.googleConnectCapabilities.push(typeof raw === "object" && raw !== null && "capabilities" in raw ? raw.capabilities : undefined);
         return Response.json({ authUrl: scene.googleConnectAuthUrl });
       });
     },
@@ -629,9 +632,10 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
     haptic: () => Promise.resolve(),
     recommendedTimeout: () => Promise.resolve({ timeoutMs: 5000 }),
     setSystemBarAppearance: () => Promise.resolve(),
-    setAgentGoogleConsent: (consent: { gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean }) => {
+    setAgentGoogleConsent: (consent: { gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean; expectedCredentialId?: string }) => {
       scene.agentConsentCalls.push(consent);
-      return scene.agentConsentRefused ? Promise.reject(new Error("consent refused")) : Promise.resolve();
+      const stale = consent.expectedCredentialId !== undefined && consent.expectedCredentialId !== scene.credentialId;
+      return stale || scene.agentConsentRefused ? Promise.reject(new Error("consent refused")) : Promise.resolve();
     },
     diagnosticsFacts: () => Promise.resolve({}),
     copyText: () => Promise.resolve(),

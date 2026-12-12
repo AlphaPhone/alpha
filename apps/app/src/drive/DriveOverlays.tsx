@@ -39,6 +39,7 @@ import { useTimed } from "../runtime/ui.tsx";
 import {
   exportOptionsFor,
   extractSharingSnapshot,
+  isExternalEmailForAccount,
   fileKindOfMime,
   specDrawerViewOf,
   specModifiedFilterOf,
@@ -85,16 +86,12 @@ function DriveShareOverlay({ runtime, file, focusAccess, onClose }: {
   const s = sharing.state;
   const d = drive.state;
   if (!s || !d) return null;
-  const { active } = driveUiAccounts(snap, runtime);
-  const matchedPerms = snap.permissionsFileId === file.id ? snap.permissions : [];
-  const extracted = extractSharingSnapshot(matchedPerms);
-  const proposals = snap.permissionsFileId === file.id ? toUiProposals(snap.accessProposals) : [];
-  const activeDomain = active.email.includes("@") ? active.email.split("@")[1]?.toLowerCase() ?? "" : "";
-  const isExternalEmail = (email: string) => {
-    const domain = email.includes("@") ? email.split("@")[1]?.toLowerCase() ?? "" : "";
-    return domain !== "" && activeDomain !== "" && domain !== activeDomain;
-  };
   const itemNum = store.fileNumber(file.id);
+  if (s.account !== d.account || s.itemId !== itemNum || !d.online || !d.grant.read || snap.activeAccountNum !== d.account) return null;
+  const loaded = snap.permissionsFileId === file.id && s.permissionsRead.status === "Loaded";
+  const extracted = extractSharingSnapshot(loaded ? snap.permissions : []);
+  const proposals = loaded ? toUiProposals(snap.accessProposals) : [];
+  const isExternalEmail = (email: string | undefined) => isExternalEmailForAccount(email, store.accountByNumber(d.account)?.email);
 
   const handleClose = () => {
     void runtime.runPromise(Effect.gen(function* () {
@@ -111,25 +108,27 @@ function DriveShareOverlay({ runtime, file, focusAccess, onClose }: {
 
   const submitInvite = () => {
     const email = emailDraft.trim();
-    if (!email) return;
+    if (!email || !loaded) return;
     const personNum = store.personNumber(email);
     const role = specRoleOf(inviteRole);
     const message = messageDraft.trim() || undefined;
     const external = isExternalEmail(email);
     const notify = notifyPeople;
-    setEmailDraft("");
-    setMessageDraft("");
     void runtime.runPromise(Effect.gen(function* () {
       const st = yield* DriveStore;
       const sm = yield* SharingMachine;
-      yield* st.setStagedShare({ email, message });
       const cur = yield* sm.get();
+      if (cur.account !== d.account || cur.itemId !== itemNum || st.snapshot().writeGeneration !== snap.writeGeneration) return;
       if (external) {
         if (canStageExternalShare(cur, personNum, role, notify, "Owner")) {
+          yield* st.setStagedShare({ email, message });
           yield* sm.send({ type: "stageExternalShare", person: personNum, role, notify }, From.owner);
         }
       } else if (canAddInternalCollaborator(cur, personNum, role, notify, "Owner")) {
+        yield* st.setStagedShare({ email, message });
         yield* sm.send({ type: "addInternalCollaborator", person: personNum, role, notify }, From.owner);
+        setEmailDraft("");
+        setMessageDraft("");
       }
     }).pipe(Effect.ignore));
   };
@@ -170,8 +169,8 @@ function DriveShareOverlay({ runtime, file, focusAccess, onClose }: {
           void runtime.runPromise(Effect.gen(function* () {
             const st = yield* DriveStore;
             const sm = yield* SharingMachine;
-            yield* st.setStagedShare({ permissionId: collaboratorId, email: collab?.email });
             const cur = yield* sm.get();
+            if (!collab || cur.itemId !== itemNum || cur.account !== d.account || st.snapshot().writeGeneration !== snap.writeGeneration) return;
             if (nextRole === "remove") {
               if (canRevokeCollaborator(cur, personNum, "Owner")) {
                 yield* sm.send({ type: "revokeCollaborator", person: personNum }, From.owner);
@@ -211,8 +210,9 @@ function DriveShareOverlay({ runtime, file, focusAccess, onClose }: {
           void runtime.runPromise(Effect.gen(function* () {
             const st = yield* DriveStore;
             const sm = yield* SharingMachine;
-            yield* st.setStagedShare({ proposalId });
-            yield* dispatchProposalDecision(sm, yield* sm.get(), propNum, role, decision);
+            const cur = yield* sm.get();
+            if (!prop || cur.itemId !== itemNum || cur.account !== d.account || st.snapshot().writeGeneration !== snap.writeGeneration) return;
+            yield* dispatchProposalDecision(sm, cur, propNum, role, decision);
           }).pipe(Effect.ignore));
         }}
       />
@@ -345,15 +345,39 @@ function DriveConfirmOverlays({ runtime }: { readonly runtime: DriveRuntime }) {
       ConfirmEmptyTrash: { variant: "emptyTrash", title: "Empty trash?", description: "All items in trash will be permanently deleted forever.", confirmLabel: "Empty trash" },
     };
     const spec = config[s.pending];
+    const store = driveStoreOf(runtime);
+    const file = store.fileByNumber(s.pendingItem);
+    const role = uiRoleFromSpec(s.pendingRole);
+    const permissionKey = store.personKeyByNumber(s.pendingPerson);
+    const proposal = snap.accessProposals.find((p) => p.proposalId === store.proposalIdByNumber(s.pendingPerson) && p.fileId === file?.id);
+    const recipient = s.pending === "ConfirmExternalShare" ? permissionKey
+      : s.pending === "ConfirmExternalUpgrade" ? snap.permissions.find((p) => p.id === permissionKey && !p.deleted)?.emailAddress
+      : s.pending === "ConfirmAcceptProposal" ? proposal?.recipientEmailAddress || proposal?.requesterEmailAddress
+      : undefined;
+    const needsRecipient = s.pending === "ConfirmExternalShare" || s.pending === "ConfirmExternalUpgrade" || s.pending === "ConfirmAcceptProposal";
+    const resolved = s.pending === "ConfirmEmptyTrash" ? !s.isSharedDrive : !!file && (!needsRecipient || !!recipient);
+    const owner = store.accountByNumber(s.account)?.email;
+    const details = [owner, file?.name ?? "My Drive", recipient, s.pending.startsWith("ConfirmDelete") || s.pending === "ConfirmEmptyTrash" ? undefined : role].filter(Boolean).join(" · ");
+    const reply = (type: "confirmPending" | "dismissPending") => {
+      if (type === "confirmPending" && (!resolved || !d?.grant.write || !d.online)) return;
+      void runtime.runPromise(Effect.gen(function* () {
+        const sm = yield* SharingMachine;
+        const cur = yield* sm.get();
+        if (store.snapshot().writeGeneration !== snap.writeGeneration || store.snapshot().activeAccountNum !== s.account
+          || cur.confirmReview.revision !== s.confirmReview.revision || cur.pending !== s.pending || cur.pendingItem !== s.pendingItem
+          || cur.pendingPerson !== s.pendingPerson || cur.pendingRole !== s.pendingRole || !cur.confirmReview.showing) return;
+        yield* sm.send({ type }, From.owner);
+      }).pipe(Effect.ignore));
+    };
     return (
       <DriveConfirmDialog
         open
         variant={spec.variant}
         title={spec.title}
-        description={spec.description}
-        confirmLabel={spec.confirmLabel}
-        onCancel={() => { if (sharing.can({ type: "dismissPending" }, "Owner")) void sharing.send({ type: "dismissPending" }, From.owner); }}
-        onConfirm={() => { if (sharing.can({ type: "confirmPending" }, "Owner")) void sharing.send({ type: "confirmPending" }, From.owner); }}
+        description={resolved ? `${details}. ${spec.description}` : "This target is no longer available. Close and reopen to review."}
+        confirmLabel={resolved ? spec.confirmLabel : "Close"}
+        onCancel={() => reply("dismissPending")}
+        onConfirm={() => reply(resolved ? "confirmPending" : "dismissPending")}
       />
     );
   })();
@@ -394,7 +418,14 @@ function DriveConfirmOverlays({ runtime }: { readonly runtime: DriveRuntime }) {
 
   const agentDialog = (() => {
     if (!a || a.stage !== "AgentAwaitingApproval") return null;
-    const summary = snap.agentPending?.summary ?? `Allow Alpha to run ${a.act}`;
+    const pending = snap.agentPending;
+    const store = driveStoreOf(runtime);
+    const sameCard = () => {
+      const now = store.snapshot();
+      return now.agentPending === pending && now.activeAccountNum === a.account
+        && now.readGeneration === snap.readGeneration && now.writeGeneration === snap.writeGeneration;
+    };
+    const summary = pending?.summary ?? "Drive access changed. Decline this request and try again.";
     return (
       <DriveConfirmDialog
         open
@@ -403,8 +434,8 @@ function DriveConfirmOverlays({ runtime }: { readonly runtime: DriveRuntime }) {
         description={summary}
         confirmLabel="Approve"
         cancelLabel="Decline"
-        onCancel={() => { if (agent.can({ type: "declineAction" }, "Owner")) void agent.send({ type: "declineAction" }, From.owner); }}
-        onConfirm={() => { if (agent.can({ type: "approveAction" }, "Owner")) void agent.send({ type: "approveAction" }, From.owner); }}
+        onCancel={() => { if (sameCard() && agent.can({ type: "declineAction" }, "Owner")) void agent.send({ type: "declineAction" }, From.owner); }}
+        onConfirm={() => { if (pending?.act === a.act && sameCard() && agent.can({ type: "approveAction" }, "Owner")) void agent.send({ type: "approveAction" }, From.owner); }}
       />
     );
   })();

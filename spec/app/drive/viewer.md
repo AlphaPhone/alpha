@@ -23,9 +23,9 @@ Security and API boundaries enforced by this spec and its shell:
   per-slide `ChangeLayout` mutation (`SlideProperties.layoutObjectId` is
   read-only; only `createSlide` accepts a layout from the deck's layouts, and
   per-slide background color uses `updatePageProperties.pageBackgroundFill`).
-- `StreamingProxy` for media over 25 MiB streams HTTP `Range` responses via a
-  short-lived loopback/session handle and never embeds OAuth Bearer tokens in
-  URLs.
+- `StreamingProxy` for media over 25 MiB uses authenticated HTTP `Range`
+  requests. The shell assembles bounded bytes for playback and never embeds
+  OAuth Bearer tokens in URLs.
 - `ImageFile` enforces the 20 MiB WebView decode cap and renders via
   `<img src="blob:...">` (`blobSafe`), never mounting untrusted SVG inline.
 - `HtmlFile` enforces the 512 KiB cap and renders inside DOMPurify +
@@ -95,6 +95,7 @@ type Viewer = {
   activeCol: int,
   windowEndRow: int,
   rateLimitBackoffMs: int,
+  previousBackoffMs: int,
   slideCount: int,
   activeSlide: int,
   notesOpen: bool,
@@ -155,6 +156,7 @@ pure val initial: Viewer = {
   activeCol: 1,
   windowEndRow: initialSheetWindowRows,
   rateLimitBackoffMs: 0,
+  previousBackoffMs: 0,
   slideCount: 0,
   activeSlide: 0,
   notesOpen: false,
@@ -303,10 +305,6 @@ pure def canSyncAccess(v: Viewer, signedIn: bool, account: int, grant: DriveGran
 pure def syncAccess(v: Viewer, signedIn: bool, account: int, grant: DriveGrant, online: bool): Moved =
   val keepOpen = isOpen(v) and signedIn and account == v.account and allowsDrive(grant, DriveRead) and (online or v.offlineAvailable)
   val keepWrite = online and allowsDrive(grant, DriveWrite)
-  val nextDraft =
-    if (v.draft.sync == D::Saving) D::interrupt(v.draft)
-    else if (v.draft.sync == D::Conflicted) D::takeSaved(v.draft)
-    else v.draft
   if (not(isOpen(v)))
     { state: v, out: List() }
   else if (not(keepOpen))
@@ -316,8 +314,8 @@ pure def syncAccess(v: Viewer, signedIn: bool, account: int, grant: DriveGrant, 
       state: {
         ...v,
         writable: false,
-        mode: Viewing,
-        draft: nextDraft,
+        mode: if (v.draft.sync == D::Conflicted) ConflictRefresh else Viewing,
+        draft: D::interrupt(v.draft),
         saveAttempt: A::cutOff(v.saveAttempt),
         loadError: if (not(online)) ViewerOffline else v.loadError,
       },
@@ -395,7 +393,7 @@ pure def exitEdit(v: Viewer, by: Actor): Viewer =
   { ...v, mode: Viewing, commentsOpen: false }
 
 pure def canDiscardDraft(v: Viewer, by: Actor): bool =
-  by == Owner and (v.mode == Editing or v.mode == ConflictRefresh) and not(A::inFlight(v.saveAttempt))
+  by == Owner and v.mode == Editing and not(A::inFlight(v.saveAttempt))
 
 pure def discardDraft(v: Viewer, by: Actor): Viewer =
   {
@@ -433,13 +431,13 @@ pure def applyGridOrTextEdit(v: Viewer, by: Actor): Viewer =
   { ...v, draft: D::edit(v.draft), undoDepth: v.undoDepth + 1, redoDepth: 0 }
 
 pure def canUndoEdit(v: Viewer, by: Actor): bool =
-  by == Owner and v.mode == Editing and v.undoDepth > 0
+  by == Owner and v.mode == Editing and isLoaded(v) and v.undoDepth > 0
 
 pure def undoEdit(v: Viewer, by: Actor): Viewer =
   { ...v, draft: D::edit(v.draft), undoDepth: v.undoDepth - 1, redoDepth: v.redoDepth + 1 }
 
 pure def canRedoEdit(v: Viewer, by: Actor): bool =
-  by == Owner and v.mode == Editing and v.redoDepth > 0
+  by == Owner and v.mode == Editing and isLoaded(v) and v.redoDepth > 0
 
 pure def redoEdit(v: Viewer, by: Actor): Viewer =
   { ...v, draft: D::edit(v.draft), undoDepth: v.undoDepth + 1, redoDepth: v.redoDepth - 1 }
@@ -457,7 +455,10 @@ Discovered by simulation: if a save conflict arrives while Slides is in
 Present mode, exiting Present mode immediately ensures conflict resolution
 never returns to Editing while still presenting. Resolving a conflict emits
 `LoadContent` so the latest server revision and Docs UTF-16 indices are
-fetched before further edits.
+fetched before further edits. Losing write access preserves a conflict. The
+owner can still reload, but keeping local edits requires write access.
+Consecutive throttles double the delay from one second up to 32 seconds.
+A landed save resets that history.
 
 ```quint
 pure def canSaveDraft(v: Viewer, by: Actor): bool =
@@ -490,6 +491,7 @@ pure def saveLanded(v: Viewer, attemptId: int): Viewer =
     saveAttempt: A::conclude(v.saveAttempt, true, true),
     requiredRevisionId: nextDraft.base,
     rateLimitBackoffMs: 0,
+    previousBackoffMs: 0,
     loadError: ViewerOk,
   }
 
@@ -520,7 +522,7 @@ pure def saveConflicted(v: Viewer, attemptId: int, serverRevision: int): Viewer 
   }
 
 pure def canResolveConflict(v: Viewer, keepMine: bool, by: Actor): bool =
-  by == Owner and v.mode == ConflictRefresh and D::canChoose(v.draft) and isOpen(v) and v.writable
+  by == Owner and v.mode == ConflictRefresh and D::canChoose(v.draft) and isOpen(v) and (v.writable or not(keepMine))
 
 pure def resolveConflict(v: Viewer, keepMine: bool, by: Actor): Moved =
   val nextDraft = if (keepMine) D::keepMine(v.draft) else D::takeSaved(v.draft)
@@ -543,14 +545,15 @@ pure def canSaveRateLimited(v: Viewer, attemptId: int): bool =
 
 pure def saveRateLimited(v: Viewer, attemptId: int): Viewer =
   val nextBackoff =
-    if (v.rateLimitBackoffMs == 0) 1000
-    else if (v.rateLimitBackoffMs * 2 > maxBackoffMs) maxBackoffMs
-    else v.rateLimitBackoffMs * 2
+    if (v.previousBackoffMs == 0) 1000
+    else if (v.previousBackoffMs * 2 > maxBackoffMs) maxBackoffMs
+    else v.previousBackoffMs * 2
   {
     ...v,
     draft: D::interrupt(v.draft),
     saveAttempt: A::conclude(v.saveAttempt, false, true),
     rateLimitBackoffMs: nextBackoff,
+    previousBackoffMs: nextBackoff,
     loadError: ViewerRateLimited,
   }
 
@@ -651,7 +654,7 @@ pure def mutateSlideFilmstrip(v: Viewer, mut: SlideMutation, by: Actor): Viewer 
     if (mut == SlideAdd or mut == SlideDuplicate) nextCount
     else if (v.activeSlide > nextCount) nextCount
     else v.activeSlide
-  { ...v, slideCount: nextCount, activeSlide: nextActive, draft: D::edit(v.draft), undoDepth: v.undoDepth + 1, redoDepth: 0 }
+  { ...v, slideCount: nextCount, activeSlide: nextActive, thumbRead: R::drop(v.thumbRead), draft: D::edit(v.draft), undoDepth: v.undoDepth + 1, redoDepth: 0 }
 
 pure def canToggleSpeakerNotes(v: Viewer, by: Actor): bool =
   by == Owner and isLoaded(v) and v.kind == GoogleSlide
@@ -750,7 +753,7 @@ pure def alwaysWorkspaceAndPdfBoundsHold(v: Viewer): bool =
       v.sheetCount >= 1 and v.activeSheet >= 1 and v.activeSheet <= v.sheetCount
         and v.windowEndRow >= initialSheetWindowRows and v.windowEndRow <= maxSheetWindowRows
     ))
-    and ((isOpen(v) and isEditableWorkspaceKind(v.kind)) implies (v.rateLimitBackoffMs >= 0 and v.rateLimitBackoffMs <= maxBackoffMs))
+    and ((isOpen(v) and isEditableWorkspaceKind(v.kind)) implies (v.rateLimitBackoffMs >= 0 and v.rateLimitBackoffMs <= maxBackoffMs and v.previousBackoffMs >= 0 and v.previousBackoffMs <= maxBackoffMs))
     and ((isOpen(v) and v.kind == GoogleSlide) implies (
       v.slideCount >= 1 and v.activeSlide >= 1 and v.activeSlide <= v.slideCount
     ))
@@ -766,6 +769,7 @@ pure def alwaysNativeCapsAndSandboxingHold(v: Viewer): bool =
 
 pure def stepViewerClosesOnceAndSavesSafely(before: Viewer, via: str, after: Viewer, out: List[Effect]): bool =
   ((before.viewerId != 0 and after.viewerId != before.viewerId) == out.some(e => match e { | CloseViewer(c) => c.viewerId == before.viewerId and c.account == before.account | _ => false }))
+    and out.select(e => match e { | CloseViewer(c) => true | _ => false }).length() <= 1
     and (via == "restart" implies (not(isOpen(after)) and not(A::inFlight(after.saveAttempt))))
     and out.every(e => match e {
       | SaveContent(s) => via == "saveDraft" and before.draft.sync == D::Edited and s.requiredRevisionId == before.requiredRevisionId and s.account == before.account
@@ -789,9 +793,10 @@ pure val eval_refuse_canResolveConflict = { keepMine: true, by: Agent }
 ### Editors, conflict reload, save failure recovery, Workspace 429 backoff, Image cap, Present mode and streaming proxy are reachable
 
 ```quint
-pure def sometimesDocConflictReloaded(v: Viewer): bool = v.kind == GoogleDoc and v.mode == ConflictRefresh
+pure def sometimesDocConflictReloaded(v: Viewer): bool = v.kind == GoogleDoc and v.mode == Viewing and v.content.status == R::Loading and v.saveAttempt.outcome == A::Refused
 pure def sometimesSaveFailedWithoutWedging(v: Viewer): bool = v.draft.sync == D::Edited and not(A::inFlight(v.saveAttempt)) and v.loadError == ViewerFailed
 pure def sometimesWorkspaceRateLimited(v: Viewer): bool = isEditableWorkspaceKind(v.kind) and v.rateLimitBackoffMs > 0
+pure def sometimesRepeatedRateLimit(v: Viewer): bool = isEditableWorkspaceKind(v.kind) and v.rateLimitBackoffMs == 2000
 pure def sometimesSlidesPresenting(v: Viewer): bool = v.kind == GoogleSlide and v.presenting
 pure def sometimesImageTooLargeBlocked(v: Viewer): bool = v.kind == ImageFile and v.loadError == ViewerTooLarge
 pure def sometimesLargeVideoStreamsViaProxy(v: Viewer): bool = v.kind == VideoFile and isLoaded(v) and v.mediaTransport == StreamingProxy
@@ -805,6 +810,7 @@ pure val eval_witness_sometimesDocConflictReloaded = (
   ("applyDocEdit", DocEditText, Owner),
   ("saveDraft", Owner),
   ("saveConflicted", 1, 2, Owner),
+  ("resolveConflict", false, Owner),
 )
 
 pure val eval_witness_canResolveConflict = (
@@ -833,6 +839,18 @@ pure val eval_witness_sometimesWorkspaceRateLimited = (
   ("applyGridOrTextEdit", Owner),
   ("saveDraft", Owner),
   ("saveRateLimited", 1, Owner),
+)
+
+pure val eval_witness_sometimesRepeatedRateLimit = (
+  ("openViewer", 1, 1, GoogleSheet, true, false, 1024, 1, Owner),
+  ("contentLoaded", 1, true, ViewerOk, 1, 0, 1, 2, 1, Owner),
+  ("enterEdit", Owner),
+  ("applyGridOrTextEdit", Owner),
+  ("saveDraft", Owner),
+  ("saveRateLimited", 1, Owner),
+  ("backoffElapsed", Owner),
+  ("saveDraft", Owner),
+  ("saveRateLimited", 2, Owner),
 )
 
 pure val eval_witness_canBackoffElapsed = (

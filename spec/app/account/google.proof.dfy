@@ -1,4 +1,4 @@
-// Proof of the Google accounts machine: every account no longer readable is forgotten, shown through the filter that finds them.
+// spec/app/account/google.md, "An account that leaves the list, or no longer allows reading, holds no mail"
 
 lemma listed_ensures(g: Google, ticket: int, ok: bool, links: seq<Link>)
   ensures (inv(g) ==> canListed(g, ticket) ==> alwaysModifyIncludesRead(listed(g, ticket, ok, links).state))
@@ -15,15 +15,22 @@ lemma listed_ensures(g: Google, ticket: int, ok: bool, links: seq<Link>)
 {
   if inv(g) && canListed(g, ticket) {
     var after := listed(g, ticket, ok, links);
-    if !ok || exists l :: l in links && !(l.id > 0) {
-      forall b | b in g.links && b.read ensures readable(after.state.links, b.id) { }
+    if after.state.list.status.Failed? {
+      assert after.state.links == g.links;
+      forall b | b in g.links
+        ensures holds(after.state.links, b.id) && (!b.read || readable(after.state.links, b.id))
+      { }
     } else {
       var listedNow := after.state.links;
       var resume := if g.paused > 0 && holds(listedNow, g.paused) then [ResumeSync(g.paused)] else [];
       assert after.out == forgotten(g.links, listedNow) + resume;
-      forall b | b in g.links && b.read && !readable(listedNow, b.id) ensures forgets(after.out, b.id) {
-        Forgets(g.links, listedNow, b);
-        InPrefix(forgotten(g.links, listedNow), resume, b.id);
+      forall b | b in g.links
+        ensures (holds(listedNow, b.id) && (!b.read || readable(listedNow, b.id))) || forgets(after.out, b.id)
+      {
+        if !holds(listedNow, b.id) || (b.read && !readable(listedNow, b.id)) {
+          Forgets(g.links, listedNow, b);
+          InPrefix(forgotten(g.links, listedNow), resume, b.id);
+        }
       }
       if g.work.Confirming? && !holds(listedNow, g.leaving) {
         var l :| l in g.links && l.id == g.leaving;

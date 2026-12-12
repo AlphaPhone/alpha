@@ -94,6 +94,10 @@ interface SettingsPlatformBridge {
 
     suspend fun setAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean): Boolean
 
+    suspend fun setAgentGoogleConsentForAccount(
+        expectedCredentialId: String, gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean,
+    ): Boolean = false
+
     suspend fun diagnosticsFactsJson(): String?
 
     fun openExternalUrl(url: String): Boolean
@@ -440,6 +444,16 @@ class AndroidSettingsPlatformBridge(
             }.getOrNull()
             parseCorePluginEnvelope(fallback).ok
         }
+
+    override suspend fun setAgentGoogleConsentForAccount(
+        expectedCredentialId: String, gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (expectedCredentialId.isBlank()) return@withContext false
+        val broker = awaitPlatformBroker(2_000L) ?: return@withContext false
+        runCatching {
+            broker.setAgentGoogleConsentForAccount(expectedCredentialId, gmailChanges, calendarEdits, driveChanges)
+        }.getOrDefault(false)
+    }
 
     override suspend fun diagnosticsFactsJson(): String? = withContext(Dispatchers.IO) {
         val broker = awaitPlatformBroker(2_000L) ?: return@withContext null

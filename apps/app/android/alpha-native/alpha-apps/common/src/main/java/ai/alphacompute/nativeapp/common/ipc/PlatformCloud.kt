@@ -19,10 +19,20 @@ suspend fun BrokerRequestFrame.requestPlatformCloud(
     timeoutMs: Long,
     maxBytes: Int,
     isCurrent: () -> Boolean,
+): BrokerResponseFrame? = requestPlatformCloud(binder, queryJson, timeoutMs, maxBytes, null, isCurrent)
+
+suspend fun BrokerRequestFrame.requestPlatformCloud(
+    binder: IBinder,
+    queryJson: String,
+    timeoutMs: Long,
+    maxBytes: Int,
+    residentSession: ResidentSession?,
+    isCurrent: () -> Boolean,
 ): BrokerResponseFrame? = exchangeCloudFrame(timeoutMs, maxBytes, { binder.isBinderAlive && isCurrent() }) { payload, callback ->
     IAlphaPlatformBroker.Stub.asInterface(binder).cloudRequest(
         callId, method, path, queryJson, headersJson,
-        payload.inlineBody(), payload.bodyFd(), null, null, callback,
+        payload.inlineBody(), payload.bodyFd(),
+        residentSession?.let { "resident:${it.epoch}:${it.ownerScope}" }, null, callback,
     )
 }
 

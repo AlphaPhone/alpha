@@ -9,8 +9,10 @@ import ai.alphacompute.nativeui.components.SettingsSwitchRow
 import ai.alphacompute.nativeui.components.StatusPill
 import ai.alphacompute.nativeui.components.StatusTone
 import ai.alphacompute.os.settings.account.AccountBillingUiState
+import ai.alphacompute.os.settings.account.GoogleDriveAccess
 import ai.alphacompute.os.settings.account.AgentRecoveryStatus
 import ai.alphacompute.os.settings.account.GoogleAccountLink
+import ai.alphacompute.os.settings.account.SignInAccountInfo
 import ai.alphacompute.os.settings.account.formatShortDate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Mail
 import androidx.compose.material.icons.rounded.PersonAdd
@@ -89,9 +92,9 @@ fun AccountBillingScreen(
     onCopyReferralCode: (String) -> Unit,
     onShareReferralCode: (String) -> Unit,
     onApplyReferralCode: (String) -> Unit,
-    onConnectGoogle: () -> Unit,
+    onConnectGoogle: (GoogleDriveAccess?, SignInAccountInfo) -> Unit,
     onDisconnectGoogle: (String) -> Unit,
-    onUpdateGoogleConsent: (gmailChanges: Boolean, calendarEdits: Boolean) -> Unit,
+    onUpdateGoogleConsent: (gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean, reviewed: SignInAccountInfo) -> Unit,
     onReconnectResidentAgent: () -> Unit = {},
     onUpgradeGoogleMailLease: () -> Unit = {},
 ) {
@@ -978,6 +981,12 @@ fun AccountBillingScreen(
                                         if (account.canUseCalendar) {
                                             StatusPill(label = "Calendar", tone = StatusTone.Ok)
                                         }
+                                        if (account.canReadDrive) {
+                                            StatusPill(
+                                                label = if (account.canManageDrive) "Drive manage" else "Drive read",
+                                                tone = if (account.canManageDrive) StatusTone.Active else StatusTone.Ok,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -991,7 +1000,7 @@ fun AccountBillingScreen(
                                 .padding(horizontal = 20.dp, vertical = 14.dp),
                         ) {
                             Button(
-                                onClick = onConnectGoogle,
+                                onClick = { onConnectGoogle(null, state.signIn) },
                                 enabled = !anyBusy,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -1013,6 +1022,29 @@ fun AccountBillingScreen(
                     }
 
                     item {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("Connect Google Drive", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Choose what to request from Google. You control Alpha’s ability to make changes separately.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { onConnectGoogle(GoogleDriveAccess.READ, state.signIn) },
+                                    enabled = !anyBusy && state.platformConnected,
+                                ) { Text("Read Drive files") }
+                                OutlinedButton(
+                                    onClick = { onConnectGoogle(GoogleDriveAccess.MANAGE, state.signIn) },
+                                    enabled = !anyBusy && state.platformConnected,
+                                ) { Text("Read and manage Drive files") }
+                            }
+                        }
+                    }
+
+                    item {
                         SettingsSwitchRow(
                             title = "Allow Alpha Gmail changes",
                             summary = "Let Alpha draft, archive, or label emails when asked.",
@@ -1020,7 +1052,7 @@ fun AccountBillingScreen(
                             enabled = !anyBusy && state.loaded && state.platformConnected,
                             leadingIcon = Icons.Rounded.Mail,
                             onCheckedChange = { enabled ->
-                                onUpdateGoogleConsent(enabled, state.agentCalendarEditsAllowed)
+                                onUpdateGoogleConsent(enabled, state.agentCalendarEditsAllowed, state.agentDriveChangesAllowed, state.signIn)
                             },
                         )
                     }
@@ -1033,7 +1065,19 @@ fun AccountBillingScreen(
                             enabled = !anyBusy && state.loaded && state.platformConnected,
                             leadingIcon = Icons.Rounded.CalendarMonth,
                             onCheckedChange = { enabled ->
-                                onUpdateGoogleConsent(state.agentGmailChangesAllowed, enabled)
+                                onUpdateGoogleConsent(state.agentGmailChangesAllowed, enabled, state.agentDriveChangesAllowed, state.signIn)
+                            },
+                        )
+                    }
+                    item {
+                        SettingsSwitchRow(
+                            title = "Allow Alpha Drive changes",
+                            summary = "Allow Alpha to request edits to files on connected Google Drive accounts.",
+                            checked = state.agentDriveChangesAllowed,
+                            enabled = !anyBusy && state.loaded && state.platformConnected && state.signIn.signedIn,
+                            leadingIcon = Icons.Rounded.Folder,
+                            onCheckedChange = { enabled ->
+                                onUpdateGoogleConsent(state.agentGmailChangesAllowed, state.agentCalendarEditsAllowed, enabled, state.signIn)
                             },
                         )
                     }

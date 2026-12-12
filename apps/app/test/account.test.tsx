@@ -672,6 +672,22 @@ describe("Account", () => {
     await waitFor(runtime, Codes.Machine, (c) => c.notice === "ReferralApplied");
   });
 
+  it("refuses a Drive change when the phone credential has changed since the account was reviewed", async () => {
+    const { scene, runtime } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Session.Machine, (s) => s.known && s.account > 0 && s.work === "Resting");
+    await waitFor(runtime, Access.Machine, (a) => a.read.ticket > 1 && a.read.status === "Loaded");
+    const reviewed = scene.credentialId;
+    scene.agentConsentCalls.length = 0;
+    scene.credentialId = "replacement-credential";
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "DriveChanges", on: true }, From.owner)));
+    await waitFor(runtime, Access.Machine, (a) => a.ticket > 0 && a.read.status === "Loaded" && !a.saving);
+    const access = await runtime.runPromise(Access.Machine.use((m) => m.get()));
+    expect(Access.shown(access).drive).toBe(false);
+    expect(scene.agentConsentCalls).toEqual([
+      { gmailChanges: false, calendarEdits: false, driveChanges: true, expectedCredentialId: reviewed },
+    ]);
+  });
+
   it("manages connected Google accounts, narrowing notices, disconnect sync pause, and agent write toggles (spec/app/account/google.md, \"Story: See my Google accounts\")", async () => {
     const { scene, runtime } = await bootAccount({ signedIn: true });
     await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
@@ -686,15 +702,20 @@ describe("Account", () => {
     await waitFor(runtime, Access.Machine, (a) => Access.shown(a).mail && !Access.shown(a).calendar && !a.saving);
     await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "CalendarEdits", on: true }, From.owner)));
     await waitFor(runtime, Access.Machine, (a) => Access.shown(a).mail && Access.shown(a).calendar && !a.saving);
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "DriveChanges", on: true }, From.owner)));
+    await waitFor(runtime, Access.Machine, (a) => Access.shown(a).drive && !a.saving);
     expect(scene.agentConsentCalls).toEqual([
-      { gmailChanges: true, calendarEdits: false, driveChanges: false },
-      { gmailChanges: true, calendarEdits: true, driveChanges: false },
+      { gmailChanges: true, calendarEdits: false, driveChanges: false, expectedCredentialId: scene.credentialId },
+      { gmailChanges: true, calendarEdits: true, driveChanges: false, expectedCredentialId: scene.credentialId },
+      { gmailChanges: true, calendarEdits: true, driveChanges: true, expectedCredentialId: scene.credentialId },
     ]);
 
     // spec/app/account/google.md, "Story: Connect a Google account"
     await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: false, send: false, driveRead: false, driveWrite: false, signIn, origin: "ByOwner", now: untimed })));
     await waitFor(runtime, Google.Machine, (g) => g.tab.open);
-    expect(scene.openedExternalUrls.some((u) => u.startsWith("https://accounts.google.com/o/oauth2/v2/auth"))).toBe(true);
+    await vi.waitFor(() => expect(scene.openedExternalUrls.some((u) => u.startsWith("https://accounts.google.com/o/oauth2/v2/auth"))).toBe(true));
+    expect(scene.googleConnectCapabilities[0]).not.toContain("google.drive.write");
+    expect(scene.googleConnectCapabilities[0]).not.toContain("google.drive.read");
     expect(scene.googleConnectRedirectUrls).toEqual([
       expect.stringMatching(/^https:\/\/cloud\.alphaphone\.dev\/alphaphone\/connect\/return\?state=[A-Za-z0-9_-]{43}$/),
     ]);
@@ -711,6 +732,46 @@ describe("Account", () => {
     const shelfAfter = runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot())));
     expect(shelfAfter.pausedSyncAccounts).toContain(firstId);
     expect(shelfAfter.forgottenMailAccounts).toContain(firstId);
+  });
+
+  it("requests Drive-only OAuth scopes explicitly and never imports mail or Calendar into a fresh Drive request", async () => {
+    const { runtime, scene } = await bootAccount({ signedIn: true, googleAccounts: [] });
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded");
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    for (const driveWrite of [false, true]) {
+      await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: false, modify: false, send: false, driveRead: true, driveWrite, signIn, origin: "ByOwner", now: untimed })));
+      await vi.waitFor(() => expect(scene.openedExternalUrls).toHaveLength(driveWrite ? 2 : 1));
+      await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "stopWaiting" })));
+      await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && !g.tab.open);
+    }
+    expect(scene.googleConnectCapabilities).toEqual([
+      ["google.basic_identity", "google.drive.read"],
+      ["google.basic_identity", "google.drive.read", "google.drive.write"],
+    ]);
+  });
+
+  it("refuses ambiguous Google rows and preserves the last unambiguous read", async () => {
+    const { scene, runtime } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    scene.googleAccounts.push({ ...scene.googleAccounts[0], identity: { email: "collision@alpha.test" }, grantedCapabilities: ["google.drive.write"] });
+    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "refresh", signIn })));
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Failed" && g.links.length === 1);
+    const shelf = runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot())));
+    expect(shelf.googleAccounts).toHaveLength(1);
+    expect(shelf.googleAccounts[0].driveWrite).toBe(false);
+    expect(shelf.googleAccounts[0].email).toBe("owner@gmail.com");
+  });
+
+  it("does not disconnect a Google grant after a credential changes outside the current sheet", async () => {
+    const { scene, runtime } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
+    const [linked] = (await runtime.runPromise(Google.Machine.use((m) => m.get()))).links;
+    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "askDisconnect", account: linked.id })));
+    scene.credentialId = "changed-while-reviewing";
+    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "confirmDisconnect" })));
+    await waitFor(runtime, Google.Machine, (g) => g.work === "Resting" && !g.review.showing);
+    expect(scene.disconnectedGrantIds).toEqual([]);
   });
 
   it("opens Google consent at once, with no confirmation of the owner asked first, when Connect Google is tapped (spec/app/account/google.md, \"Story: Connect a Google account\")", async () => {
@@ -2412,6 +2473,8 @@ describe("Account", () => {
     await waitFor(runtime, Access.Machine, (a) => Access.shown(a).mail && !a.saving);
     await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "CalendarEdits", on: true }, From.owner)));
     await waitFor(runtime, Access.Machine, (a) => Access.shown(a).mail && Access.shown(a).calendar && !a.saving);
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "DriveChanges", on: true }, From.owner)));
+    await waitFor(runtime, Access.Machine, (a) => Access.shown(a).drive && !a.saving);
 
     scene.agentConsentCalls.length = 0;
     await openAccountSheet(alpha);
@@ -2439,8 +2502,8 @@ describe("Account", () => {
     scene.credentialId = "cred-a-2";
     await completeEmailOtpSignIn(runtime, "a@alpha.test", "123456");
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
-    await waitFor(runtime, Access.Machine, (a) => a.read.status === "Loaded" && Access.shown(a).mail && Access.shown(a).calendar);
-    expect(scene.agentConsentCalls).toContainEqual({ gmailChanges: true, calendarEdits: true, driveChanges: false });
+    await waitFor(runtime, Access.Machine, (a) => a.read.status === "Loaded" && Access.shown(a).mail && Access.shown(a).calendar && Access.shown(a).drive);
+    expect(scene.agentConsentCalls).toContainEqual({ gmailChanges: true, calendarEdits: true, driveChanges: true, expectedCredentialId: "cred-a-2" });
   });
 
   it('does not fetch referrals on fresh boot while signed out or before opening Billing, and loads referrals on demand in Billing when signed in (spec/app/account/codes.md, "Story: Share or apply a referral")', async () => {

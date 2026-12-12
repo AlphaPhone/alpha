@@ -151,6 +151,12 @@ public final class AlphaContextRegistryService extends Service {
             if (rule != null && !isViewAuthorizedForRule(rule, view)) {
                 throw new SecurityException("Package " + callingPkg + " cannot publish context for view " + view);
             }
+            if ("drive".equalsIgnoreCase(view)) {
+                if (!DriveCloudRequest.CALLER.equals(callingPkg)) return false;
+                route = "/";
+                snapshotJson = "{}";
+                sensitive = true;
+            }
             String bounded = snapshotJson == null ? "{}" : snapshotJson;
             if (bounded.getBytes(StandardCharsets.UTF_8).length > AlphaIpcContract.MAX_CONTEXT_SNAPSHOT_BYTES) {
                 throw new IllegalArgumentException("Context snapshot exceeds 32 KiB limit");
@@ -265,6 +271,9 @@ public final class AlphaContextRegistryService extends Service {
     /** Validates that a suite package may only publish foreground context for its own authorized view. */
     public static boolean isViewAuthorizedForRule(AlphaSuitePolicy.AppRule rule, String view) {
         if (rule == null || view == null || view.isBlank()) return false;
+        if ("drive".equalsIgnoreCase(view)) {
+            return "native_files".equals(rule.id()) && DriveCloudRequest.CALLER.equals(rule.applicationId());
+        }
         if (rule.view() != null) {
             return rule.view().equals(view);
         }

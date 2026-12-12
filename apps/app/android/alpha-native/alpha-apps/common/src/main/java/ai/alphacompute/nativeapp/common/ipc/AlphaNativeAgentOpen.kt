@@ -78,6 +78,16 @@ data class AgentOpenTarget(
 
 /** Pure-Kotlin parser and validator for verified `ACTION_AGENT_OPEN` `alpha://` URIs. */
 object AlphaAgentOpenRouter {
+    internal fun filesActivity(uri: String, payload: String?, nonce: String?): String? {
+        return when (parse(uri, payload)?.host) {
+            "files", "native_files" -> "ai.alphacompute.nativeapp.files.FilesActivity"
+            "drive" -> if (uri == "alpha://drive/" && payload == "{\"view\":\"Drive\"}" &&
+                nonce != null && runCatching { UUID.fromString(nonce).toString() == nonce }.getOrDefault(false)
+            ) "ai.alphacompute.nativeapp.files.drive.DriveActivity" else null
+            else -> null
+        }
+    }
+
     private val VALID_HOST_PATTERN = Regex("^[a-z0-9][a-z0-9._-]*$")
 
     fun parse(rawUri: String?, payloadJson: String? = null): AgentOpenTarget? {
@@ -240,6 +250,14 @@ class AlphaNativeAgentOpenActivity : Activity() {
             payload = payload,
             replySink = callbackSink,
         )
+        if (packageName == "ai.alphacompute.native.files") {
+            val activity = AlphaAgentOpenRouter.filesActivity(rawUri, payload, request.nonce)
+            if (activity == null) {
+                request.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return
+            }
+            launch.setClassName(packageName, activity)
+        }
         val owner = incoming.getStringExtra(AlphaIpcContract.EXTRA_OWNER_SCOPE)
         val epoch = incoming.getLongExtra(AlphaIpcContract.EXTRA_OWNER_EPOCH, 0)
         val requestedAt = incoming.getLongExtra(AlphaIpcContract.EXTRA_REQUESTED_ELAPSED_MS, -1)

@@ -54,17 +54,22 @@ final class AlphaAgentCredentials implements AgentCredentials {
  }
 
  static Owner owner(Context context) {
+  return owner(context, null);
+ }
+
+ static Owner owner(Context context, String expectedCredentialId) {
   try {
    if (!AlphaApplication.credentialsReady(context)) return null;
    var reader = DeviceCustody.reader(context.getApplicationContext(), BuildConfig.CLOUD_API_ORIGIN);
    if (!(reader instanceof DeviceCredentialStore store)) return null;
    var state = store.state();
    if (state.custody() instanceof Custody.Active active) {
-    if (active.keyExpiresAt() <= state.now()) return deviceOwner(context, state.lastVersion());
+    if (expectedCredentialId != null && !expectedCredentialId.equals(active.credentialId())) return null;
+    if (active.keyExpiresAt() <= state.now()) return expectedCredentialId == null ? deviceOwner(context, state.lastVersion()) : null;
     if (!active.account().complete()) return null;
     return signedIn(active.account().userId(), active.account().organizationId(), active.ownerGeneration());
    }
-   return deviceOwner(context, state.lastVersion());
+   return expectedCredentialId == null ? deviceOwner(context, state.lastVersion()) : null;
   } catch (RuntimeException unavailable) {
    return null;
   }

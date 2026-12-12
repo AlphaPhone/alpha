@@ -44,7 +44,7 @@ import {
   toUiSlides,
 } from "./mapping.ts"
 import type { DriveComment as ClientComment, DriveFile } from "@elizaos/plugin-drive-client"
-import { DriveStore, type DriveStoreSnapshot, type ViewerContent } from "./store.vibe"
+import { DriveStore, type DriveStoreSnapshot, type ViewerContent, driveStoreFor } from "./store.vibe"
 
 type ViewerPayload = NonNullable<DriveStoreSnapshot["viewer"]>
 
@@ -65,19 +65,21 @@ function viewerErrorOf(error: unknown): ViewerError {
   return "ViewerFailed"
 }
 
-effect function viewerContentCurrent(viewerId: number, ticket: number): boolean!!Viewer.Machine {
+effect function viewerContentCurrent(viewerId: number, ticket: number): boolean!!ViewerPorts {
   const cur = try (try Viewer.Machine).get()
-  return Viewer.isOpen(cur) && cur.viewerId === viewerId && cur.content.ticket === ticket
+  const store = driveStoreFor(try DriveStore, cur.account)
+  return !!store && !!store.fileByNumber(cur.itemId) && Viewer.isOpen(cur) && cur.viewerId === viewerId
+    && cur.content.status === "Loading" && cur.content.ticket === ticket
 }
 
 effect function viewerPdfDrawCurrent(viewerId: number, ticket: number): boolean!!Viewer.Machine {
   const cur = try (try Viewer.Machine).get()
-  return Viewer.isOpen(cur) && cur.viewerId === viewerId && cur.pdfDraw.ticket === ticket
+  return Viewer.isOpen(cur) && cur.viewerId === viewerId && Viewer.canPdfPageDrawn(cur, ticket)
 }
 
 effect function viewerThumbCurrent(viewerId: number, ticket: number): boolean!!Viewer.Machine {
   const cur = try (try Viewer.Machine).get()
-  return Viewer.isOpen(cur) && cur.viewerId === viewerId && cur.thumbRead.ticket === ticket
+  return Viewer.isOpen(cur) && cur.viewerId === viewerId && Viewer.canSlideThumbLoaded(cur, ticket)
 }
 
 function exceedsDecodedCap(kind: FileKind, byteLength: number): boolean {
@@ -104,7 +106,7 @@ function baseViewer(viewerId: number, file: DriveFile, kind: FileKind, comments:
     viewerId,
     file,
     kind,
-    revisionId: file.headRevisionId || "rev-1",
+    revisionId: file.headRevisionId ?? "",
     docTabs: [],
     docBodies: {},
     docSavedBodies: {},
@@ -208,7 +210,7 @@ effect function loadWorkspaceViewer(
       ...now,
       viewer: {
         ...baseViewer(viewerId, file, kind, comments),
-        revisionId: doc.revisionId || file.headRevisionId || "rev-1",
+        revisionId: doc.revisionId,
         doc,
         docTabs: tabs,
         docBodies: bodies,
@@ -223,15 +225,17 @@ effect function loadWorkspaceViewer(
     if (Result.isFailure(res)) return loadFailed(ticket, viewerErrorOf(res.failure))
     const spreadsheet = res.success
     const valuesBySheet = new Map<string, DriveSheetValueRange>()
-    const endRow = Math.min(200, Math.max(20, windowEndRow))
+    const endRow = Math.min(2000, Math.max(200, windowEndRow))
+    if (spreadsheet.sheets.length === 0) return loadFailed(ticket, "ViewerFailed")
     for (const s of spreadsheet.sheets.slice(0, 5)) {
-      const rangeStr = `'${s.title.replace(/'/gu, "''")}'!A1:Z${endRow}`
+      if (!(try viewerContentCurrent(viewerId, ticket))) return loadFailed(ticket, "ViewerFailed")
+      const rangeStr = `'${s.title.replace(/'/gu, "''")}'!A1:AX${endRow}`
       const valuesRes = try Effect.result(client.getSheetValues(file.id, rangeStr, { valueRenderOption: "FORMATTED_VALUE" }, scope))
       if (Result.isFailure(valuesRes)) return loadFailed(ticket, viewerErrorOf(valuesRes.failure))
       valuesBySheet.set(s.title, valuesRes.success)
     }
     if (!(try viewerContentCurrent(viewerId, ticket))) return loadFailed(ticket, "ViewerFailed")
-    const sheets = toUiSheets(spreadsheet, valuesBySheet)
+    const sheets = toUiSheets({ ...spreadsheet, sheets: spreadsheet.sheets.slice(0, 5) }, valuesBySheet)
     try store.update((now) => ({
       ...now,
       viewer: { ...baseViewer(viewerId, file, kind, comments), spreadsheet, sheets, freezeHeader: (spreadsheet.sheets[0]?.frozenRowCount ?? 1) > 0 },
@@ -247,7 +251,7 @@ effect function loadWorkspaceViewer(
   store.revisionNumber(file.id, presentation.revisionId)
   try store.update((now) => ({
     ...now,
-    viewer: { ...baseViewer(viewerId, file, kind, comments), revisionId: presentation.revisionId || file.headRevisionId || "rev-1", presentation, slides, slideLayouts: layouts },
+    viewer: { ...baseViewer(viewerId, file, kind, comments), revisionId: presentation.revisionId, presentation, slides, slideLayouts: layouts },
   }))
   return { type: "contentLoaded", ticket, ok: true, err: "ViewerOk", pages: 0, duration: 0, tabCount: 0, sheetCount: 0, slideCount: Math.max(1, slides.length) }
 }
@@ -345,14 +349,16 @@ effect function loadContentEffect(
   const ses = try (try Session.Machine).get()
   const account = store.accountByNumber(accountNum)
   const file = store.fileByNumber(itemNum)
-  if (file === undefined) return loadFailed(ticket, "ViewerFailed")
+  if (!account?.connectionId || !file || !(try viewerContentCurrent(viewerId, ticket))) return loadFailed(ticket, "ViewerFailed")
   const ownerKey = viewerOwnerKey(viewerId)
   const driveState = try (try Drive.Machine).get()
+  if (driveState.account !== accountNum || !driveState.grant.read) return loadFailed(ticket, "ViewerFailed")
   if (!driveState.online) {
     return try loadOfflineViewer(ticket, viewerId, file, kind, driveCacheKey(ses.account > 0 ? String(ses.account) : "owner", account), ownerKey)
   }
-  const scope: DriveScopeContext = account?.connectionId ? { grantId: account.connectionId, side: "owner" } : { side: "owner" }
+  const scope: DriveScopeContext = { grantId: account.connectionId, side: "owner" }
   const commentsPage = cloudDriveClient(try Cloud).listComments(file.id, { pageSize: 25 }, scope) catch () => null
+  if (!(try viewerContentCurrent(viewerId, ticket))) return loadFailed(ticket, "ViewerFailed")
   const comments = commentsPage?.comments ?? []
   if (kind === "GoogleDoc" || kind === "GoogleSheet" || kind === "GoogleSlide") {
     return try loadWorkspaceViewer(ticket, viewerId, file, kind, windowEndRow, scope, comments)
@@ -369,64 +375,78 @@ effect function saveContentEffect(
   requiredRevisionNum: number,
 ): Event!!ViewerPorts {
   const cloud = try Cloud
-  const store = try DriveStore
-  const account = store.accountByNumber(accountNum)
-  const viewer = store.snapshot().viewer
-  const file = viewer?.file ?? store.fileByNumber(itemNum)
-  if (viewer === null || viewer.viewerId !== viewerId || file === undefined) {
+  const store = driveStoreFor(try DriveStore, accountNum, true)
+  const account = store?.accountByNumber(accountNum)
+  const viewer = store?.snapshot().viewer
+  const file = store?.fileByNumber(itemNum)
+  const active = try (try Viewer.Machine).get()
+  if (!store || !account?.connectionId || !viewer || viewer.viewerId !== viewerId || !file || viewer.file.id !== file.id
+    || !Viewer.canSaveLanded(active, attemptId) || active.viewerId !== viewerId || !active.writable
+    || (kind !== "GoogleSheet" && !viewer.revisionId.trim())) {
     return { type: "saveFailed", attemptId, err: "ViewerFailed", known: true }
   }
-  const scope: DriveScopeContext = account?.connectionId ? { grantId: account.connectionId, side: "owner" } : { side: "owner" }
+  const scope: DriveScopeContext = { grantId: account.connectionId, side: "owner" }
   const client = cloudDriveClient(cloud)
 
-  const commitViewerSave = (savedRev: string | null | undefined, patch: Partial<ViewerContent>, lastNotice: string) => {
-    const nextRev = savedRev ?? `${viewer.revisionId || "rev"}-${attemptId}`
-    return store.update((now) => now.viewer?.viewerId === viewerId ? ({
+  const current = () => store.isCurrent() && store.snapshot().viewer?.viewerId === viewerId
+  const commitViewerSave = (revisionId: string, savedBodies: Readonly<Record<string, string>>, lastNotice: string) =>
+    store.update((now) => now.viewer?.viewerId === viewerId ? ({
       ...now,
-      viewer: { ...now.viewer, revisionId: nextRev, ...patch },
+      viewer: {
+        ...now.viewer,
+        revisionId,
+        docSavedBodies: savedBodies,
+        docPendingRequests: now.viewer.docPendingRequests.slice(viewer.docPendingRequests.length),
+        slidePendingRequests: now.viewer.slidePendingRequests.slice(viewer.slidePendingRequests.length),
+      },
       lastNotice,
     }) : now)
-  }
 
   const res = try Effect.result(effect {
     if (kind === "GoogleDoc") {
-      const vState = try (try Viewer.Machine).get()
-      const activeTab = viewer.docTabs[Math.max(0, vState.activeDocTab - 1)]?.id ?? viewer.docTabs[0]?.id ?? "main"
-      const tabArg = activeTab === "main" ? undefined : activeTab
-      const bodyText = viewer.docBodies[activeTab] ?? ""
-      const savedBody = viewer.docSavedBodies[activeTab] ?? ""
       const requests: Readonly<Record<string, unknown>>[] = []
-      if (bodyText !== savedBody) {
-        if (savedBody.length > 0) requests.push(buildDocDeleteRange(1, 1 + savedBody.length, tabArg))
-        if (bodyText.length > 0) requests.push(buildDocInsertText(1, bodyText, tabArg))
+      for (const tab of viewer.docTabs) {
+        const tabArg = tab.id === "main" ? undefined : tab.id
+        const bodyText = viewer.docBodies[tab.id] ?? ""
+        const savedBody = viewer.docSavedBodies[tab.id] ?? ""
+        if (bodyText !== savedBody) {
+          if (savedBody.length > 0) requests.push(buildDocDeleteRange(1, 1 + savedBody.length, tabArg))
+          if (bodyText.length > 0) requests.push(buildDocInsertText(1, bodyText, tabArg))
+        }
       }
       for (const req of viewer.docPendingRequests) requests.push(req)
-      if (requests.length === 0) requests.push(buildDocInsertText(1, "", tabArg))
-      const saved = try client.batchUpdateDoc(file.id, viewer.revisionId || "rev-1", requests, scope)
-      try commitViewerSave(saved.revisionId, { docSavedBodies: { ...viewer.docSavedBodies, [activeTab]: bodyText }, docPendingRequests: [] }, "Document saved")
+      if (requests.length === 0) return
+      const saved = try client.batchUpdateDoc(file.id, viewer.revisionId, requests, scope)
+      if (!saved.revisionId?.trim()) throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "missing_revision", reason: "doc_save_unconfirmed" })
+      try commitViewerSave(saved.revisionId, viewer.docBodies, "Document saved")
       return
     }
     if (kind === "GoogleSheet") {
       for (const dirty of viewer.sheetDirtyCells) {
+        if (!current()) return
         const cellA1 = `'${dirty.sheetName.replace(/'/gu, "''")}'!${a1Column(dirty.col)}${dirty.row + 1}`
         try client.updateSheetValues(file.id, { range: cellA1, values: [[dirty.value]], valueInputOption: "USER_ENTERED" }, scope)
       }
+      if (!current()) return
       if (viewer.sheetPendingRequests.length > 0) {
         try client.batchUpdateSheet(file.id, viewer.sheetPendingRequests, scope)
       }
       try store.update((now) => now.viewer?.viewerId === viewerId ? ({
         ...now,
-        viewer: { ...now.viewer, sheetDirtyCells: [], sheetPendingRequests: [] },
+        viewer: {
+          ...now.viewer,
+          sheetDirtyCells: now.viewer.sheetDirtyCells.slice(viewer.sheetDirtyCells.length),
+          sheetPendingRequests: now.viewer.sheetPendingRequests.slice(viewer.sheetPendingRequests.length),
+        },
         lastNotice: "Spreadsheet saved",
       }) : now)
       return
     }
     if (kind === "GoogleSlide") {
-      const requests = viewer.slidePendingRequests.length > 0
-        ? viewer.slidePendingRequests
-        : [{ replaceAllText: { containsText: { text: "", matchCase: false }, replaceText: "" } }]
-      const saved = try client.batchUpdateSlide(file.id, viewer.revisionId || "rev-1", requests, scope)
-      try commitViewerSave(saved.revisionId, { slidePendingRequests: [] }, "Presentation saved")
+      if (!viewer.slidePendingRequests.length) throw new DriveProtocolFailed({ code: "invalid-response", status: 400, errorCode: "missing_edit", reason: "slide_save_unavailable" })
+      const saved = try client.batchUpdateSlide(file.id, viewer.revisionId, viewer.slidePendingRequests, scope)
+      if (!saved.revisionId?.trim()) throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "missing_revision", reason: "slide_save_unconfirmed" })
+      try commitViewerSave(saved.revisionId, viewer.docSavedBodies, "Presentation saved")
       return
     }
     if (kind === "PlainTextFile") {
@@ -435,6 +455,7 @@ effect function saveContentEffect(
         dataBase64: encodeUtf8Base64(viewer.textContent ?? ""),
         expectedHeadRevisionId: viewer.revisionId || undefined,
       }, scope)
+      if (updated.id !== file.id || !updated.headRevisionId?.trim()) throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "missing_revision", reason: "text_save_unconfirmed" })
       try store.rememberFiles([updated])
       try store.update((now) => now.viewer?.viewerId === viewerId ? ({
         ...now,
@@ -445,6 +466,7 @@ effect function saveContentEffect(
     }
   })
 
+  if (!current()) return { type: "saveFailed", attemptId, err: "ViewerFailed", known: false }
   if (Result.isSuccess(res)) {
     return { type: "saveLanded", attemptId }
   }
@@ -488,11 +510,11 @@ effect function fetchSlideThumbEffect(ticket: number, viewerId: number, accountN
   const store = try DriveStore
   const viewer = store.snapshot().viewer
   const account = store.accountByNumber(accountNum)
-  if (viewer === null || viewer.viewerId !== viewerId) return { type: "slideThumbLoaded", ticket, ok: false }
+  if (!account?.connectionId || viewer === null || viewer.viewerId !== viewerId || !(try viewerThumbCurrent(viewerId, ticket))) return { type: "slideThumbLoaded", ticket, ok: false }
   const slide = viewer.slides[slideIndex - 1]
   if (slide === undefined) return { type: "slideThumbLoaded", ticket, ok: false }
   const client = cloudDriveClient(cloud)
-  const scope: DriveScopeContext = account?.connectionId ? { grantId: account.connectionId, side: "owner" } : { side: "owner" }
+  const scope: DriveScopeContext = { grantId: account.connectionId, side: "owner" }
   const res = try Effect.result(client.getSlideThumbnail(viewer.file.id, slide.id, "MEDIUM", scope))
   if (Result.isFailure(res)) return { type: "slideThumbLoaded", ticket, ok: false }
   if (!(try viewerThumbCurrent(viewerId, ticket))) return { type: "slideThumbLoaded", ticket, ok: false }
@@ -522,12 +544,12 @@ function carryViewer(fx: Out): Job<Event, ViewerPorts, SentBy<ViewerActor>> {
 const backoffWatcher = started(effect {
   const viewer = try Viewer.Machine
   try Stream.runForEach(
-    Stream.changes(Stream.map(viewer.changes, (v) => v.rateLimitBackoffMs)),
-    effect (waitMs) => {
-      if (waitMs <= 0) return
-      try Effect.sleep(waitMs)
+    Stream.changesWith(viewer.changes, (a, b) => a.viewerId === b.viewerId && a.saveAttempt.id === b.saveAttempt.id && a.rateLimitBackoffMs === b.rateLimitBackoffMs),
+    effect (pending) => {
+      if (pending.rateLimitBackoffMs <= 0) return
+      try Effect.sleep(pending.rateLimitBackoffMs)
       const cur = try viewer.get()
-      if (Viewer.canBackoffElapsed(cur)) {
+      if (cur.viewerId === pending.viewerId && cur.saveAttempt.id === pending.saveAttempt.id && Viewer.canBackoffElapsed(cur)) {
         try contained(viewer.send({ type: "backoffElapsed" }, From.owner), "drive viewer backoff elapsed")
       }
     },

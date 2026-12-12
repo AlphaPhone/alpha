@@ -190,6 +190,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
                 themeMode = AlphaThemeMode.InkDark,
                 systemDarkTheme = true,
             ) {
+                val reviewed = accountState.signIn
                 AlphaWelcomeWizardScreen(
                     oobeState = oobeState,
                     accountState = accountState,
@@ -243,7 +244,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
                     onCancelLocalDownload = viewModel::cancelLocalAiDownload,
                     onActivateLocalModel = viewModel::activateLocalAiModel,
                     onRefreshLocalAi = viewModel::refreshLocalAiStatus,
-                    onConnectGoogle = viewModel::connectGoogleAccount,
+                    onConnectGoogle = { viewModel.connectGoogleAccount(null, reviewed) },
                     onRequestMicPermission = {
                         if (!viewModel.openOobeMicPermissionSettings()) {
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)

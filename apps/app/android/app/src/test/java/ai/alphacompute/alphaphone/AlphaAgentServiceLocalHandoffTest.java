@@ -1,4 +1,4 @@
-// spec/app/account/index.md, "Story: Have the agent running"; spec/app/account/index.md, "A start takes the next number and launches the agent, or joins the one the phone already runs"; spec/app/account/index.md, "The agent is down once the phone confirms that it stopped, and a stop it did not confirm is shown and can be tried again"; spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer"
+// spec/app/account/index.md, "Story: Have the agent running"; spec/app/account/index.md, "A start takes the next number and launches the agent, or joins the one the phone already runs"; spec/app/account/index.md, "The agent is down once the phone confirms that it stopped, and a stop it did not confirm is shown and can be tried again"; spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer"
 package ai.alphacompute.alphaphone;
 
 import static org.junit.Assert.assertEquals;
@@ -412,6 +412,38 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
+    public void typedDriveConsentRejectsStaleCredentialsMalformedChoicesAndOtherAndroidUsers() throws Exception {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        var credential = ((CredentialPolicy.Custody.Active) store.state().custody()).credentialId();
+        var consent = new AgentConfig.GoogleConsent(false, true, true);
+        var request = new JSONObject().put("gmailChanges", false).put("calendarEdits", true).put("driveChanges", true);
+        assertFalse(AlphaAgentService.keepGoogleChoices(app, request));
+        assertFalse(AlphaAgentService.keepForAccount(app, "wrong", consent));
+        assertEquals(null, AlphaAgentService.kept(app));
+        request.put("expectedCredentialId", credential);
+        assertTrue(AlphaAgentService.keepGoogleChoices(app, request));
+        assertEquals(consent, AlphaAgentService.kept(app));
+        assertTrue(app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).getBoolean("google-drive-changes", false));
+        request.put("driveChanges", "false");
+        org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> AlphaAgentService.keepGoogleChoices(app, request));
+        assertEquals(consent, AlphaAgentService.kept(app));
+        setUserForeground(false);
+        assertFalse(AlphaAgentService.keepForAccount(app, credential, new AgentConfig.GoogleConsent(false, false)));
+        setUserForeground(true);
+        assertEquals(consent, AlphaAgentService.kept(app));
+        assertTrue(AlphaAgentService.keepForAccount(app, credential, new AgentConfig.GoogleConsent(false, true, false)));
+        assertFalse(AlphaAgentService.kept(app).driveChanges());
+        assertTrue(AlphaAgentService.keepForAccount(app, credential, consent));
+        store.signOut();
+        assertFalse(AlphaAgentService.keepForAccount(app, credential, consent));
+        signIn(store, "bob", "second");
+        assertFalse(AlphaAgentService.keepForAccount(app, credential, consent));
+        assertEquals(null, AlphaAgentService.kept(app));
+        store.signOut();
+    }
+
+    @Test
     public void signOutAndOrganizationChangesRetireConsentButOwnerHistorySurvivesReauthentication() {
         var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
         var device = AlphaAgentCredentials.owner(app);
@@ -421,7 +453,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertFalse(first.device());
         assertNotEquals(first.scope(), device.scope());
         assertEquals("alice", AlphaAgentCredentials.localAccount(app, first).userId());
-        var consent = new AgentConfig.GoogleConsent(true, true);
+        var consent = new AgentConfig.GoogleConsent(true, true, true);
         assertTrue(AlphaAgentService.keep(app, consent));
         assertEquals(consent, AlphaAgentService.kept(app));
         store.signOut();
@@ -1204,6 +1236,8 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertTrue(prefs.getBoolean("google-calendar-edits", false));
         assertTrue(runner.isActive());
         assertEquals(new AgentConfig.GoogleConsent(false, true), AlphaAgentService.kept(app));
+        assertTrue(prefs.edit().remove("google-drive-changes").commit());
+        assertEquals(new AgentConfig.GoogleConsent(false, true, false), AlphaAgentService.kept(app));
         assertTrue(prefs.edit().remove("google-consent-owner").commit());
         assertEquals(null, AlphaAgentService.kept(app));
         assertTrue(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(false, true)));
