@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test } from "vitest";
 import { pnpmDev } from "./eliza/dev.ts";
 
 interface HmrMessage {
@@ -22,6 +22,12 @@ async function hmrMessages(origin: string): Promise<{ readonly seen: HmrMessage[
 }
 
 test("A saved .vibe reaches the open page as a hot update that boots Alpha again in its place: no reload, the screen it showed and its focus kept, and the new Alpha answers Back (spec/app/platform/index.md, \"Story: See my saved change on the page I have open\"; spec/app/platform/index.md, \"Only the newest save's Alpha is drawn, once it is ready, and the one it replaces is let go after it\")", async () => {
+  const reports = path.join(import.meta.dirname, "../android/build/reports");
+  fs.mkdirSync(reports, { recursive: true });
+  const directory = fs.mkdtempSync(path.join(reports, "hot-update-"));
+  onTestFinished(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const report = path.join(directory, "index.html");
+  fs.writeFileSync(report, "Before the Android build");
   const { origin, stop } = await pnpmDev({ ALPHA_FAKES: "1" });
   const browser = await chromium.launch();
   try {
@@ -42,6 +48,7 @@ test("A saved .vibe reaches the open page as a hot update that boots Alpha again
     const shell = path.join(import.meta.dirname, "../src/shell/shell.vibe");
     const sent = hmr.seen.length;
     const asked = requests.length;
+    fs.writeFileSync(report, "After the Android build");
     fs.writeFileSync(shell, fs.readFileSync(shell));
     const since = () => hmr.seen.slice(sent);
     await expect.poll(() => since().flatMap((message) => message.updates ?? []).map((update) => `${update.path} takes ${update.acceptedPath ?? ""}`), { timeout: 120_000 })
