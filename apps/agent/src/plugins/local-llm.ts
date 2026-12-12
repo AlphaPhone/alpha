@@ -704,25 +704,32 @@ function ownerPrefix(latest: Record<string, unknown> | undefined): string {
 function screenCommand(request: string, { controls, truncated }: ScreenDescription): NamedScreenOperation | undefined {
   const press = /^(?:press|tap|click) (.+)$/iu.exec(request)?.[1];
   const fill = literalScreenFill(controls, request);
+  const named = press && !controls.some((control) => control.label.toLowerCase() === press.toLowerCase())
+    ? /^(?:the )?(.+?) (button|tab)$/iu.exec(press) : undefined;
   const typed = /^(?:type|enter) (.+?) (?:in|into) (?:the )?(.+?) field$/iu.exec(request);
-  if (typed && (truncated || /(?:\b(?:then|instead|unless|without)\b|["“”]| (?:in|into) )/iu.test(typed[1]))) return undefined;
-  const label = press ?? fill?.label ?? typed?.[2];
+  const set = fill ? undefined : /^set (?:the )?(.+?) to (.+)$/iu.exec(request)
+    ?? /^fill in (?:the )?(.+?) with (.+)$/iu.exec(request);
+  const supplied = typed?.[1] ?? set?.[2];
+  if (truncated && (named || supplied)) return undefined;
+  if (supplied && /(?:\b(?:then|instead|unless|without)\b|["“”]| (?:in|into) )/iu.test(supplied)) return undefined;
+  const label = named?.[1] ?? press ?? fill?.label ?? typed?.[2] ?? set?.[1];
   if (label === undefined) return undefined;
   const choice = chooseScreenControl(controls, label, press === undefined);
   if (choice.kind !== "one" || screenControlRun(choice.control, false) === "ControlNotRun") return undefined;
   const target = choice.control.label;
-  if (target !== label && (!typed || !/^search$/iu.test(label) || !/^search(?: |$)/iu.test(target)
+  if (named && choice.control.role !== named[2].toLowerCase()) return undefined;
+  if (target.toLowerCase() !== label.toLowerCase() && (!typed || !/^search$/iu.test(label) || !/^search(?: |$)/iu.test(target)
     || controls.filter((c) => c.role === "field" && /\bsearch\b/iu.test(c.label)).length !== 1)) return undefined;
   if (press !== undefined) {
     if (choice.control.answers || /^(?:send|resend|call|dial|place call|voice call|video call|approve|confirm|allow|authorize)$/iu.test(target)) return undefined;
     return { type: "screen_press", label: target };
   }
-  const value = fill?.value ?? typed?.[1];
+  const value = fill?.value ?? supplied;
   return !value?.trim() ? undefined : { type: "screen_fill", label: target, value };
 }
 
 function exactScreenRequest(request: string): boolean {
-  return request.length <= 4_500 && !/[\r\n\u2028\u2029]/u.test(request) && /^(?:press|tap|click|fill|type|enter) .+/iu.test(request);
+  return request.length <= 4_500 && !/[\r\n\u2028\u2029]/u.test(request) && /^(?:press|tap|click|fill|type|enter|set) .+/iu.test(request);
 }
 
 function contactReference({ placeholder, kind }: DeviceTurn["swapped"][number]): boolean {
@@ -738,15 +745,16 @@ function authenticatedScreenCommand(request: string, turn: DeviceTurn, screen: S
       || (getTrajectoryContext()?.secretSwapSession ?? new SecretSwapSession()).substituteText(command.value) !== command.value)) return undefined;
     return command;
   }
-  if (command?.type !== "screen_fill" || !/^fill /iu.test(original) || /__ELIZA_(?:CONTACT|SECRET)_/u.test(command.value)) return undefined;
-  const prefix = original.slice(0, -command.value.length);
-  if (!request.startsWith(prefix)) return undefined;
-  const value = request.slice(prefix.length);
+  if (command?.type !== "screen_fill" || /__ELIZA_(?:CONTACT|SECRET)_/u.test(command.value)) return undefined;
+  const masked = screenCommand(request, screen);
+  if (masked?.type !== "screen_fill" || masked.label !== command.label) return undefined;
+  const { value } = masked;
   const swaps = getTrajectoryContext()?.secretSwapSession;
   if (swaps === undefined || value.includes("__ELIZA_SECRET_") || turn.swapped.some((entry) => entry.value && value.includes(entry.value))
     || !turn.swapped.some((entry) => contactReference(entry) && value.includes(entry.placeholder))) return undefined;
   try {
-    return swaps.restoreText(value, { failOnUnresolved: true }) === command.value ? { ...command, value } : undefined;
+    return swaps.restoreText(request, { failOnUnresolved: true }) === original
+      && swaps.restoreText(value, { failOnUnresolved: true }) === command.value ? masked : undefined;
   } catch {
     return undefined;
   }
