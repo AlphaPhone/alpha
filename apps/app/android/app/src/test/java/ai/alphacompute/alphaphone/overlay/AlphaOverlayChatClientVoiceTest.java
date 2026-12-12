@@ -2462,7 +2462,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             var signer = new Signature("01");
             useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
             var comms = List.of("ai.alphacompute.native.phone", "ai.alphacompute.native.messages",
-                "ai.alphacompute.phone", "ai.alphacompute.messages", "ai.alphacompute.contacts");
+                "ai.alphacompute.phone", "ai.alphacompute.messages", "ai.alphacompute.contacts",
+                "ai.alphacompute.native.contacts");
             var bars = new ArrayList<OverlayFixtureBar>();
             for (int index = 0; index < comms.size(); index++) {
                 int uid = 22_001 + index;

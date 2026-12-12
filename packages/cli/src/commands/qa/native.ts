@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import type { CliContext, CommandResult, FlagSpecs, FlagValues } from "../../runner.ts";
 import { promisify } from "node:util";
+import { PIXEL_NATIVE_SUITE_ENTRIES } from "../pixel-native-suite.ts";
 import { sleepMs } from "../../lib/sleep.ts";
 import { type Adb, adbFor, ALPHA_PACKAGE, focusedWindow, inputTextArgument, pickSerial, pressKey, shellWord, tap, versionCode, visibleKeyboardFrame, wakeAndUnlock } from "./device-adb.ts";
 
@@ -68,8 +69,12 @@ const DOCK_WINDOW = "AskAlphaOverlay";
 const ACCESSIBILITY_OVERLAY = 2032;
 const SHEET_WINDOW = "AskAlphaOverlaySheet";
 const SCREEN_UNAVAILABLE = "I couldn’t see the active app screen";
-const NATIVE_APPS = ["notes", "calendar", "clock", "contacts", "files", "photos", "inbox", "reminders", "maps", "workflows", "browser"] as const;
-const APP_BAR_APPS = ["messages", "phone"] as const;
+// Camera keeps its preview clear and Assistant owns the full chat surface.
+const HIDDEN_AT_REST = ["ai.alphacompute.native.camera", "ai.alphacompute.native.assistant"];
+const LAUNCHERS = PIXEL_NATIVE_SUITE_ENTRIES.filter(app => app.launcherActivity).map(app => app.applicationId);
+/** All launchers that should keep the resting dock visible. */
+export const NATIVE_DOCK_HOSTS = LAUNCHERS.filter(pkg => !HIDDEN_AT_REST.includes(pkg));
+const APP_BAR_APPS = ["messages", "phone", "contacts"] as const;
 const OTHER_APPS = ["org.mozilla.firefox", "com.android.documentsui"] as const;
 const STOWED_MAX_HEIGHT_DP = 72;
 const STOWED_MAX_WIDTH_DP = 140;
@@ -119,11 +124,6 @@ export function uiNodes(xml: string): readonly { readonly label: string; readonl
 const centre = (frame: Frame) => ({ x: Math.round((frame.left + frame.right) / 2), y: Math.round((frame.top + frame.bottom) / 2) });
 const widthDp = (phone: NativePhone, frame: Frame) => (frame.right - frame.left) / phone.density;
 const heightDp = (phone: NativePhone, frame: Frame) => (frame.bottom - frame.top) / phone.density;
-
-/** Every window's nodes, Ask Alpha's own included, whichever window type hosts it. */
-async function dumpUi(phone: NativePhone): Promise<string> {
-  return phone.adb.shell("uiautomator dump --windows /sdcard/alpha-native-qa.xml >/dev/null 2>&1; cat /sdcard/alpha-native-qa.xml");
-}
 
 async function windows(phone: NativePhone): Promise<string> {
   return phone.adb.shell("dumpsys window windows");
@@ -207,6 +207,10 @@ export interface OverlayState {
   readonly sheetDetent: string;
   readonly turnInFlight: boolean | undefined;
   readonly voiceListening: boolean;
+  readonly recording: boolean;
+  readonly released: boolean;
+  readonly talk?: Frame;
+  readonly stop?: Frame;
   readonly sheet?: Frame;
   readonly composer?: Frame;
   readonly expand?: Frame;
@@ -222,10 +226,15 @@ export function overlayState(dump: string): OverlayState | undefined {
   const sheetFrame = frame("sheet");
   const composerFrame = frame("composer");
   const expandFrame = frame("expand");
+  const talk = frame("talk"), stop = frame("stop");
   return {
     mode, placement: field("placement") ?? "", stowed: field("stowed") === "true", windowType: Number(field("windowType") ?? "0"),
     sheetDetent: field("sheetDetent") ?? "", turnInFlight: turn === "true" ? true : turn === "false" ? false : undefined,
     voiceListening: field("voiceListening") === "true",
+    recording: field("voiceListening") === "true" && field("recorderStarted") === "true" && field("recorderReleased") === "false",
+    released: field("voiceListening") === "false" && field("voiceSpeaking") === "false"
+      && field("recorderStarted") === "false" && field("recorderReleased") === "true",
+    ...(talk && { talk }), ...(stop && { stop }),
     ...(sheetFrame === undefined ? {} : { sheet: sheetFrame }),
     ...(composerFrame === undefined ? {} : { composer: composerFrame }),
     ...(expandFrame === undefined ? {} : { expand: expandFrame }),
@@ -286,17 +295,51 @@ async function ask(phone: NativePhone, prompt: string): Promise<string> {
   return lines.slice(asked + 1).filter((line) => !/Message Alpha/i.test(line)).join(" ").trim();
 }
 
-async function recordingByAlpha(phone: NativePhone): Promise<boolean> {
-  const dump = await phone.adb.shell("dumpsys audio");
-  const section = dump.split("## RecordActivityMonitor")[1]?.split("\n## ")[0] ?? "";
-  if (section.includes(ALPHA_PACKAGE)) return true;
-  const uid = /userId=(\d+)/.exec(await phone.adb.shell(`dumpsys package ${ALPHA_PACKAGE} | grep -m1 userId=`))?.[1];
-  return uid !== undefined && new RegExp(`\\buid:?\\s*${uid}\\b`).test(section);
+/** A fresh, enabled Core control must still lie within its visible window. */
+export function voiceControl(overlay: OverlayState, host: Frame, key: "talk" | "stop") {
+  const control = overlay[key];
+  if (!control || control.right <= control.left || control.bottom <= control.top) return undefined;
+  const point = centre(control);
+  return point.x >= host.left && point.x < host.right && point.y >= host.top && point.y < host.bottom ? point : undefined;
+}
+
+async function stopRecording(phone: NativePhone) {
+  const overlay = await state(phone);
+  if (overlay?.released) return false;
+  const host = overlay?.mode === "SHEET" ? await sheet(phone) : await dock(phone);
+  const stop = overlay && host && voiceControl(overlay, host, "stop");
+  if (!stop) throw new Error("Cannot confirm Stop. Check the phone and stop recording manually.");
+  await tapAt(phone, stop);
+  const released = await waitFor(async () => (await state(phone))?.released ? true : undefined, 6000);
+  if (!released) throw new Error("Microphone release unconfirmed. Check the phone.");
+  return true;
 }
 
 const pass = (evidence: string, screenshot?: string): NativeOutcome => ({ verdict: "pass", evidence, ...(screenshot === undefined ? {} : { screenshot }) });
 const fail = (evidence: string, screenshot?: string): NativeOutcome => ({ verdict: "fail", evidence, ...(screenshot === undefined ? {} : { screenshot }) });
 const setup = (evidence: string): NativeOutcome => ({ verdict: "needs-setup", evidence });
+
+/** Check the keyguard and both overlay surfaces in the same window manager snapshot. */
+export function lockedOverlayResult(dump: string): NativeOutcome {
+  if (!/\bisKeyguardShowing=true\b/.test(dump)) return setup("The phone did not show a lock screen");
+  const windows = dump.split(/\n(?=\s*Window #\d+ )/).filter(block => /^\s*Window #\d+ Window\{/.test(block));
+  if (windows.length === 0) return fail("No window inventory while locked");
+  for (const block of windows) {
+    const title = /Window\{\S+ \S+ ([^}]+)\}:/.exec(block)?.[1];
+    if (title !== DOCK_WINDOW && title !== SHEET_WINDOW) continue;
+    if (!/\bisOnScreen=false\b|\bisVisible=false\b|\bmViewVisibility=0x[48]\b/.test(block)) {
+      return fail(title + " was not confirmed hidden on the lock screen");
+    }
+  }
+  return pass("Both the sheet and dock were hidden on the lock screen");
+}
+
+/** A partial install can never establish a suite-wide pass. Keep failures visible alongside absent hosts. */
+export function hostResult(summary: string, absent: string[], problems: string[], file?: string): NativeOutcome {
+  const missing = absent.length === 0 ? "" : "Missing packages " + absent.join(", ");
+  if (problems.length > 0) return fail([...problems, missing].filter(Boolean).join(". "), file);
+  return missing ? setup(missing) : pass(summary, file);
+}
 
 /** Every criterion of native mode, in the order a run walks them. */
 export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
@@ -312,24 +355,31 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
   },
   {
     id: "floats-native-apps",
-    criterion: "Ask Alpha floats over every native Alpha app",
+    criterion: "Ask Alpha rests over each native dock host and stays clear of Assistant and Camera",
     needsAgent: false,
     run: async (phone) => {
-      const missing: string[] = [];
+      const absent: string[] = [];
+      const problems: string[] = [];
       let file: string | undefined;
-      for (const app of NATIVE_APPS) {
-        const pkg = `ai.alphacompute.native.${app}`;
-        if (!(await installed(phone, pkg))) continue;
+      for (const pkg of LAUNCHERS) {
+        if (!(await installed(phone, pkg))) { absent.push(pkg); continue; }
         if (!(await launch(phone, pkg))) {
-          missing.push(`${app} did not open`);
+          problems.push(`${pkg} did not open`);
           continue;
         }
-        const at = await waitFor(() => dock(phone), 6000);
-        file = await shot(phone, `floats-native-${app}`);
-        if (at === undefined) missing.push(app);
+        await sleepMs(1200);
+        const hidden = HIDDEN_AT_REST.includes(pkg);
+        const observed = await waitFor(async () => {
+          const dump = await windows(phone);
+          if (!/Window #\d+ Window\{/.test(dump) || windowFrame(dump, SHEET_WINDOW)) return undefined;
+          return (windowFrame(dump, DOCK_WINDOW) === undefined) === hidden ? true : undefined;
+        }, 6000);
+        if (!(await focusedWindow(phone.adb)).startsWith(pkg + "/")) problems.push(`${pkg} lost focus`);
+        else if (!observed) problems.push(`expected ${hidden ? "no dock" : "a dock"} over ${pkg}`);
+        file = await shot(phone, `floats-native-${pkg.split(".").at(-1)}`);
       }
       await home(phone);
-      return missing.length === 0 ? pass(`over ${NATIVE_APPS.join(", ")}`, file) : fail(`missing over ${missing.join(", ")}`, file);
+      return hostResult(`over ${NATIVE_DOCK_HOSTS.join(", ")}, hidden over ${HIDDEN_AT_REST.join(", ")}`, absent, problems, file);
     },
   },
   {
@@ -361,29 +411,36 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
     criterion: "No native app opens the keyboard when it opens, so Ask Alpha is not hidden behind it",
     needsAgent: false,
     run: async (phone) => {
-      const opened: string[] = [];
-      for (const app of [...NATIVE_APPS, ...APP_BAR_APPS]) {
-        const pkg = `ai.alphacompute.native.${app}`;
-        if (!(await installed(phone, pkg))) continue;
+      const absent: string[] = [];
+      const problems: string[] = [];
+      for (const pkg of LAUNCHERS) {
+        if (!(await installed(phone, pkg))) { absent.push(pkg); continue; }
         await phone.adb.shell(`am force-stop ${pkg}`);
-        if (!(await launch(phone, pkg))) continue;
+        if (!(await launch(phone, pkg))) {
+          problems.push(`${pkg} did not open`);
+          continue;
+        }
         await sleepMs(1200);
-        if (/mInputShown=true/.test(await phone.adb.shell("dumpsys input_method | grep mInputShown"))) opened.push(app);
+        const keyboard = await phone.adb.shell("dumpsys input_method | grep mInputShown");
+        if (!(await focusedWindow(phone.adb)).startsWith(pkg + "/")) problems.push(`${pkg} lost focus`);
+        else if (/mInputShown=true/.test(keyboard)) problems.push(`keyboard opened with ${pkg}`);
+        else if (!/mInputShown=false/.test(keyboard)) problems.push(`keyboard status unknown for ${pkg}`);
       }
       await home(phone);
-      return opened.length === 0 ? pass("no native app opened the keyboard") : fail(`the keyboard opened with ${opened.join(", ")}`);
+      return hostResult("keyboard stayed closed across all native launchers", absent, problems);
     },
   },
   {
     id: "stowed-over-app-bar-apps",
-    criterion: "Over apps with their own bottom bar (Messages, Phone) Ask Alpha rests as the small white pill above that bar, never gone and never on it",
+    criterion: "Over apps with their own bottom bar (Messages, Phone, Contacts) Ask Alpha rests as the small white pill above that bar, never gone and never on it",
     needsAgent: false,
     run: async (phone) => {
+      const absent: string[] = [];
       const problems: string[] = [];
       let file: string | undefined;
       for (const app of APP_BAR_APPS) {
         const pkg = `ai.alphacompute.native.${app}`;
-        if (!(await installed(phone, pkg))) continue;
+        if (!(await installed(phone, pkg))) { absent.push(pkg); continue; }
         if (!(await launch(phone, pkg))) {
           problems.push(`${app} did not open`);
           continue;
@@ -393,11 +450,12 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
           return stowed(phone, frame) ? frame : undefined;
         }, 4000);
         file = await shot(phone, `stowed-over-${app}`);
-        if (at === undefined) problems.push(`${app}: ${describe(phone, await dock(phone))}`);
+        if (!(await focusedWindow(phone.adb)).startsWith(pkg + "/")) problems.push(`${app} lost focus`);
+        else if (at === undefined) problems.push(`${app}: ${describe(phone, await dock(phone))}`);
         else if (at.bottom > phone.height - APP_BAR_CLEARANCE_DP * phone.density) problems.push(`${app}: the pill sits on the app's bottom bar (${describe(phone, at)})`);
       }
       await home(phone);
-      return problems.length === 0 ? pass(`stowed over ${APP_BAR_APPS.join(", ")}`, file) : fail(problems.join("; "), file);
+      return hostResult(`stowed over ${APP_BAR_APPS.join(", ")}`, absent, problems, file);
     },
   },
   {
@@ -486,40 +544,55 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
     },
   },
   {
-    id: "in-app-ask-alpha-uses-overlay",
-    criterion: "A native app's own Ask Alpha opens the same floating sheet, not a second one",
+    id: "calendar-dock-and-back",
+    criterion: "The shared dock opens Core’s sheet over Calendar and Back restores Calendar",
     needsAgent: false,
     run: async (phone) => {
-      if (!(await launch(phone, "ai.alphacompute.native.calendar"))) return setup("Calendar did not open");
-      await sleepMs(1500);
-      const entry = uiNodes(await dumpUi(phone)).find((node) => node.pkg === "ai.alphacompute.native.calendar" && /^Ask Alpha/i.test(node.label));
-      if (entry === undefined) return setup("Calendar shows no Ask Alpha control on its first screen");
-      await waitFor(async () => ((await state(phone))?.windowType === ACCESSIBILITY_OVERLAY ? true : undefined), 6000);
-      await tapAt(phone, entry);
-      const opened = await waitFor(async () => ((await state(phone))?.mode === "SHEET" ? true : undefined), 5000);
-      const focus = await focusedWindow(phone.adb);
-      const file = await shot(phone, "in-app-ask-alpha");
-      await home(phone);
-      if (focus.startsWith("ai.alphacompute.os.overlay/")) return fail(`the separate os.overlay sheet opened (${focus})`, file);
-      return opened !== undefined ? pass(`floating sheet over Calendar`, file) : fail(`no floating sheet; focus ${focus}`, file);
+      const pkg = nativePackage("Calendar");
+      if (!(await launch(phone, pkg))) return setup("Calendar did not open");
+      const ready = await waitFor(async () => {
+        const resting = await state(phone);
+        return resting?.mode === "PILL" && resting.windowType === ACCESSIBILITY_OVERLAY ? await dock(phone) : undefined;
+      }, 6000);
+      if (!ready || !await inFront(phone.adb, "Calendar") || !(await focusedWindow(phone.adb)).startsWith(pkg + "/")) {
+        return fail("Calendar and Core’s resting accessibility dock were not both present");
+      }
+      const opened = await openSheet(phone);
+      if (opened?.windowType !== ACCESSIBILITY_OVERLAY || !opened.sheet || !await sheet(phone)
+          || !await inFront(phone.adb, "Calendar") || await focusedWindow(phone.adb) !== SHEET_WINDOW) {
+        return fail("Core’s sheet did not take focus over Calendar");
+      }
+      const file = await shot(phone, "calendar-dock");
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (!await inFront(phone.adb, "Calendar") || await focusedWindow(phone.adb) !== SHEET_WINDOW) break;
+        await pressKey(phone.adb, "BACK");
+        await sleepMs(600);
+      }
+      const restored = await waitFor(async () => {
+        if ((await state(phone))?.mode !== "PILL" || await sheet(phone) || !await dock(phone)) return undefined;
+        return await inFront(phone.adb, "Calendar") && (await focusedWindow(phone.adb)).startsWith(pkg + "/") ? true : undefined;
+      }, 5000);
+      return restored ? pass("Core opened over Calendar and Back restored its dock", file) : fail("Back did not restore Calendar and its dock", file);
     },
   },
   {
     id: "hidden-on-lock-screen",
-    criterion: "Ask Alpha never shows over the lock screen",
+    criterion: "Locking with Ask Alpha open hides both the sheet and dock",
     needsAgent: false,
     run: async (phone) => {
-      await pressKey(phone.adb, "SLEEP");
-      await sleepMs(1500);
-      await pressKey(phone.adb, "WAKEUP");
-      await sleepMs(2500);
-      if (!/isKeyguardShowing=true/.test(await phone.adb.shell("dumpsys window | grep isKeyguardShowing"))) {
-        return setup("the phone has no lock screen to show (lock screen disabled)");
+      await unstowOnHome(phone);
+      if (!await openSheet(phone) || !await sheet(phone)) return fail("Could not open the sheet before locking");
+      try {
+        await pressKey(phone.adb, "SLEEP");
+        await sleepMs(1500);
+        await pressKey(phone.adb, "WAKEUP");
+        await sleepMs(2500);
+        const result = lockedOverlayResult(await phone.adb.shell("dumpsys window"));
+        if (result.verdict === "needs-setup") return result;
+        return { ...result, screenshot: await shot(phone, "lock-screen") };
+      } finally {
+        await wakeAndUnlock(phone.adb);
       }
-      const at = await dock(phone);
-      const file = await shot(phone, "lock-screen");
-      await wakeAndUnlock(phone.adb);
-      return at === undefined ? pass("nothing of Ask Alpha over the lock screen", file) : fail(`over the lock screen: ${describe(phone, at)}`, file);
     },
   },
   {
@@ -559,24 +632,39 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
     criterion: "Voice started from Ask Alpha keeps listening while the owner goes Home and opens apps",
     needsAgent: false,
     run: async (phone) => {
+      const second = await installed(phone, "org.mozilla.firefox") ? "org.mozilla.firefox" : "ai.alphacompute.native.notes";
+      const apps = ["ai.alphacompute.native.files", second];
+      for (const pkg of apps) if (!await installed(phone, pkg)) return setup(`Missing ${pkg}`);
+      if (!(await state(phone))?.released) return setup("Start with an idle microphone on a debug Core build");
       const bar = await unstowOnHome(phone);
-      if (bar === undefined) return fail("no Ask Alpha on Home");
-      await tapAt(phone, { x: Math.round(bar.right - 44 * phone.density), y: centre(bar).y });
-      const listening = await waitFor(async () => ((await recordingByAlpha(phone)) ? true : undefined), 6000);
-      if (listening !== true) return fail("tapping Talk on the bar started no recording", await shot(phone, "voice-start"));
-      const steps: string[] = [];
-      for (const pkg of ["ai.alphacompute.native.files", "org.mozilla.firefox"]) {
-        await launch(phone, pkg);
+      const launcher = await focusedWindow(phone.adb);
+      const ready = await state(phone);
+      const talk = ready?.mode === "PILL" && ready.released && bar && voiceControl(ready, bar, "talk");
+      if (!launcher || !talk) return fail("No idle Ask Alpha Talk control on Home");
+      const problems: string[] = [];
+      let file: string | undefined;
+      let stopped = false;
+      try {
+        await tapAt(phone, talk);
+        if (!await waitFor(async () => (await state(phone))?.recording ? true : undefined, 6000)) {
+          return fail("Talk did not acquire the microphone", await shot(phone, "voice-start"));
+        }
+        for (const pkg of apps) {
+          if (!await launch(phone, pkg)) { problems.push(`${pkg} did not open`); break; }
+          await sleepMs(1500);
+          if (!(await focusedWindow(phone.adb)).startsWith(pkg + "/")) problems.push(`${pkg} lost focus`);
+          if (!(await state(phone))?.recording) { problems.push(`recording stopped over ${pkg}`); break; }
+        }
+        await pressKey(phone.adb, "HOME");
         await sleepMs(1500);
-        steps.push(`${pkg}: ${(await recordingByAlpha(phone)) ? "listening" : "stopped"}`);
+        if (await focusedWindow(phone.adb) !== launcher) problems.push("Home did not regain focus");
+        if (!(await state(phone))?.recording) problems.push("recording stopped on Home");
+        file = await shot(phone, "voice-after-switches");
+      } finally {
+        stopped = await stopRecording(phone);
       }
-      await pressKey(phone.adb, "HOME");
-      await sleepMs(1500);
-      steps.push(`Home: ${(await recordingByAlpha(phone)) ? "listening" : "stopped"}`);
-      const file = await shot(phone, "voice-after-switches");
-      const at = await dock(phone);
-      if (at !== undefined) await tapAt(phone, { x: Math.round(at.right - 30 * phone.density), y: centre(at).y });
-      return steps.every((step) => step.endsWith("listening")) ? pass(steps.join("; "), file) : fail(steps.join("; "), file);
+      if (!stopped) problems.push("recording ended before Stop");
+      return hostResult(`Recorded over ${apps.join(", ")} and Home. Stop released the microphone.`, [], problems, file);
     },
   },
 ];
@@ -648,8 +736,8 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     const matches = controls.filter((node) => node.label === label || node.description === label);
     const match = matches[0];
     if (matches.length !== 1 || !match) return false;
-    // Compose can expose an enabled TextView inside the disabled, clickable button container.
-    if (match.attrs.includes('class="android.widget.TextView"') && match.attrs.includes('clickable="false"')) {
+    const buttonCaption = match.attrs.includes('class="android.widget.TextView"') && match.attrs.includes('clickable="false"');
+    if (buttonCaption) {
       const parent = match.parent;
       return !!parent && parent.includes(`package="${pkg}"`) && parent.includes('clickable="true"')
         && parent.includes('enabled="false"');
@@ -1083,6 +1171,6 @@ export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: Cl
   const report: NativeReport = { serial, coreVersion: await versionCode(adb, ALPHA_PACKAGE), outDir, counts, results };
   fs.writeFileSync(path.join(outDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   const summary = `${String(counts.pass)} passed, ${String(counts.fail)} failed, ${String(counts["needs-setup"])} need setup of ${String(results.length)} on ${serial} (core ${report.coreVersion}); report ${path.join(outDir, "report.json")}`;
-  return counts.fail === 0 && (!live || counts.pass === 1)
+  return results.length > 0 && counts.pass === results.length
     ? { ok: true, data: report, lines: [summary] } : { ok: false, message: summary, data: report };
 }

@@ -1034,14 +1034,14 @@ An idle sheet can stay open while the owner changes apps. A change
 withdraws the old controls immediately. Android can identify the new
 signed activity before the previous window leaves. An ordinary, fresh
 Assist response with one unprotected activity can wait for that exact
-activity to be the only one visible. It expires two seconds after the
-request. The wait retains no screen text. The visit stays current only
-while the request is fresh, consent remains in force and the authenticated
-activity is still eligible. Only the outgoing window may overlap the
-incoming one. Losing the activity, observing an unrelated window, or
-losing consent ends the wait permanently. A fresh request must establish
-a new visit. An approval or draft never moves to
-a different activity. Calendar, Settings, Wallet and Workflows can offer
+activity to be the only one visible. The wait expires two seconds after
+the request and retains no screen text. Only the outgoing window may
+overlap the incoming one during that wait. Losing the activity, observing
+an unrelated window or losing consent ends the wait permanently.
+Once admitted, the visit stays current while consent holds and that
+same eligible, authenticated activity remains alone in front. A retired
+visit needs a fresh request. An approval or draft never moves to a
+different activity. Calendar, Settings, Wallet and Workflows can offer
 only their own signed controls. If the keyboard interrupts a draft there,
 a new read at submission must confirm the original, continuously visible
 activity before any control is offered.
@@ -1076,11 +1076,13 @@ Stopping voice, starting a new recording, locking the device, opening a
 protected app or replacing the owner or resident session ends the old
 capture. A late result puts nothing in the composer and sends no request.
 Resuming a muted handoff or interrupting a spoken reply must still belong
-to the session that handed off voice when the microphone opens. A native Alpha app with voice
-open hands it to the floating pill when the owner leaves it: the pill goes on
-listening, the words that app had heard so far open what the owner says next,
-and a reply that app is still thinking about or speaking is spoken there
-first, unless the owner comes back. Words the owner says while Alpha is still
+to the session that handed off voice when the microphone opens. The sheet
+and pill check the owner and resident launch on capture and resume under
+the [native voice rule](../voice/index.md#on-device-talk-audio-stays-in-the-current-owners-native-capture-and-resident-recognizer).
+A native Alpha app with voice open hands it to the floating pill when
+the owner leaves it. The pill keeps listening and starts the next turn
+with the words the app already heard. The pill finishes any pending or
+partly spoken reply first, unless the owner comes back. Words the owner says while Alpha is still
 thinking about a spoken turn cancel that reply and are sent as the next turn.
 Spoken words are never sent over a draft the owner typed, an owner review, an
 app's request to use the screen or a screen focus yield: they are added after

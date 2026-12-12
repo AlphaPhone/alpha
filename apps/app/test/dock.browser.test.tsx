@@ -118,12 +118,13 @@ describe("Ask Alpha dock", () => {
     await userEvent.keyboard("{ArrowDown}");
     await expect.element(actions.getByRole("menuitem", { name: "New folder", exact: true })).toBeVisible();
     await expect.poll(() => actions.element().contains(document.activeElement)).toBe(true);
-    await expect.element(dock.getByRole("button", { name: "Open conversation" })).toBeVisible();
+    const openChat = dock.getByRole("button", { name: "Open conversation" });
+    await expect.element(openChat).toBeVisible();
     await userEvent.keyboard("{Tab}");
-    await expect.poll(() => dock.element().contains(document.activeElement)).toBe(true);
+    await expect.element(openChat).toHaveFocus();
 
     const openConversation = async () => {
-      await dock.getByRole("button", { name: "Open conversation" }).click();
+      await openChat.click();
       await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
       await composer.click();
     };

@@ -1,14 +1,13 @@
 # AI provider
 
-Where the agent's requests for AI go: to Alpha Cloud, under the owner's
-[plan](./plan.md), or straight to Cerebras with a key the owner saved on
-the phone; and the owner's own voice key, which the voice area uses. The
-phone's secure store keeps the keys and checks them; this page only
-knows which keys are saved, which provider is selected, and the revision
-of that choice the phone last reported. A change to what the agent runs
-on waits for a reply in flight to finish, holds the [agent](./index.md)
-stopped first and lets it go after; the assistant says whether a turn is
-in flight.
+In Account, the owner can choose Alpha Cloud under their [plan](./plan.md)
+or Cerebras with a key saved on the phone. Android Settings offers other
+text providers too. Voice uses a separate key. The phone's secure store
+keeps and checks the keys. This page knows only which keys are saved, which
+provider is selected and the revision of that choice the phone last reported.
+Before switching providers, the phone waits for the assistant to finish
+any reply in progress. It stops the [agent](./index.md) for the change and
+then lets it restart.
 
 The phone's own model, local mode, is the agent's choice and not this
 page's: it needs no sign-in, and while it is chosen no text turn reaches
@@ -80,9 +79,8 @@ type Effect =
 type Moved = { state: Provider, out: List[Effect] }
 ```
 
-### A request sends the message, the conversation it continues and the context the owner allowed, to Alpha Cloud or to Cerebras, and only Cerebras ever receives the owner's key
+### For providers chosen in Account, a request sends the message, conversation and allowed context to Alpha Cloud or Cerebras, and only Cerebras receives the owner's text key
 
-The Account picker offers Cerebras for the owner's text key.
 With no provider chosen, nothing is sent. A voice key goes only to the
 voice provider, with the audio of what is said. A key saved beside Cloud
 is shown with what it will send once it is chosen.
