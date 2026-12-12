@@ -341,12 +341,9 @@ public final class AlphaPlatformBrokerService extends Service {
 
         @Override public boolean commitBrowserDraft(String ticket, IAlphaBrowserDraftSource source) {
             if (!browserCaller() || ticket == null || ticket.length() != 36 || source == null) return false;
-            String words;
-            try {
-                words = source.takeDraft(ticket);
-            } catch (android.os.RemoteException | RuntimeException unavailable) {
-                return false;
-            }
+            if (!Boolean.TRUE.equals(onOverlayMain(() -> AlphaFloatingOverlayController
+                .shared(AlphaPlatformBrokerService.this).claimBrowserDraft(ticket)))) return false;
+            String words = readBrowserDraft(ticket, source);
             return Boolean.TRUE.equals(onOverlayMain(() -> AlphaFloatingOverlayController
                 .shared(AlphaPlatformBrokerService.this).commitBrowserDraft(ticket, words)));
         }
@@ -800,6 +797,14 @@ public final class AlphaPlatformBrokerService extends Service {
             JSONArray routes = cloud == null ? null : cloud.optJSONArray("routes");
             return routes == null ? null : routes.toString();
         } catch (IOException | JSONException unavailable) {
+            return null;
+        }
+    }
+
+    private static String readBrowserDraft(String ticket, IAlphaBrowserDraftSource source) {
+        try {
+            return source.takeDraft(ticket);
+        } catch (android.os.RemoteException | RuntimeException unavailable) {
             return null;
         }
     }

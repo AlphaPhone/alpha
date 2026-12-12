@@ -23,6 +23,37 @@ internal class BrowserReadDeadline(private val now: () -> Long = { System.nanoTi
         withTimeoutOrNull(remaining()) { action() }?.takeIf { remaining() > 0L }
 }
 
+/** Android can resume multiple panes. A dialog or overlay changing window focus alone does not change the top activity. */
+internal class BrowserTopVisit(private val open: () -> Unit, private val close: () -> Unit) {
+    private var resumed = false
+    private var top = false
+    var active = false
+        private set
+
+    fun foreground(topResumed: Boolean) {
+        top = topResumed
+        update()
+    }
+
+    fun resume() {
+        resumed = true
+        update()
+    }
+
+    fun pause() {
+        resumed = false
+        top = false
+        update()
+    }
+
+    private fun update() {
+        val next = top && resumed
+        if (next == active) return
+        active = next
+        if (next) open() else close()
+    }
+}
+
 /** Publishes a checked page only during a resumed visit with a live owner and current sharing choice. */
 internal class BrowserPageSharing(
     private val scope: CoroutineScope,

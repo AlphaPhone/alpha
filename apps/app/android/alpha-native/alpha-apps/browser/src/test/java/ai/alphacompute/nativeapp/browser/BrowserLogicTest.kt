@@ -758,6 +758,82 @@ class BrowserLogicTest {
         }
     }
 
+    @Test
+    fun onlyTheTopResumedPaneGetsAVisitWithEitherCallbackOrder() {
+        val visits = mutableListOf<String>()
+        val gate = BrowserTopVisit({ visits += "open" }, { visits += "close" })
+        gate.resume()
+        gate.foreground(false)
+        assertFalse(gate.active)
+        assertTrue(visits.isEmpty())
+        gate.foreground(true)
+        gate.foreground(true)
+        gate.resume()
+        assertTrue(gate.active)
+        assertEquals(listOf("open"), visits)
+        gate.foreground(false)
+        gate.foreground(false)
+        assertFalse(gate.active)
+        gate.foreground(true)
+        gate.pause()
+        gate.pause()
+        assertEquals(listOf("open", "close", "open", "close"), visits)
+        gate.foreground(true)
+        assertFalse(gate.active)
+        gate.resume()
+        assertTrue(gate.active)
+        gate.pause()
+        gate.resume()
+        assertFalse(gate.active)
+        assertEquals(6, visits.size)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun switchingPanesRetiresReadsAndRechecksConsentWhileTheActivityRemainsResumed() = runTest {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://reader.example.org/"
+        store.onWebPageFinished(id, url, "Headline", false, false)
+        store.onWebPageTextExtracted(id, url, "Story")
+        val owner = session()
+        val sessions = MutableStateFlow<ResidentSession?>(owner)
+        var choices = 0
+        var publications = 0
+        var activeReview = false
+        var shown: ForegroundContextSnapshot? = null
+        val sharing = BrowserPageSharing(
+            backgroundScope, sessions, store.uiState, readChoice = { ++choices == 1 },
+            publish = { publications++; shown = it }, clear = { shown = null }, revokeReview = { activeReview = false },
+        )
+        val gate = BrowserTopVisit(sharing::resume, sharing::pause)
+        gate.resume()
+        runCurrent()
+        assertEquals(0, choices)
+        gate.foreground(true)
+        runCurrent()
+        val page = requireNotNull(shown?.browserPage)
+        val result = CompletableDeferred<ExtractedPagePayload>()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            sharing.freshPage(owner.ownerScope, owner.epoch, id, page.revision, page.url) { result.await() }
+        }
+        activeReview = true
+        gate.foreground(false)
+        assertNull(shown)
+        assertFalse(activeReview)
+        store.onWebTitleChanged(id, "Changed behind another app")
+        runCurrent()
+        assertEquals(1, publications)
+        gate.foreground(true)
+        runCurrent()
+        assertEquals(2, choices)
+        assertNull(shown)
+        result.complete(ExtractedPagePayload("Stale reply", false, false))
+        assertNull(pending.await())
+        assertEquals(1, publications)
+        gate.pause()
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun aNewSharingChoiceClearsThePageBeforeAnyReadAndRevokesOldCallbacksOnPause() = runTest {

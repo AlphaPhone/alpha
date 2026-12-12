@@ -49,6 +49,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     private lateinit var overlayBridge: AndroidBrowserOverlayBridge
     private var contextPublisher: AlphaContextPublisher? = null
     private var pageSource: PageSource? = null
+    private val topVisit = BrowserTopVisit(::openPageVisit, ::closePageVisit)
     private lateinit var database: AlphaBrowserDatabase
     private lateinit var store: BrowserStore
     private lateinit var webViewPool: BrowserWebViewPool
@@ -85,7 +86,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                         AlphaShareChoices.readBrowserPageAllowed(applicationContext)
                 }
             },
-            publish = { contextPublisher?.publish(it) },
+            publish = { if (topVisit.active) contextPublisher?.publish(it) },
             clear = { contextPublisher?.clear() },
             revokeReview = { pendingAsk?.cancel() },
         )
@@ -226,7 +227,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             ) return
             host.lifecycleScope.launch {
                 fun foreground() = deadline.remaining() > 0L && reply.asBinder().isBinderAlive &&
-                    host.pageSource === this@PageSource && host.isActivityResumed && host.pendingAsk?.isActive != true &&
+                    host.pageSource === this@PageSource && host.topVisit.active && host.pendingAsk?.isActive != true &&
                     !host.isFinishing && !host.isDestroyed && AlphaCrossAppIntents.isUnlocked(host)
                 val fresh = if (foreground()) {
                     host.pageSharing.freshPage(ownerScope, epoch, tabId, revision, url, deadline, host.webViewPool::readPage)
@@ -249,41 +250,53 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         overlayBridge.connect()
     }
 
-    override fun onResume() {
-        super.onResume()
+    protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        topVisit.foreground(topResumed)
+        if (!topResumed) privateReview?.dismiss()
+    }
+
+    private fun openPageVisit() {
         val source = PageSource(this)
         pageSource = source
         contextPublisher = AlphaContextPublisher(
             "browser", AndroidBinderContextRegistryChannel(applicationContext, SystemClock.elapsedRealtimeNanos()),
             clientTokenProvider = { source },
         ).also { it.connect() }
+        pageSharing.resume()
+    }
+
+    private fun closePageVisit() {
+        pageSource = null
+        pageSharing.pause()
+        contextPublisher?.close()
+        contextPublisher = null
+    }
+
+    override fun onResume() {
+        super.onResume()
         isActivityResumed = true
         screenOff = AlphaCrossAppIntents.onScreenOff(this) {
-            pendingAsk?.cancel()
-            pageSharing.pause()
+            topVisit.pause()
+            privateReview?.dismiss()
         }
         webViewPool.onResume()
         try {
             for (key in listOf(AlphaIpcContract.KEY_PREFERENCES, AlphaIpcContract.KEY_LEGACY_PREFERENCES)) {
                 contentResolver.registerContentObserver(AlphaIpcContract.preferenceKeyUri(key), false, shareObserver)
             }
-            pageSharing.resume()
+            topVisit.resume()
         } catch (_: RuntimeException) {
-            pageSharing.pause()
+            topVisit.pause()
             runCatching { contentResolver.unregisterContentObserver(shareObserver) }
         }
     }
 
     override fun onPause() {
         isActivityResumed = false
-        pageSource = null
-        pendingAsk?.cancel()
+        topVisit.pause()
         screenOff?.close()
         screenOff = null
         privateReview?.dismiss()
-        pageSharing.pause()
-        contextPublisher?.close()
-        contextPublisher = null
         runCatching { contentResolver.unregisterContentObserver(shareObserver) }
         webViewPool.onPause()
         super.onPause()
@@ -296,9 +309,8 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     }
 
     override fun onDestroy() {
+        topVisit.pause()
         webViewPool.destroyAll()
-        pageSource = null
-        contextPublisher?.close()
         database.close()
         super.onDestroy()
     }
@@ -334,7 +346,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             return true
         }
         val reviewed = store.uiState.value
-        fun current() = isActivityResumed && !isDestroyed && !isFinishing &&
+        fun current() = topVisit.active && isActivityResumed && !isDestroyed && !isFinishing &&
             (!expected.isPrivate || (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0) &&
             AlphaCrossAppIntents.isUnlocked(this) && store.uiState.value === reviewed && pageSharing.permitsReview(expected)
         pendingAsk = lifecycleScope.launch outer@{

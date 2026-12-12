@@ -569,7 +569,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private record ChatOrigin(long generation, Object presentation, long revision, DraftBinding binding) {}
-    private record BrowserTicket(String token, ChatOrigin origin, long startedAt) {}
+    private record BrowserTicket(String token, ChatOrigin origin, long startedAt, boolean claimed) {}
     private BrowserTicket browserTicket;
     private static final int HISTORY_LIMIT = 25;
     private static final int SAVED_TEXT_LIMIT = 65_536;
@@ -5497,24 +5497,42 @@ public final class AlphaFloatingOverlayController implements
 
     /** Pins the current conversation and draft revision without exposing either to Browser. */
     public String beginBrowserDraft(String ownerScope, long epoch) {
+        if (Looper.myLooper() != Looper.getMainLooper()) return null;
         ChatOrigin origin = chatOrigin();
         if (!acceptsBrowserDraft(origin) || epoch <= 0L || origin.binding().owner().epoch() != epoch ||
             !origin.binding().owner().ownerScope().equals(ownerScope)) return null;
-        browserTicket = new BrowserTicket(UUID.randomUUID().toString(), origin, SystemClock.elapsedRealtime());
+        browserTicket = new BrowserTicket(UUID.randomUUID().toString(), origin, SystemClock.elapsedRealtime(), false);
         return browserTicket.token();
+    }
+
+    private boolean browserDraftCurrent(BrowserTicket pending) {
+        long elapsed = SystemClock.elapsedRealtime() - pending.startedAt();
+        return elapsed >= 0L && elapsed < 300_000L && pending.origin().equals(chatOrigin())
+            && acceptsBrowserDraft(pending.origin());
+    }
+
+    /** Reserves the unmodified destination once before the broker asks Browser for any words. */
+    public boolean claimBrowserDraft(String ticket) {
+        if (Looper.myLooper() != Looper.getMainLooper()) return false;
+        var pending = browserTicket;
+        if (pending == null || pending.claimed() || !pending.token().equals(ticket)) return false;
+        if (!browserDraftCurrent(pending)) {
+            browserTicket = null;
+            return false;
+        }
+        browserTicket = new BrowserTicket(ticket, pending.origin(), pending.startedAt(), true);
+        return true;
     }
 
     /** Consumes one reviewed draft on the main thread, preserving any unchanged text and never sending. */
     public boolean commitBrowserDraft(String ticket, String words) {
+        if (Looper.myLooper() != Looper.getMainLooper()) return false;
         var pending = browserTicket;
-        if (pending == null || !pending.token().equals(ticket)) return false;
+        if (pending == null || !pending.claimed() || !pending.token().equals(ticket)) return false;
         browserTicket = null;
-        long elapsed = SystemClock.elapsedRealtime() - pending.startedAt();
-        if (elapsed < 0L || elapsed >= 300_000L || words == null || words.isBlank() || words.length() > 5_002
-            || !pending.origin().equals(chatOrigin()) || !acceptsBrowserDraft(pending.origin())) return false;
+        if (words == null || words.isBlank() || words.length() > 5_002 || !browserDraftCurrent(pending)) return false;
         if (rootView == null) ensureWindowAttached(true);
-        if (rootView == null || inputField == null || !pending.origin().equals(chatOrigin())
-            || !acceptsBrowserDraft(pending.origin())) return false;
+        if (rootView == null || inputField == null || !browserDraftCurrent(pending)) return false;
         String before = inputField.getText().toString();
         String next = before.isEmpty() ? words : before + "\n\n" + words;
         if (next.length() > SAVED_TEXT_LIMIT) return false;
