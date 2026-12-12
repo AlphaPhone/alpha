@@ -131,6 +131,27 @@ it.each(["index", "workflows"])('Reviews the newest missed morning digest and re
   expect(await results.innerText()).toBe(kept);
 });
 
+it('Keeps Read aloud out of Talk and dictation (spec/app/voice/output.md, "Story: Listen to a message, a note or a page"; spec/app/voice/index.md, "Story: Hold a spoken conversation")', async () => {
+  const { action, phone } = await preview("assistant");
+  const reply = phone.getByRole("button", { name: /Here is your morning snapshot/ });
+  const composer = phone.locator('[data-proto-id="asst-composer"]');
+  for (const name of ["Dictate message", "Talk to Alpha"]) {
+    await reply.click();
+    await action("read").click();
+    await phone.getByText("Reading aloud", { exact: true }).waitFor();
+    await composer.getByRole("button", { name, exact: true }).click();
+    expect(await phone.getByText("Reading aloud", { exact: true }).count()).toBe(0);
+    await reply.click();
+    expect(await action("read").isDisabled()).toBe(true);
+    await reply.click();
+    await phone.getByRole("button", { name: name === "Dictate message" ? "Switch to keyboard" : "Stop voice conversation", exact: true }).click();
+  }
+  await reply.click();
+  await action("read").click();
+  await action("stop").and(phone.getByRole("button", { name: "Stop", exact: true })).click();
+  expect(await phone.getByText("Reading aloud", { exact: true }).count()).toBe(0);
+});
+
 it('Offers to send only a nonblank draft (spec/app/assistant/composer.md, "Story: Keep what I am writing")', async () => {
   const { action, phone } = await preview("assistant");
   const field = action("edit").and(phone.getByRole("textbox", { name: "Ask Alpha" }));

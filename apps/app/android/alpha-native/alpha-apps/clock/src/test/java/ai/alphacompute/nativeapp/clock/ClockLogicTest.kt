@@ -410,6 +410,26 @@ class ClockLogicTest {
         rendered(alarmOptions + "PM")
         assertEquals(true, vibrate.await())
         assertEquals(false, store.uiState.value.alarmDraft?.vibrate)
+        val days = listOf("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+            .map { "Repeat on $it" }
+        assertFalse(offer().targets.any { it.label in days })
+        val allOptions = alarmOptions + days + setOf(
+            "PM", "Decrease hour", "Increase minute", "Decrease minute", "Weekends", "Every day", "One-time",
+        )
+        rendered(allOptions)
+        assertEquals(allOptions - "Save alarm", offer().targets.map { it.label }.toSet())
+        for ((index, day) in days.withIndex()) {
+            val before = requireNotNull(store.uiState.value.alarmDraft)
+            val toggle = request(day)
+            rendered(allOptions - day)
+            testScheduler.runCurrent()
+            assertFalse(toggle.isCompleted)
+            rendered(allOptions)
+            assertEquals(true, toggle.await())
+            assertEquals(before.copy(daysMask = before.daysMask xor (1 shl index)), store.uiState.value.alarmDraft)
+        }
+        assertTrue(persistence.loadAlarms().isEmpty())
+        rendered(alarmOptions + "PM")
         val oldDiscard = offer().targets.single { it.label == CANCEL_ALARM_LABEL }.id
         val draft = requireNotNull(store.uiState.value.alarmDraft)
         store.updateAlarmDraftLabel(draft.visit, "Intervening text")
@@ -428,8 +448,17 @@ class ClockLogicTest {
         rendered(alarmOptions + "AM")
         assertEquals("clock-edit-alarm", offer().layer)
         val repeatEdit = request("Weekdays")
-        rendered(alarmOptions + "AM")
+        val editDays = alarmOptions + "AM" + days
+        rendered(editDays)
         assertEquals(true, repeatEdit.await())
+        val staleDay = offer().targets.single { it.label == "Repeat on Tuesday" }.id
+        store.toggleAlarmDraftDay(edit, AlarmScheduleCalculator.MASK_THU)
+        rendered(editDays)
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), staleDay, ScreenInput.Press))
+        val restoreThursday = request("Repeat on Thursday")
+        rendered(editDays)
+        assertEquals(true, restoreThursday.await())
+        assertEquals(AlarmScheduleCalculator.MASK_WEEKDAYS, store.uiState.value.alarmDraft?.daysMask)
         val vibrateEdit = request("Vibrate")
         rendered(alarmOptions + "AM")
         assertEquals(true, vibrateEdit.await())

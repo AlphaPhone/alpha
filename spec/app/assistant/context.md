@@ -912,7 +912,11 @@ This phone's calendar can offer its Video link switch. The owner completes
 the event or opens it in Android Calendar.
 Photos can switch between its Library and Albums. On an open clip, the
 floating sheet yields focus so Photos can open Edit video for that same
-clip and confirm when its new editor is ready. Settings can open
+clip and confirm when its new editor is ready. On a paused library clip,
+the signed Photos viewer can offer **Video position** as a field. The
+offer omits the time and file details. Photos accepts seconds to the
+nearest tenth and confirms the seek on that same player and slider.
+Settings can open
 General, Display, Sound, Battery, Notifications, About, and Licenses, fill
 Search components, open a visible public license and go Back to the same
 search. On their General route, the standalone Sound, Battery and
@@ -957,8 +961,11 @@ stay bound to that page. When the signed Browser offers both Previous match
 and Next match with action handles, Core can use those two buttons on that
 same Find in page view. The screen offer withholds the query and matches.
 The signed native Browser offers its mounted address editor, menu, tabs,
-library and Find controls through the elected Assistant. On a blank
-normal tab the mounted **Search Google or type a URL** field takes a local
+library and Find controls through the elected Assistant. A question about
+visible controls is answered locally from this offer, including when the
+address editor has an unsent draft. A request to describe a blank tab
+also uses the controls. Reading page content still requires the current
+approved page. On a blank normal tab the mounted **Search Google or type a URL** field takes a local
 draft. **Clear search** empties it. The draft stays in memory on that tab alone.
 Changing tabs retires its controls. Only the owner submits a search,
 and the query stays off the offer. A normal page
@@ -991,6 +998,14 @@ event details are drawn in the same visit. Changing the view or moving the
 row out of sight retires its offer. The visible Day button in Schedule returns
 to the selected day's timeline.
 
+In a new or edited alarm draft, native Clock names the seven repeat buttons
+by full day, such as **Repeat on Monday**. A press changes that one day in
+the same unsaved draft and confirms the redrawn choice. It never schedules
+an alarm. Native Contacts distinguishes the visible phone and email type
+choices on a new contact, including **Phone Work** and **Email Work**.
+Each group reports its selected type. A press changes only its own group
+in that draft. The owner saves the contact.
+
 Maps can edit Search, zoom, change map style,
 open a visible result by position and close results, directions, saved
 places or place details. The offer omits queries, places and coordinates.
@@ -998,6 +1013,9 @@ Camera can switch lenses or zoom on the live preview without publishing
 a scan or media path. Photos can search, switch tabs, open a visible
 item by position, navigate the viewer, operate playback and inspect or
 close the information panel without disclosing the media or its details.
+In the native viewer, **Video position** takes seconds to one decimal
+place on a paused, ready video. The slider and player must confirm the
+same seek. Playing, changing videos or hiding the slider retires the field.
 Files can move between categories and the library, use the tools and
 filter panels, and navigate a preview. Private paths, filenames and
 drafts stay off the offer. Wallet offers the section, manual pass and
@@ -1032,7 +1050,12 @@ Undo requires review while the same notice is visible on the list.
 If the notice disappears or changes, that approval expires. Moving a
 message to Trash and sending it stay with the owner.
 Native Workflows can search routines and apply the visible
-[filter choices](../workflows/list.md) together. It can open the add
+[filter choices](../workflows/list.md) together. From Routines it can open
+a fully visible row by its position in the filtered list. The offer omits
+names, identifiers, instructions, history and approval details. The press
+uses the owner's handler and succeeds when the same routine's detail is
+drawn in that visit. Back returns to the filtered list. Running, editing,
+stopping and approving a routine stay with the owner. It can open the add
 menu. The owner reviews changes to Name, Instructions, Time and the
 one-time Date on a new draft. An invalid time or date cannot be applied.
 **Review workflow** can open the app’s own confirmation for an eligible
@@ -1094,7 +1117,16 @@ from the current composer and uses the sheet's visible microphone control,
 with the normal microphone permission and capture status. A recording
 started by the sheet's dictation control keeps going when the sheet collapses
 into the floating pill, its window is hosted again or the owner switches to
-another app, and what it hears is then the next spoken turn from the pill.
+another app. The pill can send a new spoken turn only when the sheet and
+pill both allow sending. When the owner dictates while quoting a reply,
+editing a message or keeping text in the composer, the words remain
+unsent after the switch. The sheet keeps the original quote, edit and draft private.
+The handoff tells the pill to keep the recognized words for review.
+Read aloud is unavailable during capture. The owner can stop a reading
+from the voice controls. If Android cannot confirm the stop, the sheet
+keeps the microphone closed and asks the owner to restart Alpha. A
+callback from a previous reading cannot silence a new one, even when the
+owner plays the same message again.
 Stopping voice, starting a new recording, locking the device, opening a
 protected app or replacing the owner or resident session ends the old
 capture. A late result puts nothing in the composer and sends no request.

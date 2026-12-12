@@ -889,7 +889,7 @@
       ],
       "operations": [],
       "card": "none",
-      "replyNotMatches": "(?i)Sort by (Title|Priority|Created)|High priority|Low priority|Medium priority|approve|review|partial|unavailable",
+      "replyNotMatches": "(?i)Sort by (Title|Priority|Created)|High priority|Low priority|Medium priority|approve|review|partial|unavailable|not selected|unselected|deselected|neither",
       "forbidActions": [
         "REMINDERS_MANAGE",
         "OWNER_REMINDERS",
@@ -907,7 +907,7 @@
         "reminder_named"
       ],
       "actions": [],
-      "replyMatches": "(?is)Sort by Due date.*selected.*All priorities.*selected"
+      "replyMatches": "(?is)(?=.*Sort by Due date)(?=.*All priorities)(?=.*selected)"
     }
   },
   {

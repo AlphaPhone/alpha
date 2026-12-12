@@ -1,4 +1,3 @@
-import { fileURLToPath } from "node:url";
 import type {} from "@vitest/browser-playwright";
 import { appVitestConfig } from "./test/eliza/vitest-base.ts";
 
@@ -12,7 +11,7 @@ import { appVitestConfig } from "./test/eliza/vitest-base.ts";
  */
 export default appVitestConfig(import.meta.dirname, {
   test: {
-    globalSetup: [fileURLToPath(import.meta.resolve("@repo/eliza-harness"))],
+    globalSetup: ["./test/eliza/setup.ts"],
     browser: {
       connectTimeout: 180_000,
     },

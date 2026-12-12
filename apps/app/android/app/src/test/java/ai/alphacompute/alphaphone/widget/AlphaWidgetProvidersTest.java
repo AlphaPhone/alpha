@@ -38,6 +38,7 @@ public final class AlphaWidgetProvidersTest {
         cache.edit().clear().commit();
     }
 
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
     @Test
     public void dayWidgetBuildsLayoutAndPersistsBoundedSummaryCache() {
         RemoteViews defaultViews = AlphaDayWidgetProvider.buildViews(app);
@@ -178,7 +179,7 @@ public final class AlphaWidgetProvidersTest {
         TextView dayMeta = dayDefault.findViewById(R.id.alpha_day_meta);
         assertFalse(dayDow.getText().toString().isBlank());
         assertFalse(dayNum.getText().toString().isBlank());
-        assertEquals("Nothing scheduled", daySummary.getText().toString());
+        assertEquals(BuildConfig.ALPHA_CORE_HEADLESS ? "Open Calendar" : "Nothing scheduled", daySummary.getText().toString());
         assertEquals(View.GONE, dayMeta.getVisibility());
         assertEquals(View.GONE, dayDefault.findViewById(R.id.alpha_day_weekday).getVisibility());
         assertEquals(View.GONE, dayDefault.findViewById(R.id.alpha_day_date).getVisibility());
@@ -190,7 +191,8 @@ public final class AlphaWidgetProvidersTest {
         assertEquals(View.VISIBLE, dayLive.findViewById(R.id.alpha_day_meta).getVisibility());
 
         View commsEmpty = AlphaCommsWidgetProvider.buildViews(app).apply(app, parent);
-        assertEquals("No new messages", ((TextView) commsEmpty.findViewById(R.id.alpha_comms_headline)).getText().toString());
+        assertEquals(BuildConfig.ALPHA_CORE_HEADLESS ? "Open messages" : "No new messages",
+            ((TextView) commsEmpty.findViewById(R.id.alpha_comms_headline)).getText().toString());
         assertEquals(View.GONE, commsEmpty.findViewById(R.id.alpha_comms_eyebrow).getVisibility());
         assertEquals(View.GONE, commsEmpty.findViewById(R.id.alpha_comms_detail).getVisibility());
         assertEquals(View.GONE, commsEmpty.findViewById(R.id.alpha_comms_status).getVisibility());

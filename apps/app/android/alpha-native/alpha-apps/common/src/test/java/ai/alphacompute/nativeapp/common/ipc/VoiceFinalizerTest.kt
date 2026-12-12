@@ -41,7 +41,8 @@ class VoiceFinalizerTest {
             { stops++ },
             { releases++ },
         )
-        val ticket = listener.also(prepare).detach()
+        val unclaimed = mutableListOf<String?>()
+        val ticket = listener.also(prepare).detach { unclaimed.add(it) }
         val source = AlphaVoiceContinuation.source(Intent().also(ticket::attach))
         fun receive() = AlphaVoiceContinuation.Pending(source) { words.add(it) }
         fun transcript(value: String) = listener.onResults(Bundle().apply {
@@ -64,6 +65,7 @@ class VoiceFinalizerTest {
             capture.listener.onError(SpeechRecognizer.ERROR_CLIENT)
             shadowOf(Looper.getMainLooper()).idle()
             assertEquals(listOf("first phrase"), capture.words)
+            assertTrue(capture.unclaimed.isEmpty())
             assertEquals(1, capture.stops)
             assertEquals(1, capture.releases)
         }
@@ -99,6 +101,7 @@ class VoiceFinalizerTest {
         val main = shadowOf(Looper.getMainLooper())
         val failedStart = Capture()
         failedStart.ticket.releaseHost()
+        assertEquals(listOf(null), failedStart.unclaimed)
         failedStart.receive()
         main.idle()
         assertEquals(listOf(null), failedStart.words)
@@ -113,6 +116,7 @@ class VoiceFinalizerTest {
         cancelled.transcript("late")
         main.idle()
         assertEquals(listOf(null), cancelled.words)
+        assertTrue(cancelled.unclaimed.isEmpty())
         assertEquals(1, cancelled.releases)
 
         val refused = Capture()
@@ -121,12 +125,29 @@ class VoiceFinalizerTest {
         AlphaVoiceContinuation.decline(refused.source)
         main.idle()
         assertEquals(1, refused.releases)
+        assertEquals(listOf(null), refused.unclaimed)
+
+        for (dispatched in listOf(false, true)) {
+            val oldHost = Capture()
+            oldHost.transcript("keep these words")
+            if (dispatched) {
+                oldHost.ticket.onDispatched()
+                AlphaVoiceContinuation.decline(oldHost.source)
+                AlphaVoiceContinuation.decline(oldHost.source)
+            } else {
+                oldHost.ticket.close()
+            }
+            main.idle()
+            assertEquals(listOf("keep these words"), oldHost.unclaimed)
+            assertEquals(1, oldHost.releases)
+        }
 
         val orphan = Capture { it.onEndOfSpeech() }
         orphan.ticket.onDispatched()
         orphan.ticket.releaseHost()
         main.idleFor(Duration.ofSeconds(6))
         assertEquals(1, orphan.releases)
+        assertEquals(listOf(null), orphan.unclaimed)
         orphan.receive()
         orphan.transcript("late")
         main.idle()
@@ -209,6 +230,7 @@ class VoiceFinalizerTest {
             capture.listener.onError(SpeechRecognizer.ERROR_NO_MATCH)
             shadowOf(Looper.getMainLooper()).idle()
             assertEquals(listOf(null), capture.words)
+            assertTrue(capture.unclaimed.isEmpty())
             assertEquals(1, capture.releases)
         }
     }

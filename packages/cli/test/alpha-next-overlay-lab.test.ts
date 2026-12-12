@@ -693,4 +693,20 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   const receipt = liveAnswer(liveNode("Filled Message Alpha in the Assistant app.") + disclosure);
   expect(privateReply.observe(receipt, idleSheet)).toBeUndefined();
   expect(privateReply.observe(receipt, idleSheet)).toBeDefined();
+  const address = liveStep("browser-address", 2);
+  const filled = stableReply(address);
+  const done = (prompt: string) => liveAnswer(liveNode(prompt) + liveNode("Done."));
+  expect(() => filled.observe(done(address.prompt), idleSheet)).toThrow("echoed");
+  expect(filled.observe(done("Press Edit address"), idleSheet)).toBeUndefined();
+  expect(filled.observe(done("Press Edit address"), idleSheet)).toBeUndefined();
+  expect(filled.observe(done("Fill Address"), idleSheet)).toBeUndefined();
+  expect(filled.observe(done("Fill Address"), idleSheet)).toBeDefined();
+  const browser = (value: string) => liveUi("ai.alphacompute.native.browser", liveNode("Address")
+    + liveField("", value) + liveNode("Cancel editing") + liveNode("Clear address"));
+  expect(address.after(browser("orchid.invalid"))).toBe(true);
+  expect(address.after(browser("other.invalid"))).toBe(false);
+  const readAddress = liveStep("browser-address", 3).reply;
+  expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing, Address.")).toBe(true);
+  expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing.")).toBe(false);
+  expect(readAddress.test("Edit address\nVisible controls include Address, Clear address, Cancel editing. orchid.invalid")).toBe(false);
 });

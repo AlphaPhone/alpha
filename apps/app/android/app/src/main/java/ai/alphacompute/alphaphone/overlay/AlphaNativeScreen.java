@@ -134,7 +134,9 @@ final class AlphaNativeScreen {
         new Control("button", "Stopwatch"), new Control("button", "World"));
     private static final Set<Control> CLOCK_ALARM_DRAFT = withButtons(Set.of(CLOCK_CANCEL, new Control("field", "Alarm label")),
         "Increase hour", "Decrease hour", "Increase minute", "Decrease minute", "AM", "PM", "Vibrate",
-        "Weekdays", "Weekends", "Every day", "One-time");
+        "Weekdays", "Weekends", "Every day", "One-time",
+        "Repeat on Sunday", "Repeat on Monday", "Repeat on Tuesday", "Repeat on Wednesday",
+        "Repeat on Thursday", "Repeat on Friday", "Repeat on Saturday");
     private static final ComponentName NATIVE_CONTACTS = new ComponentName("ai.alphacompute.native.contacts",
         "ai.alphacompute.nativeapp.contacts.ContactsActivity");
     private static final Control CLEAR_SEARCH = new Control("button", "Clear search");
@@ -142,6 +144,8 @@ final class AlphaNativeScreen {
     private static final String CONTACTS_FAVORITES = "contacts-favorites";
     private static final String CONTACTS_NEW = "contacts-new";
     private static final String CONTACTS_EDIT = "contacts-edit";
+    private static final Set<String> CONTACT_PHONE_KINDS = Set.of("Phone Mobile", "Phone Home", "Phone Work", "Phone Other");
+    private static final Set<String> CONTACT_EMAIL_KINDS = Set.of("Email Personal", "Email Work", "Email Other");
     private static final Set<Control> CONTACTS_DIRECTORY = Set.of(CLEAR_SEARCH, new Control("field", "Search contacts"),
         new Control("button", "All"), new Control("button", "Favorites"), new Control("button", "New contact"));
     private static final Control CONTACTS_CANCEL = new Control("button", "Cancel");
@@ -202,6 +206,7 @@ final class AlphaNativeScreen {
     private static final Set<Control> PHOTOS_SEARCH = Set.of(new Control("field", "Search photos and albums"), CLEAR_SEARCH,
         new Control("button", "Photos tools"));
     private static final Set<Control> PHOTOS_TABS = withButtons(PHOTOS_SEARCH, "Library", "Albums", "Videos");
+    private static final Control VIDEO_POSITION = new Control("field", "Video position");
     private static final Pattern PHOTOS_ALBUM_POSITION = Pattern.compile("Open album in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern PHOTOS_ITEM_POSITION = Pattern.compile("Open item in position (?:[1-9]|[1-5][0-9]|60)");
     private static final ComponentName NATIVE_SLACK = new ComponentName("ai.alphacompute.native.slack",
@@ -215,7 +220,9 @@ final class AlphaNativeScreen {
     private static final Control INBOX_CLOSE = new Control("button", "Close compose");
     private static final ComponentName NATIVE_WORKFLOWS = new ComponentName("ai.alphacompute.native.workflows",
         "ai.alphacompute.nativeapp.workflows.WorkflowsActivity");
+    private static final String WORKFLOWS_LIST = "workflows-list";
     private static final String WORKFLOWS_FILTERS = "workflows-filters";
+    private static final Pattern WORKFLOW_ROUTINE_POSITION = Pattern.compile("Open routine in position [1-9][0-9]{0,8}");
     private static final Set<String> WORKFLOW_TYPES = Set.of("All workflows", "Workflows", "Automations", "Schedules");
     private static final Set<String> WORKFLOW_TABS = Set.of("Approvals", "Run history");
     private static final Set<String> WORKFLOW_STATUS = Set.of("All", "Active", "Paused");
@@ -332,6 +339,11 @@ final class AlphaNativeScreen {
         new Control("button", "Ask Alpha"), new Control("button", "New tab"));
 
     record BrowserCommand(Control control, String value) {
+        static boolean readsControls(String request, boolean sharedPage) {
+            return AlphaIpcContract.isExplicitScreenRead(request)
+                && (!sharedPage || request.trim().toLowerCase(Locale.ROOT).startsWith("what controls "));
+        }
+
         boolean availableOn(String layer) {
             return BROWSER.layers().getOrDefault(layer, Set.of()).contains(control);
         }
@@ -503,7 +515,7 @@ final class AlphaNativeScreen {
             "photos-all", PHOTOS_TABS, "photos-videos", PHOTOS_TABS, "photos-albums", PHOTOS_TABS,
             "photos-album", withButtons(PHOTOS_SEARCH, "Back to albums"),
             "photos-tools", withButtons(Set.of(), "Search", "Hide search"),
-            "photos-viewer", withButtons(Set.of(), "Close photo", "Previous photo", "Next photo", "Photo info", "Info",
+            "photos-viewer", withButtons(Set.of(VIDEO_POSITION), "Close photo", "Previous photo", "Next photo", "Photo info", "Info",
                 "Play", "Pause", "Mute", "Unmute"),
             "photos-info", Set.of(new Control("button", "Close info")))),
         new App(NATIVE_SLACK, "Slack", Map.of(
@@ -522,7 +534,7 @@ final class AlphaNativeScreen {
             INBOX_COMPOSE, Set.of(INBOX_CLOSE, new Control("field", "To"), new Control("field", "Cc"),
                 new Control("field", "Subject"), new Control("field", "Write your message")))),
         new App(NATIVE_WORKFLOWS, "Workflows", Map.of(
-            "workflows-list", withButtons(Set.of(), "Filter workflows", "Add to Workflows"),
+            WORKFLOWS_LIST, withButtons(Set.of(), "Filter workflows", "Add to Workflows"),
             WORKFLOWS_FILTERS, withButtons(Set.of(CLEAR_SEARCH, new Control("field", "Search routines")), "Close filters", "Refresh workflows", "Done"),
             "workflows-add", withButtons(Set.of(), "Back", "Automation", "Scheduled digest", "More options", "Fewer options"),
             "workflows-detail", Set.of(new Control("button", "Back")),
@@ -616,6 +628,9 @@ final class AlphaNativeScreen {
         if (NATIVE_CALENDAR.equals(app.activity())) {
             return ("calendar-day".equals(layer) || "calendar-agenda".equals(layer) || "calendar-search".equals(layer))
                 && ThinNotesObservation.isCalendarEventPosition(control.role(), control.label());
+        }
+        if (NATIVE_WORKFLOWS.equals(app.activity())) {
+            return WORKFLOWS_LIST.equals(layer) && WORKFLOW_ROUTINE_POSITION.matcher(control.label()).matches();
         }
         if (NATIVE_CLOCK.equals(app.activity())) {
             return ThinNotesObservation.addsClockCity(layer, control.role(), control.label());
@@ -745,6 +760,8 @@ final class AlphaNativeScreen {
 
         Map.Entry<Control, OfferedAction> measured(Operation operation) {
             String value = operation.value();
+            if (VIDEO_POSITION.equals(operation.control()) && "photos-viewer".equals(layer)
+                && !ThinNotesObservation.isClipSeconds(value)) return null;
             if (value != null && (NATIVE_NOTES_FOLDER.equals(layer) || FILES_FOLDER_DRAFT.equals(layer))) {
                 if (value.length() > (NATIVE_NOTES_FOLDER.equals(layer) ? NOTES_FOLDER_INPUT_LIMIT : 255)
                     || value.codePoints().anyMatch(Character::isISOControl)) return null;
@@ -762,7 +779,7 @@ final class AlphaNativeScreen {
             int controlLimit = switch (app.activity().getPackageName()) {
                 case NATIVE_NOTES, REMINDERS_PACKAGE, CALENDAR_PACKAGE -> SAVED_ROWS_CONTROL_LIMIT;
                 case NATIVE_PHONE -> app.layers().get(NATIVE_PHONE_KEYPAD).size();
-                default -> 16;
+                default -> NATIVE_CLOCK.equals(activity) ? CLOCK_ALARM_DRAFT.size() - 1 : 16;
             };
             if (actions == null || actions.isEmpty() || actions.size() > controlLimit) return null;
             ThinNotesObservation.Profile thin = ThinNotesObservation.profileFor(app.activity());
@@ -773,7 +790,7 @@ final class AlphaNativeScreen {
             String workflowType = null;
             boolean workflowStatusSelected = false;
             boolean workflowStatusVisible = false;
-            Set<Set<String>> selectedReminderGroups = new HashSet<>();
+            Set<Set<String>> selectedGroups = new HashSet<>();
             Set<Control> seen = new HashSet<>();
             boolean expandedRecent = false;
             boolean cityResult = false;
@@ -804,16 +821,21 @@ final class AlphaNativeScreen {
                     || FILES_FOLDER_DRAFT.equals(place) || BROWSER_FIND.equals(place))
                     && extras.size() != 6) return null;
                 if (!(extras.get("label") instanceof String label)) return null;
-                boolean reminderChoice = NATIVE_REMINDERS.equals(activity) && REMINDERS_FILTERS.equals(place)
-                    && (REMINDER_SORTS.contains(label) || REMINDER_PRIORITIES.contains(label));
+                Set<String> group = null;
+                if (NATIVE_REMINDERS.equals(activity) && REMINDERS_FILTERS.equals(place)) {
+                    if (REMINDER_SORTS.contains(label)) group = REMINDER_SORTS;
+                    if (REMINDER_PRIORITIES.contains(label)) group = REMINDER_PRIORITIES;
+                } else if (NATIVE_CONTACTS.equals(activity) && CONTACTS_NEW.equals(place)) {
+                    if (CONTACT_PHONE_KINDS.contains(label)) group = CONTACT_PHONE_KINDS;
+                    if (CONTACT_EMAIL_KINDS.contains(label)) group = CONTACT_EMAIL_KINDS;
+                }
                 boolean workflowChoice = NATIVE_WORKFLOWS.equals(activity) && WORKFLOWS_FILTERS.equals(place)
                     && (WORKFLOW_TYPES.contains(label) || WORKFLOW_TABS.contains(label) || WORKFLOW_STATUS.contains(label));
-                if (reminderChoice || workflowChoice) {
+                if (group != null || workflowChoice) {
                     boolean selected = "selected".equals(extras.get("role"));
                     if (extras.size() != 6 || (!selected && !"button".equals(extras.get("role")))) return null;
-                    if (reminderChoice) {
-                        var group = REMINDER_SORTS.contains(label) ? REMINDER_SORTS : REMINDER_PRIORITIES;
-                        if (selected && !selectedReminderGroups.add(group)) return null;
+                    if (group != null) {
+                        if (selected && !selectedGroups.add(group)) return null;
                     } else if (WORKFLOW_STATUS.contains(label)) {
                         if (selected && workflowStatusSelected) return null;
                         workflowStatusSelected |= selected;
@@ -863,7 +885,13 @@ final class AlphaNativeScreen {
                 }
                 byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false, null));
             }
-            if (cityResult && !byControl.containsKey(SEARCH_CITIES)) return null;
+            if (NATIVE_CLOCK.equals(activity)) {
+                if (!clockAlarmDraft(layer) && actions.size() > 16) return null;
+                if (byControl.containsKey(new Control("button", "AM")) && byControl.containsKey(new Control("button", "PM"))) return null;
+                if (cityResult && !byControl.containsKey(SEARCH_CITIES)) return null;
+            }
+            if (NATIVE_PHOTOS.equals(activity) && byControl.containsKey(VIDEO_POSITION)
+                && (!byControl.containsKey(new Control("button", "Play")) || byControl.containsKey(new Control("button", "Pause")))) return null;
             if (reminderRow && !byControl.containsKey(REMINDERS_SEARCH.equals(layer) ? SEARCH_REMINDERS : REMINDERS_BACK)) return null;
             if (REMINDERS_FILTERS.equals(layer) && byControl.keySet().containsAll(REMINDER_COMPLETION)) return null;
             if (BROWSER_FIND.equals(layer) && !byControl.keySet().equals(FIND_CONTROLS) && !byControl.keySet().equals(FIND_WITH_STEPS)) return null;

@@ -12,6 +12,13 @@ import java.util.function.Consumer;
 
 public final class AlphaVoiceContinuation {
     public static final String EXTRA = "handoff_final_result";
+    public static final String OVERLAY = "alpha-overlay";
+    public static final String OVERLAY_DRAFT = "alpha-overlay-draft";
+
+    public static boolean fromOverlay(String source) {
+        return OVERLAY.equals(source) || OVERLAY_DRAFT.equals(source);
+    }
+
     private static final int REQUEST = 1, FINAL = 2, ABORT = 3, DECLINE = 4, DECODING = 5;
     private static final String CALLBACK = "callback", TEXT = "text";
     private static final long CONNECT_MS = 5_000, FINAL_MS = 20_000;
@@ -85,6 +92,7 @@ public final class AlphaVoiceContinuation {
 
     public static final class Sender extends Endpoint {
         private Runnable release;
+        private Consumer<String> unclaimed;
         private ResultReceiver recipient;
         private String finalText;
         private boolean audioEnded;
@@ -95,17 +103,22 @@ public final class AlphaVoiceContinuation {
         }
 
         public Sender(Runnable release) {
+            this(release, null);
+        }
+
+        public Sender(Runnable release, Consumer<String> unclaimed) {
             super(new Handler(Looper.getMainLooper()));
             this.release = release;
+            this.unclaimed = unclaimed;
         }
 
         public void complete(String text) {
             if (release == null) return;
-            if (!current() || text == null || text.length() > MAX_TRANSCRIPT_UNITS) {
+            if (!current()) {
                 close();
                 return;
             }
-            finalText = text.trim();
+            finalText = text == null || text.length() > MAX_TRANSCRIPT_UNITS ? null : text.trim();
             releaseRecognizer();
             deliver();
         }
@@ -129,13 +142,19 @@ public final class AlphaVoiceContinuation {
                 cancel(receiver);
                 return;
             }
+            unclaimed = null;
             recipient = receiver;
-            if (audioEnded && finalText == null) onAudioEnded();
+            if (audioEnded && release != null) onAudioEnded();
             deliver();
         }
 
         private void deliver() {
-            if (recipient == null || finalText == null || !retire()) return;
+            if (recipient == null || release != null) return;
+            if (finalText == null) {
+                close();
+                return;
+            }
+            if (!retire()) return;
             Bundle bundle = new Bundle();
             bundle.putString(TEXT, finalText);
             finalText = null;
@@ -146,10 +165,14 @@ public final class AlphaVoiceContinuation {
 
         @Override public void close() {
             if (!retire()) return;
+            Consumer<String> restore = unclaimed;
+            unclaimed = null;
+            String words = finalText;
             finalText = null;
             releaseRecognizer();
             cancel(recipient);
             recipient = null;
+            if (restore != null) restore.accept(words);
         }
     }
 

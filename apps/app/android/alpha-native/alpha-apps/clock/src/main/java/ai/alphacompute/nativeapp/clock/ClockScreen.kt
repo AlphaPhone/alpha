@@ -102,6 +102,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -2161,21 +2162,26 @@ private fun AlarmEditorSheetOverlay(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            for ((bit, dayLabel) in AlarmScheduleCalculator.dayLabels) {
-                                val selected = (draft.daysMask and bit) != 0
+                            for (day in AlarmScheduleCalculator.repeatDays) {
+                                val active = (draft.daysMask and day.bit) != 0
                                 Box(
                                     modifier = Modifier
+                                        .clockControl(day.label)
                                         .size(42.dp)
                                         .clip(CircleShape)
-                                        .background(if (selected) palette.foreground else palette.secondary)
-                                        .clickable { onToggleDay(bit) },
+                                        .background(if (active) palette.foreground else palette.secondary)
+                                        .semantics {
+                                            contentDescription = day.label
+                                            selected = active
+                                        }
+                                        .clickable { onToggleDay(day.bit) },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        text = dayLabel,
+                                        text = day.name.take(1),
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (selected) palette.background else palette.foreground,
+                                        color = if (active) palette.background else palette.foreground,
                                     )
                                 }
                             }

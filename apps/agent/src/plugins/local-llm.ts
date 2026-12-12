@@ -1272,6 +1272,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["reminders-editor-priority", "Priority"],
     ["reminders-editor-repeat", "Repeat"],
     ["reminders-filters", "Sort and filter"],
+    ["reminders-sort-filter", "Sort and filter"],
     ["reminders-list", "Reminders"],
     ["reminders-new-list", "New list"],
     ["reminders-overview", "Reminders"],
