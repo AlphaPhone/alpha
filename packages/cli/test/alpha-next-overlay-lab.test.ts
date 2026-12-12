@@ -3,7 +3,7 @@
 // spec/app/voice/index.md, "Story: Go where the conversation takes me"
 import { expect, test, vi } from "vitest";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
-import { isSerial } from "../src/commands/qa/device-adb.ts";
+import { isSerial, type Serial } from "../src/commands/qa/device-adb.ts";
 import { hostResult, initialBlocker, liveJourneys, liveWindow, lockedOverlayResult, NATIVE_CRITERIA, NATIVE_DOCK_HOSTS, overlayState, parseLiveWindow, replyAfterPrompt, stableReply, transcriptFrame, voiceControl } from "../src/commands/qa/native.ts";
 import { runOverlayLab } from "../src/commands/alpha-next-overlay-lab.ts";
 
@@ -163,6 +163,12 @@ async function rejectedRun(fixture: ReturnType<typeof lab>) {
   return stages;
 }
 
+function expectRestoredBeforeTalk(fixture: ReturnType<typeof lab>, stages: unknown[]) {
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "restore-consent", status: "passed" }));
+  expect(fixture.actions).not.toContain("50");
+  expect(fixture.restored()).toBe(true);
+}
+
 test("the lab restores both initial consent states after explicit capture, activity switches and voice Stop", async () => {
   for (const initial of [true, false]) {
     const fixture = lab(initial, true);
@@ -246,9 +252,7 @@ test("consent violations restore the original preference and cannot continue to 
   const fixture = lab(true, true, true, 3);
   const stages = await rejectedRun(fixture);
   expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-denied", status: "failed" }));
-  expect(stages).toContainEqual(expect.objectContaining({ stage: "restore-consent", status: "passed" }));
-  expect(fixture.actions).not.toContain("50");
-  expect(fixture.restored()).toBe(true);
+  expectRestoredBeforeTalk(fixture, stages);
 });
 
 test.each([
@@ -347,9 +351,7 @@ test("a blocked screen stage precludes Talk even when cleanup succeeds", async (
   fixture.adb = (...args) => read(...args).replace("accessibility=true", "accessibility=false");
   const stages = await rejectedRun(fixture);
   expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-handoff", status: "blocked" }));
-  expect(stages).toContainEqual(expect.objectContaining({ stage: "restore-consent", status: "passed" }));
-  expect(fixture.actions).not.toContain("50");
-  expect(fixture.restored()).toBe(true);
+  expectRestoredBeforeTalk(fixture, stages);
 });
 
 test.each([
@@ -481,16 +483,20 @@ test('screen replies exclude old messages and unreadable prompts (spec/app/assis
 const visible = "isOnScreen=true isVisible=true mViewVisibility=0x0 frame=[70,1100][820,1260]";
 const windowBlock = (title: string, state = visible) => "\n  Window #1 Window{a1 u0 " + title + "}:\n    " + state + "\n";
 
+function nativeContext(serial: Serial, shell: (command: string) => Promise<string>) {
+  const unsupported = () => Promise.reject(new Error("Unexpected device input"));
+  const adb = { serial, shell, capture: () => Promise.resolve(), host: unsupported, root: unsupported };
+  return { adb, outDir: ".", replyMs: 300, density: 1, height: 1400 };
+}
+
 async function nativeRun(id: string, answer: (command: string) => string) {
   const journey = NATIVE_CRITERIA.find(entry => entry.id === id);
   const { serial } = flags;
   if (!journey || !isSerial(serial)) throw new Error("Missing criterion or serial");
-  const shell = async (command: string) => answer(command);
-  const unsupported = () => Promise.reject(new Error("Unexpected device input"));
-  const adb = { serial, shell, capture: async () => {}, host: unsupported, root: unsupported };
+  const context = nativeContext(serial, command => new Promise<string>(resolve => { resolve(answer(command)); }));
   vi.useFakeTimers();
   try {
-    const running = journey.run({ adb, outDir: ".", replyMs: 300, density: 1, height: 1400 })
+    const running = journey.run(context)
       .catch((error: unknown) => ({ verdict: "fail", evidence: error instanceof Error ? error.message : "failed" }));
     await vi.runAllTimersAsync();
     return await running;
@@ -623,12 +629,10 @@ test('the dock opens over Calendar and Back must restore its activity (spec/app/
       } else throw new Error("Unexpected command " + command);
       return "";
     };
-    const shell = (command: string) => Promise.resolve(read(command));
-    const unsupported = () => Promise.reject(new Error("Unexpected device input"));
-    const adb = { serial, shell, capture: async () => {}, host: unsupported, root: unsupported };
+    const context = nativeContext(serial, command => Promise.resolve(read(command)));
     vi.useFakeTimers();
     try {
-      const running = journey.run({ adb, outDir: ".", replyMs: 300, density: 1, height: 1400 });
+      const running = journey.run(context);
       await vi.runAllTimersAsync();
       expect((await running).verdict, variant).toBe(variant === "restored" ? "pass" : "fail");
     } finally {
