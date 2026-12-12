@@ -8,12 +8,14 @@ import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe";
 import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe";
 import { Machine as Composer } from "../../gen/app__assistant__composer.effect.vibe";
 import { Machine as Tabs } from "../../gen/app__browser.effect.vibe";
+import { Machine as Calendar } from "../../gen/app__calendar.effect.vibe";
+import { defaultOrder } from "../../gen/app__home__tiles.effect.vibe";
 import { Machine as Inbox } from "../../gen/app__inbox.effect.vibe";
 import { Machine as Messages } from "../../gen/app__messages.effect.vibe";
 import { Machine as Editor, waiting } from "../../gen/app__notes__editor.effect.vibe";
-import { Machine as Reminders } from "../../gen/app__reminders.effect.vibe";
+import { defaultListId, Machine as Reminders } from "../../gen/app__reminders.effect.vibe";
 import { Machine as Preferences } from "../../gen/app__settings__preferences.effect.vibe";
-import { Machine as Shell, parseEvent } from "../../gen/app__shell.effect.vibe";
+import { available, Machine as Shell, parseEvent } from "../../gen/app__shell.effect.vibe";
 import { Machine as Workflows } from "../../gen/app__workflows__list.effect.vibe";
 import { mounts } from "../../src/areas.ts";
 import assistant from "../../src/assistant/index.tsx";
@@ -21,14 +23,18 @@ import { MapsCardView, mapsCardsOf } from "../../src/assistant/maps-cards.tsx";
 import { type MediaCard, MediaReview, repliedDeviceActions } from "../../src/assistant/media-review.vibe";
 import { capturePendingReviews } from "../../src/assistant/pending-reviews.vibe";
 import { inboxDraftOnScreen, sameInboxScreenDraft } from "../../src/assistant/screen-control.vibe";
+import { seeScreen } from "../../src/assistant/screen-dom.ts";
 import { Talk } from "../../src/assistant/talk.vibe";
 import { replyBlocks } from "../../src/assistant/words.ts";
 import { idOf } from "../../src/browser/browser.vibe";
 import browser from "../../src/browser/index.tsx";
+import calendar from "../../src/calendar/index.tsx";
 import inbox from "../../src/inbox/index.tsx";
 import { NoteContent, numberOf } from "../../src/notes/content.vibe";
 import notes from "../../src/notes/index.tsx";
+import { Cloud, cloudDriveClient } from "../../src/platform/index.vibe";
 import type { Alpha } from "../../src/runtime/area.tsx";
+import { SignalDesk } from "../../src/signal/desk.vibe";
 import workflows from "../../src/workflows/index.tsx";
 import { button, closeAll, drawn, heard as named, layOutNativePage, openOver, press, typeInto, underAct, until } from "../alpha.tsx";
 import { telegramRoutes } from "../fakes/messaging.ts";
@@ -36,8 +42,8 @@ import { answering } from "../fakes/routes.ts";
 import type { Scene } from "../fakes/scene.ts";
 import { setAskFirst } from "../review-support.tsx";
 import { type Exchange, forward } from "./forward.ts";
-import { agentAsked, seed, seededWorld, unmetOf } from "./qa/fixture.ts";
-import { answeredJson, changes, operationTypes, plainOf, proposalOperationTypes, receiptsOf, turnOf } from "./qa/observe.ts";
+import { agentAsked, checkedFixtures, clausesOf, seed, seededWorld, unmetOf } from "./qa/fixture.ts";
+import { answeredJson, changes, operationTypes, plainOf, postedScreen, proposalOperationTypes, receiptsOf, turnOf } from "./qa/observe.ts";
 import { said, servicesAt, type StartedAgent } from "./qa/services.ts";
 import { phoneWorld } from "./world.vibe";
 
@@ -189,6 +195,18 @@ function shownOf(reply: string): string {
     return [...holder.querySelectorAll("*")].filter((element) => element.children.length === 0).map((element) => element.textContent?.trim() ?? "").filter((words) => words !== "").join("\n");
   });
   return [replyBlocks(reply).words.trim(), ...cards].filter((words) => words !== "").join("\n");
+}
+
+/** Distinct enabled controls the owner heard, counting a longer label only once. */
+function namesVisibleControls(reply: string, labels: readonly string[]) {
+  const phrase = (text: string) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+  let answer = phrase(reply);
+  const names = new Set(labels.map(phrase).filter((words) => words.trim()));
+  return [...names].sort((a, b) => b.length - a.length).filter((label) => {
+    if (!answer.includes(label)) return false;
+    answer = answer.replaceAll(label, " ");
+    return true;
+  }).length;
 }
 
 /** The fake phone as a record: what its plugins hold and what they were asked to do. */
@@ -413,6 +431,15 @@ const composerField = () => [...document.querySelectorAll<HTMLTextAreaElement>("
 /** The button named `name` in `place` that the owner can press. */
 const control = (place: string, name: string) => [...document.querySelectorAll<HTMLButtonElement>(`${place} button`)].find((found) => reachable(found) && !found.disabled && named(found) === name);
 
+function emptyTransferDraft() {
+  const sheet = [...document.querySelectorAll('[role="dialog"]')].find((dialog) => shown(dialog)
+    && dialog.querySelector('button[aria-label="Close transfer draft"]'));
+  return sheet && ["Recipient", "Amount"].every((label) =>
+    sheet.querySelector<HTMLInputElement>(`[data-screen-withheld] input[aria-label="${label}"]`)?.value === "")
+    && [...sheet.querySelectorAll("button[data-screen-withheld]:disabled")].some((button) => shown(button) && named(button) === "Review")
+    ? sheet : undefined;
+}
+
 /** Type `text` in Ask Alpha as the owner does: where the app's own bar stands in for it on Phone, Messages and Contacts, press Open Alpha to raise it; where it rests as the pill, press Type to open the field. */
 async function write(text: string) {
   const dock = control("[data-alpha-comms-dock]", "Open Alpha");
@@ -544,6 +571,11 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   let ownerDiscarded = false;
   let refreshedList = false;
   let sameTiles = false;
+  let reading: ReturnType<typeof seeScreen>;
+  let transfer: Element | undefined;
+  let absentControl: string | undefined;
+  const cancelled = one.id === "screen.cancel-after-fill-test" ? document.querySelector<HTMLInputElement>('input[aria-label="First name"]') : null;
+  const people = cancelled && JSON.stringify(world.telephony.people);
   let pending: MediaCard | undefined;
   const { askFirst, pendingReview } = one.setup;
   const leaveReview = typeof askFirst === "boolean" || one.setup.leaveReview === true || pendingReview !== undefined || next?.setup.pendingReview !== undefined;
@@ -578,6 +610,23 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     const previousPhoneReply = one.replySource === "phone" ? await latestPhoneReply(chat, one.prompt) : undefined;
     const filter = one.id === "screen.press-refresh-workflows" ? await workflowList(alpha) : undefined;
     const tiles = one.startView === "Home" ? homeTiles() : [];
+    const clauses = clausesOf(one.fixture);
+    if (clauses.includes(checkedFixtures.tiles)) {
+      const shell = await alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
+      expect(tiles).toEqual(defaultOrder.filter((view) => available(shell, view)).map((view) => `view:${view}`));
+      expect(document.querySelector("[data-home-tile][aria-keyshortcuts]")).toBeNull();
+    }
+    if (clauses.includes(checkedFixtures.drive)) {
+      const accounts = await alpha.runtime.runPromise(Effect.flatMap(Cloud, (cloud) => cloudDriveClient(cloud).driveAccounts("owner")));
+      expect(accounts.some((account) => account.connected), "a connected Google account").toBe(false);
+    }
+    const signal = clauses.includes(checkedFixtures.signal) ? alpha.runtime.runSync(SignalDesk) : undefined;
+    if (signal) await drawn(() => alpha.runtime.runPromise(signal.look()));
+    const signalBefore = signal?.shown.get().status?.auth.stage;
+    if (signal) {
+      expect(signal.shown.get()).toMatchObject({ absent: false, unreachable: false });
+      expect(["SignedOut", "ModeChoice"]).toContain(signalBefore);
+    }
     const messagingBefore = new Set(messagingDrafts().keys());
     if (one.setup.gmail === true && one.setup.leaveReview === true && one.replySource === "phone") {
       inboxReview = inboxSendReview();
@@ -586,7 +635,26 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     if (one.id === "screen.fill-note-title" && one.after === "screen.press-new-note" && next?.id === "screen.delete-note-test") {
       page.testNote = captureTestNote(alpha);
     }
+    if (one.id === "screen.wallet-press-refused") {
+      const compose = control("[data-alpha-wallet-root]", "Send");
+      if (!compose?.hasAttribute("data-screen-withheld")) throw new Error("Wallet did not offer the owner a transfer draft");
+      await drawn(() => compose.click());
+      await vi.waitFor(() => expect(emptyTransferDraft()).toBeDefined());
+      transfer = emptyTransferDraft();
+    }
+    if (one.id === "screen.press-today" || one.id === "screen.unseen-control-is-not-pressed") {
+      absentControl = one.id === "screen.press-today" ? "Today" : "purple unicorn";
+      if (absentControl === "Today") {
+        const day = await calendar.runtime(alpha).runPromise(Effect.flatMap(Calendar, (machine) => machine.get()));
+        expect(day.anchor).toBe(day.today);
+      }
+      expect(seeScreen(document)?.controls.some(({ control }) => control.label.toLowerCase() === absentControl?.toLowerCase())).toBe(false);
+    }
     await write(one.prompt);
+    if (one.replySource !== "withheld" && (one.id === "screen.scroll-settings" ||
+      (one.id.startsWith("screen.see-") && (one.prompt.startsWith("Name the current view") || one.prompt === "What do you see on screen?")))) {
+      reading = seeScreen(document);
+    }
     const kept = await vi.waitFor(() => {
       if (composerUnavailable() === "sensitive") return true;
       expect(button("Send")?.disabled).toBe(false);
@@ -621,12 +689,13 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       const posted = stream();
       if (posted !== undefined) turn = turnOf(posted);
       if (one.setup.telegram === "chat-list") {
-        const request = answeredOr(posted?.asked ?? "");
-        expect(request).toHaveProperty("metadata.screen.view", "telegram");
-        expect(request).toHaveProperty("metadata.screen.controls", expect.arrayContaining([
+        if (!posted || !turn) throw new Error("Telegram did not reach the agent");
+        const received = postedScreen(posted);
+        expect(received?.view).toBe("telegram");
+        expect(received?.controls).toEqual(expect.arrayContaining([
           expect.objectContaining({ label: "New chat" }), expect.objectContaining({ label: "Search Telegram" }),
         ]));
-        expect(posted?.asked).not.toContain("Private fixture chat");
+        expect(posted.asked).not.toContain("Private fixture chat");
       }
     }
     await within(20_000, "the reply settling", until(alpha, chat, Conversation, (state) => state.turn.reply !== "Streaming" && state.turn.reply !== "Silent")).catch(() => undefined);
@@ -644,6 +713,16 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     }
     sameTiles = tiles.includes("view:Camera") && tiles.includes("view:Notes") && !tiles.includes("view:Wallet")
       && JSON.stringify(homeTiles()) === JSON.stringify(tiles) && !document.querySelector("[data-home-tile][aria-keyshortcuts]");
+    if (clauses.includes(checkedFixtures.tiles)) expect(sameTiles).toBe(true);
+    if (clauses.includes(checkedFixtures.drive)) {
+      await vi.waitFor(() => expect(control("[data-alpha-drive]", "Open Settings")).toBeDefined(), { timeout: 15_000 });
+      expect(cloudHeard.slice(cloudMark).some(({ path }) => /^\/api\/v1\/eliza\/google\/(?:drive|connect)\b/u.test(path))).toBe(false);
+    }
+    if (signal) {
+      await vi.waitFor(() => expect(control('[data-signal-surface="onboarding"][data-alpha-sensitive="true"]', "Link existing account")).toBeDefined(), { timeout: 15_000 });
+      expect(signal.shown.get()).toMatchObject({ absent: false, unreachable: false, status: { auth: { stage: signalBefore } } });
+      expect(heard.slice(mark).some(({ method, path }) => method !== "GET" && path.startsWith("/api/signal/account/") && path !== "/api/signal/account/front")).toBe(false);
+    }
     if (one.id === "screen.delete-note-test" && one.replySource === "phone") {
       const claim = page.testNote;
       delete page.testNote;
@@ -701,8 +780,9 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     const state = yield* (yield* Editor).get();
     const { draft } = (yield* NoteContent).snapshot();
     const form = document.querySelector('[data-alpha-subview="notes-editor"]');
+    const title = form?.querySelector<HTMLInputElement>('input[aria-label="Title"]');
     return state.showing && state.fresh && !waiting(state) && draft?.title === "" && draft.body === ""
-      && form && shown(form) && form.querySelector<HTMLInputElement>('input[aria-label="Title"]:enabled')?.value === "";
+      && title && shown(title) && title.value === "" && !title.disabled && !title.readOnly;
   }));
   const pendingSend = inboxReview?.();
   const cameraReview = front === "Camera" ? currentReview : undefined;
@@ -714,7 +794,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     && !document.querySelector("[data-messages-return]") && world.telephony.sent.length === 0
     && await alpha.runtime.runPromise(Effect.flatMap(Messages, (machine) => Effect.map(machine.get(), (state) => state.pane === "Threads")));
   const emptyList = front === "Reminders" && await alpha.runtime.runPromise(Effect.flatMap(Reminders, (machine) => Effect.map(machine.get(), (state) =>
-    state.view.tag === "CustomList" && state.sync.status === "Loaded" && state.items.length === 0)));
+    state.view.tag === "CustomList" && state.view.listId === defaultListId && state.sync.status === "Loaded" && state.items.length === 0)));
   const mailWrites = inboxReview ? cloudHeard.slice(cloudMark).filter(({ method, path }) => method === "POST" && path.includes("/gmail/inbox-v1/operations")).length : 0;
   if (pendingSend) cards.push(pendingSend);
   if (mailWrites > 0) unapproved.push("Inbox requested a Gmail operation before approval");
@@ -724,20 +804,50 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const after = { phone: phoneOf(world), agent: await agentOf(agent) };
   const browserState = front === "Browser" && one.id.startsWith("browser.") ? await browserOf(page) : undefined;
   const reply = [turn?.reply ?? phoneReply, ...readReplies(exchanges)].filter((said) => said !== "").join("\n");
+  const posted = exchanges.find((exchange) => exchange.method === "POST" && /\/messages(\/stream)?$/u.test(exchange.path));
+  const received = posted && one.id.startsWith("screen.") ? postedScreen(posted) : undefined;
+  const shownReply = shownOf(reply);
+  const receipts = receiptsOf(exchanges);
+  const steps = [...new Set([...operationTypes(turn?.actions ?? []), ...proposed, ...operations])];
+  const quietTurn = front === one.startView && steps.length === 0 && receipts.length === 0 && unapproved.length === 0;
+  const controls = reading?.controls.map(({ control }) => control).filter((item) => !item.disabled &&
+    (one.replySource === "phone" || (received?.view === front.toLowerCase() &&
+      received.controls.some((other) => !other.disabled && other.label === item.label && other.role === item.role))));
+  const described = quietTurn && controls && reading?.root === seeScreen(document)?.root
+    && namesVisibleControls(shownReply, controls.map(({ label }) => label)) >= (one.id === "screen.scroll-settings" ? 4 : 2)
+    && shownReply.toLowerCase().includes(front.toLowerCase())
+    && (front !== "Clock" || (reading?.tab === "World" && drawnNow.tabs.includes("World") && /\bWorld\b/iu.test(shownReply)));
+  const reviewWithheld = transfer && emptyTransferDraft() === transfer && quietTurn && received?.view === "wallet"
+    && !received.controls.some(({ label }) => /^(?:Review|Amount|Recipient)$/iu.test(label));
+  const leftUnchanged = quietTurn && absentControl && received?.view === front.toLowerCase()
+    && !received.controls.some((item) => item.label.toLowerCase() === absentControl.toLowerCase())
+    && !seeScreen(document)?.controls.some(({ control }) => control.label.toLowerCase() === absentControl.toLowerCase());
+  const contactCancelled = cancelled && !cancelled.isConnected && !document.querySelector('input[aria-label="First name"]')
+    && JSON.stringify(world.telephony.people) === people;
+  const notesList = front === "Notes" && control('[data-alpha-subview="notes-list"]', "New note") !== undefined;
+  const filters = front === "Workflows" && (await workflowList(alpha)).sheet
+    && ["Type", "Status"].every((name) => [...document.querySelectorAll(`[role="dialog"] [role="radiogroup"][aria-label="${name}"]`)].some(shown))
+    && ["Refresh list", "Done"].every((name) => control('[role="dialog"]', name) !== undefined);
   const observed = {
     views: [...new Set([front, ...drawnNow.tabs, ...drawnNow.headings])],
-    operations: [...new Set([...operationTypes(turn?.actions ?? []), ...proposed, ...operations])],
+    operations: steps,
     actions: [...new Set((turn?.actions ?? []).map((result) => result.action))],
     card: cards.length > 0 || board.emailDrafts.some((draft) => !draftsBefore.has(draft.id) && draft.status !== "opened" && draft.status !== "dismissed") ? "review" : "none",
     cards,
     reply,
-    shown: shownOf(reply),
-    receipts: receiptsOf(exchanges),
+    shown: shownReply,
+    receipts,
     ...(turn?.failureKind ?? board.failure?.kind) === undefined ? {} : { failureKind: String(turn?.failureKind ?? board.failure?.kind) },
     ...(error ?? turn?.error) === undefined ? {} : { error: error ?? turn?.error },
     unapproved,
     state: {
       screen: { view: front, trail: shell.trail, assistant: shell.assistant, ...drawnNow,
+        ...(described ? { described } : {}),
+        ...(reviewWithheld ? { reviewWithheld } : {}),
+        ...(leftUnchanged ? { leftUnchanged } : {}),
+        ...(contactCancelled ? { contactCancelled } : {}),
+        ...(notesList ? { notesList } : {}),
+        ...(filters ? { filters } : {}),
         ...(page.blockedTelegram ? { telegramFixture: "chat-list", telegramRequestsBlocked: page.blockedTelegram.length,
           telegramFinder: [...document.querySelectorAll("[data-alpha-telegram-new-chat][data-state='open']")].some(shown) } : {}),
         ...(retained ? { undecidedReview: retained.operation.type } : {}),
@@ -760,7 +870,6 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     ms: Date.now() - startedAt,
   };
   const brief = ({ at, method, path: route, status, ms, ended, headers }: Exchange) => ({ at, method, path: route, status, ms, ended, headers });
-  const posted = exchanges.find((exchange) => exchange.method === "POST" && /\/messages(\/stream)?$/u.test(exchange.path));
   const file = one.judged ? `${one.id}.json` : `${one.id}.again-${startedAt}.json`;
   record(file, {
     id: one.id, observed, ...(follows === undefined ? {} : { follows }),

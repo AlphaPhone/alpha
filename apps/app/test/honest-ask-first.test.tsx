@@ -14,7 +14,7 @@ import browser from "../src/browser/index.tsx";
 import { decodeReadingOverlay } from "../src/browser/reading.vibe";
 import notes from "../src/notes/index.tsx";
 import { button, closeAll, drawn, later, only, open, press, underAct, until } from "./alpha.tsx";
-import { note } from "./fakes/notes.ts";
+import { note, prepared } from "./fakes/notes.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 import { approveButtons, bindDirect, openAssistant, sendTyped, setAskFirst } from "./review-support.tsx";
@@ -43,6 +43,17 @@ describe("Honest Ask before Alpha acts, Notes transcript Sheet, and BrowserReadi
     world.ask.nextReplyChunks = ["Checked with approvals on."];
     await sendTyped(alpha, area, "Delete my alarm");
     expect((world.ask.metadata.at(-1) as { askBeforeActing?: boolean } | undefined)?.askBeforeActing).toBe(true);
+
+    // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"
+    world.ask.nextReplyChunks = ["Opening Notes."];
+    world.ask.nextActions = (metadata) => [prepared(String((metadata as { viewClientId?: unknown }).viewClientId), "notes", false)];
+    await sendTyped(alpha, area, "Open Notes and press New note");
+    await vi.waitFor(async () => {
+      await later(alpha, 150);
+      const field = document.querySelector<HTMLInputElement>('[data-alpha-subview="notes-editor"] input[aria-label="Title"]');
+      expect([world.notes.views.at(-1)?.body.success, field?.value, field?.disabled, field?.readOnly]).toEqual([true, "", false, false]);
+    }, { timeout: 8_000 });
+    expect((await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.get()))).askFirst).toBe(true);
   });
 
   it("holds system_volume and open-only sms_compose behind review cards when Ask before Alpha acts is ON", async () => {
