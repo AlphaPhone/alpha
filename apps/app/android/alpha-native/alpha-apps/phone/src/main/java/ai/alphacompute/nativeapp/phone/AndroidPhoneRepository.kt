@@ -534,32 +534,31 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
             CallLog.Calls.DATE,
             CallLog.Calls.DURATION,
         )
-        runCatching {
-            appContext.contentResolver.query(
-                CallLog.Calls.CONTENT_URI,
-                projection,
-                null,
-                null,
-                "${CallLog.Calls.DATE} DESC",
-            )?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(CallLog.Calls._ID)
-                val nameIdx = cursor.getColumnIndex(CallLog.Calls.CACHED_NAME)
-                val numIdx = cursor.getColumnIndex(CallLog.Calls.NUMBER)
-                val typeIdx = cursor.getColumnIndex(CallLog.Calls.TYPE)
-                val dateIdx = cursor.getColumnIndex(CallLog.Calls.DATE)
-                val durIdx = cursor.getColumnIndex(CallLog.Calls.DURATION)
-                var count = 0
-                while (cursor.moveToNext() && count < 60) {
-                    count += 1
-                    rows += RawCallLogRow(
-                        id = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else count.toString(),
-                        cachedName = if (nameIdx >= 0) cursor.getString(nameIdx) else null,
-                        number = if (numIdx >= 0) cursor.getString(numIdx).orEmpty() else "",
-                        callType = if (typeIdx >= 0) cursor.getInt(typeIdx) else CallLog.Calls.INCOMING_TYPE,
-                        dateEpochMs = if (dateIdx >= 0) cursor.getLong(dateIdx) else System.currentTimeMillis(),
-                        durationSec = if (durIdx >= 0) cursor.getLong(durIdx) else 0L,
-                    )
-                }
+        val cursor = appContext.contentResolver.query(
+            CallLog.Calls.CONTENT_URI,
+            projection,
+            null,
+            null,
+            "${CallLog.Calls.DATE} DESC",
+        ) ?: return null
+        cursor.use {
+            val idIdx = cursor.getColumnIndex(CallLog.Calls._ID)
+            val nameIdx = cursor.getColumnIndex(CallLog.Calls.CACHED_NAME)
+            val numIdx = cursor.getColumnIndex(CallLog.Calls.NUMBER)
+            val typeIdx = cursor.getColumnIndex(CallLog.Calls.TYPE)
+            val dateIdx = cursor.getColumnIndex(CallLog.Calls.DATE)
+            val durIdx = cursor.getColumnIndex(CallLog.Calls.DURATION)
+            var count = 0
+            while (count < 60 && cursor.moveToNext()) {
+                count += 1
+                rows += RawCallLogRow(
+                    id = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else count.toString(),
+                    cachedName = if (nameIdx >= 0) cursor.getString(nameIdx) else null,
+                    number = if (numIdx >= 0) cursor.getString(numIdx).orEmpty() else "",
+                    callType = if (typeIdx >= 0) cursor.getInt(typeIdx) else CallLog.Calls.INCOMING_TYPE,
+                    dateEpochMs = if (dateIdx >= 0) cursor.getLong(dateIdx) else System.currentTimeMillis(),
+                    durationSec = if (durIdx >= 0) cursor.getLong(durIdx) else 0L,
+                )
             }
         }
         return PhoneProviderMappers.mapCallLogs(rows, contacts, System.currentTimeMillis())

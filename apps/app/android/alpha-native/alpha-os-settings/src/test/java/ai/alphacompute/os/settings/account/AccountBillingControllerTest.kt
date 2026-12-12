@@ -5,10 +5,12 @@ import ai.alphacompute.os.settings.bridge.CorePluginReply
 import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,7 +28,7 @@ class AccountBillingControllerTest {
         ))
         override val residentSession = MutableStateFlow<ResidentSession?>(session(1))
 
-        var signInHandler: (String, String) -> String? = { _, _ -> null }
+        var signInHandler: suspend (String, String) -> String? = { _, _ -> null }
         var agentHandler: (String, String, String?) -> SettingsBrokerReply = { _, _, _ ->
             SettingsBrokerReply(status = 404, body = "{}")
         }
@@ -137,10 +139,8 @@ class AccountBillingControllerTest {
         }
     }
 
-    @Test
-    fun refreshLoadsProfileBillingPlansInvoicesReferralsGoogleAndResidentOwner() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val bridge = FakeSettingsPlatformBridge().apply {
+    private fun populatedAccountBridge(): FakeSettingsPlatformBridge {
+        return FakeSettingsPlatformBridge().apply {
             signInHandler = { method, _ ->
                 if (method == "status") {
                     """{"ok":true,"signedIn":true,"credentialId":"cred-1","account":{"signedIn":true,"userId":"user-1","organizationId":"org-1","credentialId":"cred-1","keyExpiresAt":1900000000000}}"""
@@ -188,10 +188,14 @@ class AccountBillingControllerTest {
                 }
             }
         }
+    }
 
+    @Test
+    fun refreshLoadsProfileBillingPlansInvoicesReferralsGoogleAndResidentOwner() = runTest {
+        val bridge = populatedAccountBridge()
         val controller = AccountBillingController(
             bridge = bridge,
-            dispatcher = dispatcher,
+            dispatcher = StandardTestDispatcher(testScheduler),
             idempotencyKeyProvider = { "idem-1" },
         )
         controller.refresh()
@@ -1006,6 +1010,130 @@ class AccountBillingControllerTest {
         advanceUntilIdle()
         assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
         assertEquals("owner-2", controller.state.value.residentOwner?.id)
+        controller.close()
+    }
+
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+    @Test
+    fun parkedTaskClearsCloudDetailsOnSignOutBeforeOrAfterResidentLoss() = runTest {
+        for (signOutFirst in listOf(true, false)) {
+            val bridge = populatedAccountBridge()
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            controller.start()
+            advanceUntilIdle()
+            controller.updateAgentGoogleConsent(true, true, true)
+            advanceUntilIdle()
+            val loaded = controller.state.value
+            assertTrue(loaded.hubSummaryLine.contains("owner@alpha.test"))
+            assertTrue(loaded.agentDriveChangesAllowed)
+            assertNotNull(loaded.statusMessage)
+            val calls = bridge.recordedCloudCalls.size
+
+            val signedOut = """{"account":{"signedIn":false}}"""
+            if (signOutFirst) bridge.signInHandler = { _, _ -> signedOut }
+            bridge.residentSession.value = null
+            advanceUntilIdle()
+            if (!signOutFirst) {
+                assertTrue(controller.state.value.isSignedIn)
+                assertFalse(controller.state.value.agentConnected)
+                bridge.signInHandler = { _, _ -> signedOut }
+                controller.onActivityResumed()
+                advanceUntilIdle()
+            }
+
+            val cleared = controller.state.value
+            assertFalse(cleared.isSignedIn)
+            assertEquals("Sign in", cleared.hubStatusPill)
+            assertFalse(cleared.hubSummaryLine.contains("owner@alpha.test"))
+            assertNull(cleared.signIn.credentialId)
+            assertNull(cleared.residentOwner)
+            assertEquals(AgentRecoveryStatus.SIGNED_OUT, cleared.agentRecoveryStatus)
+            assertNull(cleared.plan)
+            assertNull(cleared.referral)
+            assertTrue(cleared.invoices.isEmpty() && cleared.offers.isEmpty() && cleared.googleAccounts.isEmpty())
+            assertFalse(cleared.agentGmailChangesAllowed || cleared.agentCalendarEditsAllowed || cleared.agentDriveChangesAllowed)
+            assertNull(cleared.statusMessage)
+            assertEquals(calls, bridge.recordedCloudCalls.size)
+            assertTrue(bridge.recordedLifecycleCalls.isEmpty())
+            controller.close()
+        }
+    }
+
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+    @Test
+    fun idleReplacementWithoutSignInEventRefreshesTheAccountAndResidentTogether() = runTest {
+        val bridge = populatedAccountBridge()
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        assertEquals("owner@alpha.test", controller.state.value.profile?.email)
+
+        bridge.signInHandler = { _, _ -> """{"account":{"signedIn":true,"credentialId":"next"}}""" }
+        bridge.agentHandler = { _, _, _ ->
+            SettingsBrokerReply(status = 200, body = """{"identity":{"id":"next"},"access":{"role":"OWNER","mode":"cloud"}}""")
+        }
+        bridge.cloudHandler = { _, route, _, _, _ ->
+            if (route == AccountBillingController.PATH_USER) {
+                SettingsBrokerReply(status = 200, body = """{"data":{"id":"next","email":"next@alpha.test"}}""")
+            } else SettingsBrokerReply(status = 404)
+        }
+        bridge.residentSession.value = bridge.session(2)
+        advanceUntilIdle()
+        val current = controller.state.value
+        assertEquals("next", current.signIn.credentialId)
+        assertEquals("next", current.residentOwner?.id)
+        assertEquals("next@alpha.test", current.profile?.email)
+        assertNull(current.plan)
+        assertTrue(current.googleAccounts.isEmpty())
+        assertEquals(listOf("restart"), bridge.recordedLifecycleCalls)
+        controller.close()
+    }
+
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+    @Test
+    fun ordinaryResumeDoesNotReloadAnUnchangedOrUnreadableAccountOrOverlapRefresh() = runTest {
+        val bridge = populatedAccountBridge()
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        val loaded = controller.state.value
+        val cloudCalls = bridge.recordedCloudCalls.size
+        val status = bridge.signInHandler
+        controller.onActivityResumed()
+        advanceUntilIdle()
+        val unreadable = listOf(
+            null, "broken", "{}", """{"ok":false,"signedIn":false}""",
+            """{"error":"unavailable"}""", """{"signedIn":true}""",
+        )
+        for (reply in unreadable) {
+            bridge.signInHandler = { _, _ -> reply }
+            controller.onActivityResumed()
+            advanceUntilIdle()
+            assertEquals(loaded, controller.state.value)
+        }
+        assertEquals(cloudCalls, bridge.recordedCloudCalls.size)
+        assertTrue(bridge.recordedLifecycleCalls.isEmpty())
+
+        val stale = CompletableDeferred<String>()
+        bridge.signInHandler = { _, _ -> stale.await() }
+        controller.onActivityResumed()
+        runCurrent()
+        val reads = bridge.recordedSignInCalls.size
+        val releaseRefresh = CompletableDeferred<Unit>()
+        bridge.signInHandler = { method, args ->
+            releaseRefresh.await()
+            status(method, args)
+        }
+        controller.refresh()
+        runCurrent()
+        controller.onActivityResumed()
+        runCurrent()
+        assertEquals(reads + 1, bridge.recordedSignInCalls.size)
+        releaseRefresh.complete(Unit)
+        advanceUntilIdle()
+        stale.complete("""{"signedIn":false}""")
+        advanceUntilIdle()
+        assertEquals(loaded, controller.state.value)
         controller.close()
     }
 

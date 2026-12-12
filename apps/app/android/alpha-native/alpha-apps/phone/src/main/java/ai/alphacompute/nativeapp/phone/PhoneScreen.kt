@@ -156,6 +156,8 @@ internal fun PhoneScreen(
     onToggleSpeaker: () -> Unit,
     onAnswerCall: () -> Unit = {},
     onEndCall: () -> Unit,
+    callLogAsked: Boolean,
+    onCallLogAction: (RecentsNotice) -> Unit,
     onRequestPermissions: () -> Unit = {},
     onTogglePlayVoicemail: (VoicemailEntry) -> Unit = {},
     onSeekVoicemail: (String, Long) -> Unit = { _, _ -> },
@@ -353,8 +355,9 @@ internal fun PhoneScreen(
                 contacts = uiState.contacts,
                 blockedNumbers = uiState.blockedNumbers,
                 searchQuery = uiState.searchQuery,
-                hasCallLogPermission = uiState.permissions.readCallLog,
-                onRequestPermissions = onRequestPermissions,
+                recentsSource = uiState.recentsSource,
+                callLogAsked = callLogAsked,
+                onCallLogAction = onCallLogAction,
                 expandedRecentId = uiState.expandedRecentId,
                 onToggleExpand = { id ->
                     onToggleExpandRecent(id)
@@ -548,8 +551,9 @@ private fun RecentsTab(
     contacts: List<ContactEntry>,
     blockedNumbers: List<BlockedNumberEntry>,
     searchQuery: String,
-    hasCallLogPermission: Boolean,
-    onRequestPermissions: () -> Unit,
+    recentsSource: PhoneDataSource,
+    callLogAsked: Boolean,
+    onCallLogAction: (RecentsNotice) -> Unit,
     expandedRecentId: String?,
     onToggleExpand: (String) -> Unit,
     onRecentRowDrawn: (MountedRecentRow, DrawnRecentRow?) -> Unit,
@@ -564,54 +568,29 @@ private fun RecentsTab(
 ) {
     val context = LocalContext.current
     val grouped = remember(recents, searchQuery) { recentCallGroups(recents, searchQuery) }
+    val notice = recentsNotice(recentsSource, callLogAsked, searchQuery, grouped.isNotEmpty())
 
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
     ) {
-        if (!hasCallLogPermission && searchQuery.isBlank()) {
-            item(key = "recents-perm-row") {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Allow Call Log access to show recent calls",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onRequestPermissions) {
-                            Text("Allow")
-                        }
-                    }
-                }
-            }
-        }
-        if (grouped.isEmpty()) {
-            item(key = "recents-empty") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 48.dp),
-                    contentAlignment = Alignment.Center,
+        if (notice != null) {
+            item(key = "recents-notice") {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = if (searchQuery.isBlank()) "No recent calls" else "No matching calls",
+                        text = notice.message,
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    notice.action?.let { label ->
+                        TextButton(onClick = { onCallLogAction(notice) }) { Text(label) }
+                    }
                 }
             }
+            return@LazyColumn
         }
         grouped.forEach { (group, entries) ->
             item(key = "header-$group") {
@@ -833,7 +812,7 @@ private fun RecentsTab(
                                         Text(RECENT_CONTACT_LABEL, style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
-                            } else if (hasCallLogPermission && entry.phoneNumber.isNotBlank()) {
+                            } else if (entry.phoneNumber.isNotBlank()) {
                                 item(key = "act-contact") {
                                     val source = ContactDraftSource.Recent(entry.id, entry.phoneNumber)
                                     FilledTonalButton(

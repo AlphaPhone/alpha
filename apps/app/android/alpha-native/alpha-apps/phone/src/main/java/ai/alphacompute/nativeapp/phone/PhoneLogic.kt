@@ -9,6 +9,7 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.io.ByteArrayOutputStream
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +40,34 @@ internal val String.hasRoomForDialDigit: Boolean get() = length < 16
 enum class PhoneDataSource {
     SYSTEM_PROVIDER,
     PERMISSION_REQUIRED,
+    LOADING,
+    FAILED,
+}
+
+// spec/app/phone/index.md, "Story: See my recent calls", "Story: Give Alpha the call log"
+internal enum class RecentsNotice(val message: String, val action: String? = null) {
+    ALLOW("Allow Call Log access to show recent calls", "Allow"),
+    SETTINGS("Allow Call Log access to show recent calls", "Open Settings"),
+    LOADING("Loading call history…"),
+    RETRY("Couldn’t load calls", "Retry call history"),
+    EMPTY("No recent calls"),
+    NO_MATCHES("No matching calls"),
+}
+
+internal fun recentsNotice(
+    source: PhoneDataSource,
+    asked: Boolean,
+    searchQuery: String,
+    hasRows: Boolean,
+): RecentsNotice? = when (source) {
+    PhoneDataSource.PERMISSION_REQUIRED -> if (asked) RecentsNotice.SETTINGS else RecentsNotice.ALLOW
+    PhoneDataSource.LOADING -> RecentsNotice.LOADING
+    PhoneDataSource.FAILED -> RecentsNotice.RETRY
+    PhoneDataSource.SYSTEM_PROVIDER -> when {
+        hasRows -> null
+        searchQuery.isBlank() -> RecentsNotice.EMPTY
+        else -> RecentsNotice.NO_MATCHES
+    }
 }
 
 enum class CallDirection {
@@ -137,7 +166,8 @@ data class PhoneUiState(
     val recents: List<CallLogEntry> = emptyList(),
     val voicemails: List<VoicemailEntry> = emptyList(),
     val contactsSource: PhoneDataSource = PhoneDataSource.PERMISSION_REQUIRED,
-    val recentsSource: PhoneDataSource = PhoneDataSource.PERMISSION_REQUIRED,
+    val recentsSource: PhoneDataSource = PhoneDataSource.LOADING,
+    val providerRead: Long? = null,
     val voicemailSource: PhoneDataSource = PhoneDataSource.PERMISSION_REQUIRED,
     val voicemailPlayback: VoicemailPlaybackState = VoicemailPlaybackState(),
     val blockedNumbers: List<BlockedNumberEntry> = emptyList(),
@@ -151,6 +181,11 @@ data class PhoneUiState(
     val newContactDraft: NewContactDraft? = null,
     val activeCall: ActiveCallState? = null,
 )
+
+internal fun PhoneUiState.acceptsRecentsAction(notice: RecentsNotice, asked: Boolean): Boolean =
+    selectedTab == PhoneTab.RECENTS && contactDetail == null && newContactDraft == null &&
+        !showBlockedNumbersSheet && activeCall == null && notice.action != null &&
+        recentsNotice(recentsSource, asked, searchQuery, recents.isNotEmpty()) == notice
 
 internal fun PhoneUiState.expandedRecentContact(target: RecentContactTarget): ContactEntry? {
     if (selectedTab != PhoneTab.RECENTS || expandedRecentId != target.recentId) return null
@@ -378,6 +413,37 @@ class PhoneStore(
     val uiState: StateFlow<PhoneUiState> = _uiState.asStateFlow()
 
     private var nextContactVisit = 0L
+    private val nextRead = AtomicLong()
+
+    private fun PhoneUiState.clearRecents() = copy(
+        recents = emptyList(),
+        recentsSource = PhoneDataSource.LOADING,
+        expandedRecentId = null,
+    )
+
+    internal fun beginProviderRead(): Long {
+        val ticket = nextRead.incrementAndGet()
+        _uiState.update { it.clearRecents().copy(providerRead = ticket) }
+        return ticket
+    }
+
+    internal fun leavePhone() {
+        _uiState.update { state ->
+            state.clearRecents().copy(
+                providerRead = null,
+                searchQuery = if (state.selectedTab == PhoneTab.RECENTS) "" else state.searchQuery,
+            )
+        }
+    }
+
+    private fun PhoneUiState.switchTab(tab: PhoneTab): PhoneUiState {
+        if (tab == selectedTab) return this
+        return clearRecents().copy(
+            selectedTab = tab,
+            contactDetail = null,
+            providerRead = if (tab == PhoneTab.RECENTS && providerRead != null) nextRead.incrementAndGet() else providerRead,
+        )
+    }
 
     fun discardRevokedRows() {
         val perms = systemProvider.permissionsSnapshot()
@@ -398,7 +464,8 @@ class PhoneStore(
                 contactsSource = if (lostContacts) PhoneDataSource.PERMISSION_REQUIRED else state.contactsSource,
                 expandedRecentId = null,
                 recents = emptyList(),
-                recentsSource = if (lostCalls) PhoneDataSource.PERMISSION_REQUIRED else state.recentsSource,
+                recentsSource = if (!perms.readCallLog) PhoneDataSource.PERMISSION_REQUIRED else PhoneDataSource.LOADING,
+                providerRead = if (lostCalls && state.providerRead != null) nextRead.incrementAndGet() else state.providerRead,
                 voicemails = emptyList(),
                 voicemailPlayback = VoicemailPlaybackState(),
                 voicemailSource = if (lostVoicemail) PhoneDataSource.PERMISSION_REQUIRED else state.voicemailSource,
@@ -406,27 +473,45 @@ class PhoneStore(
         }
     }
 
-    /**
-     * Queries real Android `ContactsContract`, `CallLog.Calls`, `VoicemailContract`,
-     * and `BlockedNumberContract` providers.
-     * Uses real system records whenever permissions are granted (including empty
-     * results on a fresh device) and reports `PERMISSION_REQUIRED` when ungranted.
-     */
-    fun refreshFromSystemProviders() {
+    /** An answer can arrive after a newer read, a tab change or a trip to Settings. */
+    fun refreshFromSystemProviders(ticket: Long = beginProviderRead()) {
+        val requested = uiState.value
+        if (requested.providerRead != ticket) return
         val perms = systemProvider.permissionsSnapshot()
         val sysContacts = if (perms.readContacts) systemProvider.readSystemContacts().orEmpty() else null
         val activeContacts = sysContacts.orEmpty()
 
-        val sysCallLogs = if (perms.readCallLog) systemProvider.readSystemCallLogs(activeContacts).orEmpty() else null
+        val sysCallLogs = if (requested.selectedTab == PhoneTab.RECENTS && perms.readCallLog) {
+            try {
+                systemProvider.readSystemCallLogs(activeContacts)
+            } catch (_: RuntimeException) {
+                null
+            }
+        } else null
         val sysVoicemails = systemProvider.readSystemVoicemails(activeContacts)
         val blocked = blockedNumbersStore.readBlockedNumbers()
         val canSystemBlock = blockedNumbersStore.canUseSystemBlocking()
-        if (perms != systemProvider.permissionsSnapshot() || (sysVoicemails != null && !systemProvider.canReadVoicemail())) {
+        val current = systemProvider.permissionsSnapshot()
+        if (uiState.value.providerRead != ticket) return
+        if (perms != current || (sysVoicemails != null && !systemProvider.canReadVoicemail())) {
             discardRevokedRows()
+            _uiState.update { state ->
+                if (state.providerRead != ticket) state else state.clearRecents().copy(
+                    permissions = current,
+                    recentsSource = when {
+                        !current.readCallLog -> PhoneDataSource.PERMISSION_REQUIRED
+                        !perms.readCallLog -> PhoneDataSource.LOADING
+                        else -> PhoneDataSource.FAILED
+                    },
+                    providerRead = if (!perms.readCallLog && current.readCallLog) nextRead.incrementAndGet() else ticket,
+                )
+            }
             return
         }
 
         _uiState.update { state ->
+            if (state.providerRead != ticket) return@update state
+            val calls = sysCallLogs.takeIf { state.selectedTab == PhoneTab.RECENTS }
             state.copy(
                 permissions = perms,
                 contacts = activeContacts,
@@ -435,10 +520,15 @@ class PhoneStore(
                         it.id == detail.contact.id && PhoneBlockingUtils.numbersMatch(it.phoneNumber, detail.contact.phoneNumber)
                     }?.let { detail.copy(contact = it) }
                 },
-                expandedRecentId = state.expandedRecentId?.takeIf { id -> sysCallLogs?.any { it.id == id } == true },
+                expandedRecentId = state.expandedRecentId?.takeIf { id -> calls?.any { it.id == id } == true },
                 contactsSource = if (sysContacts != null) PhoneDataSource.SYSTEM_PROVIDER else PhoneDataSource.PERMISSION_REQUIRED,
-                recents = sysCallLogs.orEmpty(),
-                recentsSource = if (sysCallLogs != null) PhoneDataSource.SYSTEM_PROVIDER else PhoneDataSource.PERMISSION_REQUIRED,
+                recents = calls.orEmpty(),
+                recentsSource = when {
+                    state.selectedTab != PhoneTab.RECENTS -> PhoneDataSource.LOADING
+                    !perms.readCallLog -> PhoneDataSource.PERMISSION_REQUIRED
+                    calls == null -> PhoneDataSource.FAILED
+                    else -> PhoneDataSource.SYSTEM_PROVIDER
+                },
                 voicemails = sysVoicemails.orEmpty(),
                 voicemailPlayback = state.voicemailPlayback.takeIf { play ->
                     play.voicemailId == null || sysVoicemails?.any { it.id == play.voicemailId } == true
@@ -451,7 +541,7 @@ class PhoneStore(
     }
 
     fun selectTab(tab: PhoneTab) {
-        _uiState.update { state -> state.copy(selectedTab = tab, contactDetail = state.contactDetail.takeIf { state.selectedTab == tab }) }
+        _uiState.update { it.switchTab(tab) }
     }
 
     fun selectTabByName(tabName: String?) {
@@ -509,7 +599,7 @@ class PhoneStore(
 
     private fun showDialInput(cleaned: String): Boolean {
         if (cleaned.isEmpty()) return false
-        _uiState.update { it.copy(selectedTab = PhoneTab.KEYPAD, dialInput = cleaned, contactDetail = null) }
+        _uiState.update { it.switchTab(PhoneTab.KEYPAD).copy(dialInput = cleaned, contactDetail = null) }
         return true
     }
 
@@ -593,9 +683,7 @@ class PhoneStore(
         _uiState.update { state ->
             if (!stillDrawn(state)) return@update state
             val number = contactDraftNumber(state, source) ?: return@update state
-            state.copy(
-                selectedTab = PhoneTab.CONTACTS,
-                expandedRecentId = null,
+            state.switchTab(PhoneTab.CONTACTS).copy(
                 newContactDraft = NewContactDraft(visit = visit, phone = T9DialMatcher.formatDialNumber(number.trim())),
             )
         }
@@ -708,7 +796,7 @@ class PhoneStore(
                     else -> state
                 }
             }
-            refreshFromSystemProviders()
+            uiState.value.providerRead?.let { refreshFromSystemProviders(it) }
             return
         }
 
@@ -789,9 +877,16 @@ class PhoneStore(
             return
         }
 
-        if (snapshot.permissions.readContacts && !systemProvider.permissionsSnapshot().readContacts) return
+        val current = systemProvider.permissionsSnapshot()
+        if ((snapshot.permissions.readContacts && !current.readContacts) ||
+            (snapshot.permissions.readCallLog && !current.readCallLog)
+        ) {
+            discardRevokedRows()
+            return
+        }
         _uiState.update { state ->
-            if (state.recents.none { it === target } || state.contacts !== snapshot.contacts ||
+            if (state.providerRead != snapshot.providerRead || state.recents.none { it === target } ||
+                state.contacts !== snapshot.contacts ||
                 state.blockedNumbers != snapshot.blockedNumbers || state.voicemails != snapshot.voicemails
             ) return@update state
             val mergedContacts = if (resolvedContact != null && state.contacts.none { it.id == resolvedContact.id }) {
@@ -1017,13 +1112,15 @@ object PhoneContextBuilder {
             screen = tabKey,
             summary = "Phone ${state.selectedTab.label}",
             sensitive = false,
-            metadata = mapOf(
-                "tab" to tabKey,
-                "contactCount" to state.contacts.size.toString(),
-                "recentCount" to state.recents.size.toString(),
-                "voicemailCount" to state.voicemails.size.toString(),
-                "blockedCount" to state.blockedNumbers.size.toString(),
-            ),
+            metadata = buildMap {
+                put("tab", tabKey)
+                put("contactCount", state.contacts.size.toString())
+                if (state.selectedTab == PhoneTab.RECENTS && state.recentsSource == PhoneDataSource.SYSTEM_PROVIDER) {
+                    put("recentCount", state.recents.size.toString())
+                }
+                put("voicemailCount", state.voicemails.size.toString())
+                put("blockedCount", state.blockedNumbers.size.toString())
+            },
         )
     }
 }
