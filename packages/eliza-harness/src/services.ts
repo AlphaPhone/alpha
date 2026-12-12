@@ -1,5 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import fs from "node:fs";
 import http, { type ServerResponse } from "node:http";
 import https from "node:https";
@@ -234,17 +234,6 @@ function exchange(url: string, init: { method?: string; headers?: Record<string,
   });
 }
 
-/** Wait until `url` answers 200: a service that has only just bound its port may take a connection and never answer it. */
-async function answering(url: string, gone: () => string | undefined, timeoutMs = STARTUP_DEADLINE_MS) {
-  const deadline = Date.now() + timeoutMs;
-  while (!(await exchange(url, { within: 2_000 }).then((answer) => answer.status === 200, () => false))) {
-    const why = gone();
-    if (why !== undefined) throw new Error(why);
-    if (Date.now() > deadline) throw new Error(`${url} did not answer 200 within ${timeoutMs}ms`);
-    await Effect.runPromise(Effect.sleep(100));
-  }
-}
-
 export async function said<A>(url: string, init?: Parameters<typeof exchange>[1]): Promise<A> {
   const answer = await exchange(url, init);
   if (answer.status < 200 || answer.status >= 300) throw new Error(`${url} answered ${answer.status} ${answer.text}`);
@@ -292,16 +281,25 @@ export async function awaitChildService(
   url: string,
   label: string,
   output: () => string,
+  agentEpoch?: number,
 ): Promise<void> {
-  let stopped: string | undefined;
-  child.once("close", (code, signal) => {
-    children.delete(child);
-    stopped = `${label} stopped with ${signal ?? code}: ${output()}`;
-  });
-  await answering(
-    url,
-    () => stopped ?? (child.exitCode !== null || child.signalCode !== null ? `${label} stopped with ${child.signalCode ?? child.exitCode}: ${output()}` : undefined),
-  );
+  child.once("close", () => children.delete(child));
+  const health = agentEpoch === undefined ? undefined : Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({
+    ready: Schema.Literal(true), runtime: Schema.Literal("ok"), agentState: Schema.Literal("running"), epoch: Schema.Literal(agentEpoch),
+  })));
+  const deadline = Date.now() + STARTUP_DEADLINE_MS;
+  while (Date.now() < deadline) {
+    const answer = await exchange(url, { within: 2_000 }).catch(() => undefined);
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`${label} stopped with ${child.signalCode ?? child.exitCode}: ${output()}`);
+    }
+    if (answer?.status === 200) {
+      if (health && health(answer.text)._tag === "None") throw new Error("GET /api/health returned HTTP 200 without the expected agent launch");
+      return;
+    }
+    await Effect.runPromise(Effect.sleep(100));
+  }
+  throw new Error(`${url} did not answer 200 within ${STARTUP_DEADLINE_MS}ms`);
 }
 
 async function served(secrets: string, args: readonly string[], origin: string, keys: Readonly<Record<string, string>> = {}) {
@@ -673,10 +671,11 @@ export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, ch
   children.add(child);
   let errors = "";
   child.stderr.setEncoding("utf8").on("data", (text: string) => { errors = appendRing(errors, text); });
-  child.stdin.end(`${JSON.stringify({ version: 1, token, epoch: Date.now(), credential: { version: 1, value: key.token }, storageKey })}\n`);
+  const epoch = randomInt(1, 2 ** 48);
+  child.stdin.end(`${JSON.stringify({ version: 1, token, epoch, credential: { version: 1, value: key.token }, storageKey })}\n`);
   const origin = `http://127.0.0.1:${port}`;
   try {
-    await awaitChildService(child, `${origin}/api/health`, "the agent", () => errors);
+    await awaitChildService(child, `${origin}/api/health`, "the agent", () => errors, epoch);
   } catch (cause) {
     await ended(child);
     throw cause;

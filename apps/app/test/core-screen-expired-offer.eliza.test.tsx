@@ -1,31 +1,19 @@
 // @vitest-environment happy-dom
 import { expect, it } from "vitest";
-import { ConversationRecord } from "@elizaos/agent";
-import { Schema } from "effect";
 import { attachCoreScreen } from "../src/assistant/core-screen.vibe";
-import { elizaOwner, enrolledPhone, onScreen } from "./eliza/conversation.ts";
-import { type Exchange, forward } from "./eliza/forward.ts";
+import { createResidentConversation, elizaOwner, onScreen } from "./eliza/conversation.ts";
+import { forward } from "./eliza/forward.ts";
 import { plugIn } from "./fakes/phone.ts";
 import { plugins } from "./fakes/plugins.ts";
 
 const resident = elizaOwner("core-screen-expired-offer");
 
-async function createConversation(agent: ReturnType<typeof forward>) {
-  const created = await agent(new Request("http://agent.phone/api/conversations", {
-    method: "POST", headers: { "content-type": "application/json" }, body: "{}",
-  }));
-  return Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }))(await created.json()).conversation;
-}
-
 it('Reports expired screen actions and reviews Core cannot show (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const mine = resident();
-  const { world } = enrolledPhone();
-  const exchanges: Exchange[] = [];
-  const route = forward(mine.agent.origin, mine.agent.token, exchanges);
   let lease = crypto.randomUUID();
   let current = true;
   let blocked: "proposal" | "preparation" | "presentation" | undefined;
-  const agent: typeof route = async (request) => {
+  const { world, exchanges, agent, conversation } = await createResidentConversation(mine, (route) => async (request) => {
     const response = await route(request);
     if (response.ok && new URL(request.url).pathname === "/api/client-devices/proposals") {
       if (blocked === undefined) current = false;
@@ -35,8 +23,7 @@ it('Reports expired screen actions and reviews Core cannot show (spec/app/assist
       }
     }
     return response;
-  };
-  const conversation = await createConversation(agent);
+  });
   let sendEvent: ((name: string, value: unknown) => void) | undefined;
   let layout = "Grid view";
   const actions: unknown[] = [];
