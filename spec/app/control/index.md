@@ -123,6 +123,7 @@ pure val tierValues = Set(TierNone, TierAccessibility, TierPrivileged)
 pure val snapIdValues = Set(0, 1, 2)
 pure val readbackSnapIdValues = Set(0, 1, 2)
 pure val targetVerifiedValues = Set(false, true)
+pure val currentPauseValues = Set(false, true)
 pure val appIdValues = Set(0, 1, 2)
 pure val leaseIdValues = Set(1, 2)
 pure val opIdValues = Set(1, 2)
@@ -342,6 +343,11 @@ app's resulting screen was observed. A tap at coordinates cannot stand in
 for a named press. If the phone cannot confirm the press and its new screen,
 it reports uncertainty and waits for a fresh observation.
 
+An interrupted or timed-out named command retires just its pending
+operation. The deadline is ten seconds or the remaining lease time,
+whichever comes first. Expiry wins over a late receipt. A new request
+cannot inherit an old receipt, even when the same app is still open.
+
 ```quint
 pure def canFinish(c: ControlState, opId: int, verdict: ExecutionOutcome, readbackSnapId: int, targetVerified: bool, by: Actor): bool =
   by == Phone and c.pending.active and c.pending.pendingId == opId and readbackSnapId >= 0
@@ -411,7 +417,11 @@ pure def readback(c: ControlState, opId: int, snapId: int, appId: int, targetKin
 
 A headless grant never becomes a visible one: pausing a virtual-display job
 releases its display and revokes its lease, so after the owner's takeover the
-agent acts again only under a fresh grant.
+agent acts again only under a fresh grant. Each pause has a unique identifier.
+The owner's Resume action must carry the identifier shown for that pause.
+A newer pause, a new grant, Stop, a native interrupt or a successful Resume
+invalidates the old identifier. The model's `currentPause` records whether the
+submitted identifier matches the active pause.
 
 ```quint
 pure def canPauseForTakeover(c: ControlState, reason: TakeoverReason, by: Actor): bool =
@@ -433,11 +443,11 @@ pure def pauseForTakeover(c: ControlState, reason: TakeoverReason, by: Actor): C
     out: pauseOut.concat(vdOut),
   }
 
-pure def canResumeAfterTakeover(c: ControlState, by: Actor): bool =
-  by == Owner and c.takeover != TakeoverNone and not(c.pending.active) and not(c.needsReconcile)
+pure def canResumeAfterTakeover(c: ControlState, currentPause: bool, by: Actor): bool =
+  by == Owner and currentPause and not(c.killed) and c.takeover != TakeoverNone and not(c.pending.active) and not(c.needsReconcile)
     and not(screenProtected(c.foreground.protection)) and c.foreground.targetKind != BlockedApp
 
-pure def resumeAfterTakeover(c: ControlState, by: Actor): ControlMoved =
+pure def resumeAfterTakeover(c: ControlState, currentPause: bool, by: Actor): ControlMoved =
   {
     state: { ...c, takeover: TakeoverNone },
     out: List(),
@@ -482,6 +492,7 @@ pure def killSwitch(c: ControlState, by: Actor): ControlMoved =
       } else { ...c.lease, mode: ModeForeground, displayId: 0 },
       pending: { ...c.pending, active: false },
       killed: true,
+      takeover: TakeoverNone,
     },
     out: List(HaltBridge({ reason: "kill_switch" }), ClearOverlay).concat(vdOut),
   }
@@ -558,7 +569,7 @@ pure def alwaysLeaseBounded(c: ControlState): bool =
 ```quint
 pure def stepKillSwitchHaltsImmediately(before: ControlState, via: str, after: ControlState, out: List[ControlEffect]): bool =
   (via == "killSwitch" implies (
-    after.killed and not(after.pending.active) and after.lease.status != LeaseActive
+    after.killed and after.takeover == TakeoverNone and not(after.pending.active) and after.lease.status != LeaseActive
       and after.lease.mode == ModeForeground and after.lease.displayId == 0
       and out.some(e => match e { | HaltBridge(_) => true | _ => false })
   ))
@@ -622,6 +633,11 @@ pure def lawVirtualDisplayRequiresPrivilegedTier(c: ControlState, displayId: int
 pure def lawUiCompletionRequiresObservedReadback(c: ControlState, opId: int, readbackSnapId: int): bool =
   (c.pending.active and requiresSnapshot(c.pending.op) and readbackSnapId <= c.pending.boundSnapId)
     implies not(canFinish(c, opId, OutcomeDone, readbackSnapId, true, Phone))
+
+pure def lawUnconfirmedTargetNeedsFreshObservation(c: ControlState, opId: int): bool =
+  val afterFinish = finish(c, opId, OutcomeUnconfirmed, 0, false, Phone).state
+  canFinish(c, opId, OutcomeUnconfirmed, 0, false, Phone) implies
+    (not(afterFinish.pending.active) and afterFinish.needsReconcile and not(canFinish(afterFinish, opId, OutcomeDone, c.foreground.snapId, true, Phone)))
 
 pure def lawNamedCompletionRequiresVerifiedTarget(c: ControlState, opId: int, readbackSnapId: int): bool =
   (c.pending.active and requiresVerifiedTarget(c.pending.op))
@@ -710,7 +726,7 @@ pure val eval_witness_canResumeAfterTakeover = (
   ("grantLease", 1, 1, 2, 4, 1, ModeVirtualDisplay, Owner),
   ("pauseForTakeover", TakeoverAuth, Phone),
   ("observe", 2, 1, AllowedApp, ScreenClear, Phone),
-  ("resumeAfterTakeover", Owner),
+  ("resumeAfterTakeover", true, Owner),
 )
 pure val eval_witness_canExpireLease = (
   ("setTier", TierPrivileged, Phone),

@@ -15,7 +15,8 @@ never the app that happened to be in front when the owner spoke.
 > As the owner, I want to see when Alpha asks to work in an app and while it
 > works there, to approve or dismiss its asking, to stop it at once, to be
 > asked again after I stopped it, and to be told when Alpha could not start
-> or stop.
+> or stop. The control indicator should never repeat what I typed, the
+> contents of the app, or the arguments of an action.
 
 ### The overlay holds the agent's control state as last read, the asking the owner dismissed, and one approval and one stop at a time
 
@@ -24,6 +25,11 @@ the steps used of the steps allowed, whether an operation is under way, and
 the app the agent last asked to work in, with when it asked ("" for none).
 The overlay holds no kill-switch of its own: what the agent asks after a
 Stop is shown like any other asking.
+
+The renderer receives the app, operation kind, protection state, lease
+and progress summaries. Screen nodes, screenshots, addresses, typed
+values, action arguments and raw receipts stay out of the indicator.
+Only a summary from the current lease may be shown.
 
 ```quint
 import read as R from "../../kit/read"

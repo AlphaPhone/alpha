@@ -7,7 +7,7 @@ Headless Core's loopback `AlphaSignalBridge` over `org.signal:libsignal-android`
 and `org.signal:libsignal-client` with a per-launch bearer token. The agent
 reads and searches chats, raises notices and proposes outgoing sends for owner
 review, and its `/api/signal/account/*` routes answer the phone's first-party
-Signal app (`ai.alphacompute.signal`). This spec holds what the phone and the
+split Signal app (`ai.alphacompute.native.signal`). This spec holds what the phone and the
 local bridge decide.
 
 ## Story: Link and use my Signal account on my phone
@@ -26,6 +26,20 @@ authenticated (`Authenticated`).
 ```quint
 pure def signalShowsChats(stage: str): bool = stage == "Authenticated"
 pure def lawSignalChatsNeedTheLink(stage: str): bool = signalShowsChats(stage) implies stage == "Authenticated"
+```
+
+### The split composer requires message text even when sending attachments
+
+The native composer asks for a caption before sending an attachment.
+It checks that the text contains a nonblank character and fits in 4,096
+UTF-16 code units before uploading anything. The same text limit applies
+when sending without an attachment.
+
+```quint
+pure def signalComposerReady(nonblank: bool, units: int): bool =
+  nonblank and units > 0 and units <= 4096
+pure def lawSignalSendNeedsBoundedText(nonblank: bool, units: int): bool =
+  signalComposerReady(nonblank, units) implies (nonblank and units >= 1 and units <= 4096)
 ```
 
 ### Signal says it is not on the phone while the agent answers that it has no Signal, instead of waiting for a link
@@ -72,27 +86,58 @@ pure def lawSignalSearchWaitsForTypingOnlyWhenTyped(query: str): bool =
 > As the owner, I want the Android `libsignal` loopback bridge to accept only
 > authenticated local requests from my resident agent, and I want every
 > agent-proposed Signal message to wait for my explicit approval before sending.
+> When I switch Alpha accounts, my linked chats stay with the account that
+> linked them, even when another agent starts immediately.
 
 ### The Android Signal bridge admits a request only from loopback with the matching per-launch bearer token
 
 Headless Core binds `AlphaSignalBridge` strictly on `127.0.0.1` and passes a
 fresh random bearer token to `AlphaLocalAgentRunner` for each launch. Any
-non-loopback request or missing or mismatched token is refused.
+non-loopback request or missing or mismatched token is refused. Each
+resident launch also checks that the same unlocked Android user and
+Alpha owner still hold the session. Changing identity or retiring a launch
+withdraws access. A late response from the previous launch is discarded.
+
+Each owner scope has a separate encrypted store and a separate Android
+Keystore key. The phone leaves an older store without a verified owner
+intact and requests a fresh link before showing chats.
 
 ```quint
-pure def signalBridgeAdmits(loopback: bool, tokenMatch: bool): bool = loopback and tokenMatch
-pure def lawSignalBridgeRequiresLoopbackAndToken(loopback: bool, tokenMatch: bool): bool =
-  signalBridgeAdmits(loopback, tokenMatch) implies (loopback and tokenMatch)
+pure def signalBridgeAdmits(loopback: bool, tokenMatch: bool, currentOwner: bool, liveLaunch: bool): bool =
+  loopback and tokenMatch and currentOwner and liveLaunch
+
+pure def lawSignalBridgeRequiresLoopbackAndToken(loopback: bool, tokenMatch: bool, currentOwner: bool, liveLaunch: bool): bool =
+  signalBridgeAdmits(loopback, tokenMatch, currentOwner, liveLaunch) implies (loopback and tokenMatch)
+
+pure def lawSignalRetiredLaunchLosesAccess(currentOwner: bool, liveLaunch: bool): bool =
+  (not(currentOwner) or not(liveLaunch)) implies not(signalBridgeAdmits(true, true, currentOwner, liveLaunch))
 ```
 
 ### An agent-proposed Signal send dispatches only after the owner explicitly approves a pending proposal
 
 Agent actions (`SIGNAL_SEND_MESSAGE`) create a pending review proposal instead
 of transmitting directly. Only an explicit owner approval of a pending proposal
-dispatches the encrypted Signal message; declining or leaving it pending sends
-nothing.
+dispatches the encrypted Signal message. Declining or leaving it pending
+sends nothing. An answer belongs to the proposal that was displayed.
+A replacement or a second tap while an answer is in flight cannot
+submit that answer again. Only a matching proposal id and an explicit
+`Delivered` for approval or `NotDelivered` for decline confirm the
+decision. A stale or uncertain receipt leaves the outcome unconfirmed.
+Editing a proposed message opens its chat with the proposed text and
+leaves the proposal pending. The owner can still decline or approve it.
+After rotation or a visit to another app, Signal verifies the linked
+identity again before showing chats or suppressing a foreground notice.
 
 ```quint
+pure def signalMayAnswer(currentProposal: bool, inFlight: bool): bool = currentProposal and not(inFlight)
+pure def signalAnswerConfirmed(sameId: bool, approved: bool, told: str): bool =
+  sameId and (if (approved) told == "Delivered" else told == "NotDelivered")
+pure def lawSignalRejectsLateApproval(currentProposal: bool, inFlight: bool): bool =
+  (not(currentProposal) or inFlight) implies not(signalMayAnswer(currentProposal, inFlight))
+pure def lawSignalDecisionNeedsReceipt(sameId: bool, approved: bool, told: str): bool =
+  signalAnswerConfirmed(sameId, approved, told) implies
+    (sameId and (told == "Delivered" or told == "NotDelivered") and ((told == "Delivered") == approved))
+
 pure def signalProposalDispatches(pending: bool, ownerApproved: bool): bool = pending and ownerApproved
 pure def lawSignalSendNeverAutoDispatches(pending: bool, ownerApproved: bool): bool =
   signalProposalDispatches(pending, ownerApproved) implies (pending and ownerApproved)

@@ -12,7 +12,9 @@ agent says of it is told as it is, including when nothing can be known.
 
 > As the owner, I want to choose an account and an asset, name a recipient
 > and an amount, see exactly what will be sent before I approve it, and
-> never have one approval sent twice.
+> never have one approval sent twice. On Android I confirm with device
+> authentication. If verification fails or is unavailable, or the review
+> changes or expires during the prompt, no approval goes out.
 
 ### A transfer is closed, being written, asked, opened for review, under review, stale or being decided
 

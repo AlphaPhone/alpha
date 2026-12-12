@@ -800,9 +800,12 @@ press **Cancel** for that exact opening through the owner's dismiss handler.
 It confirms after the preview clears on the same Phone Use visit and leaves
 the active profile and settings unchanged. The diff contents, Apply and
 restore stay with the owner. Sandboxed Play reports its visible install
-or removal controls and the state shown on the install button. These
-installation and removal controls stay with the owner. Ask Alpha can use
-Back from either uncovered page.
+or removal controls and the state shown on the install button. On Android 17
+the owner installs Google Play services followed by the Google Play Store.
+The phone checks the signed repository's compatibility requirements before
+downloading either package and verifies both packages before installation.
+Installation and removal stay with the owner. Ask Alpha can use Back from
+either uncovered page.
 Private setting values, package audit details and installation errors stay
 in native Settings.
 The native translucent Phone Use HUD offers **Expand HUD sheet** from
@@ -979,9 +982,12 @@ capture. Launch intents and voice use their regular prompt paths.
 The split fallback sheet answers an explicit screen read locally when it
 has no current screen description. The owner can still ask about an image
 or file they submit from the sheet. An explicit screen read from a new
-launch does not send attachments staged in an earlier visit. A new launch
-with no foreground context clears an earlier app label. Typing, voice and
-sharing within the sheet keep the context that belongs to that interaction.
+launch does not send attachments staged in an earlier visit. Each new launch
+replaces the previous app or page. Leaving the foreground retires the
+automatic page context while preserving the owner’s draft and explicit
+shares. Before posting or retrying a request that needs the page, the sheet
+checks that the selected page, owner and See screen consent still match.
+If any changed, the request stops.
 When the signed standalone Assistant is in front and See screen is on, an
 explicit request can name its current public navigation controls locally.
 **Press Threads** opens its actual drawer and **Press Close threads**

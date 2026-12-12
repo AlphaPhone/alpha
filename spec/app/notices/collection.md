@@ -347,7 +347,9 @@ pure def stepARestartKeepsTheConsent(before: Collection, via: str, after: Collec
 
 > As the owner, I want to choose which apps Alpha may collect from and
 > which may show previews, and decide whether to keep a short history
-> without notification text.
+> without notification text. In native Settings I review the exact change
+> before enabling collection, previews or history, resuming collection,
+> or clearing history. Leaving or changing accounts cancels that review.
 
 ### A Settings visit holds the native policy revision, app choices and text-free history
 
@@ -391,7 +393,11 @@ pure def policyReady(c: Collection): bool =
 
 Alpha retires a visit when it is covered, leaves the foreground or changes
 owner. A return reads a fresh policy. Neither an old read nor an unknown
-outcome is displayed as a policy change.
+outcome is displayed as a policy change. The separate Android Settings
+app accepts a complete reply with a nonblank revision. A failed or
+incomplete read leaves the switches unavailable until a fresh read.
+The history view shows only the app, event and time. The listener checks
+the current owner and the reviewed revision when applying a change.
 
 ```quint
 pure def canPolicyVisit(c: Collection, here: bool, by: O::Actor): bool = by == O::Phone and here != c.panel.here

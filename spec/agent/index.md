@@ -24,6 +24,9 @@ then `check`).
 > calendar, mail, notes, files, workflows, maps and browser, to hold my own
 > Slack and Telegram accounts, to remember our conversation when it
 > restarts, and to be reachable from the page only where the page needs it.
+> My local conversations, widget summaries and Google permissions stay
+> with my account. A reply from a previous account or a previous agent
+> process cannot appear in my current session.
 
 ### The agent is Alpha, made by Alpha Compute, with a system prompt
 
