@@ -39,18 +39,15 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
     private val placements = PhotoPlacements { currentScreen() }
     private val frames = PhotosScreenFrames()
-    private val mounted = MutableStateFlow<PhotosScreenFrame?>(null)
     private var displayed: PhotosUiState? = null
     private var visit: Any? = null
     private lateinit var contextPublisher: AlphaContextPublisher
@@ -241,20 +238,20 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         }
         val frame = frames.capture(state, placements.visible())
         screenRendered(frame)
-        mounted.value = frame
         return frame
     }
 
     override fun describeScreen(state: PhotosScreenFrame) = store.photosScreenSurface(state, ::openInfoSheet) { expected, shown ->
-        val foreground = visit
-        fun confirmed(live: PhotosUiState, drawn: PhotosScreenFrame?): Boolean? {
-            if (foreground == null || visit !== foreground) return false
+        val foreground = visit ?: return@photosScreenSurface null
+        while (visit === foreground) {
+            val live = store.uiState.value
             if (live !== expected && !(expected.isLoadingExif && !live.isLoadingExif &&
-                live == expected.copy(isLoadingExif = false, activeExif = live.activeExif))) return false
-            return true.takeIf { drawn != null && drawn.state === live && shown(drawn) }
+                live == expected.copy(isLoadingExif = false, activeExif = live.activeExif))) break
+            val drawn = currentScreen()
+            if (drawn != null && drawn.state === live && shown(drawn)) return@photosScreenSurface true
+            awaitFrame()
         }
-        val result = combine(store.uiState, mounted, ::confirmed).first { it != null }
-        true.takeIf { result == true && confirmed(store.uiState.value, currentScreen()) == true }
+        null
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

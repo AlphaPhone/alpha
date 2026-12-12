@@ -940,6 +940,16 @@ public final class AlphaFloatingOverlayControllerTest {
             nativeAction("browser", "browser-find", "button", "Close find in page")), 3));
         assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(find,
             nativeAction("browser", "browser-find", "button", "Next match")), 3));
+        var close = nativeAction("browser", "browser-find", "button", "Close find in page");
+        var previous = nativeAction("browser", "browser-find", "button", "Previous match");
+        var next = nativeAction("browser", "browser-find", "button", "Next match");
+        assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(find, next, close), 3));
+        var matches = AlphaNativeScreen.Offer.parse(browser, List.of(find, previous, next, close), 3);
+        assertNotNull(matches);
+        observation = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, matches));
+        assertEquals(4, observation.getJSONObject("screen").getJSONArray("controls").length());
+        next.getExtras().putString("query", "private");
+        assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(find, previous, next, close), 3));
     }
 
     // spec/app/calendar/editor.md, "Story: Write an event"
@@ -1116,6 +1126,39 @@ public final class AlphaFloatingOverlayControllerTest {
         assertEquals("destructive", metadata.getJSONObject("screen").getJSONArray("controls").getJSONObject(0).getString("consequence"));
         assertNull(AlphaNativeScreen.Offer.parse(files, List.of(rename, nativeAction("files", "files-preview-actions", "button", "Share")), 6));
         assertNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", "files-delete", "button", "Delete")), 7));
+        for (String layer : List.of("files-library", "files-filter")) {
+            var row = nativeAction("files", layer, "button", "Open folder in position 2");
+            assertNotNull(AlphaNativeScreen.Offer.parse(files, List.of(row), 8));
+            row.getExtras().putString("path", "private");
+            assertNull(AlphaNativeScreen.Offer.parse(files, List.of(row), 8));
+            for (String invalid : List.of("0", "01", "61", "private")) {
+                assertNull(AlphaNativeScreen.Offer.parse(files, List.of(
+                    nativeAction("files", layer, "button", "Open folder in position " + invalid)), 8));
+            }
+        }
+        var draft = "files-folder-draft";
+        var field = nativeAction("files", draft, "field", "Folder name");
+        var cancel = nativeAction("files", draft, "button", "Cancel");
+        var dialog = AlphaNativeScreen.Offer.parse(files, List.of(field, cancel), 9);
+        assertNotNull(dialog);
+        metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, dialog));
+        controls = metadata.getJSONObject("screen").getJSONArray("controls");
+        assertEquals(2, controls.length());
+        for (int index = 0; index < controls.length(); index++) {
+            assertEquals("destructive", controls.getJSONObject(index).getString("consequence"));
+            assertFalse(controls.getJSONObject(index).has("value"));
+        }
+        var input = new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001")
+            .put("role", "field").put("label", "Folder name");
+        var fill = AlphaNativeScreen.Operation.parse(input.put("value", "Projects"));
+        assertNotNull(dialog.measured(fill));
+        assertTrue(fill.draftReviewDetail("files", draft).contains("Projects"));
+        for (String invalid : List.of("one/two", "..", "   ", "one\ntwo", "a".repeat(256))) {
+            assertNull(dialog.measured(AlphaNativeScreen.Operation.parse(input.put("value", invalid))));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(files, List.of(field, cancel, nativeAction("files", draft, "button", "Create")), 9));
+        field.getExtras().putString("value", "private");
+        assertNull(AlphaNativeScreen.Offer.parse(files, List.of(field, cancel), 9));
     }
 
     @Test public void describesOnlyThePublicWalletSectionsAndTheVisibleReceiveOpener() throws Exception {

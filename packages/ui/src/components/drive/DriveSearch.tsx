@@ -87,7 +87,7 @@ function DriveSearchFilterSheet({
   if (!openFilterSheet) return null;
   const heading = openFilterSheet === "type" ? "Type" : openFilterSheet === "people" ? "People" : "Modified";
   return (
-    <DriveBottomSheet label={`Filter by ${openFilterSheet}`} title={heading} scrollable onClose={onClose}>
+    <DriveBottomSheet label={`Filter by ${openFilterSheet}`} title={heading} scrollable coversAssistant onClose={onClose}>
         {openFilterSheet === "type"
           ? TYPE_OPTIONS.map((option) => {
               const active = filters.type === option.kind;
