@@ -1828,10 +1828,10 @@ public final class AlphaFloatingOverlayController implements
         closeExpandedMessageActions();
         dismissReviewCards();
         hideSoftKeyboard();
-        if (coreAssistVisit != null && coreAssistVisit.localAssistant()) sensitiveHidden = true;
-        if (isSensitiveHidden() || keyguardHidden) stopVoiceForProtectedOrLockedState();
-        boolean preserveVoice = !isSensitiveHidden() && !keyguardHidden && isVoiceSessionActive();
-        chatClient.onSheetCollapsed(preserveVoice);
+        boolean stopVoice = isSensitiveHidden() || keyguardHidden
+            || (coreAssistVisit != null && coreAssistVisit.localAssistant());
+        if (stopVoice) stopVoiceForProtectedOrLockedState();
+        chatClient.onSheetCollapsed(!stopVoice && isVoiceSessionActive());
         setMode(restingMode());
     }
 

@@ -931,6 +931,25 @@ public final class AlphaOgOverlayDockTest {
             assertTrue(controller.isAssistantForegroundHidden());
             assertFalse(controller.isRootVisible());
 
+            var session = new AlphaVoiceInteractionSession(app, new AlphaVoiceInteractionSessionService.WarmOverlayWebViewPool(app));
+            var visit = session.new CoreAssistVisit();
+            ReflectionHelpers.setField(session, "coreAssistVisit", visit);
+            controller.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.TYPE, visit);
+            drainFrame();
+            assertTrue(controller.isSheetExpanded());
+            ReflectionHelpers.setField(visit, "localAssistant", true);
+            ReflectionHelpers.setField(session, "coreAssistVisit", null);
+            controller.collapseSheet();
+            drainFrame();
+            assertFalse(controller.isRootVisible());
+            controller.expandFromAssist("gesture", "", false);
+            drainFrame();
+            assertTrue(controller.isSheetExpanded());
+            assertTrue(controller.isRootVisible());
+            controller.collapseSheet();
+            drainFrame();
+            assertFalse(controller.isRootVisible());
+
             controller.onVoiceState(true, "Listening...");
             drainFrame();
             assertTrue(controller.isAssistantForegroundHidden());
