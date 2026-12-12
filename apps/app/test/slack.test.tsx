@@ -9,6 +9,7 @@ import home from "../src/home/index.tsx";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { mountsFor } from "../src/surface.ts";
+import { formatSlackSearchChannel, formatSlackText, formatSlackTitle } from "../src/slack/format.ts";
 import { button, choose, closeAll, drawn, fill, goHome, hardware, heard, input, later, only, open, openOver, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { slackChanged, slackScene, tapNotice } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
@@ -992,5 +993,15 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(shownText()).toContain("Connect Slack"));
     expect(shownText()).not.toContain("Slack unreachable");
     expect(button(/^Back/)).toBeUndefined();
+  });
+
+  it("formats raw USLACK and USLACKBOT direct titles, search channels, and mentions cleanly", () => {
+    expect(formatSlackTitle(conversation("D1", { kind: "direct", name: "D1", title: "USLACK", peer: "USLACK" }))).toBe("Slack");
+    expect(formatSlackTitle(conversation("D2", { kind: "direct", name: "D2", title: "USLACKBOT", peer: "USLACKBOT" }))).toBe("Slackbot");
+    expect(formatSlackTitle(conversation("C1", { kind: "channel", name: "USLACK", title: "USLACK" }))).toBe("#USLACK");
+    expect(formatSlackSearchChannel("D1", "USLACK")).toBe("Slack");
+    expect(formatSlackSearchChannel("D2", "USLACKBOT")).toBe("Slackbot");
+    expect(formatSlackSearchChannel("C1", "USLACK")).toBe("#USLACK");
+    expect(formatSlackText("Ping <@USLACK> and <@USLACKBOT>")).toBe("Ping @Slack and @Slackbot");
   });
 });

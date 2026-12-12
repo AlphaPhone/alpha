@@ -169,7 +169,18 @@ const SLACK_MENTION = /<@([UW][A-Z0-9]+)(?:\|([^<>]*))?>/gu;
 /** How a mention reads in plain text: given the member's id and the label Slack wrote with it, if any. */
 export type SlackMentionText = (member: string, label: string | undefined) => string;
 
-const labelOrMember: SlackMentionText = (_member, label) => label !== undefined && label !== "" ? label : "member";
+const KNOWN_SYSTEM_USERS: Readonly<Record<string, string>> = {
+  USLACK: "Slack",
+  USLACKBOT: "Slackbot",
+};
+
+function knownSystemUserName(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  return KNOWN_SYSTEM_USERS[value.trim()];
+}
+
+const labelOrMember: SlackMentionText = (member, label) =>
+  label !== undefined && label !== "" ? label : (knownSystemUserName(member) ?? "member");
 
 /** A Slack message as text between the members it mentions, each with the label Slack wrote for it. */
 export type SlackTextPart =
@@ -505,11 +516,18 @@ function formatMpdmSlug(value: string): string {
   return value.replace(/^mpdm-/u, "").replace(/-\d+$/u, "").split("--").join(", ");
 }
 
-/** Formats a Slack conversation title cleanly, avoiding duplicate `#` prefixes and raw `mpdm-` group slugs. */
+/** Formats a Slack conversation title cleanly, avoiding duplicate `#` prefixes, raw `mpdm-` group slugs, and raw system DM IDs. */
 export function formatSlackTitle(conversation: SlackConversationView | undefined): string {
   if (conversation === undefined) return "Conversation";
   if (conversation.kind === "channel" || conversation.kind === "private") return `#${conversation.name.replace(/^#+/u, "")}`;
   if (conversation.kind === "group" && conversation.title.startsWith("mpdm-")) return formatMpdmSlug(conversation.title);
+  if (conversation.kind === "direct") {
+    const resolved = knownSystemUserName(conversation.title)
+      ?? (conversation.title.trim() === "" || conversation.title.trim() === conversation.peer?.trim()
+        ? knownSystemUserName(conversation.peer)
+        : undefined);
+    if (resolved !== undefined) return resolved;
+  }
   return conversation.title;
 }
 
@@ -523,6 +541,6 @@ export function formatSlackSearchChannel(
   if (matched !== undefined) return formatSlackTitle(matched);
   const cleaned = channelName.replace(/^#+/u, "");
   if (cleaned.startsWith("mpdm-")) return formatMpdmSlug(cleaned);
-  if (channelId.startsWith("D")) return cleaned;
+  if (channelId.startsWith("D")) return knownSystemUserName(cleaned) ?? cleaned;
   return `#${cleaned}`;
 }

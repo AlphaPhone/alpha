@@ -167,7 +167,7 @@ function contextOf(shown: SlackShown, account: SlackAccountView | undefined): Me
   return {
     platform: "slack", authenticated: connected, sensitive: !connected, pane: !connected ? "auth" : screen.channel === 0 ? "list" : screen.thread > 0 ? "thread" : "conversation",
     accountLabel: account?.teamName ?? "",
-    ...(screen.channel === 0 || open === undefined ? {} : { conversation: { id: open.id, title: open.title, kind: open.kind, muted: open.muted, unreadCount: open.unread } }),
+    ...(screen.channel === 0 || open === undefined ? {} : { conversation: { id: open.id, title: formatSlackTitle(open), kind: open.kind, muted: open.muted, unreadCount: open.unread } }),
     ...(parent === undefined ? {} : { thread: { parentTs: parent.ts, parentText: parent.text, replyCount: parent.replyCount } }),
     recentMessages: [...messages].sort((a, b) => Number(a.ts) - Number(b.ts)).map((message) => ({
       id: message.ts, sender: message.userName, at: Math.trunc(Number(message.ts) * 1000), text: message.text, isOwn: message.own,

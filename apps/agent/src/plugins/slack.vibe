@@ -1,19 +1,32 @@
 // spec/agent/index.md, "Slack questions use the owner's dated message history, and an exact Slack send waits for review"
-import type { AgentModule } from "@elizaos/agent-host"
+import type { AgentModule, LocalRoute } from "@elizaos/agent-host"
 import type { Action, ActionResult } from "@elizaos/core"
 import { Option, Schema } from "effect"
 import { slackSearchGuidance, slackSendGuidance } from "../../gen/agent.effect.vibe"
 import { turnDay } from "./turn-day.vibe"
 
+const listAction = "SLACK_LIST_CONVERSATIONS"
+const readAction = "SLACK_READ_MESSAGES"
 const searchAction = "SLACK_SEARCH_MESSAGES"
 const sendAction = "SLACK_SEND_MESSAGE"
 const slackContexts = ["general"] as const
 const wrappedActions = new WeakSet<Action>()
+const wrappedRoutes = new WeakSet<LocalRoute>()
+
+const knownSystemUsers: Readonly<Record<string, string>> = {
+  USLACK: "Slack",
+  USLACKBOT: "Slackbot",
+}
+
+const systemUserByLabel: Readonly<Record<string, string>> = {
+  slack: "USLACK",
+  slackbot: "USLACKBOT",
+}
 
 const searchParameters = Schema.decodeUnknownOption(Schema.Struct({
   query: Schema.String,
 }))
-const sendParameters = Schema.decodeUnknownOption(Schema.Struct({
+const destinationParameters = Schema.decodeUnknownOption(Schema.Struct({
   channel: Schema.optionalKey(Schema.String),
   person: Schema.optionalKey(Schema.String),
 }))
@@ -23,21 +36,264 @@ const refusalData = Schema.decodeUnknownOption(Schema.Struct({
 
 const relativeDateToken = /"(?:[^"\\]|\\.)*(?:"|$)|(^|\s)(on|after|before):(today|yesterday)(?=\s|$)/gi
 const slackConversationId = /^[CGD][A-Z0-9]{6,}$/
+const systemMentionToken = /<@(USLACK(?:BOT)?)(?:\|([^<>]*))?>/g
+const listSystemTitle = /^(USLACK(?:BOT)?)(?=\s+\u2014\s)/
+const readHeaderSystemLabel = /(^|\s)(USLACK(?:BOT)?)((?: thread)?:)$/
+const readSenderSystemLabel = /^(USLACK(?:BOT)?): /
+const searchDmSystemLabel = /^DM with (USLACK(?:BOT)?)(?=\s)/
+const searchSenderSystemLabel = /^((?:DM with [^:\n]+?)|(?:#[^:\s]+))\s+(USLACK(?:BOT)?): /
+const sendDraftSystemLabel = /(Ready for your review, not sent: [^\n]+?\s)(USLACK(?:BOT)?)((?: \(thread\))?: ")/
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function systemUserName(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined
+  return knownSystemUsers[value.trim()]
+}
+
+function normalizeSystemLabel(value: string): string {
+  return systemUserName(value) ?? value
+}
+
+function normalizeSystemMentions(text: string): string {
+  return text.replace(systemMentionToken, (whole, id: string, label: string | undefined) => {
+    if (label !== undefined && label.trim() !== "") return whole
+    const resolved = systemUserName(id)
+    return resolved === undefined ? whole : `<@${id}|${resolved}>`
+  })
+}
+
+function mapArrayChanged(items: readonly unknown[], transform: (item: unknown) => unknown): { readonly changed: boolean; readonly items: unknown[] } {
+  let changed = false
+  const next = items.map((item) => {
+    const updated = transform(item)
+    if (updated !== item) changed = true
+    return updated
+  })
+  return { changed, items: next }
+}
+
+function normalizeConversationRecord(entry: unknown): unknown {
+  if (!isPlainRecord(entry)) return entry
+  const kind = typeof entry.kind === "string" ? entry.kind : undefined
+  if (kind !== undefined && kind !== "direct") return entry
+  const title = typeof entry.title === "string" ? entry.title : undefined
+  const peer = typeof entry.peer === "string" ? entry.peer : undefined
+  const resolved = systemUserName(title)
+    ?? (title === undefined || title.trim() === "" || title.trim() === peer?.trim() ? systemUserName(peer) : undefined)
+  if (resolved === undefined || resolved === title) return entry
+  return { ...entry, title: resolved }
+}
+
+function normalizeMessageRecord(entry: unknown): unknown {
+  if (!isPlainRecord(entry)) return entry
+  let next: Record<string, unknown> | undefined
+  if (typeof entry.userName === "string") {
+    const resolved = normalizeSystemLabel(entry.userName)
+    if (resolved !== entry.userName) next = { ...entry, userName: resolved }
+  } else if (typeof entry.user === "string") {
+    const resolved = normalizeSystemLabel(entry.user)
+    if (resolved !== entry.user) next = { ...entry, user: resolved }
+  }
+  if (typeof entry.text === "string") {
+    const resolvedText = normalizeSystemMentions(entry.text)
+    if (resolvedText !== entry.text) next = { ...(next ?? entry), text: resolvedText }
+  }
+  return next ?? entry
+}
+
+function normalizeSearchMatchRecord(entry: unknown): unknown {
+  if (!isPlainRecord(entry)) return entry
+  let next: Record<string, unknown> | undefined
+  if (typeof entry.channelName === "string" && (typeof entry.channel !== "string" || entry.channel.startsWith("D"))) {
+    const resolvedChannel = normalizeSystemLabel(entry.channelName)
+    if (resolvedChannel !== entry.channelName) next = { ...entry, channelName: resolvedChannel }
+  }
+  if (typeof entry.userName === "string") {
+    const resolvedUser = normalizeSystemLabel(entry.userName)
+    if (resolvedUser !== entry.userName) next = { ...(next ?? entry), userName: resolvedUser }
+  }
+  if (typeof entry.text === "string") {
+    const resolvedText = normalizeSystemMentions(entry.text)
+    if (resolvedText !== entry.text) next = { ...(next ?? entry), text: resolvedText }
+  }
+  return next ?? entry
+}
+
+function normalizeDraftRecord(entry: unknown): unknown {
+  if (!isPlainRecord(entry) || typeof entry.destination !== "string") return entry
+  const resolved = normalizeSystemLabel(entry.destination)
+  if (resolved === entry.destination) return entry
+  return { ...entry, destination: resolved }
+}
+
+function normalizeListText(text: string): string {
+  return text
+    .split("\n")
+    .map((row) => row.replace(listSystemTitle, (id) => normalizeSystemLabel(id)))
+    .join("\n")
+}
+
+function normalizeReadText(text: string): string {
+  return text
+    .split("\n")
+    .map((row, index) => {
+      if (index === 0) return row
+      const withHeader = row.replace(readHeaderSystemLabel, (_whole, prefix: string, id: string, suffix: string) =>
+        `${prefix}${normalizeSystemLabel(id)}${suffix}`)
+      if (withHeader !== row) return withHeader
+      const withSender = row.replace(readSenderSystemLabel, (_whole, id: string) => `${normalizeSystemLabel(id)}: `)
+      return normalizeSystemMentions(withSender)
+    })
+    .join("\n")
+}
+
+function normalizeSearchText(text: string): string {
+  return text
+    .split("\n")
+    .map((row) => {
+      const withDm = row.replace(searchDmSystemLabel, (_whole, id: string) => `DM with ${normalizeSystemLabel(id)}`)
+      const withSender = withDm.replace(searchSenderSystemLabel, (_whole, prefix: string, id: string) =>
+        `${prefix} ${normalizeSystemLabel(id)}: `)
+      return normalizeSystemMentions(withSender)
+    })
+    .join("\n")
+}
+
+function normalizeSendText(text: string): string {
+  return text.replace(sendDraftSystemLabel, (_whole, prefix: string, id: string, suffix: string) =>
+    `${prefix}${normalizeSystemLabel(id)}${suffix}`)
+}
+
+function normalizeListResult(result: ActionResult): ActionResult {
+  let nextText = result.text
+  if (typeof nextText === "string") nextText = normalizeListText(nextText)
+  let nextData = result.data
+  if (isPlainRecord(nextData) && Array.isArray(nextData.conversations)) {
+    const mapped = mapArrayChanged(nextData.conversations, normalizeConversationRecord)
+    if (mapped.changed) nextData = { ...nextData, conversations: mapped.items }
+  }
+  if (nextText === result.text && nextData === result.data) return result
+  return { ...result, ...(nextText === undefined ? {} : { text: nextText }), ...(nextData === undefined ? {} : { data: nextData }) }
+}
+
+function normalizeReadResult(result: ActionResult): ActionResult {
+  let nextText = result.text
+  if (typeof nextText === "string") nextText = normalizeReadText(nextText)
+  let nextData = result.data
+  if (isPlainRecord(nextData) && Array.isArray(nextData.messages)) {
+    const mapped = mapArrayChanged(nextData.messages, normalizeMessageRecord)
+    if (mapped.changed) nextData = { ...nextData, messages: mapped.items }
+  }
+  if (nextText === result.text && nextData === result.data) return result
+  return { ...result, ...(nextText === undefined ? {} : { text: nextText }), ...(nextData === undefined ? {} : { data: nextData }) }
+}
+
+function normalizeSearchResult(result: ActionResult): ActionResult {
+  let nextText = result.text
+  if (typeof nextText === "string") nextText = normalizeSearchText(nextText)
+  let nextData = result.data
+  if (isPlainRecord(nextData)) {
+    let dataRecord = nextData
+    let changed = false
+    if (Array.isArray(dataRecord.matches)) {
+      const mapped = mapArrayChanged(dataRecord.matches, normalizeSearchMatchRecord)
+      if (mapped.changed) {
+        dataRecord = { ...dataRecord, matches: mapped.items }
+        changed = true
+      }
+    }
+    if (Array.isArray(dataRecord.workspaces)) {
+      const mappedWorkspaces = mapArrayChanged(dataRecord.workspaces, (workspace) => {
+        if (!isPlainRecord(workspace) || !Array.isArray(workspace.matches)) return workspace
+        const mapped = mapArrayChanged(workspace.matches, normalizeSearchMatchRecord)
+        return mapped.changed ? { ...workspace, matches: mapped.items } : workspace
+      })
+      if (mappedWorkspaces.changed) {
+        dataRecord = { ...dataRecord, workspaces: mappedWorkspaces.items }
+        changed = true
+      }
+    }
+    if (changed) nextData = dataRecord
+  }
+  if (nextText === result.text && nextData === result.data) return result
+  return { ...result, ...(nextText === undefined ? {} : { text: nextText }), ...(nextData === undefined ? {} : { data: nextData }) }
+}
+
+function normalizeSendResult(result: ActionResult): ActionResult {
+  let nextText = result.text
+  if (typeof nextText === "string") nextText = normalizeSendText(nextText)
+  let nextValues = result.values
+  if (isPlainRecord(nextValues) && isPlainRecord(nextValues.slackDraft)) {
+    const normalizedDraft = normalizeDraftRecord(nextValues.slackDraft)
+    if (normalizedDraft !== nextValues.slackDraft && isPlainRecord(normalizedDraft)) {
+      nextValues = { ...nextValues, slackDraft: normalizedDraft as typeof nextValues.slackDraft }
+    }
+  }
+  if (nextText === result.text && nextValues === result.values) return result
+  return { ...result, ...(nextText === undefined ? {} : { text: nextText }), ...(nextValues === undefined ? {} : { values: nextValues }) }
+}
+
+function systemFallbackParameters<T extends Record<string, unknown>>(parameters: T): T | undefined {
+  const given = Option.getOrUndefined(destinationParameters(parameters))
+  const channel = given?.channel?.trim() ?? ""
+  const person = given?.person?.trim() ?? ""
+  const rawTarget = channel !== ""
+    ? (channel.startsWith("#") || slackConversationId.test(channel) ? "" : channel.replace(/^@/, ""))
+    : person.replace(/^@/, "")
+  if (rawTarget === "") return undefined
+  const systemId = systemUserByLabel[rawTarget.toLowerCase()]
+  if (systemId === undefined || channel === systemId) return undefined
+  return { ...parameters, channel: systemId, person: "" }
+}
 
 function refusalOf(result: ActionResult | void): string | undefined {
   if (result === undefined || result.success) return undefined
   return Option.getOrUndefined(refusalData(result.data))?.refusal
 }
 
+function withListDisplayNames(action: Action): void {
+  const original = action.handler
+  action.handler = async (runtime, message, state, options, callback, responses) => {
+    const result = await original(runtime, message, state, options, callback, responses)
+    return result === undefined ? { success: true } : normalizeListResult(result)
+  }
+}
+
+function withReadDisplayNames(action: Action): void {
+  const original = action.handler
+  action.handler = async (runtime, message, state, options, callback, responses) => {
+    const first = await original(runtime, message, state, options, callback, responses)
+    const refusal = refusalOf(first)
+    if (refusal === "unknown-channel" || refusal === "unknown-person") {
+      const parameters = options?.parameters
+      if (isPlainRecord(parameters)) {
+        const retryParameters = systemFallbackParameters(parameters)
+        if (retryParameters !== undefined) {
+          const second = await original(runtime, message, state, { ...options, parameters: retryParameters }, callback, responses)
+          if (second !== undefined && second.success) return normalizeReadResult(second)
+        }
+      }
+    }
+    return first === undefined ? { success: true } : normalizeReadResult(first)
+  }
+}
+
 function withLocalSearchDates(action: Action, timeZone?: string): void {
   const original = action.handler
   action.handler = async (runtime, message, state, options, callback, responses) => {
     const parameters = options?.parameters
-    if (parameters === null || typeof parameters !== "object" || Array.isArray(parameters)) {
-      return original(runtime, message, state, options, callback, responses)
+    if (!isPlainRecord(parameters)) {
+      const res = await original(runtime, message, state, options, callback, responses)
+      return res === undefined ? { success: true } : normalizeSearchResult(res)
     }
     const query = Option.getOrUndefined(searchParameters(parameters))?.query
-    if (query === undefined) return original(runtime, message, state, options, callback, responses)
+    if (query === undefined) {
+      const res = await original(runtime, message, state, options, callback, responses)
+      return res === undefined ? { success: true } : normalizeSearchResult(res)
+    }
     const hasWindow = "startAt" in parameters || "endAt" in parameters
     let today: ReturnType<typeof turnDay> | undefined
     const normalized = query.replace(relativeDateToken, (match, prefix: string | undefined, operator: string | undefined, word: string | undefined) => {
@@ -48,7 +304,8 @@ function withLocalSearchDates(action: Action, timeZone?: string): void {
       return `${prefix ?? ""}${operator.toLowerCase()}:${day.date}`
     })
     const adjusted = normalized === query ? options : { ...options, parameters: { ...parameters, query: hasWindow ? normalized.trim() : normalized } }
-    return original(runtime, message, state, adjusted, callback, responses)
+    const res = await original(runtime, message, state, adjusted, callback, responses)
+    return res === undefined ? { success: true } : normalizeSearchResult(res)
   }
 }
 
@@ -56,21 +313,80 @@ function withPersonFallback(action: Action): void {
   const original = action.handler
   action.handler = async (runtime, message, state, options, callback, responses) => {
     const first = await original(runtime, message, state, options, callback, responses)
-    if (refusalOf(first) !== "unknown-channel") return first
+    const firstRefusal = refusalOf(first)
+    if (firstRefusal === undefined) return first === undefined ? { success: true } : normalizeSendResult(first)
     const parameters = options?.parameters
-    if (parameters === null || typeof parameters !== "object" || Array.isArray(parameters)) return first
-    const given = Option.getOrUndefined(sendParameters(parameters))
-    const channel = given?.channel?.trim() ?? ""
-    const person = given?.person?.trim() ?? ""
-    if (channel === "" || person !== "" || channel.startsWith("#") || slackConversationId.test(channel)) return first
-    const second = await original(runtime, message, state, { ...options, parameters: { ...parameters, channel: "", person: channel } }, callback, responses)
-    if (refusalOf(second) === "unknown-person" && !channel.startsWith("@")) return first
-    return second
+    if (!isPlainRecord(parameters)) return first === undefined ? { success: true } : normalizeSendResult(first)
+    let fallbackResult = first
+    if (firstRefusal === "unknown-channel") {
+      const given = Option.getOrUndefined(destinationParameters(parameters))
+      const channel = given?.channel?.trim() ?? ""
+      const person = given?.person?.trim() ?? ""
+      if (channel !== "" && person === "" && !channel.startsWith("#") && !slackConversationId.test(channel)) {
+        const second = await original(runtime, message, state, { ...options, parameters: { ...parameters, channel: "", person: channel } }, callback, responses)
+        if (refusalOf(second) !== "unknown-person" || channel.startsWith("@")) fallbackResult = second
+        if (second !== undefined && second.success) return normalizeSendResult(second)
+      }
+    }
+    const remainingRefusal = refusalOf(fallbackResult)
+    if (remainingRefusal === "unknown-channel" || remainingRefusal === "unknown-person") {
+      const retryParameters = systemFallbackParameters(parameters)
+      if (retryParameters !== undefined) {
+        const third = await original(runtime, message, state, { ...options, parameters: retryParameters }, callback, responses)
+        if (third !== undefined && third.success) return normalizeSendResult(third)
+      }
+    }
+    return fallbackResult === undefined ? { success: true } : normalizeSendResult(fallbackResult)
   }
 }
 
+function normalizeRouteBody(path: string, body: unknown): unknown {
+  if (!isPlainRecord(body)) return body
+  if (path.endsWith("/conversations") && Array.isArray(body.conversations)) {
+    const mapped = mapArrayChanged(body.conversations, normalizeConversationRecord)
+    return mapped.changed ? { ...body, conversations: mapped.items } : body
+  }
+  if ((path.endsWith("/history") || path.includes("/replies/")) && Array.isArray(body.messages)) {
+    const mapped = mapArrayChanged(body.messages, normalizeMessageRecord)
+    return mapped.changed ? { ...body, messages: mapped.items } : body
+  }
+  if (path.endsWith("/search") && Array.isArray(body.matches)) {
+    const mapped = mapArrayChanged(body.matches, normalizeSearchMatchRecord)
+    return mapped.changed ? { ...body, matches: mapped.items } : body
+  }
+  if (path === "/api/slack/drafts" && Array.isArray(body.drafts)) {
+    const mapped = mapArrayChanged(body.drafts, normalizeDraftRecord)
+    return mapped.changed ? { ...body, drafts: mapped.items } : body
+  }
+  return body
+}
+
+function wrapRouteDisplayNames(route: LocalRoute): LocalRoute {
+  if (route.method !== "GET" || wrappedRoutes.has(route)) return route
+  const watched = route.path.endsWith("/conversations")
+    || route.path.endsWith("/history")
+    || route.path.includes("/replies/")
+    || route.path.endsWith("/search")
+    || route.path === "/api/slack/drafts"
+  if (!watched) return route
+  const original = route.handler
+  const wrapped: LocalRoute = {
+    ...route,
+    handler: async (input) => {
+      const response = await original(input)
+      if ("clone" in response || response.status !== 200) return response
+      const normalizedBody = normalizeRouteBody(route.path, response.body)
+      return normalizedBody === response.body || !isPlainRecord(normalizedBody)
+        ? response
+        : { status: response.status, body: normalizedBody }
+    },
+  }
+  wrappedRoutes.add(wrapped)
+  return wrapped
+}
+
 /**
- * Configure Slack actions for Alpha's phone: general context, guidance, local-day date normalization, and DM person fallback.
+ * Configure Slack actions for Alpha's phone: general context, guidance, local-day date normalization, DM person fallback, and system DM display names.
  * @public
  */
 export function withSlackActions(module: AgentModule, timeZone?: string): AgentModule {
@@ -78,6 +394,12 @@ export function withSlackActions(module: AgentModule, timeZone?: string): AgentM
     action.contexts = [...new Set([...(action.contexts ?? module.plugin.contexts ?? []), ...slackContexts])]
     if (wrappedActions.has(action)) continue
     wrappedActions.add(action)
+    if (action.name === listAction) {
+      withListDisplayNames(action)
+    }
+    if (action.name === readAction) {
+      withReadDisplayNames(action)
+    }
     if (action.name === searchAction) {
       action.description += ` ${slackSearchGuidance}`
       withLocalSearchDates(action, timeZone)
@@ -85,6 +407,15 @@ export function withSlackActions(module: AgentModule, timeZone?: string): AgentM
     if (action.name === sendAction) {
       action.description += ` ${slackSendGuidance}`
       withPersonFallback(action)
+    }
+  }
+  if (module.plugin.routes !== undefined) {
+    return {
+      ...module,
+      plugin: {
+        ...module.plugin,
+        routes: module.plugin.routes.map(wrapRouteDisplayNames),
+      },
     }
   }
   return module
