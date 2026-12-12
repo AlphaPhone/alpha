@@ -573,7 +573,7 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
 ];
 
 type DraftApp = "Calendar" | "Contacts" | "Messages" | "Reminders";
-type LiveApp = DraftApp | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "Maps" | "Notes" | "Phone" | "Photos" | "Workflows";
+type LiveApp = DraftApp | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "Inbox" | "Maps" | "Notes" | "Phone" | "Photos" | "Wallet" | "Workflows";
 
 const nativePackage = (app: LiveApp) => "ai.alphacompute.native." + app.toLowerCase();
 
@@ -738,11 +738,25 @@ const workflowFilters = (query: string): Matches => ({ has, field }) => has("Clo
 const newFolder: Matches = ({ has, field }) => has("New folder") && has("Cancel") && has("Create")
   && has("Folder name") && field?.text === "";
 const fileTools: Matches = ({ has }) => has("Filter files") && has("New folder") && has("Open a file") && has("Scan document");
+const signedOutInbox: Matches = ({ has, fields }) => fields.length === 0 && has("Inbox") && has("Sign in to Alpha")
+  && has("Gmail reaches Alpha through your Alpha account.") && has("Sign in") && has("Try again");
+const emptyWallet: Matches = ({ has, fields }) => fields.length === 0 && has("Crypto") && has("Passes & Cards") && has("Refresh wallet")
+  && ((has("Wallet unavailable on this phone") && has("Check again")) || (has("Sign in to open your wallet") && has("Try again")));
 const photoMode: Matches = ({ has }) => has("Take photo") && has("Switch camera") && has("Video") && !has("Start recording");
 const mapWith = (next: "Light map" | "Dark map"): Matches => ({ has, field }) => field?.text === ""
   && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
 
 const liveJourneys: readonly LiveJourney[] = [
+  {
+    id: "live-inbox-signed-out", app: "Inbox", criterion: "Ask Alpha reports only the signed-out Inbox heading without starting sign-in",
+    initial: signedOutInbox,
+    steps: [{ prompt: "What controls are visible", reply: /^Sign in to Alpha$/u, after: signedOutInbox }],
+  },
+  {
+    id: "live-wallet-sections", app: "Wallet", criterion: "Ask Alpha reports only the two Wallet tabs with Crypto selected",
+    initial: emptyWallet,
+    steps: [{ prompt: "What controls are visible", reply: /^Wallet sections\s+Visible controls include Crypto \(selected\), Passes & Cards\.$/u, after: emptyWallet }],
+  },
   {
     id: "live-camera-preview", app: "Camera", criterion: "Ask Alpha identifies camera controls and leaves the synthetic preview in photo mode",
     initial: photoMode,
