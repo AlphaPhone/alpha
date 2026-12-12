@@ -35,6 +35,7 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     private lateinit var cacheDb: AlphaWorkflowsCacheDatabase
     private lateinit var store: WorkflowsStore
     private var isActivityResumed by mutableStateOf(false)
+    private var topResumed = false
     private var displayedState: WorkflowsUiState? = null
     private val screenFrames = WorkflowsScreenFrames()
     private val placements = ScreenPlacements(WorkflowLayer.LIST) { currentScreen() }
@@ -92,6 +93,8 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
                         },
                         uiState = uiState,
                         onSelectTab = store::selectTab,
+                        onPickFilters = { store.pickFilters(uiState, it) },
+                        onApplyFilters = { store.applyFilters(uiState) },
                         onSearchChange = store::updateSearch,
                         onRefresh = { lifecycleScope.launch { store.refreshAll() } },
                         onOpenRoutine = { id -> lifecycleScope.launch { store.openRoutineDetail(id) } },
@@ -124,7 +127,7 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         screenFrames.leave()
-        screenFrames.pills.foregroundChanged(isActivityResumed)
+        screenFrames.pills.foregroundChanged(isActivityResumed && topResumed)
         screenRendered(null)
         setIntent(intent)
         handleIncomingIntent(intent)
@@ -139,7 +142,7 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        screenFrames.pills.foregroundChanged(true)
+        screenFrames.pills.foregroundChanged(topResumed)
         lifecycleScope.launch { store.refreshAll() }
     }
 
@@ -163,8 +166,14 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
         super.onDestroy()
     }
 
+    override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        this.topResumed = topResumed
+        if (topResumed) screenFrames.pills.foregroundChanged(isActivityResumed) else screenFrames.leave()
+        currentScreen()
+    }
+
     override fun currentScreen(): WorkflowsScreenFrame? {
-        val state = displayedState?.takeIf { isActivityResumed && it === store.uiState.value }
+        val state = displayedState?.takeIf { topResumed && isActivityResumed && it === store.uiState.value }
         val visible = state?.layer()?.let(placements::visible).orEmpty()
         return screenFrames.capture(state, visible).also(::screenRendered)
     }

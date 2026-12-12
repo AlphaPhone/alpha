@@ -188,6 +188,10 @@ final class AlphaNativeScreen {
     private static final Control INBOX_CLOSE = new Control("button", "Close compose");
     private static final ComponentName NATIVE_WORKFLOWS = new ComponentName("ai.alphacompute.native.workflows",
         "ai.alphacompute.nativeapp.workflows.WorkflowsActivity");
+    private static final String WORKFLOWS_FILTERS = "workflows-filters";
+    private static final Set<String> WORKFLOW_TYPES = Set.of("All workflows", "Workflows", "Automations", "Schedules");
+    private static final Set<String> WORKFLOW_TABS = Set.of("Approvals", "Run history");
+    private static final Set<String> WORKFLOW_STATUS = Set.of("All", "Active", "Paused");
     private static final String WORKFLOWS_EDITOR = "workflows-editor";
     private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
@@ -426,7 +430,7 @@ final class AlphaNativeScreen {
                 new Control("field", "Subject"), new Control("field", "Write your message")))),
         new App(NATIVE_WORKFLOWS, "Workflows", Map.of(
             "workflows-list", withButtons(Set.of(), "Filter workflows", "Add to Workflows"),
-            "workflows-filters", Set.of(CLEAR_SEARCH, new Control("field", "Search routines"), new Control("button", "Close filters")),
+            WORKFLOWS_FILTERS, withButtons(Set.of(CLEAR_SEARCH, new Control("field", "Search routines")), "Close filters", "Done"),
             "workflows-add", withButtons(Set.of(), "Back", "Automation", "Scheduled digest", "More options", "Fewer options"),
             "workflows-detail", Set.of(new Control("button", "Back")),
             WORKFLOWS_EDITOR, Set.of(new Control("button", "Close editor"), new Control("field", "Name"),
@@ -618,6 +622,9 @@ final class AlphaNativeScreen {
             Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
             Set<String> ids = new HashSet<>();
             Set<Integer> recentPositions = new HashSet<>();
+            String workflowType = null;
+            boolean workflowStatusSelected = false;
+            boolean workflowStatusVisible = false;
             boolean expandedRecent = false;
             long revision = -1;
             String layer = null;
@@ -630,12 +637,32 @@ final class AlphaNativeScreen {
                     || (layer != null && !layer.equals(place))
                     || !(extras.get("revision") instanceof Long version)
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
+                revision = version;
+                layer = place;
                 if ("heading".equals(extras.get("role"))) {
                     if (actions.size() != 1 || extras.size() != 6 || !(extras.get("label") instanceof String heading)
                         || !app.layers().getOrDefault(place, Set.of()).contains(new Control("heading", heading))) return null;
                     return new Offer(app.view(), place, version, Map.of(), heading);
                 }
                 if (NATIVE_NOTES_OPTIONS.equals(place) && actions.size() != 1) return null;
+                if (NATIVE_WORKFLOWS.equals(activity) && WORKFLOWS_FILTERS.equals(place)
+                    && extras.get("label") instanceof String label
+                    && (WORKFLOW_TYPES.contains(label) || WORKFLOW_TABS.contains(label) || WORKFLOW_STATUS.contains(label))) {
+                    boolean selected = "selected".equals(extras.get("role"));
+                    if (extras.size() != 6 || (!selected && !"button".equals(extras.get("role")))) return null;
+                    if (WORKFLOW_STATUS.contains(label)) {
+                        if (selected && workflowStatusSelected) return null;
+                        workflowStatusSelected |= selected;
+                        workflowStatusVisible = true;
+                    } else if (selected) {
+                        if (workflowType != null) return null;
+                        workflowType = label;
+                    }
+                    var option = new Control("option", label);
+                    if (byControl.put(option, new OfferedAction(selected ? null : action, null, null, null, false,
+                        selected ? "selected" : null)) != null) return null;
+                    continue;
+                }
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
                 var recent = RecentPosition.parse(app, place, control);
                 boolean position = recent != null || opensNativeContactPosition(app, place, control)
@@ -652,9 +679,8 @@ final class AlphaNativeScreen {
                     choices = decoded;
                 }
                 byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false, null));
-                revision = version;
-                layer = place;
             }
+            if (workflowStatusVisible && workflowType != null && WORKFLOW_TABS.contains(workflowType)) return null;
             if (NATIVE_WALLET.equals(app.activity())) {
                 var crypto = byControl.remove(WALLET_CRYPTO);
                 var passes = byControl.remove(WALLET_PASSES);
@@ -755,7 +781,7 @@ final class AlphaNativeScreen {
                 case "inbox-message" -> "Email";
                 case INBOX_COMPOSE -> "Compose email";
                 case "workflows-list" -> "Workflows";
-                case "workflows-filters" -> "Workflow filters";
+                case WORKFLOWS_FILTERS -> "Workflow filters";
                 case "workflows-add" -> "Add to Workflows";
                 case "workflows-detail" -> "Workflow details";
                 case WORKFLOWS_EDITOR -> "New workflow";

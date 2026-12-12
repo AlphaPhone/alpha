@@ -80,7 +80,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
           revision: actions.length + 1, lease, actionable: [0],
           controls: [
             { role: "option", label: "Prompts" },
-            { role: "option", label: "All types" },
+            { role: "option", label: "All types", value: "selected" },
           ],
         } : activeDraft ? {
           view, layer: activeDraft.layer, revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
@@ -161,6 +161,9 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     await prompt("available", "Press Prompts", { type: "screen_press", label: "Prompts" });
     await onScreen(() => expect(replies.find(({ id, kind }) => id === "available" && kind === "finished")?.text).toBe("Done."), 60_000);
     expect(prompts).toBe(true);
+    const filters = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes("Press Prompts"));
+    expect(filters?.asked).toContain("workflows-filters");
+    expect(filters?.asked).toMatch(/"value"\s*:\s*"selected"/u);
     await prompt("observed", "Press All types", { type: "screen_press", label: "All types" });
     const observedReply = () => replies.find(({ id, kind }) => id === "observed" && kind !== "preview");
     await onScreen(() => expect(observedReply()).toBeDefined(), 60_000);

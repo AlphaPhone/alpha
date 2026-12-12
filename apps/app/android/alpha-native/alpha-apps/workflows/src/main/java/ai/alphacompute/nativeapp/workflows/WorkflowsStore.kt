@@ -33,7 +33,23 @@ class WorkflowsStore(
     }
 
     fun showPanel(panel: WorkflowsPanel) {
-        _uiState.update { it.copy(panel = panel) }
+        _uiState.update { state ->
+            val dismiss = state.showsFilters && panel == WorkflowsPanel.LIST
+            state.copy(panel = panel, filterDraft = if (dismiss) null else state.filterDraft)
+        }
+    }
+
+    internal fun pickFilters(before: WorkflowsUiState, picks: WorkflowFilters): WorkflowsUiState? {
+        if (before.pickedFilters == picks) return null
+        return changeFilters(before, before.copy(filterDraft = picks.takeUnless { it == before.filters }))
+    }
+
+    internal fun applyFilters(before: WorkflowsUiState): WorkflowsUiState? =
+        changeFilters(before, before.copy(panel = WorkflowsPanel.LIST, filters = before.pickedFilters, filterDraft = null))
+
+    private fun changeFilters(before: WorkflowsUiState, after: WorkflowsUiState): WorkflowsUiState? {
+        if (_uiState.value !== before || !before.showsFilters) return null
+        return after.takeIf { _uiState.compareAndSet(before, after) }
     }
 
     fun openDigestEditor() = openNewTriggerEditor(
@@ -42,7 +58,7 @@ class WorkflowsStore(
     )
 
     fun selectTab(tab: WorkflowsTab) {
-        _uiState.update { it.copy(activeTab = tab) }
+        _uiState.update { it.copy(filters = it.filters.copy(tab = tab)) }
     }
 
     fun updateSearch(query: String) {
@@ -430,6 +446,14 @@ object WorkflowsContextBuilder {
                     "enabled" to selected.enabled.toString(),
                     "logsCount" to state.selectedRoutineLogs.size.toString(),
                 ),
+            )
+        }
+        if (state.showsFilters) {
+            return ForegroundContextSnapshot(
+                view = "workflows",
+                route = "/workflows/filters",
+                screen = "workflows-filters",
+                summary = "Workflow filters",
             )
         }
         return ForegroundContextSnapshot(

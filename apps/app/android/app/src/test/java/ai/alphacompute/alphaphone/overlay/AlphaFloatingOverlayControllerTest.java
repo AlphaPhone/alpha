@@ -641,6 +641,27 @@ public final class AlphaFloatingOverlayControllerTest {
         var workflows = new ComponentName("ai.alphacompute.native.workflows", "ai.alphacompute.nativeapp.workflows.WorkflowsActivity");
         var search = nativeAction("workflows", "workflows-filters", "field", "Search routines");
         assertNotNull(AlphaNativeScreen.Offer.parse(workflows, List.of(search), 1));
+        var schedules = nativeAction("workflows", "workflows-filters", "selected", "Schedules");
+        var paused = nativeAction("workflows", "workflows-filters", "selected", "Paused");
+        var active = nativeAction("workflows", "workflows-filters", "button", "Active");
+        var approvals = nativeAction("workflows", "workflows-filters", "selected", "Approvals");
+        var done = nativeAction("workflows", "workflows-filters", "button", "Done");
+        var choices = AlphaNativeScreen.Offer.parse(workflows, List.of(search, schedules, paused, active, done), 1);
+        assertTrue(choices.summary().contains("Schedules (selected)"));
+        assertTrue(choices.summary().contains("Paused (selected)"));
+        JSONObject filterMetadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, choices));
+        var options = filterMetadata.getJSONObject("screen").getJSONArray("controls");
+        assertEquals("option", options.getJSONObject(3).getString("role"));
+        assertEquals("selected", options.getJSONObject(2).getString("value"));
+        assertNotNull(AlphaNativeScreen.Offer.parse(workflows, List.of(search, approvals, done), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(schedules, approvals), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(approvals, active), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(paused,
+            nativeAction("workflows", "workflows-filters", "selected", "All")), 1));
+        for (String label : List.of("Approve", "Run now", "Approvals (1)", "Run history (9)")) {
+            assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(nativeAction("workflows", "workflows-filters", "button", label)), 1));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(nativeAction("workflows", "workflows-list", "button", "Active")), 1));
         var instructions = nativeAction("workflows", "workflows-editor", "field", "Instructions");
         var draft = AlphaNativeScreen.Offer.parse(workflows, List.of(instructions), 2);
         assertNotNull(draft);

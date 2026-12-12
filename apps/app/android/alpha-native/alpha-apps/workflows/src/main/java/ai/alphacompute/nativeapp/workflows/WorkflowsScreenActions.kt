@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 
 internal const val WORKFLOWS_SEARCH_LABEL = "Search routines"
@@ -21,7 +22,7 @@ internal fun WorkflowsUiState.layer(): WorkflowLayer? = when {
     panel == WorkflowsPanel.ROUTINE_MENU -> null
     editorDraft != null -> if (editorDraft.editingTriggerId == null) WorkflowLayer.EDITOR else null
     selectedRoutine != null -> WorkflowLayer.DETAIL
-    panel == WorkflowsPanel.FILTERS -> WorkflowLayer.FILTERS
+    showsFilters -> WorkflowLayer.FILTERS
     panel == WorkflowsPanel.ADD || panel == WorkflowsPanel.MORE -> WorkflowLayer.ADD
     else -> WorkflowLayer.LIST
 }
@@ -35,11 +36,11 @@ class WorkflowsScreenFrame internal constructor(
 
 internal class WorkflowsScreenFrames {
     val pills = SearchPillFrames<WorkflowsUiState> { it.searchQuery }
-    private var visit = Any()
+    private val visit = MutableStateFlow(Any())
     private val drawn = MutableStateFlow<WorkflowsScreenFrame?>(null)
 
     fun leave() {
-        visit = Any()
+        visit.value = Any()
         drawn.value = null
         pills.foregroundChanged(false)
     }
@@ -56,16 +57,23 @@ internal class WorkflowsScreenFrames {
         return drawn.value
     }
 
-    suspend fun confirm(frame: WorkflowsScreenFrame, store: WorkflowsStore, field: String?, change: () -> Unit): Boolean? {
+    suspend fun confirm(
+        frame: WorkflowsScreenFrame,
+        store: WorkflowsStore,
+        destination: String?,
+        change: () -> WorkflowsUiState?,
+    ): Boolean? {
         if (drawn.value !== frame || store.uiState.value !== frame.state) return false
-        val origin = visit
-        change()
-        val expected = store.uiState.value
+        val origin = visit.value
+        val expected = change() ?: return false
         if (expected === frame.state) return false
-        val next = drawn.first { it != null && it !== frame }
+        fun confirmed(next: WorkflowsScreenFrame?) =
+            next != null && next.state === expected && (destination == null || destination in next.visible)
+        val observed = combine(visit, store.uiState, drawn) { active, live, next ->
+            if (active !== origin || live !== expected) false else true.takeIf { confirmed(next) }
+        }.first { it != null }
         return true.takeIf {
-            origin === visit && next != null && drawn.value === next && next.state === expected &&
-                store.uiState.value === expected && (field == null || field in next.visible)
+            observed == true && visit.value === origin && store.uiState.value === expected && confirmed(drawn.value)
         }
     }
 }
@@ -76,12 +84,18 @@ internal fun WorkflowsStore.workflowsScreenSurface(frame: WorkflowsScreenFrame, 
     val controls = mutableListOf<ScreenControl>()
     fun button(label: String, press: () -> Unit) {
         if (label in frame.visible) controls.add(ScreenControl.Button(label) {
-            frames.confirm(frame, this, null, press)
+            frames.confirm(frame, this, null) {
+                press()
+                uiState.value
+            }
         })
     }
     fun field(label: String, multiline: Boolean, update: (ScheduledWorkflowDraft, String) -> ScheduledWorkflowDraft) {
         if (label in frame.visible) controls.add(ScreenControl.Field(label, multiline) { value ->
-            frames.confirm(frame, this, label) { updateEditorDraft { update(it, value) } }
+            frames.confirm(frame, this, label) {
+                updateEditorDraft { update(it, value) }
+                uiState.value
+            }
         })
     }
 
@@ -102,7 +116,24 @@ internal fun WorkflowsStore.workflowsScreenSurface(frame: WorkflowsScreenFrame, 
         }
         WorkflowLayer.DETAIL -> button("Back", ::closeRoutineDetail)
         WorkflowLayer.FILTERS -> {
-            button("Close filters") { showPanel(WorkflowsPanel.LIST) }
+            val picks = state.pickedFilters
+            if (picks == state.filters) button("Close filters") { showPanel(WorkflowsPanel.LIST) }
+            for (choice in picks.types + picks.statuses) {
+                val label = choice.label
+                if (label !in frame.visible) continue
+                if (choice.filters == picks) {
+                    controls.add(ScreenControl.SelectedOption(label))
+                } else {
+                    controls.add(ScreenControl.Button(label) {
+                        frames.confirm(frame, this, label) { pickFilters(state, choice.filters) }
+                    })
+                }
+            }
+            if ("Done" in frame.visible) {
+                controls.add(ScreenControl.Button("Done") {
+                    frames.confirm(frame, this, "Filter workflows") { applyFilters(state) }
+                })
+            }
             frame.search?.let { search ->
                 fun replace(before: WorkflowsUiState, text: String): WorkflowsUiState? {
                     if (uiState.value !== before) return null

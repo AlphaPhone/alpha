@@ -968,8 +968,10 @@ Restore to Inbox requires review of a change to the same open message.
 Undo requires review while the same notice is visible on the list.
 If the notice disappears or changes, that approval expires. Moving a
 message to Trash and sending it stay with the owner.
-Workflows can search routines, open the add menu and review Name and
-Instructions edits on a new draft. Sending chat messages, saving a
+Native Workflows can search routines and apply the visible
+[filter choices](../workflows/list.md) together. It can open the add
+menu. The owner reviews changes to Name and Instructions on a new draft.
+Sending chat messages, saving a
 workflow and scheduling it remain with the owner. An interrupted review is
 unavailable. Only a decision on the same visible card counts.
 
