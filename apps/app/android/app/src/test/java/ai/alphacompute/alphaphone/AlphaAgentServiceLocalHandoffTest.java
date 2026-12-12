@@ -1430,7 +1430,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertFalse("Cloud mode launcher must not start zero-cloud local runner on MY_PACKAGE_REPLACED", runner.isActive());
 
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
-        AlphaAgentService.stopAgent(app);
+        AlphaAgentService.stopRuntime(app);
         assertFalse(runner.isActive());
         RuntimeUpdatePause.configureStartAdmission(() -> false);
         receiver.onReceive(app, new Intent(Intent.ACTION_MY_PACKAGE_REPLACED));
@@ -1439,7 +1439,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
         RuntimeUpdatePause.configureStartAdmission(() -> true);
         receiver.onReceive(app, new Intent(Intent.ACTION_MY_PACKAGE_REPLACED));
         assertTrue("MY_PACKAGE_REPLACED must restart zero-cloud local runner on launcher flavor", runner.isActive());
-        AlphaAgentService.stopAgent(app);
+        AlphaAgentService.stopRuntime(app);
         assertFalse(runner.isActive());
 
         receiver.onReceive(app, new Intent(Intent.ACTION_BOOT_COMPLETED));
@@ -1457,7 +1457,14 @@ public final class AlphaAgentServiceLocalHandoffTest {
         AlphaBootReceiver.bootstrapHeadlessCore(app, "voice_interaction_ready");
         assertTrue(AlphaAgentService.isOwnerStopped(app));
         assertFalse(runner.isActive());
+        receiver.onReceive(app, new Intent(Intent.ACTION_MY_PACKAGE_REPLACED));
+        assertTrue(AlphaAgentService.isOwnerStopped(app));
+        assertFalse(runner.isActive());
+        AlphaAgentService.resetAutoStartStateForTest();
         receiver.onReceive(app, new Intent(Intent.ACTION_BOOT_COMPLETED));
+        assertTrue(AlphaAgentService.isOwnerStopped(app));
+        assertFalse(runner.isActive());
+        AlphaAgentService.startAgent(app);
         assertFalse(AlphaAgentService.isOwnerStopped(app));
         assertTrue(runner.isActive());
     }
