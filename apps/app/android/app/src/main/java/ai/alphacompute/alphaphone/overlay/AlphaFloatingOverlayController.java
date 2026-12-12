@@ -562,13 +562,8 @@ public final class AlphaFloatingOverlayController implements
             } else if (Intent.ACTION_USER_PRESENT.equals(action) || Intent.ACTION_USER_UNLOCKED.equals(action)
                     || Intent.ACTION_SCREEN_ON.equals(action)) {
                 mainHandler.post(() -> {
-                    if (fallbackServiceHost != null && accessibilityHost == null) {
-                        refreshFallbackSurface();
-                    } else {
-                        keyguardHidden = isDeviceLocked();
-                        if (rootView == null && !keyguardHidden) ensureWindowAttached();
-                        else applyVisibilityState();
-                    }
+                    restoreAwakeSurface();
+                    if (rootView == null && keyguardHidden) scheduleKeyguardPoll();
                     if (!keyguardHidden && Intent.ACTION_USER_PRESENT.equals(action)) chatClient.warmResident();
                 });
             }
@@ -948,6 +943,16 @@ public final class AlphaFloatingOverlayController implements
             fallbackServiceHost = serviceContext;
             refreshFallbackSurface();
         });
+    }
+
+    private void restoreAwakeSurface() {
+        if (fallbackServiceHost != null && accessibilityHost == null) {
+            refreshFallbackSurface();
+            return;
+        }
+        keyguardHidden = isDeviceLocked();
+        if (rootView == null && !keyguardHidden) ensureWindowAttached();
+        else applyVisibilityState();
     }
 
     private void refreshFallbackSurface() {
@@ -9881,7 +9886,8 @@ public final class AlphaFloatingOverlayController implements
         if (keyguardPollTask != null) return;
         keyguardPollTask = () -> {
             keyguardPollTask = null;
-            applyVisibilityState();
+            if (rootView != null) applyVisibilityState();
+            else if (!isDeviceLocked()) restoreAwakeSurface();
         };
         mainHandler.postDelayed(keyguardPollTask, KEYGUARD_POLL_MS);
     }
