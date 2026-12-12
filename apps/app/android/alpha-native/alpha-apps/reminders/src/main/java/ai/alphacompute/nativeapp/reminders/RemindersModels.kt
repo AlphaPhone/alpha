@@ -139,6 +139,21 @@ data class ScheduledReminderTask(
     val priority: ReminderPriority,
 )
 
+enum class EditorSubPage(val title: String) {
+    FORM(""),
+    REPEAT("Repeat"),
+    ALERT("Alert"),
+    LIST("List"),
+    PRIORITY("Priority"),
+}
+
+data class ReminderListDraft(
+    val initial: ReminderList? = null,
+    val name: String = initial?.name.orEmpty(),
+    val color: String = initial?.color ?: "blue",
+    val icon: String = initial?.icon ?: "list",
+)
+
 data class ReminderEditorDraft(
     val editingItemId: String? = null,
     val title: String = "",
@@ -151,6 +166,10 @@ data class ReminderEditorDraft(
     val priority: ReminderPriority = ReminderPriority.NONE,
     val flagged: Boolean = false,
     val subtasks: List<ReminderSubtask> = emptyList(),
+    val originalRevision: Int? = null,
+    val subPage: EditorSubPage = EditorSubPage.FORM,
+    val changed: Boolean = false,
+    val error: String? = null,
 )
 
 data class RemindersTabCounts(
@@ -194,6 +213,8 @@ data class RemindersUiState(
     val priorityFilter: ReminderPriority = ReminderPriority.NONE,
     val searchQuery: String = "",
     val quickTitle: String = "",
+    val quickPreset: String = "default",
+    val listDraft: ReminderListDraft? = null,
     val editorDraft: ReminderEditorDraft? = null,
     val isSyncing: Boolean = false,
     val agentLive: Boolean = false,

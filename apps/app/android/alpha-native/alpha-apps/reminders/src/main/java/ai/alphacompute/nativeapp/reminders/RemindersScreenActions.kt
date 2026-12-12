@@ -45,7 +45,16 @@ internal fun RemindersStore.remindersScreenSurface(frame: RemindersScreenFrame):
                 if (cleaned != null && ReminderTimeMath.parseCivilDate(cleaned) == null) {
                     false
                 } else {
-                    updateEditorDraft { it.copy(dueDate = cleaned, alertMinutes = if (cleaned != null) 0 else null) }
+                    updateEditorDraft {
+                        it.copy(
+                            dueDate = cleaned,
+                            alertMinutes = when {
+                                cleaned == null -> null
+                                it.dueDate == null -> 0
+                                else -> it.alertMinutes
+                            },
+                        )
+                    }
                     uiState.value.editorDraft?.dueDate == cleaned
                 }
             },

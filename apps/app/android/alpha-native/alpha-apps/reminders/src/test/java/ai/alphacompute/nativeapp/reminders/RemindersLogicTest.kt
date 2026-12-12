@@ -9,6 +9,8 @@ import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -56,12 +58,16 @@ class RemindersLogicTest {
         probe: BinderBrokerProbe = FakeRemindersProbe(connected = false),
         scheduler: RecordingAlarmScheduler = RecordingAlarmScheduler(),
         nowMs: Long = fixedNowMs,
+        owner: String? = null,
+        current: () -> Boolean = { true },
     ): RemindersStore = RemindersStore(
         persistence = persistence,
         agentClient = RemindersAgentClient(probe),
         alarmScheduler = scheduler,
         nowProvider = { nowMs },
         zoneProvider = { utcZone },
+        ownerScope = owner,
+        sourceCurrent = current,
     )
 
     @Test
@@ -472,5 +478,124 @@ class RemindersLogicTest {
         val store = newStore(probe = throwingProbe)
         assertFalse(store.syncWithAgent())
         assertFalse(store.uiState.value.isSyncing)
+    }
+
+    @Test
+    fun sameSourceRetainsEditorNavigationAndQuickDraftAcrossRefreshAndRebind() = runTest {
+        val owner = "a".repeat(64)
+        val disk = InMemoryRemindersPersistence()
+        val store = newStore(disk, owner = owner)
+        val list = requireNotNull(store.createList("Later"))
+        store.openCustomList(list.id)
+        store.updateSearch("Travel")
+        store.updateQuickTitle("Pack")
+        store.updateQuickPreset("tomorrow")
+        store.openNewEditor()
+        store.updateEditorDraft {
+            it.copy(title = "Board", notes = "Gate", subPage = EditorSubPage.PRIORITY, flagged = true)
+        }
+        val before = store.uiState.value
+        store.reloadLocal()
+        val next = newStore(disk, owner = owner)
+        next.restoreInteraction(store)
+        next.reloadLocal()
+        assertEquals(before.navView, next.uiState.value.navView)
+        assertEquals(before.selectedListId, next.uiState.value.selectedListId)
+        assertEquals(before.editorDraft, next.uiState.value.editorDraft)
+        assertEquals("Travel", next.uiState.value.searchQuery)
+        assertEquals("Pack", next.uiState.value.quickTitle)
+        assertEquals("tomorrow", next.uiState.value.quickPreset)
+        assertTrue(disk.loadItems().isEmpty())
+        next.closeEditor()
+        next.updateListDraft(ReminderListDraft(list, name = "Later edits", color = "orange"))
+        val returned = newStore(disk, owner = owner)
+        returned.restoreInteraction(next)
+        assertEquals(next.uiState.value.listDraft, returned.uiState.value.listDraft)
+        assertNull(returned.uiState.value.editorDraft)
+    }
+
+    @Test
+    fun retiredSourceCannotWriteScheduleTransferDraftOrReplaceWithAgentOpen() = runTest {
+        val disk = InMemoryRemindersPersistence()
+        val alarm = RecordingAlarmScheduler()
+        var current = true
+        val store = newStore(disk, scheduler = alarm, owner = "a".repeat(64), current = { current })
+        store.openSmartView(ReminderSmartView.TODAY)
+        store.openNewEditor()
+        store.updateEditorDraft { it.copy(title = "Unsaved") }
+        val handoff = VerifiedAgentOpen("alpha://reminders/new?title=Replace", "claim", 1, null, null) { _, _, _, _ -> }
+        assertFalse(RemindersAgentOpenHandler.apply(store, handoff))
+        assertEquals("Unsaved", store.uiState.value.editorDraft?.title)
+        current = false
+        assertNull(store.saveEditorDraft())
+        assertNull(store.createList("Old list"))
+        assertTrue(disk.loadItems().isEmpty())
+        assertTrue(alarm.scheduled.isEmpty())
+        for (otherOwner in listOf(null, "b".repeat(64))) {
+            val replacement = newStore(owner = otherOwner)
+            replacement.restoreInteraction(store)
+            assertNull(replacement.uiState.value.editorDraft)
+            assertEquals(ReminderNavView.Overview, replacement.uiState.value.navView)
+            assertEquals("", replacement.uiState.value.quickTitle)
+        }
+    }
+
+    @Test
+    fun lateSyncCannotApplyToRetiredSource() = runTest {
+        val disk = InMemoryRemindersPersistence()
+        var current = true
+        val broker = FakeRemindersProbe { frame ->
+            current = false
+            val snapshot = """{"version":3,"updatedAtMs":1,"lists":[],"items":[{"id":"stale","title":"Late"}]}"""
+            BrokerResponseFrame(frame.callId, 200, snapshot)
+        }
+        val store = newStore(disk, broker, owner = "a".repeat(64), current = { current })
+        assertFalse(store.syncWithAgent())
+        assertTrue(disk.loadItems().isEmpty())
+        assertEquals(ReminderRevisions(), disk.loadRevisions())
+    }
+
+    @Test
+    fun failedStaleEditsKeepDraftAndExplicitNoAlertSurvivesSave() = runTest {
+        val disk = InMemoryRemindersPersistence()
+        val alarm = RecordingAlarmScheduler()
+        val store = newStore(disk, scheduler = alarm)
+        store.openNewEditor(initialDueDate = "2026-12-12")
+        store.updateEditorDraft { it.copy(title = "Quiet reminder", alertMinutes = null) }
+        val item = requireNotNull(store.saveEditorDraft())
+        assertNull(item.alertMinutes)
+        assertTrue(alarm.scheduled.isEmpty())
+        assertNull(store.uiState.value.editorDraft)
+        assertTrue(store.openEditEditor(item.id))
+        store.updateEditorDraft { it.copy(notes = "My edits") }
+        disk.upsertItem(item.copy(revision = item.revision + 1, title = "Changed elsewhere"))
+        store.reloadLocal()
+        assertNull(store.saveEditorDraft())
+        assertEquals("My edits", store.uiState.value.editorDraft?.notes)
+        assertNotNull(store.uiState.value.editorDraft?.error)
+        assertEquals("Changed elsewhere", disk.loadItems().single().title)
+    }
+
+    @Test
+    fun pendingUploadCannotRepeatSaveOrClearNewEditor() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val broker = object : BinderBrokerProbe by FakeRemindersProbe() {
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame? {
+                started.complete(Unit)
+                release.await()
+                return null
+            }
+        }
+        val store = newStore(probe = broker)
+        store.openNewEditor("First")
+        val save = async { store.saveEditorDraft() }
+        started.await()
+        assertNull(store.saveEditorDraft())
+        store.openNewEditor("Second")
+        release.complete(Unit)
+        assertEquals("First", save.await()?.title)
+        assertEquals(1, store.uiState.value.items.size)
+        assertEquals("Second", store.uiState.value.editorDraft?.title)
     }
 }

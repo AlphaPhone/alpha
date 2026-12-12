@@ -17,6 +17,7 @@ import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import android.Manifest
+import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -24,6 +25,7 @@ import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -33,21 +35,75 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+internal class RemindersTask(application: Application) : AndroidViewModel(application) {
+    val probe = AndroidBinderBrokerProbe(application)
+    val transport: AlphaAgentTransport = ResilientAlphaAgentTransport(probe = probe)
+
+    inner class Storage(val source: AlertSession?) {
+        val scope = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
+        private val database = AlphaRemindersDatabase(getApplication<Application>(), source?.ownerScope)
+        val store = RemindersStore(
+            persistence = SqliteRemindersPersistence(database),
+            agentClient = RemindersAgentClient(source?.resident?.let(probe::forSession) ?: DeviceAlertProbe),
+            alarmScheduler = AndroidReminderAlarmScheduler(getApplication<Application>(), source?.ownerScope),
+            ownerScope = source?.ownerScope,
+            sourceCurrent = { scope.isActive && (source == null || source == probe.alertSession.value) },
+        )
+
+        fun close() {
+            scope.cancel()
+            database.close()
+        }
+    }
+
+    private val current = MutableStateFlow(Storage(null))
+    val storage = current.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            probe.alertSession.collect { available ->
+                val selected = current.value.source ?: return@collect
+                if (selected != available) {
+                    select(available?.takeIf { it.ownerScope == selected.ownerScope })
+                }
+            }
+        }
+    }
+
+    fun select(source: AlertSession?) {
+        if (source != null && source != probe.alertSession.value) return
+        val old = current.value
+        if (old.source == source) return
+        old.close()
+        val next = Storage(source)
+        next.store.restoreInteraction(old.store)
+        current.value = next
+        if (source?.resident != null) next.scope.launch { next.store.syncWithAgent() }
+    }
+
+    override fun onCleared() {
+        current.value.close()
+        transport.disconnect()
+    }
+}
+
 class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
-    private lateinit var brokerProbe: AndroidBinderBrokerProbe
-    private lateinit var transport: AlphaAgentTransport
+    private val task by viewModels<RemindersTask>()
+    private val brokerProbe get() = task.probe
+    private val store get() = task.storage.value.store
     private lateinit var contextPublisher: AlphaContextPublisher
-    private lateinit var database: AlphaRemindersDatabase
-    private lateinit var store: RemindersStore
-    private var activeSource by mutableStateOf<AlertSession?>(null)
-    private lateinit var sessionScope: CoroutineScope
     private var openJob: Job? = null
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: RemindersUiState? = null
@@ -62,47 +118,23 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
         enableAlphaEdgeToEdge()
         AndroidReminderAlarmScheduler.ensureNotificationChannel(applicationContext)
 
-        brokerProbe = AndroidBinderBrokerProbe(applicationContext)
-        transport = ResilientAlphaAgentTransport(probe = brokerProbe)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "reminders")
-        openStorage(null)
-        handleIncomingIntent(intent)
-
         lifecycleScope.launch {
-            brokerProbe.alertSession.collect { available ->
-                val current = activeSource ?: return@collect
-                if (current != available) openStorage(available?.takeIf { it.ownerScope == current.ownerScope })
+            task.storage.collect {
+                displayedState = null
+                contextPublisher.clear()
+                screenRendered(null)
             }
         }
+        if (savedInstanceState == null) handleIncomingIntent(intent)
 
         setContent {
-            val source = activeSource
+            val storage by task.storage.collectAsState()
             val available by brokerProbe.alertSession.collectAsState()
-            if (source == null || source == available) {
-                key(source) { AlertScreen(store, source, available, sessionScope) }
+            if (storage.source == null || storage.source == available) {
+                key(storage) { AlertScreen(storage.store, storage.source, available, storage.scope) }
             }
         }
-    }
-
-    private fun openStorage(source: AlertSession?) {
-        if (source != null && source != brokerProbe.alertSession.value) return
-        if (::database.isInitialized) {
-            if (source == activeSource) return
-            sessionScope.cancel()
-            database.close()
-            contextPublisher.clear()
-            screenRendered(null)
-        }
-        sessionScope = CoroutineScope(lifecycleScope.coroutineContext + SupervisorJob(lifecycleScope.coroutineContext[Job]))
-        displayedState = null
-        database = AlphaRemindersDatabase(applicationContext, source?.ownerScope)
-        store = RemindersStore(
-            persistence = SqliteRemindersPersistence(database),
-            agentClient = RemindersAgentClient(source?.resident?.let(brokerProbe::forSession) ?: DeviceAlertProbe),
-            alarmScheduler = AndroidReminderAlarmScheduler(applicationContext, source?.ownerScope),
-        )
-        activeSource = source
-        if (source?.resident != null) sessionScope.launch { store.syncWithAgent() }
     }
 
     @Composable
@@ -152,7 +184,13 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
 
             RemindersScreen(
                 uiState = uiState,
-                sourceSelector = { AlertSourceSelector(source, available, ::openStorage) },
+                sourceSelector = {
+                    AlertSourceSelector(source, available) { selected ->
+                        if (store === this@RemindersActivity.store && !store.hasActiveDraft()) task.select(selected)
+                    }
+                },
+                onUpdateListDraft = store::updateListDraft,
+                onQuickPresetChange = store::updateQuickPreset,
                 onOpenSmartView = store::openSmartView,
                 onOpenCustomList = store::openCustomList,
                 onNavigateToOverview = store::navigateToOverview,
@@ -196,15 +234,16 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
 
     override fun onStart() {
         super.onStart()
-        transport.connect()
+        task.transport.connect()
         contextPublisher.connect()
     }
 
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        store.reloadLocal()
-        if (activeSource?.resident != null) sessionScope.launch { store.syncWithAgent() }
+        val storage = task.storage.value
+        storage.store.reloadLocal()
+        if (storage.source?.resident != null) storage.scope.launch { storage.store.syncWithAgent() }
     }
 
     override fun onPause() {
@@ -220,16 +259,14 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
 
     override fun onDestroy() {
         openJob?.cancel()
-        sessionScope.cancel()
-        transport.disconnect()
         contextPublisher.close()
-        database.close()
         super.onDestroy()
     }
 
     override fun currentScreen(): RemindersScreenFrame? {
         val state = displayedState?.takeIf {
-            (activeSource == null || activeSource == brokerProbe.alertSession.value) && it === store.uiState.value
+            isActivityResumed && store.sourceCurrent() && it === store.uiState.value &&
+                it.listDraft == null && (it.editorDraft == null || it.editorDraft.subPage == EditorSubPage.FORM)
         }
         return screenFrames.capture(state).also(::screenRendered)
     }
@@ -246,19 +283,29 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 brokerProbe.openScopedAlert(
                     intent,
                     address,
-                    openStorage = ::openStorage,
-                    agentRoute = { RemindersAgentOpenHandler.apply(store, it) },
-                    openItem = ::openAlert,
+                    openStorage = { source -> if (!store.hasActiveDraft()) task.select(source) },
+                    agentRoute = { verified ->
+                        if (task.storage.value.source?.resident == null || !store.sourceCurrent()) {
+                            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                        } else {
+                            RemindersAgentOpenHandler.apply(store, verified)
+                        }
+                    },
+                    openItem = { id ->
+                        if (task.storage.value.source?.ownerScope == address?.ownerScope) openAlert(id)
+                    },
                 )
             }
             return
         }
-        if (address != null || intent.action != Intent.ACTION_MAIN) openStorage(null)
-        openAlert(address?.itemId)
+        if (address != null && !store.hasActiveDraft()) {
+            task.select(null)
+            openAlert(address.itemId)
+        }
     }
 
     private fun openAlert(reminderId: String?) {
-        if (!reminderId.isNullOrBlank()) {
+        if (!reminderId.isNullOrBlank() && store.sourceCurrent() && !store.hasActiveDraft()) {
             store.openEditEditor(reminderId)
         }
     }

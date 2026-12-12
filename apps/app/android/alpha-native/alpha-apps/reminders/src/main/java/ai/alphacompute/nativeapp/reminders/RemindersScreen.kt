@@ -184,14 +184,6 @@ private fun ogRemindersPalette(isDark: Boolean): OgRemindersPalette = if (isDark
     )
 }
 
-private enum class EditorSubPage(val title: String) {
-    FORM(""),
-    REPEAT("Repeat"),
-    ALERT("Alert"),
-    LIST("List"),
-    PRIORITY("Priority"),
-}
-
 private data class AlertChoice(val minutes: Int?, val label: String)
 
 private val OG_ALERT_CHOICES = listOf(
@@ -275,6 +267,8 @@ fun RemindersScreen(
     onSetPriorityFilter: (ReminderPriority) -> Unit,
     onSearchChange: (String) -> Unit,
     onQuickTitleChange: (String) -> Unit,
+    onQuickPresetChange: (String) -> Unit,
+    onUpdateListDraft: (ReminderListDraft?) -> Unit,
     onQuickAddSubmit: (String?) -> Unit,
     onOpenNewEditor: () -> Unit,
     onOpenEditEditor: (String) -> Unit,
@@ -300,8 +294,6 @@ fun RemindersScreen(
     val nowMs = remember(uiState.items, uiState.navView, uiState.smartCounts) { System.currentTimeMillis() }
     val zone = remember { ZoneId.systemDefault() }
 
-    var showCreateListDialog by remember { mutableStateOf(false) }
-    var editingList by remember { mutableStateOf<ReminderList?>(null) }
     var deletingList by remember { mutableStateOf<ReminderList?>(null) }
     var confirmClearCompleted by remember { mutableStateOf(false) }
 
@@ -534,8 +526,7 @@ fun RemindersScreen(
                                     modifier = Modifier
                                         .clip(CircleShape)
                                         .clickable(role = Role.Button) {
-                                            editingList = null
-                                            showCreateListDialog = true
+                                            onUpdateListDraft(ReminderListDraft(null))
                                         }
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -573,8 +564,7 @@ fun RemindersScreen(
                                         palette = palette,
                                         onOpen = { onOpenCustomList(list.id) },
                                         onRename = {
-                                            editingList = list
-                                            showCreateListDialog = true
+                                            onUpdateListDraft(ReminderListDraft(list))
                                         },
                                         onDelete = { deletingList = list },
                                     )
@@ -598,6 +588,8 @@ fun RemindersScreen(
                             item(key = "quick-add") {
                                 OgQuickAddCard(
                                     title = uiState.quickTitle,
+                                    preset = uiState.quickPreset,
+                                    onPresetChange = onQuickPresetChange,
                                     defaultDueDate = defaultQuickDue,
                                     nowMs = nowMs,
                                     zone = zone,
@@ -691,8 +683,7 @@ fun RemindersScreen(
                                 CustomListFooterOptions(
                                     palette = palette,
                                     onRename = {
-                                        editingList = activeList
-                                        showCreateListDialog = true
+                                        onUpdateListDraft(ReminderListDraft(activeList))
                                     },
                                     onDelete = { deletingList = activeList },
                                 )
@@ -746,23 +737,22 @@ fun RemindersScreen(
         }
     }
 
-    if (showCreateListDialog) {
+    uiState.listDraft?.let { draft ->
         OgListEditorDialog(
-            initial = editingList,
+            draft = draft,
+            onUpdate = onUpdateListDraft,
             palette = palette,
             onDismiss = {
-                showCreateListDialog = false
-                editingList = null
+                onUpdateListDraft(null)
             },
             onSave = { name, color, icon ->
-                val target = editingList
+                val target = draft.initial
                 if (target == null) {
                     onCreateList(name, color, icon)
                 } else {
                     onUpdateList(target.id, name, color, icon)
                 }
-                showCreateListDialog = false
-                editingList = null
+                onUpdateListDraft(null)
             },
         )
     }
@@ -1299,6 +1289,8 @@ private fun MyListRow(
 @Composable
 private fun OgQuickAddCard(
     title: String,
+    preset: String,
+    onPresetChange: (String) -> Unit,
     defaultDueDate: String?,
     nowMs: Long,
     zone: ZoneId,
@@ -1306,7 +1298,6 @@ private fun OgQuickAddCard(
     onTitleChange: (String) -> Unit,
     onSubmit: (String?) -> Unit,
 ) {
-    var preset by remember { mutableStateOf("default") }
     val today = remember(nowMs) { ReminderTimeMath.todayCivilDate(nowMs, zone) }
     val tomorrow = remember(today) { ReminderTimeMath.addDays(today, 1) }
     val resolvedDue = when (preset) {
@@ -1319,7 +1310,6 @@ private fun OgQuickAddCard(
     fun submitNow() {
         if (!canAdd) return
         onSubmit(resolvedDue)
-        preset = "default"
     }
 
     Surface(
@@ -1378,13 +1368,13 @@ private fun OgQuickAddCard(
                     label = "Today",
                     selected = preset == "today",
                     palette = palette,
-                    onClick = { preset = if (preset == "today") "default" else "today" },
+                    onClick = { onPresetChange(if (preset == "today") "default" else "today") },
                 )
                 OgToggleChip(
                     label = "Tomorrow",
                     selected = preset == "tomorrow",
                     palette = palette,
-                    onClick = { preset = if (preset == "tomorrow") "default" else "tomorrow" },
+                    onClick = { onPresetChange(if (preset == "tomorrow") "default" else "tomorrow") },
                 )
             }
         }
@@ -1833,7 +1823,8 @@ private fun ReminderEditorFullPage(
     onClose: () -> Unit,
     onDelete: (String) -> Unit,
 ) {
-    var subPage by remember(draft.editingItemId) { mutableStateOf(EditorSubPage.FORM) }
+    val subPage = draft.subPage
+    fun navigate(page: EditorSubPage) = onUpdateDraft { it.copy(subPage = page) }
     val context = LocalContext.current
     val today = remember(nowMs) { ReminderTimeMath.todayCivilDate(nowMs, zone) }
     val tomorrow = remember(today) { ReminderTimeMath.addDays(today, 1) }
@@ -1841,7 +1832,7 @@ private fun ReminderEditorFullPage(
     val defaultMorningMinute = 9 * 60
 
     BackHandler(enabled = subPage != EditorSubPage.FORM) {
-        subPage = EditorSubPage.FORM
+        navigate(EditorSubPage.FORM)
     }
 
     if (subPage != EditorSubPage.FORM) {
@@ -1857,7 +1848,7 @@ private fun ReminderEditorFullPage(
                 palette = palette,
                 showSave = false,
                 saveEnabled = false,
-                onBack = { subPage = EditorSubPage.FORM },
+                onBack = { navigate(EditorSubPage.FORM) },
                 onSave = {},
             )
             Column(
@@ -1884,7 +1875,7 @@ private fun ReminderEditorFullPage(
                                     palette = palette,
                                     onClick = {
                                         onUpdateDraft { it.copy(recurrence = rec) }
-                                        subPage = EditorSubPage.FORM
+                                        navigate(EditorSubPage.FORM)
                                     },
                                 )
                             }
@@ -1905,7 +1896,7 @@ private fun ReminderEditorFullPage(
                                     palette = palette,
                                     onClick = {
                                         onUpdateDraft { it.copy(alertMinutes = choice.minutes) }
-                                        subPage = EditorSubPage.FORM
+                                        navigate(EditorSubPage.FORM)
                                     },
                                 )
                             }
@@ -1926,7 +1917,7 @@ private fun ReminderEditorFullPage(
                                     palette = palette,
                                     onClick = {
                                         onUpdateDraft { it.copy(listId = list.id) }
-                                        subPage = EditorSubPage.FORM
+                                        navigate(EditorSubPage.FORM)
                                     },
                                 )
                             }
@@ -1947,7 +1938,7 @@ private fun ReminderEditorFullPage(
                                     palette = palette,
                                     onClick = {
                                         onUpdateDraft { it.copy(priority = prio) }
-                                        subPage = EditorSubPage.FORM
+                                        navigate(EditorSubPage.FORM)
                                     },
                                 )
                             }
@@ -1982,6 +1973,9 @@ private fun ReminderEditorFullPage(
             onBack = onClose,
             onSave = onSave,
         )
+        draft.error?.let {
+            Text(it, color = palette.destructiveText, modifier = Modifier.padding(horizontal = 16.dp))
+        }
 
         Column(
             modifier = Modifier
@@ -2137,7 +2131,7 @@ private fun ReminderEditorFullPage(
                                 it.copy(
                                     dueDate = it.dueDate ?: today,
                                     dueMinute = defaultMorningMinute,
-                                    alertMinutes = it.alertMinutes ?: 0,
+                                    alertMinutes = if (it.dueDate == null) 0 else it.alertMinutes,
                                 )
                             } else {
                                 it.copy(dueMinute = null)
@@ -2216,13 +2210,13 @@ private fun ReminderEditorFullPage(
                         title = "Repeat",
                         value = draft.recurrence.ogLabel,
                         palette = palette,
-                        onClick = { subPage = EditorSubPage.REPEAT },
+                        onClick = { navigate(EditorSubPage.REPEAT) },
                     )
                     OgNavigationRow(
                         title = "Alert",
                         value = alertLabelFor(draft.alertMinutes),
                         palette = palette,
-                        onClick = { subPage = EditorSubPage.ALERT },
+                        onClick = { navigate(EditorSubPage.ALERT) },
                     )
                 }
             }
@@ -2232,13 +2226,13 @@ private fun ReminderEditorFullPage(
                     title = "List",
                     value = selectedListName,
                     palette = palette,
-                    onClick = { subPage = EditorSubPage.LIST },
+                    onClick = { navigate(EditorSubPage.LIST) },
                 )
                 OgNavigationRow(
                     title = "Priority",
                     value = draft.priority.label,
                     palette = palette,
-                    onClick = { subPage = EditorSubPage.PRIORITY },
+                    onClick = { navigate(EditorSubPage.PRIORITY) },
                 )
             }
 
@@ -2542,14 +2536,13 @@ private fun ChoiceOptionRow(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OgListEditorDialog(
-    initial: ReminderList?,
+    draft: ReminderListDraft,
+    onUpdate: (ReminderListDraft) -> Unit,
     palette: OgRemindersPalette,
     onDismiss: () -> Unit,
     onSave: (String, String, String) -> Unit,
 ) {
-    var name by remember(initial?.id) { mutableStateOf(initial?.name ?: "") }
-    var color by remember(initial?.id) { mutableStateOf(initial?.color ?: "blue") }
-    var icon by remember(initial?.id) { mutableStateOf(initial?.icon ?: "list") }
+    val (initial, name, color, icon) = draft
     val trimmed = name.trim()
     val (previewBg, previewFg) = listColorBadge(color, isDefault = false, palette = palette)
 
@@ -2624,7 +2617,7 @@ private fun OgListEditorDialog(
                     )
                     OgInsetTextField(
                         value = name,
-                        onValueChange = { name = it },
+                        onValueChange = { onUpdate(draft.copy(name = it)) },
                         placeholder = "List name",
                         palette = palette,
                         singleLine = true,
@@ -2660,7 +2653,7 @@ private fun OgListEditorDialog(
                                             Modifier
                                         },
                                     )
-                                    .clickable(role = Role.RadioButton) { color = swatch }
+                                    .clickable(role = Role.RadioButton) { onUpdate(draft.copy(color = swatch)) }
                                     .semantics { contentDescription = listColorLabel(swatch) },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -2696,7 +2689,7 @@ private fun OgListEditorDialog(
                                             .weight(1f)
                                             .height(44.dp)
                                             .clip(CircleShape)
-                                            .clickable(role = Role.RadioButton) { icon = choice }
+                                            .clickable(role = Role.RadioButton) { onUpdate(draft.copy(icon = choice)) }
                                             .semantics { contentDescription = listIconLabel(choice) },
                                         shape = CircleShape,
                                         color = if (selected) palette.alphaBlue else palette.secondary,

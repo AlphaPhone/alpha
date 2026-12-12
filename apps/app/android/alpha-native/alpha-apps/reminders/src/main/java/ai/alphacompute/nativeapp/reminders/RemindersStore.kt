@@ -20,6 +20,8 @@ class RemindersStore(
     private val alarmScheduler: ReminderAlarmScheduler,
     private val nowProvider: () -> Long = { System.currentTimeMillis() },
     private val zoneProvider: () -> ZoneId = { ZoneId.systemDefault() },
+    private val ownerScope: String? = null,
+    internal val sourceCurrent: () -> Boolean = { true },
 ) {
     private val _uiState: MutableStateFlow<RemindersUiState>
 
@@ -37,10 +39,50 @@ class RemindersStore(
                 smartCounts = RemindersOrganizer.computeSmartCounts(items, now, zone),
             ),
         )
-        alarmScheduler.syncAll(items, now, zone)
+        if (sourceCurrent()) alarmScheduler.syncAll(items, now, zone)
     }
 
     val uiState: StateFlow<RemindersUiState> = _uiState.asStateFlow()
+
+    internal fun restoreInteraction(previous: RemindersStore) {
+        if (!sourceCurrent() || ownerScope != previous.ownerScope) return
+        val before = previous.uiState.value
+        _uiState.update { fresh ->
+            val list = before.selectedListId?.takeIf { selected -> fresh.lists.any { it.id == selected } }
+            fresh.copy(
+                activeTab = before.activeTab,
+                selectedListId = list,
+                navView = if (before.navView is ReminderNavView.CustomList && list == null) {
+                    ReminderNavView.Overview
+                } else before.navView,
+                sortKey = before.sortKey,
+                sortAscending = before.sortAscending,
+                showCompleted = before.showCompleted,
+                priorityFilter = before.priorityFilter,
+                searchQuery = before.searchQuery,
+                quickTitle = before.quickTitle,
+                quickPreset = before.quickPreset,
+                editorDraft = before.editorDraft,
+                listDraft = before.listDraft,
+                tabCounts = RemindersOrganizer.computeTabCounts(fresh.items, list, nowProvider(), zoneProvider()),
+            )
+        }
+    }
+
+    internal fun hasActiveDraft(): Boolean {
+        val state = uiState.value
+        val editor = state.editorDraft
+        return state.quickTitle.isNotBlank() || state.listDraft != null ||
+            (editor != null && (editor.changed || editor.title.isNotBlank()))
+    }
+
+    fun updateQuickPreset(preset: String) {
+        _uiState.update { it.copy(quickPreset = preset) }
+    }
+
+    fun updateListDraft(draft: ReminderListDraft?) {
+        _uiState.update { it.copy(listDraft = draft) }
+    }
 
     fun setAgentLive(live: Boolean) {
         _uiState.update { it.copy(agentLive = live) }
@@ -111,6 +153,7 @@ class RemindersStore(
                 selectedListId = null,
                 navView = ReminderNavView.Overview,
                 quickTitle = "",
+                quickPreset = "default",
                 tabCounts = RemindersOrganizer.computeTabCounts(state.items, null, now, zone),
             )
         }
@@ -184,6 +227,7 @@ class RemindersStore(
             it.copy(
                 editorDraft = ReminderEditorDraft(
                     editingItemId = item.id,
+                    originalRevision = item.revision,
                     title = item.title,
                     notes = item.notes,
                     listId = item.listId,
@@ -203,7 +247,8 @@ class RemindersStore(
     fun updateEditorDraft(transform: (ReminderEditorDraft) -> ReminderEditorDraft) {
         _uiState.update { state ->
             val current = state.editorDraft ?: return@update state
-            state.copy(editorDraft = transform(current))
+            val next = transform(current)
+            state.copy(editorDraft = next.copy(changed = current.changed || current != next, error = null))
         }
     }
 
@@ -212,6 +257,7 @@ class RemindersStore(
     }
 
     suspend fun quickCreateFromInput(explicitDueDate: String? = null): ReminderItem? {
+        if (!sourceCurrent()) return null
         val title = _uiState.value.quickTitle.trim()
         if (title.isEmpty()) return null
         val now = nowProvider()
@@ -245,15 +291,32 @@ class RemindersStore(
             priority = ReminderPriority.NONE,
             flagged = false,
             subtasks = emptyList(),
+            onPersisted = { _uiState.update { it.copy(quickTitle = "", quickPreset = "default") } },
         )
-        _uiState.update { it.copy(quickTitle = "") }
         return created
     }
 
     suspend fun saveEditorDraft(): ReminderItem? {
+        if (!sourceCurrent()) return null
         val draft = _uiState.value.editorDraft ?: return null
         val cleanTitle = draft.title.trim()
         if (cleanTitle.isEmpty()) return null
+        fun reject(message: String): ReminderItem? {
+            _uiState.update { it.copy(editorDraft = draft.copy(error = message)) }
+            return null
+        }
+        if (draft.editingItemId != null) {
+            val item = persistence.loadItems().firstOrNull { it.id == draft.editingItemId }
+            if (item == null || item.revision != draft.originalRevision) {
+                return reject("This reminder changed. Copy your edits and reopen the latest version.")
+            }
+        }
+        if (draft.listId != DEFAULT_REMINDER_LIST_ID && persistence.loadLists().none { it.id == draft.listId }) {
+            return reject("This list no longer exists. Choose a different list.")
+        }
+        if (draft.dueDate != null && ReminderTimeMath.parseCivilDate(draft.dueDate) == null) {
+            return reject("Choose a valid due date.")
+        }
         val saved = if (draft.editingItemId == null) {
             createReminder(
                 title = cleanTitle,
@@ -261,11 +324,12 @@ class RemindersStore(
                 listId = draft.listId,
                 dueDate = draft.dueDate,
                 dueMinute = if (draft.dueDate == null) null else draft.dueMinute,
-                alertMinutes = if (draft.dueDate == null) null else (draft.alertMinutes ?: 0),
+                alertMinutes = if (draft.dueDate == null) null else draft.alertMinutes,
                 recurrence = if (draft.dueDate == null) ReminderRecurrence.NONE else draft.recurrence,
                 priority = draft.priority,
                 flagged = draft.flagged,
                 subtasks = draft.subtasks.filter { it.title.isNotBlank() },
+                onPersisted = ::closeEditor,
             )
         } else {
             updateReminder(
@@ -275,15 +339,15 @@ class RemindersStore(
                 listId = draft.listId,
                 dueDate = draft.dueDate,
                 dueMinute = if (draft.dueDate == null) null else draft.dueMinute,
-                alertMinutes = if (draft.dueDate == null) null else (draft.alertMinutes ?: 0),
+                alertMinutes = if (draft.dueDate == null) null else draft.alertMinutes,
                 recurrence = if (draft.dueDate == null) ReminderRecurrence.NONE else draft.recurrence,
                 priority = draft.priority,
                 flagged = draft.flagged,
                 subtasks = draft.subtasks.filter { it.title.isNotBlank() },
+                onPersisted = ::closeEditor,
             )
         }
-        _uiState.update { it.copy(editorDraft = null) }
-        return saved
+        return saved ?: reject("This reminder could not be saved. Reopen the latest version.")
     }
 
     suspend fun createReminder(
@@ -297,7 +361,9 @@ class RemindersStore(
         priority: ReminderPriority = ReminderPriority.NONE,
         flagged: Boolean = false,
         subtasks: List<ReminderSubtask> = emptyList(),
+        onPersisted: () -> Unit = {},
     ): ReminderItem {
+        if (!sourceCurrent()) throw CancellationException("Reminder source changed")
         val now = nowProvider()
         val zone = zoneProvider()
         val item = ReminderItem(
@@ -320,6 +386,7 @@ class RemindersStore(
         persistence.upsertItem(item)
         alarmScheduler.sync(item, now, zone)
         refreshFromPersistence(notice = null)
+        onPersisted()
         val remoteSnapshot = agentClient.createItem(item)
         if (remoteSnapshot != null) {
             applyRemoteSnapshot(remoteSnapshot, emptyList())
@@ -339,7 +406,9 @@ class RemindersStore(
         priority: ReminderPriority,
         flagged: Boolean,
         subtasks: List<ReminderSubtask>,
+        onPersisted: () -> Unit = {},
     ): ReminderItem? {
+        if (!sourceCurrent()) return null
         val existing = _uiState.value.items.firstOrNull { it.id == itemId } ?: return null
         val now = nowProvider()
         val zone = zoneProvider()
@@ -366,6 +435,7 @@ class RemindersStore(
         persistence.upsertItem(updated)
         alarmScheduler.sync(updated, now, zone)
         refreshFromPersistence(notice = null)
+        onPersisted()
         val remoteSnapshot = agentClient.updateItem(updated, expectedRevision = existing.revision)
         if (remoteSnapshot != null) {
             applyRemoteSnapshot(remoteSnapshot, emptyList())
@@ -374,6 +444,7 @@ class RemindersStore(
     }
 
     suspend fun toggleComplete(itemId: String): Boolean {
+        if (!sourceCurrent()) return false
         val existing = _uiState.value.items.firstOrNull { it.id == itemId } ?: return false
         val now = nowProvider()
         val zone = zoneProvider()
@@ -403,6 +474,7 @@ class RemindersStore(
     }
 
     suspend fun snoozeReminder(itemId: String, minutes: Int): Boolean {
+        if (!sourceCurrent()) return false
         val existing = _uiState.value.items.firstOrNull { it.id == itemId } ?: return false
         val clampedMinutes = minutes.coerceIn(1, 7 * 24 * 60)
         val now = nowProvider()
@@ -418,6 +490,7 @@ class RemindersStore(
     }
 
     suspend fun toggleFlag(itemId: String): Boolean {
+        if (!sourceCurrent()) return false
         val existing = _uiState.value.items.firstOrNull { it.id == itemId } ?: return false
         val now = nowProvider()
         val updated = existing.copy(
@@ -434,6 +507,7 @@ class RemindersStore(
     }
 
     suspend fun toggleSubtask(itemId: String, subtaskId: String): Boolean {
+        if (!sourceCurrent()) return false
         val existing = _uiState.value.items.firstOrNull { it.id == itemId } ?: return false
         val now = nowProvider()
         val updatedSubtasks = existing.subtasks.map { sub ->
@@ -453,6 +527,7 @@ class RemindersStore(
     }
 
     suspend fun deleteReminder(itemId: String): Boolean {
+        if (!sourceCurrent()) return false
         val existing = _uiState.value.items.firstOrNull { it.id == itemId } ?: return false
         persistence.deleteItem(itemId)
         alarmScheduler.cancel(itemId)
@@ -463,6 +538,7 @@ class RemindersStore(
     }
 
     suspend fun undoDelete(): Boolean {
+        if (!sourceCurrent()) return false
         val deleted = _uiState.value.recentlyDeleted ?: return false
         val now = nowProvider()
         val zone = zoneProvider()
@@ -483,6 +559,7 @@ class RemindersStore(
         color: String = "blue",
         icon: String = "list",
     ): ReminderList? {
+        if (!sourceCurrent()) return null
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return null
         val now = nowProvider()
@@ -509,6 +586,7 @@ class RemindersStore(
         color: String,
         icon: String,
     ): ReminderList? {
+        if (!sourceCurrent()) return null
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return null
         val existing = _uiState.value.lists.firstOrNull { it.id == listId } ?: return null
@@ -526,6 +604,7 @@ class RemindersStore(
     }
 
     suspend fun deleteList(listId: String, mode: ListDeleteMode): Boolean {
+        if (!sourceCurrent()) return false
         val target = _uiState.value.lists.firstOrNull { it.id == listId } ?: return false
         if (target.isDefault || target.id == DEFAULT_REMINDER_LIST_ID) return false
         val now = nowProvider()
@@ -557,6 +636,7 @@ class RemindersStore(
     }
 
     suspend fun clearCompleted(): Int {
+        if (!sourceCurrent()) return 0
         val currentItems = persistence.loadItems()
         val completed = currentItems.filter { it.completed }
         if (completed.isEmpty()) return 0
@@ -570,6 +650,7 @@ class RemindersStore(
     }
 
     suspend fun syncWithAgent(): Boolean {
+        if (!sourceCurrent() || uiState.value.isSyncing) return false
         _uiState.update { it.copy(isSyncing = true, agentLive = agentClient.isLive) }
         val result = try {
             agentClient.fetchSnapshotAndTasks()
@@ -585,7 +666,7 @@ class RemindersStore(
             }
             return false
         }
-        if (!result.ok) {
+        if (!sourceCurrent() || !result.ok) {
             _uiState.update {
                 it.copy(
                     isSyncing = false,
@@ -610,11 +691,13 @@ class RemindersStore(
     }
 
     fun reloadLocal() {
+        if (!sourceCurrent()) return
         refreshFromPersistence(notice = null)
         retryDueAlerts()
     }
 
     fun retryDueAlerts() {
+        if (!sourceCurrent()) return
         val now = nowProvider()
         val zone = zoneProvider()
         for (item in uiState.value.items) {
@@ -626,6 +709,7 @@ class RemindersStore(
         snapshot: RemindersSnapshot,
         scheduledTasks: List<ScheduledReminderTask>,
     ) {
+        if (!sourceCurrent()) return
         val now = nowProvider()
         val zone = zoneProvider()
         val prior = persistence.loadRevisions()
@@ -683,6 +767,7 @@ class RemindersStore(
     }
 
     private fun mergeScheduledTasksOnly(tasks: List<ScheduledReminderTask>) {
+        if (!sourceCurrent()) return
         val now = nowProvider()
         val zone = zoneProvider()
         val byId = LinkedHashMap<String, ReminderItem>()
@@ -805,6 +890,10 @@ object RemindersAgentOpenHandler {
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "reminders")) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        if (!store.sourceCurrent() || store.hasActiveDraft()) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
             return false
         }
         val segment = target.firstSegment()?.lowercase()
