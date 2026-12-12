@@ -1003,8 +1003,9 @@ row out of sight retires its offer. The visible Day button in Schedule returns
 to the selected day's timeline.
 
 In a new or edited alarm draft, native Clock names the seven repeat buttons
-by full day, such as **Repeat on Monday**. A press changes that one day in
-the same unsaved draft and confirms the redrawn choice. It never schedules
+by full day, such as **Repeat on Monday**, and reports whether each visible
+day is on or off. A press changes that one day in the same unsaved draft
+and confirms the redrawn choice. It never schedules
 an alarm. Native Contacts distinguishes the visible phone and email type
 choices on a new contact, including **Phone Work** and **Email Work**.
 Each group reports its selected type. A press changes only its own group

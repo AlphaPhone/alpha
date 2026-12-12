@@ -420,6 +420,8 @@ class ClockLogicTest {
         assertEquals(allOptions - "Save alarm", offer().targets.map { it.label }.toSet())
         for ((index, day) in days.withIndex()) {
             val before = requireNotNull(store.uiState.value.alarmDraft)
+            val checked = before.daysMask and (1 shl index) != 0
+            assertEquals(if (checked) "toggle-on" else "toggle-off", offer().targets.single { it.label == day }.role)
             val toggle = request(day)
             rendered(allOptions - day)
             testScheduler.runCurrent()
@@ -427,6 +429,7 @@ class ClockLogicTest {
             rendered(allOptions)
             assertEquals(true, toggle.await())
             assertEquals(before.copy(daysMask = before.daysMask xor (1 shl index)), store.uiState.value.alarmDraft)
+            assertEquals(if (checked) "toggle-off" else "toggle-on", offer().targets.single { it.label == day }.role)
         }
         assertTrue(persistence.loadAlarms().isEmpty())
         rendered(alarmOptions + "PM")

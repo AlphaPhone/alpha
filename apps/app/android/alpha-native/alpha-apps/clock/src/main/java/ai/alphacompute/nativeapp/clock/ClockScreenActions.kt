@@ -209,12 +209,13 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
                 button(label) { changeAndConfirm(label) { setAlarmDraftDaysMask(draft.visit, days) } }?.let(::add)
             }
             for (day in AlarmScheduleCalculator.repeatDays) {
-                button(day.label) {
-                    if (frames.current(uiState.value) !== frame || !toggleAlarmDraftDay(draft.visit, day.bit)) return@button false
+                if (day.label !in frame.mounts) continue
+                add(ScreenControl.Toggle(day.label, (draft.daysMask and day.bit) != 0) {
+                    if (frames.current(uiState.value) !== frame || !toggleAlarmDraftDay(draft.visit, day.bit)) return@Toggle false
                     val after = uiState.value
-                    if (after.alarmDraft != draft.copy(daysMask = draft.daysMask xor day.bit)) return@button null
+                    if (after.alarmDraft != draft.copy(daysMask = draft.daysMask xor day.bit)) return@Toggle null
                     frames.confirm(frame, after, day.label) { uiState.value }
-                }?.let(::add)
+                })
             }
             button(VIBRATE_LABEL) {
                 changeAndConfirm(VIBRATE_LABEL) { updateAlarmDraftVibrate(draft.visit, !draft.vibrate) }
