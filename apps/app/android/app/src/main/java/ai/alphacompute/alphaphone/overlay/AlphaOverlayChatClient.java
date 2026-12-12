@@ -585,6 +585,23 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return captureUnderlyingScreen(true);
     }
 
+    void refreshUnderlyingScreen(BooleanSupplier current, Consumer<ScreenSnapshot> reply) {
+        if (closed.get()) return;
+        worker.execute(() -> {
+            if (closed.get()) return;
+            ScreenSnapshot result = null;
+            try {
+                if (current.getAsBoolean()) result = captureUnderlyingScreen(true);
+            } catch (RuntimeException unavailable) {
+                Log.w(TAG, "The new foreground window is unavailable");
+            }
+            ScreenSnapshot next = result;
+            voiceHandler.post(() -> {
+                if (!closed.get()) reply.accept(next);
+            });
+        });
+    }
+
     /** Captures a policy-gated snapshot of the underlying application before sheet expansion. */
     public ScreenSnapshot captureUnderlyingScreen(boolean seeScreen) {
         String activeContextJson = seeScreen ? AlphaContextRegistryService.currentActiveContextJson() : "";

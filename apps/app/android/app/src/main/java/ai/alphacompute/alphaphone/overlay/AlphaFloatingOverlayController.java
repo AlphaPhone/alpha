@@ -773,6 +773,7 @@ public final class AlphaFloatingOverlayController implements
     private Object externalScreenReveal;
     private Mode mode = Mode.HIDDEN;
     private volatile Object sheetPresentation;
+    private volatile Object pendingScreenRefresh;
     private AppMode foregroundAppMode = AppMode.STANDARD;
     private String foregroundPackage = "";
     private String foregroundActivity = "";
@@ -1916,6 +1917,7 @@ public final class AlphaFloatingOverlayController implements
         String cleanAct = activityName == null ? "" : activityName.trim();
         mainHandler.post(() -> {
             String previousPkg = foregroundPackage;
+            String previousActivity = foregroundActivity;
             boolean transientEmptyPkg = !hasPackage && !protectedWindow && !previousPkg.isEmpty();
             String effectivePkg = transientEmptyPkg ? previousPkg : cleanPkg;
             String effectiveAct = transientEmptyPkg
@@ -1955,6 +1957,12 @@ public final class AlphaFloatingOverlayController implements
             setupHidden = isCurrentSurfaceOnboarding(effectivePkg, effectiveAct);
             boolean shouldHide = isSensitiveHidden();
             assistantForegroundHidden = assistantHidden;
+            boolean changed = !previousPkg.equals(effectivePkg)
+                || (!previousActivity.isEmpty() && !previousActivity.equals(effectiveAct));
+            if (mode == Mode.SHEET && (changed || blockedTarget || shouldHide || keyguardHidden)) {
+                changeUnderlyingScreen(effectivePkg, hasPackage && !blockedTarget && !shouldHide
+                    && !keyguardHidden && !assistantHidden && !recentsOrSysUi);
+            }
             if (recentsOrSysUi) {
                 cancelPendingPlacementSettle();
                 cancelDockAnchorTransition();
@@ -2017,6 +2025,39 @@ public final class AlphaFloatingOverlayController implements
             }
             resumeVoiceOnAppSwitch(protectedWindow, recentsOrSysUi);
         });
+    }
+
+    private void changeUnderlyingScreen(String pkg, boolean eligible) {
+        var previous = capturedScreen;
+        boolean follow = eligible && seeScreenEnabled && !composerBusy() && coreAssistVisit == null
+            && !controlActive && (pendingScreenRefresh != null || (previous != null && previous.canShare()));
+        pendingScreenRefresh = null;
+        capturedScreen = null;
+        clearLeasePrompt();
+        updatePrivacyBadge();
+        if (!follow) return;
+        Object presentation = sheetPresentation;
+        Object refresh = new Object();
+        pendingScreenRefresh = refresh;
+        BooleanSupplier current = () -> pendingScreenRefresh == refresh && sheetPresentation == presentation
+            && seeScreenEnabled && !isDeviceLocked();
+        mainHandler.postDelayed(() -> {
+            if (pendingScreenRefresh != refresh) return;
+            if (!current.getAsBoolean() || composerBusy() || !isRootVisible()) {
+                pendingScreenRefresh = null;
+                return;
+            }
+            chatClient.refreshUnderlyingScreen(current, next -> {
+                if (pendingScreenRefresh != refresh) return;
+                if (current.getAsBoolean() && next != null && pkg.equals(next.packageName)
+                    && pkg.equals(foregroundPackage) && !composerBusy() && !isSensitiveHidden()
+                    && isRootVisible() && !controlActive && coreAssistVisit == null) {
+                    capturedScreen = next;
+                    updatePrivacyBadge();
+                }
+                pendingScreenRefresh = null;
+            });
+        }, 180);
     }
 
     static boolean placementAnchorChanged(
@@ -8224,6 +8265,7 @@ public final class AlphaFloatingOverlayController implements
         cancelDockAnchorTransition();
         boolean leavingSheet = mode == Mode.SHEET && next != Mode.SHEET;
         if (leavingSheet) {
+            pendingScreenRefresh = null;
             capturedScreen = null;
             endAssist();
         }
@@ -9189,6 +9231,7 @@ public final class AlphaFloatingOverlayController implements
         if (next == seeScreenEnabled) return;
         seeScreenEnabled = next;
         if (!seeScreenEnabled) {
+            pendingScreenRefresh = null;
             AlphaAccessibilityService.clearAssistWebUri();
             if (capturedScreen != null) capturedScreen = capturedScreen.withoutContent();
             if (coreAssistVisit != null) coreAssistVisit.cancelCameraRetarget();

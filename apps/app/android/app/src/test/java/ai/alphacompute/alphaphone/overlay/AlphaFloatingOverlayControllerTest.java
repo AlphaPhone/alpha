@@ -274,6 +274,47 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    @Test public void foregroundChangesRetireOldScreenAndNeverRetargetAnExistingDraft() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var host = activity.get();
+            var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host));
+            var handler = shadowOf(Looper.getMainLooper());
+            EditText field = new EditText(host);
+            setField(overlay, "inputField", field);
+            setField(overlay, "mode", AlphaFloatingOverlayController.Mode.SHEET);
+            setField(overlay, "sheetPresentation", new Object());
+            setField(overlay, "foregroundPackage", "first.app");
+            overlay.setSeeScreenEnabledForTest(true);
+            var first = new AlphaOverlayChatClient.ScreenSnapshot("first.app", "First", null, false, false, "draft", 1, 42);
+            overlay.setCapturedScreenForTest(first);
+            field.setText("keep this question");
+            overlay.onForegroundWindowChanged("first.app", "First", false, false);
+            handler.idle();
+            assertTrue(first == getField(overlay, "capturedScreen"));
+            overlay.onForegroundWindowChanged("second.app", "Second", false, false);
+            handler.idle();
+            assertNull(getField(overlay, "capturedScreen"));
+            assertNull(getField(overlay, "pendingScreenRefresh"));
+            assertEquals("keep this question", field.getText().toString());
+            field.setText("");
+            overlay.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
+                "second.app", "Second", null, false, false, "", 1, 44));
+            overlay.onForegroundWindowChanged("second.app", "OtherActivity", false, false);
+            handler.idle();
+            assertNull(getField(overlay, "capturedScreen"));
+            Object refresh = getField(overlay, "pendingScreenRefresh");
+            assertNotNull(refresh);
+            overlay.onForegroundWindowChanged("third.app", "Third", false, false);
+            handler.idle();
+            assertNotNull(getField(overlay, "pendingScreenRefresh"));
+            assertTrue(refresh != getField(overlay, "pendingScreenRefresh"));
+            overlay.setSeeScreenEnabledForTest(false);
+            handler.idleFor(java.time.Duration.ofMillis(250));
+            assertNull(getField(overlay, "pendingScreenRefresh"));
+            assertNull(getField(overlay, "capturedScreen"));
+        }
+    }
+
     @Test public void overlayDiagnosticsExposeConsentAndTargetContinuityWithoutContent() {
         var host = Robolectric.buildActivity(Activity.class).setup();
         try {
