@@ -42,8 +42,9 @@
             <intent-filter>
                 <action android:name="ai.alphacompute.action.AGENT_OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="alpha" android:host="reminders" />
-                <data android:scheme="alpha" android:host="native_reminders" />
+                <data android:scheme="alpha" />
+                <data android:host="reminders" />
+                <data android:host="native_reminders" />
             </intent-filter>
         </activity>
 

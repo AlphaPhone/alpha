@@ -59,8 +59,9 @@
             <intent-filter>
                 <action android:name="ai.alphacompute.action.AGENT_OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="alpha" android:host="notes" />
-                <data android:scheme="alpha" android:host="native_notes" />
+                <data android:scheme="alpha" />
+                <data android:host="notes" />
+                <data android:host="native_notes" />
             </intent-filter>
         </activity>
     </application>

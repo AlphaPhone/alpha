@@ -102,8 +102,9 @@
             <intent-filter>
                 <action android:name="ai.alphacompute.action.AGENT_OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="alpha" android:host="camera" />
-                <data android:scheme="alpha" android:host="native_camera" />
+                <data android:scheme="alpha" />
+                <data android:host="camera" />
+                <data android:host="native_camera" />
             </intent-filter>
         </activity>
     </application>

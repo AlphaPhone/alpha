@@ -105,8 +105,9 @@
             <intent-filter>
                 <action android:name="ai.alphacompute.action.AGENT_OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="alpha" android:host="assistant" />
-                <data android:scheme="alpha" android:host="native_assistant" />
+                <data android:scheme="alpha" />
+                <data android:host="assistant" />
+                <data android:host="native_assistant" />
             </intent-filter>
         </activity>
 

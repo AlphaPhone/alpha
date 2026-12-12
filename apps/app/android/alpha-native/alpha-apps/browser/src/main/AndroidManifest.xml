@@ -73,8 +73,9 @@
             <intent-filter>
                 <action android:name="ai.alphacompute.action.AGENT_OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="alpha" android:host="browser" />
-                <data android:scheme="alpha" android:host="native_browser" />
+                <data android:scheme="alpha" />
+                <data android:host="browser" />
+                <data android:host="native_browser" />
             </intent-filter>
         </activity>
     </application>

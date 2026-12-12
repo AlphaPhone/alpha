@@ -118,14 +118,7 @@ class AndroidSystemUpdatesDeviceAdapter(
         val pkgInfo = runCatching {
             appContext.packageManager.getPackageInfo(appContext.packageName, 0)
         }.getOrNull()
-        val versionCode = pkgInfo?.let {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                it.longVersionCode
-            } else {
-                @Suppress("DEPRECATION")
-                it.versionCode.toLong()
-            }
-        } ?: 0L
+        val versionCode = pkgInfo?.longVersionCode ?: 0L
         return LocalDeviceBuildInfo(
             settingsVersionName = pkgInfo?.versionName ?: "1.0.0",
             settingsVersionCode = versionCode,

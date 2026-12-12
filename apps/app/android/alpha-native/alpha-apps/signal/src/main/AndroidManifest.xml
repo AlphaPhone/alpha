@@ -52,8 +52,9 @@
             <intent-filter>
                 <action android:name="ai.alphacompute.action.AGENT_OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="alpha" android:host="signal" />
-                <data android:scheme="alpha" android:host="native_signal" />
+                <data android:scheme="alpha" />
+                <data android:host="signal" />
+                <data android:host="native_signal" />
             </intent-filter>
         </activity>
     </application>
