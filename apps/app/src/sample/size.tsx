@@ -1,4 +1,4 @@
-import { area } from "../runtime/area.tsx";
+import { area } from "../runtime/ui.tsx";
 import { TextSize } from "./TextSize.tsx";
 import { size } from "./size.vibe";
 

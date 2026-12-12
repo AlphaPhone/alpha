@@ -124,7 +124,7 @@ describe("Maps on a phone", () => {
     const world = { ...scene(), phone: true };
     const { alpha, runtime } = await startHarbourGuidance(world, (s) => s.trip.guidance === "Going" && s.link.locator === "Guide" && s.trip.service === "Running");
     const snapshot = async () => {
-      const state = await runtime.runPromise(Screen.use((screen) => screen.get()));
+      const state = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
       expect(alwaysTheTripKeepsItsRules(state)).toBe(true);
       expect(alwaysTheConnectionKeepsItsRules(state)).toBe(true);
       return state;

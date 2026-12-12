@@ -161,14 +161,14 @@ describe("startup", () => {
     await until(alpha, alpha.runtime, Startup, (s) => s.assistant && s.connection !== "Pending");
     const call = { type: "summon", origin: "WakeWord", trusted: true, locked: false, cold: false, at: 0, account: 7 } as const;
     const take = { type: "take", over: false, account: 7, now: 0 } as const;
-    const receive = (event: unknown) => alpha.runtime.runPromise(Startup.use((boot) => boot.receive(event)));
+    const receive = (event: unknown) => alpha.runtime.runPromise(Effect.flatMap(Startup, (machine) => machine.receive(event)));
     await drawn(async () => {
       await receive(call);
       await receive({ ...call, origin: "Gesture" });
       expect((await receive(take)).out).toEqual([{ tag: "Raise", origin: "Gesture", listening: false, cold: false }]);
     });
     await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Full");
-    const duplicate = await alpha.runtime.runPromise(Startup.use((boot) => Effect.flip(boot.receive(take))));
+    const duplicate = await alpha.runtime.runPromise(Effect.flatMap(Startup, (machine) => Effect.flip(machine.receive(take))));
     expect(duplicate).toBeInstanceOf(StartupRejected);
     expect([world.voice.startCloudSpeechCalls, world.voice.startLiveCaptureCalls]).toEqual([0, 0]);
     await drawn(async () => {

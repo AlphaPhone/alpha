@@ -3,10 +3,8 @@ import { Alert, Button } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import type { Machine } from "../../gen/app__sample__size.effect.vibe";
 import { useMachine } from "../../gen/app__sample__size.react.ts";
-import { useTimed } from "../runtime/react.ts";
-import { untimed } from "../runtime/reactor.vibe";
-import type { Time } from "../runtime/time.vibe";
-import * as From from "../runtime/senders.auth.vibe";
+import { useTimed } from "../runtime/ui.tsx";
+import { type Time, From, untimed } from "../runtime/index.vibe";
 
 export interface TextSizeProps {
   /** Provides the text size machine, `size` of size.vibe, and Alpha's time, at which `can` is asked. */

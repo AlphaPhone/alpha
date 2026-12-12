@@ -178,7 +178,7 @@ describe("Notes", () => {
   it("Dismisses the proposal on Back and on Home without losing the decision awaiting me", async () => {
     const world = scene();
     const { alpha, runtime } = await openLoadedNotes(world);
-    const read = () => runtime.runPromise(List.use((machine) => machine.get()));
+    const read = () => runtime.runPromise(Effect.flatMap(List, (machine) => machine.get()));
     const proposed = { ...nothing, op: "AddFolder" as const, name: "Later", base: (await read()).shelf };
     const present = () => drawn(() => runtime.runPromise(List.use((machine) => machine.send({ type: "showProposal", covered: false }, From.owner))));
     await drawn(() => runtime.runPromise(List.use((machine) => machine.send({ type: "propose", c: proposed }, From.agent))));
@@ -225,7 +225,7 @@ describe("Notes", () => {
       world.notes.stateGate = refresh.promise;
       const next = await openNotesFromHome(world);
       await until(next.alpha, next.runtime, Trash, (state) => state.attempt.outcome === "Unknown");
-      const read = () => next.runtime.runPromise(Trash.use((machine) => machine.get()));
+      const read = () => next.runtime.runPromise(Effect.flatMap(Trash, (machine) => machine.get()));
       const pending = await read();
       expect(pending).toMatchObject({ unsure: true, subject: sent.subject, act: "Recover", attempt: { id: sent.attempt.id } });
       expect(canFinished(pending, sent.attempt.id, "Done", sent.revision, "Phone")).toBe(false);

@@ -1,10 +1,9 @@
 // spec/app/sample/size.md, "Story: Read Alpha at my size"
 import * as Size from "../../gen/app__sample__size.effect.vibe"
 import type { Effect as Out, Event, Sender } from "../../gen/app__sample__size.effect.vibe"
-import { Device } from "../platform/device.vibe"
+import { Device } from "../platform/index.vibe"
 import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
-import { type Job, type SentBy, answer, applying, due, hearing, reacting, together, untimed } from "../runtime/reactor.vibe"
-import * as From from "../runtime/senders.auth.vibe"
+import { type Job, type SentBy, answer, applying, due, hearing, reacting, together, untimed, From } from "../runtime/index.vibe"
 
 // spec/app/sample/size.md, "The phone answers the newest asking: the size is the one wanted, or it stays and the owner is told"
 effect function applied(ticket: number, percent: number, proof: Accepted<"app__sample__size", Event>): Event!!Device {
