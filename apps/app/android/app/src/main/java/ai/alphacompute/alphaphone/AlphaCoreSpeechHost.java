@@ -16,6 +16,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -40,6 +41,16 @@ public final class AlphaCoreSpeechHost implements AutoCloseable {
         this(context, sink, on -> {}, Storage.BROKER);
     }
 
+    public static AlphaCoreSpeechHost forBroker(Context context, int uid, EventSink sink) {
+        if (uid < 0) throw new IllegalArgumentException("A broker caller is required");
+        return new AlphaCoreSpeechHost(context, sink, on -> {}, Storage.BROKER, "client-" + uid + "-");
+    }
+
+    public static BooleanSupplier brokerOwner(Context context) {
+        var owner = AlphaAgentCredentials.owner(context);
+        return () -> owner != null && owner.equals(AlphaAgentCredentials.owner(context));
+    }
+
     public static AlphaCoreSpeechHost forOverlay(Context context, EventSink sink) {
         return new AlphaCoreSpeechHost(context, sink, on -> {}, Storage.OVERLAY);
     }
@@ -50,8 +61,12 @@ public final class AlphaCoreSpeechHost implements AutoCloseable {
     }
 
     private AlphaCoreSpeechHost(Context context, EventSink sink, Consumer<Boolean> keepScreenOn, Storage storage) {
+        this(context, sink, keepScreenOn, storage, "");
+    }
+
+    private AlphaCoreSpeechHost(Context context, EventSink sink, Consumer<Boolean> keepScreenOn, Storage storage, String namespace) {
         Context appContext = context.getApplicationContext();
-        this.localSpeech = new HeadlessLocalSpeech(appContext, (event, data) -> sink.emit("AlphaVoiceCloud", event, data), keepScreenOn, storage);
+        this.localSpeech = new HeadlessLocalSpeech(appContext, (event, data) -> sink.emit("AlphaVoiceCloud", event, data), keepScreenOn, storage, namespace);
         this.cloudSpeech = new HeadlessCloudSpeech(appContext, (event, data) -> sink.emit("ElizaCloudSpeech", event, data));
         this.localMethods = indexPluginMethods(storage == Storage.OVERLAY ? HeadlessLocalSpeech.class : AlphaLocalSpeechPlugin.class);
         this.cloudMethods = indexPluginMethods(AlphaCloudSpeechPlugin.class);
@@ -186,7 +201,11 @@ public final class AlphaCoreSpeechHost implements AutoCloseable {
         private final Consumer<Boolean> screen;
 
         HeadlessLocalSpeech(Context appContext, BiConsumer<String, JSONObject> events, Consumer<Boolean> screen, Storage storage) {
-            super(storage);
+            this(appContext, events, screen, storage, "");
+        }
+
+        private HeadlessLocalSpeech(Context appContext, BiConsumer<String, JSONObject> events, Consumer<Boolean> screen, Storage storage, String namespace) {
+            super(storage, namespace);
             this.appContext = appContext;
             this.events = events;
             this.screen = screen;

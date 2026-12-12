@@ -81,7 +81,9 @@ pure def writing(s: Notes): bool = A::inFlight(s.writing)
 To read the owner's notes, to write one change to the owner's store, to
 open a note the list shows, to send the owner to the account area to
 connect the agent's notes, and to tell the agent that the note it named for
-a request did not open.
+a request did not open. After the owner confirms a selection, the list
+also asks Recently deleted to move the reviewed notes, identifying the
+owner, list revision and selection turn.
 
 ```quint
 type Effect =
@@ -104,11 +106,13 @@ pure val voiceRow: Row =
 pure val rowsValues = Set(
   List(),
   List(goodRow, voiceRow),
+  List(goodRow, goodRow),
   List({ ...goodRow, folder: 9 }, voiceRow),
   List(goodRow, { ...voiceRow, source: { tie: NoLink, id: 1, mark: 0 } }),
 )
 pure val foldersValues = Set(
-  List({ id: 1, name: "a" }), List({ id: 1, name: "a" }, { id: 2, name: "b" }), List({ id: 1, name: "a" }, { id: 2, name: "a" }),
+  List({ id: 1, name: "a" }), List({ id: 1, name: "a" }, { id: 2, name: "b" }),
+  List({ id: 1, name: "a" }, { id: 2, name: "a" }), List({ id: 1, name: "a" }, { id: 1, name: "a" }),
 )
 pure val cValues = Set(
   { ...nothing, note: 1, base: 1 },
@@ -167,8 +171,10 @@ pure def refresh(s: Notes): Moved =
 
 A reading is well formed when every folder and every note has its own
 number above 0, no two folders share a name, no folder bears a number the
-list saw removed, every revision is above 0, and every note's source is
-sound. Anything else, like a reading that fails, leaves the owner's notes
+list saw removed, and every note's source is sound. Even identical copies
+of a row or folder count as duplicates. The list and note revisions are
+positive. The folder revision starts at zero before the first folder change.
+Anything else, like a reading that fails, leaves the owner's notes
 unavailable: no notes, no folders, and Try again. A reading of an older
 revision of the store than the one shown is not shown: the list keeps what
 it shows and reads again. A folder that is gone no longer narrows the list,
@@ -178,10 +184,10 @@ is read now.
 
 ```quint
 pure def wellFormed(rows: List[Row], folders: List[Folder]): bool =
-  folders.every(f => f.id > 0 and folders.every(g => (f.name == g.name or f.id == g.id) implies f == g))
+  folders.every(f => f.id > 0 and folders.select(g => f.name == g.name or f.id == g.id).length() == 1)
     and rows.every(r => r.id > 0 and r.revision > 0 and sound(r.source)
       and (r.folder == 0 or hasFolder(folders, r.folder))
-      and rows.every(q => q.id == r.id implies q == r))
+      and rows.select(q => q.id == r.id).length() == 1)
 
 pure def unretired(folders: List[Folder], retired: List[int]): bool = folders.every(f => not(retired.includes(f.id)))
 
@@ -189,16 +195,18 @@ pure def canListed(s: Notes, ticket: int, by: Actor): bool = by == Phone and R::
 
 pure def listed(s: Notes, ticket: int, ok: bool, version: int, rows: List[Row], folders: List[Folder], shelf: int, by: Actor): Moved =
   val tidy = tidied(rows, folders)
-  val stale = ok and version < s.version
-  val good = ok and not(stale) and wellFormed(tidy, folders) and unretired(folders, s.retired)
+  val stale = ok and version > 0 and version < s.version
+  val good = ok and version > 0 and shelf >= 0 and not(stale) and wellFormed(tidy, folders) and unretired(folders, s.retired)
   val keptFolders = if (good) folders else List()
   val narrowed = if (hasFolder(keptFolders, s.filter)) s.filter else 0
   val gone = if (good) s.folders.select(f => not(hasFolder(folders, f.id))).listMap(f => f.id) else List()
   val read = R::answer(s.read, good)
+  val unchanged = good and version == s.version and shelf == s.shelf and tidy == s.rows
+    and folders == s.folders and narrowed == s.filter
   val shown = { ...s, read: read, rows: if (good) tidy else List(), folders: keptFolders, shelf: if (good) shelf else s.shelf,
     version: if (good) version else s.version, retired: s.retired.concat(gone),
     filter: narrowed, review: V::revise(s.review), again: false,
-    selection: if (s.selection == Reviewing and (not(good) or version != s.version or s.filter != narrowed)) Picking else s.selection,
+    selection: if (s.selection == Reviewing and not(unchanged)) Picking else s.selection,
     selected: if (s.selection == Deleting) s.selected else s.selected.select(id =>
       good and tidy.some(row => row.id == id and (narrowed == 0 or narrowed == row.folder))) }
   if (stale) { state: { ...s, read: R::ask(s.read) }, out: List(Lists({ ticket: s.read.ticket + 1, owner: s.owner })) }
@@ -339,7 +347,8 @@ pure def connect(s: Notes, unconnected: bool, by: Actor): Moved = { state: s, ou
 ### Every note is in a folder that exists, or in none, and folders and notes are each numbered once
 
 ```quint
-pure def alwaysFoldersAreSound(s: Notes): bool = wellFormed(s.rows, s.folders)
+pure def alwaysFoldersAreSound(s: Notes): bool =
+  wellFormed(s.rows, s.folders) and (s.read.status == R::Loaded implies (s.version > 0 and s.shelf >= 0))
 ```
 
 ### The list is narrowed only to a folder that exists
@@ -352,8 +361,11 @@ pure def alwaysTheFilterNamesAFolder(s: Notes): bool = s.filter == 0 or hasFolde
 
 ```quint
 pure def stepOnlyAReadingChangesTheList(before: Notes, via: str, after: Notes): bool =
-  (after.rows != before.rows or after.folders != before.folders)
-    implies (via == "listed" or via == "restart" or via == "ownerChanged")
+  ((after.rows != before.rows or after.folders != before.folders)
+    implies (via == "listed" or via == "restart" or via == "ownerChanged"))
+    and ((via == "listed" and before.selection == Reviewing and after.selection == Reviewing)
+      implies (before.rows == after.rows and before.folders == after.folders and before.version == after.version
+        and before.shelf == after.shelf and before.filter == after.filter))
 ```
 
 ### Notes can be loading, listed with a pinned one, narrowed, narrowed to nothing, empty, unavailable, read again after a change elsewhere, and lose a folder
@@ -736,9 +748,10 @@ standalone Notes. Note names, previews, and deletion controls stay private.
 
 ### The owner selects from the visible list and reviews the selection before deleting
 
-Back or Cancel dismisses the review. Done leaves selection. If the list
-changes before confirmation, the question closes and the owner can
-review the notes still shown.
+Back or Cancel dismisses the review. Done leaves selection. If the rows,
+folders, filter or either revision change before confirmation, the question
+closes and the owner can review the notes still shown. This includes a
+folder rename while the note revision stays the same.
 
 ```quint
 pure def canBeginSelection(s: Notes, covered: bool, by: Actor): bool =
@@ -758,6 +771,16 @@ pure def canReviewSelection(s: Notes, available: bool, by: Actor): bool =
     and s.selected.every(id => shown(s).some(row => row.id == id))
 
 pure def reviewSelection(s: Notes, available: bool, by: Actor): Notes = { ...s, selection: Reviewing }
+
+pure def sometimesSelectionNeedsAnotherReview(s: Notes): bool =
+  s.selection == Picking and s.selected == List(1) and s.shelf == 2 and s.version == 1 and s.read.ticket == 2
+
+pure val eval_witness_sometimesSelectionNeedsAnotherReview = (
+  ("ownerChanged", 1, Phone), ("refresh", Owner),
+  ("listed", 1, true, 1, List(goodRow), List({ id: 1, name: "a" }), 1, Phone),
+  ("beginSelection", false, Owner), ("toggleSelection", 1, Owner), ("reviewSelection", true, Owner),
+  ("refresh", Owner),
+  ("listed", 2, true, 1, List(goodRow), List({ id: 1, name: "b" }), 2, Phone))
 ```
 
 ### Confirmation moves only the reviewed notes to Recently deleted and stops if a deletion is refused or unknown
@@ -853,7 +876,7 @@ again.
 pure def canOwnerChanged(s: Notes, owner: int, by: Actor): bool = by == Phone and owner != s.owner and owner >= 0
 
 pure def ownerChanged(s: Notes, owner: int, by: Actor): Notes =
-  { ...s, owner: owner, read: R::drop(s.read), version: 0, rows: List(), folders: List(), shelf: 0, filter: 0,
+  { ...s, owner: owner, asked: 0, read: R::drop(s.read), version: 0, rows: List(), folders: List(), shelf: 0, filter: 0,
     retired: List(), again: false, writing: A::cutOff(s.writing), change: nothing, wrote: 0, fromProposal: false,
     proposal: nothing, proposed: false, declined: false, review: V::dismiss(s.review), agentTurn: 0,
     selection: NoSelection, selected: List(), selectionResult: NotReported, removed: 0 }
@@ -876,7 +899,7 @@ pure def stepNoAnswerForAFormerOwner(before: Notes, via: str, after: Notes): boo
   via == "ownerChanged" implies and {
     not(canListed(after, before.read.ticket, Phone)),
     not(canChangeWritten(after, before.writing.id, Phone)),
-    not(writing(after)), after.wrote == 0,
+    not(writing(after)), after.wrote == 0, after.asked == 0,
   }
 ```
 

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { expect, it } from "vitest";
-import { elizaOwner, mountCoreScreen, onScreen } from "./eliza/conversation.ts";
+import { elizaOwner, expectCoreReview, mountCoreScreen, onScreen } from "./eliza/conversation.ts";
 
 const resident = elizaOwner("core-messages-reply");
 
@@ -37,7 +37,8 @@ it('Reviews standalone Messages drafts (spec/app/messages/composer.md, "Story: K
       await mine.script({ kind: "text", parts: ["[answer] The reply is ready for review."] }, text);
       host.turn(id, text);
       const exact = { lease, role: "field", label: "Message", value };
-      await onScreen(() => expect(host.card()).toMatchObject({ id, title: "Fill “Message”", action: exact }), 60_000);
+      await expectCoreReview(host, id);
+      expect(host.card()).toMatchObject({ id, title: "Fill “Message”", action: exact });
       expect(actions).toHaveLength(priorCount);
       const turn = host.exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(text));
       expect(turn?.asked).toContain(layer);

@@ -1,15 +1,16 @@
 // spec/app/account/index.md, "Story: Have the agent running"; spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/signIn.md, "Story: Choose how to sign in"; spec/app/account/provider.md, "Story: See where my requests go"; spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"; spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/codes.md, "Story: Redeem a code"; spec/app/account/google.md, "Story: See my Google accounts"; spec/app/account/access.md, "Story: Decide what the agent may change in Google"; spec/app/account/records.md, "Story: Restart after a failure that kept records"; spec/app/update/index.md, "Alpha holds what the phone reports, the owner's activity, the check, the saved offer and whether an install is under way"
+import * as Plan from "../../gen/app__account__plan.effect.vibe"
 import * as Resident from "../../gen/app__account.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
-import { started, together } from "../runtime/index.vibe"
+import { contained, started, together } from "../runtime/index.vibe"
 import { Engagements } from "../update/activity.vibe"
 import { billingMachine, changeMachine, codesMachine, planMachine } from "./machines.vibe"
 import { checkout } from "./billing.vibe"
 import { managePlan } from "./change.vibe"
 import { accountAccess, codes } from "./codes.vibe"
-import { accountLayer, accountProfile, accountWrites, closeCatalog, profileLive, profileShelf } from "./profile.vibe"
+import { accountLayer, accountProfile, accountWrites, closeCatalog, openCatalog, profileLive, profileShelf } from "./profile.vibe"
 import { shownSection } from "./sections.vibe"
 import { accountShelfLive } from "./bridge.vibe"
 import { accountClock } from "./clock.vibe"
@@ -57,7 +58,7 @@ export const panelCommerce = together(billingMachine, changeMachine, codesMachin
 export const sheetCommerce = Layer.provide(Layer.unwrap(effect {
   const shelf = try profileShelf
   return Layer.provideMerge(
-    profileLive(shelf, { checkPurchase: accountAccess, retire: closeCatalog(shelf.publishCatalog) }),
+    profileLive(shelf, { checkPurchase: accountAccess, open: openCatalog(), retire: closeCatalog(shelf.publishCatalog) }),
     together(accountWrites, managePlan(shelf.refresh), Layer.provideMerge(codes(shelf.refresh), checkout(shelf.refresh, shelf.publishCatalog))),
   )
 }), accountProfile)
@@ -69,10 +70,16 @@ const accountSectionReset = started(effect {
   let open = Layers.listed(try layers.value.get(), accountLayer)
   const listed = Stream.changes(Stream.map(layers.value.changes, (state) => Layers.listed(state, accountLayer)))
   try ensuring(
-    Stream.runForEach(listed, (showing) => sync(() => {
-      if (open && !showing) shownSection.set(undefined)
+    Stream.runForEach(listed, effect (showing) => {
+      if (open && !showing) {
+        shownSection.set(undefined)
+        const plan = Context.getOption(ctx, Plan.Machine)
+        if (Option.isSome(plan) && Plan.canCloseFunding(try plan.value.get())) {
+          try contained(plan.value.send({ type: "closeFunding" }), "closing the funding sheet")
+        }
+      }
       open = showing
-    })),
+    }),
     sync(() => { shownSection.set(undefined) }),
   )
 }, "resetting shown account section when Account closes")

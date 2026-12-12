@@ -6,7 +6,7 @@ import path from "node:path";
 import type { CliContext, CommandResult, FlagSpecs, FlagValues } from "../../runner.ts";
 import { promisify } from "node:util";
 import { sleepMs } from "../../lib/sleep.ts";
-import { type Adb, adbFor, ALPHA_PACKAGE, focusedWindow, inputTextArgument, pickSerial, pressKey, shellWord, tap, versionCode, wakeAndUnlock } from "./device-adb.ts";
+import { type Adb, adbFor, ALPHA_PACKAGE, focusedWindow, inputTextArgument, pickSerial, pressKey, shellWord, tap, versionCode, visibleKeyboardFrame, wakeAndUnlock } from "./device-adb.ts";
 
 const run = promisify(execFile);
 
@@ -100,7 +100,7 @@ function* windowNodes(xml: string) {
     const text = /\btext="([^"]*)"/.exec(attrs)?.[1] ?? "";
     const description = /\bcontent-desc="([^"]*)"/.exec(attrs)?.[1] ?? "";
     const label = (text || description).replaceAll("&quot;", "\"").replaceAll("&amp;", "&").replaceAll("&#10;", "\n");
-    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, text, description, attrs, sized: r > l && b > t };
+    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, bottom: b, text, description, attrs, sized: r > l && b > t };
   }
 }
 
@@ -644,14 +644,18 @@ async function confirmWindow(phone: NativePhone, app: LiveApp, matches: Matches,
   if (!confirmed) throw new Error(reason + " " + stage);
 }
 
-async function walkLive(phone: NativePhone, { app, steps, initial, criterion }: LiveJourney): Promise<NativeOutcome> {
+async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion }: LiveJourney): Promise<NativeOutcome> {
   const { adb } = phone;
   const readCore = () => liveWindow(adb, ALPHA_PACKAGE);
+  const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
   const empty = (ui: LiveWindow | undefined) => ui?.field && ui.field.description === "Message Alpha"
     && ["", "Message Alpha"].includes(ui.field.text) && ui.has("Ask Alpha sheet") && ui.has("Talk") && !ui.has("Send");
   let before = initial;
+  let screenshot: string | undefined;
   for (const step of steps) {
     const { prompt } = step;
+    const navigation = await adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode");
+    if (navigation.trim() !== "2") return fail("Select gesture navigation on the disposable emulator before recording the live journey.");
     if (!await inFront(adb, app) || (await adb.shell("cmd role get-role-holders --user 0 android.app.role.ASSISTANT")).trim() !== ALPHA_PACKAGE) {
       return fail("Keep " + app + " in front with Alpha Core assigned as assistant.");
     }
@@ -659,29 +663,40 @@ async function walkLive(phone: NativePhone, { app, steps, initial, criterion }: 
     await adb.shell("input keyevent KEYCODE_ASSIST");
     const open = await waitFor(async () => {
       const ui = await readCore();
-      return ui?.field && ui.has("Ask Alpha sheet") && ui.has("Talk") ? ui : undefined;
+      return ui?.field?.attrs.includes('focused="true"') && ui.has("Ask Alpha sheet") && ui.has("Talk") ? ui : undefined;
     }, phone.replyMs);
-    if (!open?.field || !empty(open) || open.has(prompt)) {
-      return fail("Need a ready Core composer and a fresh chat before " + prompt);
+    if (!empty(open) || open?.has(prompt)) {
+      return fail("Need a focused, empty Core composer and a fresh chat before " + prompt);
     }
-    await tap(adb, open.field);
-    const ready = await waitFor(async () => {
+    if (!await waitFor(keyboardFrame, phone.replyMs)) {
+      return fail("No on-screen keyboard. Enable the software keyboard with hardware input on the disposable emulator.");
+    }
+    const focusedDraft = async (text: string) => {
       const ui = await readCore();
-      return ui?.field?.attrs.includes('focused="true"') ? ui : undefined;
-    }, phone.replyMs);
-    if (!ready || !empty(ready) || ready.has(prompt) || !await inFront(adb, app)) {
-      return fail("Core did not focus an empty composer for " + prompt);
+      if (!ui?.field?.attrs.includes('focused="true"') || ui.field.description !== "Message Alpha"
+        || !ui.has("Ask Alpha sheet") || ui.has(prompt)) return undefined;
+      if (text === "") return empty(ui) ? ui : undefined;
+      return ui.field.text === text && ui.button("Send") ? ui : undefined;
+    };
+    let prefix = "";
+    for (const word of prompt.split(" ")) {
+      const part = prefix ? " " + word : word;
+      const typed = inputTextArgument(part);
+      if (!typed || !await waitFor(() => focusedDraft(prefix), phone.replyMs) || !await inFront(adb, app)) {
+        return fail("Could not safely type " + prompt);
+      }
+      await adb.shell("input text " + shellWord(typed));
+      prefix += part;
     }
-    const typed = inputTextArgument(prompt);
-    if (!typed) return fail("Could not type " + prompt);
-    await adb.shell("input text " + shellWord(typed));
-    const send = await waitFor(async () => {
-      const draft = await readCore();
-      if (draft?.field?.text !== prompt || draft.field.description !== "Message Alpha" || draft.has(prompt)
-        || !draft.field.attrs.includes('focused="true"') || !draft.has("Ask Alpha sheet")) return undefined;
-      return draft.button("Send");
-    }, phone.replyMs);
-    if (!send || !await inFront(adb, app)) return fail("No exact Core draft for " + prompt);
+    let draft = await waitFor(() => focusedDraft(prompt), phone.replyMs);
+    if (draft && screenshot === undefined && await inFront(adb, app)) {
+      screenshot = await shot(phone, id + "-typing");
+      draft = await focusedDraft(prompt);
+    }
+    const send = draft?.button("Send");
+    const keyboard = await keyboardFrame();
+    if (!screenshot || !send || !draft?.field || !await inFront(adb, app)) return fail("No exact Core draft for " + prompt);
+    if (!keyboard || Math.max(draft.field.bottom, send.bottom) > keyboard[1]) return fail("The draft and Send must be above a visible keyboard.");
     await tap(adb, send);
     const answer = await waitFor(async () => {
       const ui = await readCore();
@@ -696,7 +711,7 @@ async function walkLive(phone: NativePhone, { app, steps, initial, criterion }: 
     await confirmWindow(phone, app, step.after, "after " + prompt);
     before = step.after;
   }
-  return pass(criterion);
+  return pass(criterion + ". Every turn showed the draft and Send above the keyboard with gesture navigation enabled.", screenshot);
 }
 
 function draftJourney(app: DraftApp, initial: Matches, open: string, form: readonly string[],

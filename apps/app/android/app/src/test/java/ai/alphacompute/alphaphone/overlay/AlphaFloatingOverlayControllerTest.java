@@ -42,8 +42,11 @@ import ai.alphacompute.control.AlphaAccessibilityService;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.json.JSONObject;
 import org.junit.Test;
@@ -377,6 +380,164 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    @Test public void emptySheetCanResumeAfterAnUnavailableWindowButNeverAcrossDraftsOrConsentChanges() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var host = activity.get();
+            var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host));
+            var handler = shadowOf(Looper.getMainLooper());
+            EditText field = new EditText(host);
+            setField(overlay, "inputField", field);
+            setField(overlay, "mode", AlphaFloatingOverlayController.Mode.SHEET);
+            setField(overlay, "sheetPresentation", new Object());
+            setField(overlay, "foregroundPackage", "first.app");
+            overlay.setSeeScreenEnabledForTest(true);
+            var first = new AlphaOverlayChatClient.ScreenSnapshot("first.app", "First", null, false, false, "old", 1, 42);
+            overlay.setCapturedScreenForTest(first);
+
+            overlay.onForegroundWindowChanged("blocked.app", "Private", false, true);
+            handler.idle();
+            assertNull(getField(overlay, "capturedScreen"));
+            assertNull(getField(overlay, "pendingScreenRefresh"));
+            overlay.onForegroundWindowChanged("second.app", "Second", false, false);
+            handler.idle();
+            assertNull(getField(overlay, "capturedScreen"));
+            assertNotNull(getField(overlay, "pendingScreenRefresh"));
+            handler.idleFor(java.time.Duration.ofMillis(250)); // No attached root to read.
+            assertNull(getField(overlay, "pendingScreenRefresh"));
+            overlay.onForegroundWindowChanged("third.app", "Third", false, false);
+            handler.idle();
+            assertNotNull(getField(overlay, "pendingScreenRefresh"));
+            field.setText("keep this question");
+            overlay.onForegroundWindowChanged("fourth.app", "Fourth", false, false);
+            handler.idle();
+            field.setText("");
+            overlay.onForegroundWindowChanged("fifth.app", "Fifth", false, false);
+            handler.idle();
+            assertNull(getField(overlay, "pendingScreenRefresh"));
+
+            overlay.setCapturedScreenForTest(first);
+            overlay.onForegroundWindowChanged("blocked.app", "Private", false, true);
+            handler.idle();
+            overlay.setSeeScreenEnabledForTest(false);
+            overlay.setSeeScreenEnabledForTest(true);
+            overlay.onForegroundWindowChanged("last.app", "Last", false, false);
+            handler.idle();
+            assertNull(getField(overlay, "pendingScreenRefresh"));
+            assertNull(getField(overlay, "capturedScreen"));
+        }
+    }
+
+    private static AlphaFloatingOverlayController switchEmptySheet(Activity host) {
+        var overlay = new AlphaFloatingOverlayController(host, () -> null);
+        setField(overlay, "mode", AlphaFloatingOverlayController.Mode.SHEET);
+        setField(overlay, "sheetPresentation", new Object());
+        setField(overlay, "foregroundPackage", "first.app");
+        overlay.setSeeScreenEnabledForTest(true);
+        overlay.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
+            "first.app", "First", null, false, false, "old", 1, 42));
+        overlay.onForegroundWindowChanged("second.app", "Second", false, false);
+        shadowOf(Looper.getMainLooper()).idle();
+        setField(overlay, "rootView", new View(host));
+        assertNull(getField(overlay, "capturedScreen"));
+        assertNotNull(getField(overlay, "pendingScreenRefresh"));
+        return overlay;
+    }
+
+    @Test public void missingAccessibilityWindowRetriesOnlyOnceWithoutAnotherForegroundEvent() throws Exception {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var overlay = switchEmptySheet(activity.get());
+            var main = shadowOf(Looper.getMainLooper());
+            try (AlphaOverlayChatClient client = getField(overlay, "chatClient")) {
+                ExecutorService worker = getField(client, "worker");
+                main.idleFor(java.time.Duration.ofMillis(180));
+                worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                main.idle();
+                assertNull(getField(overlay, "capturedScreen"));
+                main.idleFor(java.time.Duration.ofMillis(359));
+                assertNotNull(getField(overlay, "pendingScreenRefresh"));
+                main.idleFor(java.time.Duration.ofMillis(1));
+                worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                main.idle();
+                assertNull(getField(overlay, "pendingScreenRefresh"));
+                assertNull(getField(overlay, "capturedScreen"));
+            }
+        }
+    }
+
+    @Test public void onlyAnUnavailableReadMayRetryForTheSameForegroundActivity() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var next = new AlphaOverlayChatClient.ScreenSnapshot("second.app", "Second", null, false, false, "new", 1, 51);
+            var unavailable = new AlphaOverlayChatClient.ScreenSnapshot("second.app", "Second", null, false, false, "", 0);
+            for (boolean changed : new boolean[]{false, true}) {
+                var overlay = switchEmptySheet(activity.get());
+                Consumer<AlphaOverlayChatClient.ScreenSnapshot> reply = getField(overlay, "pendingScreenRefresh");
+                reply.accept(unavailable);
+                assertNull(getField(overlay, "capturedScreen"));
+                Consumer<AlphaOverlayChatClient.ScreenSnapshot> retry = getField(overlay, "pendingScreenRefresh");
+                assertNotNull(retry);
+                if (changed) setField(overlay, "foregroundActivity", "Third");
+                retry.accept(next);
+                assertNull(getField(overlay, "pendingScreenRefresh"));
+                assertSame(changed ? null : next, getField(overlay, "capturedScreen"));
+            }
+            for (var result : List.of(
+                    new AlphaOverlayChatClient.ScreenSnapshot("second.app", "Second", null, true, false, "", 0),
+                    new AlphaOverlayChatClient.ScreenSnapshot("second.app", "Second", null, false, true, "", 0),
+                    new AlphaOverlayChatClient.ScreenSnapshot("other.app", "Other", null, false, false, "", 0))) {
+                var overlay = switchEmptySheet(activity.get());
+                Consumer<AlphaOverlayChatClient.ScreenSnapshot> reply = getField(overlay, "pendingScreenRefresh");
+                reply.accept(result);
+                assertNull(getField(overlay, "pendingScreenRefresh"));
+                reply.accept(next);
+                assertSame(result.canShare() ? null : result, getField(overlay, "capturedScreen"));
+            }
+        }
+    }
+
+    @Test public void typingInvalidatesAQueuedReadEvenWhenTheDraftIsClearedBeforeItReturns() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var overlay = switchEmptySheet(activity.get());
+            View root = callInstanceMethod(overlay, "buildRootHierarchy", from(Context.class, activity.get()));
+            setField(overlay, "rootView", root);
+            Consumer<AlphaOverlayChatClient.ScreenSnapshot> reply = getField(overlay, "pendingScreenRefresh");
+            reply.accept(null);
+            BooleanSupplier current = getField(overlay, "pendingScreenRefresh");
+            assertTrue(current.getAsBoolean());
+            EditText field = getField(overlay, "inputField");
+            field.setText("my question");
+            assertFalse(current.getAsBoolean());
+            assertNull(getField(overlay, "pendingScreenRefresh"));
+            assertNull(getField(overlay, "followingPresentation"));
+            assertEquals("my question", field.getText().toString());
+            field.setText("");
+            reply.accept(new AlphaOverlayChatClient.ScreenSnapshot("second.app", "Second", null, false, false, "late", 1, 51));
+            assertNull(getField(overlay, "capturedScreen"));
+            assertNull(getField(overlay, "pendingScreenRefresh"));
+        }
+    }
+
+    @Test public void onlyAPublishedBrowserPageCanSeedFollowingWithoutAWindow() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var host = activity.get();
+            for (long publication : new long[]{0, 17}) {
+                var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host));
+                setField(overlay, "mode", AlphaFloatingOverlayController.Mode.SHEET);
+                setField(overlay, "sheetPresentation", new Object());
+                setField(overlay, "foregroundPackage", AlphaIpcContract.NATIVE_BROWSER_PACKAGE);
+                overlay.setSeeScreenEnabledForTest(true);
+                var page = new AlphaOverlayChatClient.BrowserPageSnapshot("tab", "rev", "https://example.org/",
+                    "Public", 1L, "page", false, publication);
+                overlay.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
+                    AlphaIpcContract.NATIVE_BROWSER_PACKAGE, "Browser", page.url(), false, false, "", 1, true, page, ""));
+                overlay.onForegroundWindowChanged("next.app", "Next", false, false);
+                shadowOf(Looper.getMainLooper()).idle();
+                assertNull(getField(overlay, "capturedScreen"));
+                assertEquals(publication > 0, getField(overlay, "pendingScreenRefresh") != null);
+                overlay.setSeeScreenEnabledForTest(false);
+            }
+        }
+    }
+
     @Test public void overlayDiagnosticsExposeConsentAndTargetContinuityWithoutContent() {
         var host = Robolectric.buildActivity(Activity.class).setup();
         try {
@@ -394,12 +555,20 @@ public final class AlphaFloatingOverlayControllerTest {
             overlay.dumpState(writer);
             assertFalse(output.toString().contains("private"));
             assertEquals(BuildConfig.DEBUG, output.toString().contains("screenReady=true screenCurrent=true"));
+            assertEquals(BuildConfig.DEBUG, output.toString().contains("screenMatched=true screenWindow=true screenRestricted=false"));
             assertEquals(BuildConfig.DEBUG, output.toString().contains("composerBusy=true attachments=0"));
             assertEquals(BuildConfig.DEBUG, output.toString().contains("recorderStarted=false recorderReleased=true handoffConfirmed=false"));
             setField(overlay, "foregroundPackage", "other.app");
             output.getBuffer().setLength(0);
             overlay.dumpState(writer);
             assertFalse(output.toString().contains("screenCurrent=true"));
+            assertFalse(output.toString().contains("screenMatched=true"));
+            overlay.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
+                "other.app", "private label", null, true, false, "", 0));
+            output.getBuffer().setLength(0);
+            overlay.dumpState(writer);
+            assertEquals(BuildConfig.DEBUG, output.toString().contains("screenMatched=true screenWindow=false screenRestricted=true"));
+            assertFalse(output.toString().contains("private"));
             overlay.setSeeScreenEnabledForTest(false);
             output.getBuffer().setLength(0);
             overlay.dumpState(writer);
@@ -1138,14 +1307,25 @@ public final class AlphaFloatingOverlayControllerTest {
         draft.getExtras().putString("value", "private draft");
         assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(draft), 1));
         draft.getExtras().remove("value");
-        var conversation = AlphaNativeScreen.Offer.parse(telegram, List.of(draft,
-            nativeAction("telegram", layer, "field", "Search messages in chat")), 2);
+        var search = nativeAction("telegram", layer, "field", "Search messages in chat");
+        var clear = nativeAction("telegram", layer, "button", "Clear search");
+        assertNotNull(AlphaNativeScreen.Offer.parse(telegram, List.of(draft, search), 2));
+        var conversation = AlphaNativeScreen.Offer.parse(telegram, List.of(draft, search, clear), 2);
         assertNotNull(conversation);
         JSONObject observation = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, conversation));
         var controls = observation.getJSONObject("screen").getJSONArray("controls");
         assertFalse(observation.toString().contains("private draft"));
         assertEquals("destructive", controls.getJSONObject(0).getString("consequence"));
         assertFalse(controls.getJSONObject(1).has("consequence"));
+        assertFalse(controls.getJSONObject(2).has("consequence"));
+        assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(draft, clear), 2));
+        var listSearch = nativeAction("telegram", "telegram-chats", "field", "Search Telegram");
+        var listClear = nativeAction("telegram", "telegram-chats", "button", "Clear search");
+        assertNotNull(AlphaNativeScreen.Offer.parse(telegram, List.of(listSearch, listClear), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(listClear), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(listSearch, clear), 3));
+        clear.getExtras().putString("value", "private query");
+        assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(search, clear), 3));
         assertNull(AlphaNativeScreen.Offer.parse(telegram, List.of(draft,
             nativeAction("telegram", layer, "button", "Send")), 2));
     }

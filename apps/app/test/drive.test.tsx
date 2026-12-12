@@ -117,7 +117,7 @@ async function openDriveWithChanges(configure?: (w: Scene) => void) {
 }
 
 describe("Alpha Phone Google Drive app", () => {
-  it("Restores the exact pending search on reconnect and forgets it on read revocation (spec/app/drive/index.md)", () => {
+  it(`Restores the exact pending search on reconnect and forgets it on read revocation (spec/app/drive/index.md, "Story: Browse my Google Drive")`, async () => {
     const account = { type: "accountUpdated", account: 3, signedIn: true, grant: { read: true, write: true }, online: true } as const;
     const active = BrowserModel.step(BrowserModel.initial, account, "Owner").state;
     const search = BrowserModel.step(active, { type: "openSearch" }, "Owner").state;
@@ -131,6 +131,31 @@ describe("Alpha Phone Google Drive app", () => {
     const revoked = BrowserModel.step(resumed.state, { ...account, grant: { read: false, write: false } }, "Owner").state;
     expect(revoked).toMatchObject({ searching: false, query: "", failure: "GrantRevoked", filters: { person: 0 }, listing: { status: "Idle" } });
     expect(BrowserModel.canListingAnswered(revoked, resumed.state.listing.ticket)).toBe(false);
+
+    const { world, alpha, rt } = await openDriveWorld();
+    const store = rt.runSync(DriveStore);
+    const current = { ...account, account: store.snapshot().activeAccountNum };
+    const email = "owner@alpha.test";
+    const filters = { ...update.filters, person: store.personNumber(email) };
+    await rt.runPromise(store.update((snap) => ({ ...snap, personFilterEmail: email })));
+    const send = (event: BrowserModel.Event) => rt.runPromise(Effect.flatMap(Drive, (m) => m.send(event, From.owner)));
+    await send({ type: "openSearch" });
+    await send({ ...update, filters, now: untimed });
+    await send({ ...current, online: false });
+    await later(alpha, 350);
+    const queries = () => world.drive.recordedRequests.map(({ path }) => new URL(path, "https://drive.test").searchParams)
+      .filter((query) => query.get("fullTextContains") === "Travel");
+    expect(queries()).toEqual([]);
+    await send(current);
+    await until(alpha, rt, Drive, (d) => d.listing.status === "Loaded" && d.searchPause.ticket === 0);
+    expect(queries().map((query) => Object.fromEntries(query))).toMatchObject([{
+      mimeType: "application/vnd.google-apps.document", ownerEmail: email,
+    }]);
+    expect(queries()[0]?.get("modifiedAfter")).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    await send({ ...current, grant: { read: false, write: false } });
+    expect(await rt.runPromise(Drive.use((m) => m.get()))).toMatchObject({
+      failure: "GrantRevoked", searching: false, query: "", filters: { person: 0 }, listing: { status: "Idle" },
+    });
   });
 
   it("Keeps the active permission and proposal namespaces separate and erases them when read access ends (spec/app/drive/sharing.md)", () => {
@@ -705,7 +730,7 @@ describe("Alpha Phone Google Drive app", () => {
     expect((await rt.runPromise(Sharing.use((m) => m.get()))).collaborators).toContain(store.personNumber(member.id));
   });
 
-  it("Allows only confirmed pin receipts for the current owner visit and retires pending pins on clear (spec/app/drive/index.md)", () => {
+  it(`Allows only confirmed pin receipts for the current owner visit and retires pending pins on clear (spec/app/drive/index.md, "Story: Browse my Google Drive")`, async () => {
     const account = { type: "accountUpdated", account: 3, signedIn: true, grant: { read: true, write: false }, online: true } as const;
     const active = BrowserModel.step(BrowserModel.initial, account, "Owner").state;
     const request = { type: "toggleOfflinePin", itemId: 17, targetKind: "GoogleDoc" } as const;
@@ -726,6 +751,23 @@ describe("Alpha Phone Google Drive app", () => {
       expect(BrowserModel.step(stale, receipt, "Owner").state.offlinePinned).toEqual([]);
       expect(BrowserModel.step(stale, { ...receipt, visit: stale.pinVisit }, "Owner").state.offlinePinned).toEqual([17]);
     }
+
+    const { rt, alpha } = await openDriveWorld();
+    const store = rt.runSync(DriveStore);
+    const doc = store.fileNumber("doc-q4");
+    const read = () => rt.runPromise(Effect.flatMap(Drive, (m) => m.get()));
+    const before = await read();
+    await rt.runPromise(Drive.use((m) => m.send({ ...request, itemId: doc }, From.owner)));
+    await until(alpha, rt, Drive, (d) => d.offlinePinned.includes(doc));
+    expect(store.snapshot().offlineFileIds).toEqual(["doc-q4"]);
+    await rt.runPromise(clearDriveCache(store.snapshot(), before.pinVisit));
+    expect(store.snapshot().offlineFileIds).toEqual([]);
+    expect((await read()).pinVisit).not.toBe(before.pinVisit);
+    const stalePin = { ...receipt, account: before.account, visit: before.pinVisit, pins: [doc] };
+    await expect(rt.runPromise(Drive.use((m) => m.send(stalePin, From.owner)))).rejects.toMatchObject({
+      name: "Rejected", event: stalePin,
+    });
+    expect((await read()).offlinePinned).toEqual([]);
   });
 
   it("Preserves concurrent pins and ignores a replayed Clear after a new download (spec/app/drive/index.md)", async () => {
@@ -733,9 +775,9 @@ describe("Alpha Phone Google Drive app", () => {
     const store = rt.runSync(DriveStore);
     const doc = store.fileNumber("doc-q4");
     const sheet = store.fileNumber("sheet-budget");
-    const read = () => rt.runPromise(Drive.use((m) => m.get()));
+    const read = () => rt.runPromise(Effect.flatMap(Drive, (m) => m.get()));
     const pin = (itemId: number, targetKind: "GoogleDoc" | "GoogleSheet") =>
-      rt.runPromise(Drive.use((m) => m.send({ type: "toggleOfflinePin", itemId, targetKind }, From.owner)));
+      rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "toggleOfflinePin", itemId, targetKind }, From.owner)));
     await Promise.all([pin(doc, "GoogleDoc"), pin(sheet, "GoogleSheet")]);
     await afterDraw(() => expect(new Set(store.snapshot().offlineFileIds)).toEqual(new Set(["doc-q4", "sheet-budget"])));
     const pinned = await read();
@@ -999,7 +1041,7 @@ describe("Alpha Phone Google Drive app", () => {
       driveId: "sd-eng",
       summary: "Empty shared drive trash",
     }));
-    expect(refusedSharedEmpty).toBe(true);
+    expect(refusedSharedEmpty).toBe(false);
     await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentIdle" && a.outcome === "OutcomeRefused");
 
     const trashProposal = await rt.runPromise(proposeDriveAgentAction({
@@ -1135,21 +1177,25 @@ describe("Alpha Phone Google Drive app", () => {
       role: "reader",
       summary: "Share without recipient",
     }));
-    expect(missingEmailShare).toBe(true);
-    await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentAwaitingApproval" && !a.completeCard);
+    expect(missingEmailShare).toBe(false);
+    await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentIdle" && a.outcome === "OutcomeRefused" && !a.card.showing);
     const incompleteAgent = await rt.runPromise(Effect.flatMap(AgentDrive, (m) => m.get()));
     expect(canApproveAction(incompleteAgent, "Owner")).toBe(false);
-    await rt.runPromise(Effect.flatMap(AgentDrive, (m) => m.send({ type: "declineAction" }, From.owner)));
-    await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentIdle");
     expect(world.drive.permissions.get("doc-q4")?.some((p) => p.emailAddress === "collaborator@example.com")).toBe(false);
 
     for (const act of ["ActEditDoc", "ActEditSlide", "ActUpdatePermission", "ActMoveFile"] as const) {
-      expect(await rt.runPromise(proposeDriveAgentAction({ act, fileId: "doc-q4", summary: "Incomplete change" }))).toBe(true);
-      await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentAwaitingApproval" && !a.completeCard);
+      expect(await rt.runPromise(proposeDriveAgentAction({ act, fileId: "doc-q4", summary: "Incomplete change" }))).toBe(false);
+      await until(alpha, rt, AgentDrive, (a) => a.act === act && a.stage === "AgentIdle" && a.outcome === "OutcomeRefused" && !a.card.showing);
       expect(canApproveAction(await rt.runPromise(Effect.flatMap(AgentDrive, (m) => m.get())), "Owner")).toBe(false);
-      await rt.runPromise(Effect.flatMap(AgentDrive, (m) => m.send({ type: "declineAction" }, From.owner)));
-      await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentIdle");
     }
+
+    expect(await rt.runPromise(proposeDriveAgentAction({
+      act: "ActShareFile", fileId: "doc-q4", email: "partner@external.org", role: "reader", summary: "Share Q4 Strategy Plan",
+    }))).toBe(true);
+    await until(alpha, rt, AgentDrive, (a) => a.card.showing && canApproveAction(a, "Owner"));
+    await rt.runPromise(Effect.flatMap(AgentDrive, (m) => m.send({ type: "declineAction" }, From.owner)));
+    await until(alpha, rt, AgentDrive, (a) => a.stage === "AgentIdle" && a.outcome === "OutcomeDeclined");
+    expect(world.drive.permissions.get("doc-q4")?.some((p) => p.emailAddress === "partner@external.org")).toBe(false);
 
     const emojiPayload = "🚀日本語".repeat(50);
     const framed = frameUntrustedDriveData("emoji-doc", emojiPayload, 120);

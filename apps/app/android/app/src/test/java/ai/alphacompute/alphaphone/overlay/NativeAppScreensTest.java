@@ -90,6 +90,10 @@ public final class NativeAppScreensTest {
         if ("wallet-sections".equals(layer)) {
             if ("Receive".equals(control.label())) actions.add(action(view, layer, button("Passes & Cards")));
             if ("Add pass".equals(control.label())) actions.add(action(view, layer, button("Crypto")));
+        } else if ("telegram".equals(view) && "Clear search".equals(control.label())) {
+            assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
+            String fieldName = "telegram-conversation".equals(layer) ? "Search messages in chat" : "Search Telegram";
+            actions.add(action(view, layer, field(fieldName)));
         } else if ("browser-find".equals(layer)) {
             if (!"Find in page".equals(control.label())) actions.add(action(view, layer, field("Find in page")));
             if (!"Close find in page".equals(control.label())) actions.add(action(view, layer, button("Close find in page")));

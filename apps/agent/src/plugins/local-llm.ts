@@ -702,7 +702,36 @@ function ownerPrefix(latest: Record<string, unknown> | undefined): string {
   return start > 0 && start === text.lastIndexOf(HOST_NOTE_SEPARATOR) ? text.slice(0, start) : "";
 }
 
-function screenCommand(request: string, { controls, truncated }: ScreenDescription): NamedScreenOperation | UnavailableControl | undefined {
+const dedicatedPress = /^(?:send|resend|call|dial|place call|voice call|video call|approve|confirm|allow|authorize)$/iu;
+const withheldFill: UnavailableControl = { type: "unavailable", action: "screen_fill", label: "" };
+
+/** Resolve a natural qualifier only for one control that still requires the owner's review. */
+function reviewedScreenRequest(request: string, { controls, view, truncated }: ScreenDescription): string | undefined {
+  if (/^fill /iu.test(request)) {
+    const fields = (lead: string) => controls.filter(({ role, label }) => {
+      const prefix = lead + label + " with ";
+      return role === "field" && request.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase();
+    });
+    const [literal, overlap] = fields("fill ");
+    if (overlap) return undefined;
+    if (literal || truncated || !/^fill the /iu.test(request)) return request;
+    const [target, other] = fields("fill the ");
+    if (!target || other || screenControlRun(target, false) !== "ControlNeedsReview") return undefined;
+    return "Fill " + target.label + request.slice("fill the ".length + target.label.length);
+  }
+  const press = /^(?:press|tap|click) ((.+) in ([a-z][a-z0-9-]*))$/iu.exec(request);
+  if (!press || truncated || press[3]?.toLowerCase() !== view
+    || controls.some(({ label }) => label.toLowerCase() === press[1]?.toLowerCase())) return request;
+  const [target, other] = controls.filter(({ label }) => label.toLowerCase() === press[2]?.toLowerCase());
+  if (!target || other || target.role !== "button" || screenControlRun(target, false) !== "ControlNeedsReview"
+    || dedicatedPress.test(target.label)) return request;
+  return "Press " + target.label;
+}
+
+function screenCommand(original: string, screen: ScreenDescription): NamedScreenOperation | UnavailableControl | undefined {
+  const { controls, truncated } = screen;
+  const request = reviewedScreenRequest(original, screen);
+  if (request === undefined) return withheldFill;
   const press = /^(?:press|tap|click) (.+)$/iu.exec(request)?.[1];
   const fill = literalScreenFill(controls, request);
   const named = press && !controls.some((control) => control.label.toLowerCase() === press.toLowerCase())
@@ -727,7 +756,7 @@ function screenCommand(request: string, { controls, truncated }: ScreenDescripti
     && controls.filter((c) => c.role === "field" && /\bsearch\b/iu.test(c.label)).length === 1;
   if (target.toLowerCase() !== label.toLowerCase() && !pluralTab && !uniqueSearch) return unavailable;
   if (press !== undefined) {
-    if (choice.control.answers || /^(?:send|resend|call|dial|place call|voice call|video call|approve|confirm|allow|authorize)$/iu.test(target)) return undefined;
+    if (choice.control.answers || dedicatedPress.test(target)) return undefined;
     return { type: "screen_press", label: target };
   }
   const value = fill?.value ?? supplied;
@@ -746,10 +775,13 @@ function authenticatedScreenCommand(request: string, turn: DeviceTurn, screen: S
   const original = turn.message.content.text;
   if (typeof original !== "string" || turn.ownerText !== original.trim() || !exactScreenRequest(original)) return undefined;
   const command = screenCommand(original, screen);
+  if (command?.type === "unavailable" && command.action === "screen_fill") return withheldFill;
+  if (command?.type === "screen_fill" && (request.includes("__ELIZA_SECRET_") || command.value.includes("__ELIZA_SECRET_"))) return withheldFill;
   if (original === request) {
-    if (command?.type === "screen_fill" && (/__ELIZA_(?:CONTACT|SECRET)_/u.test(command.value)
-      || (getTrajectoryContext()?.secretSwapSession ?? new SecretSwapSession()).substituteText(command.value) !== command.value)) return undefined;
-    return command;
+    if (command?.type !== "screen_fill") return command;
+    const protectedValue = (getTrajectoryContext()?.secretSwapSession ?? new SecretSwapSession()).substituteText(command.value);
+    if (protectedValue.includes("__ELIZA_SECRET_")) return withheldFill;
+    return command.value.includes("__ELIZA_CONTACT_") || protectedValue !== command.value ? undefined : command;
   }
   if (command?.type !== "screen_fill" || /__ELIZA_(?:CONTACT|SECRET)_/u.test(command.value)) return undefined;
   const masked = screenCommand(request, screen);
@@ -798,6 +830,7 @@ async function screenTarget(
   const turn = deviceTurnFor(runtime, message);
   if (!turn || turn.message.content.inReplyTo || turn.message.content.attachments?.length || Date.now() - turn.startedAt >= SCREEN_TURN_MS) return undefined;
   const { observation, screen, voiceUi } = readTurnContext(turn.message);
+  if (observation?.sensitive === true && /^fill /iu.test(request) && /^fill /iu.test(turn.ownerText)) return withheldFill;
   if (!screen || observation?.sensitive !== false) return undefined;
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);

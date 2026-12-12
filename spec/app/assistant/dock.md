@@ -659,6 +659,10 @@ Core's floating pill over standalone apps uses the same compact blue mark,
 Type and Talk controls. Its rounded surface ends at the pill, leaving the
 app visible around it. The mark opens the sheet without raising the
 keyboard, Type focuses Message Alpha, and Talk starts a spoken turn.
+On a typing entry, including the system assistant gesture, Core requests
+the keyboard once its sheet window has focus. The request belongs to
+that editor on that visit. Closing, replacing or yielding the sheet
+cancels it. A late focus event cannot open the keyboard on another view.
 
 ```quint
 type Form = WholeBar | CompactPill | StowedPill | Raised

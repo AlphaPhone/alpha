@@ -8,8 +8,11 @@ import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -36,6 +39,8 @@ class TelegramAppTest {
     }
 
     private class FakeTelegramProbe : VerifiedProbe {
+        var chatsGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        var searchGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var historyGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var sendGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var stage = "SignedOut"
@@ -87,6 +92,8 @@ class TelegramAppTest {
 
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
             val path = frame.path.substringBefore('?')
+            if (path.endsWith("/chats")) chatsGate?.await()
+            if (path.endsWith("/search")) searchGate?.await()
             if (path.endsWith("/history")) historyGate?.await()
             requestTimeouts.add(path to timeoutMs)
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
@@ -514,10 +521,18 @@ class TelegramAppTest {
         assertNull(store.uiState.value.pendingProposal)
 
         val frameCache = TelegramScreenFrameCache()
+        var clearVisible = true
+        fun drawing(text: String) = SearchPillDrawing(text, clearVisible && text.isNotEmpty(), text.isEmpty())
+        val list = MountedSearchPill { drawing(store.uiState.value.searchQuery) }
+        val chat = MountedSearchPill { drawing(store.uiState.value.inChatSearchQuery) }
+        fun current() = frameCache.frame(store.uiState.value)
         val actions = ScreenActions<Any, TelegramScreenFrame> { frame ->
-            store.telegramScreenSurface(frame) { matches -> matches(store.uiState.value) }
+            store.telegramScreenSurface(frame) { matches -> current()?.let(matches) }
         }
         val assistant = Any()
+        fun offered() = requireNotNull(actions.offer(assistant, current())).targets
+        assertFalse(offered().any { it.label == TELEGRAM_SEARCH_LABEL })
+        frameCache.list.placed(list, true)
         val listFrame = requireNotNull(frameCache.frame(store.uiState.value))
         val listOffer = requireNotNull(actions.offer(assistant, listFrame))
         assertEquals("telegram-chats", listOffer.layer)
@@ -529,6 +544,72 @@ class TelegramAppTest {
             val target = requireNotNull(actions.offer(assistant, frame)).targets.single { it.label == label }
             assertEquals(true, actions.perform(assistant, frame, target.id, input))
         }
+        suspend fun clearWithLateResult(inChat: Boolean) {
+            val before = store.uiState.value
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            probe.searchGate = gate
+            val late = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                if (inChat) store.runInChatSearch() else store.runSearch()
+            }
+            assertFalse(late.isCompleted)
+            val stale = offered().single { it.label == CLEAR_SEARCH_LABEL }
+            clearVisible = false
+            assertEquals(false, actions.perform(assistant, current(), stale.id, ScreenInput.Press))
+            assertFalse(offered().any { it.label == CLEAR_SEARCH_LABEL })
+            clearVisible = true
+            val requests = probe.requestTimeouts.size
+            act(CLEAR_SEARCH_LABEL)
+            val cleared = store.uiState.value
+            assertFalse(offered().any { it.label == CLEAR_SEARCH_LABEL })
+            assertEquals(before.filter, cleared.filter)
+            assertEquals(before.activeChatId, cleared.activeChatId)
+            assertEquals(before.composerText, cleared.composerText)
+            if (inChat) {
+                assertEquals(requests, probe.requestTimeouts.size)
+                assertTrue(cleared.inChatSearchOpen)
+                assertEquals("", cleared.inChatSearchQuery)
+                assertTrue(cleared.inChatSearchHits.isEmpty())
+                store.updateInChatSearchQuery("Dinner")
+            } else {
+                assertEquals("", cleared.searchQuery)
+                assertNull(cleared.searchResults)
+                assertEquals(before.chats, cleared.displayedChats)
+                store.updateSearchQuery("Dinner")
+            }
+            probe.searchGate = null
+            gate.complete(Unit)
+            assertFalse(late.await())
+            assertTrue(store.uiState.value.inChatSearchHits.isEmpty())
+            assertNull(store.uiState.value.searchResults)
+        }
+        clearWithLateResult(inChat = false)
+        val pending = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.searchGate = pending
+        val search = offered().single { it.label == TELEGRAM_SEARCH_LABEL }
+        val interrupted = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, current(), search.id, ScreenInput.Fill("Lunch"))
+        }
+        assertFalse(interrupted.isCompleted)
+        store.setChatsMenuOpen(true)
+        assertFalse(offered().any { it.label == TELEGRAM_SEARCH_LABEL })
+        store.setChatsMenuOpen(false)
+        assertTrue(offered().any { it.label == TELEGRAM_SEARCH_LABEL })
+        probe.searchGate = null
+        pending.complete(Unit)
+        assertNull(interrupted.await())
+        val refresh = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.chatsGate = refresh
+        val clear = offered().single { it.label == CLEAR_SEARCH_LABEL }
+        val clearing = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, current(), clear.id, ScreenInput.Press)
+        }
+        assertFalse(clearing.isCompleted)
+        store.updateSearchQuery("Later")
+        probe.chatsGate = null
+        refresh.complete(Unit)
+        assertNull(clearing.await())
+        assertEquals("Later", store.uiState.value.searchQuery)
+        act(CLEAR_SEARCH_LABEL)
         act(TELEGRAM_NEW_CHAT_LABEL)
         act(TELEGRAM_USERNAME_LABEL, ScreenInput.Fill("@synthetic"))
         assertEquals("@synthetic", store.uiState.value.newChatUsername)
@@ -564,8 +645,16 @@ class TelegramAppTest {
         assertFalse(TelegramContextBuilder.fromState(store.uiState.value).sensitive)
         assertEquals("user:2", store.uiState.value.activeChatId)
         assertEquals("On my way", store.uiState.value.composerText)
+        val toggle = offered().single { it.label == TELEGRAM_CHAT_SEARCH_LABEL }
+        assertNull(actions.perform(assistant, current(), toggle.id, ScreenInput.Press))
+        assertFalse(offered().any { it.label == TELEGRAM_CHAT_QUERY_LABEL })
+        act(TELEGRAM_CHAT_SEARCH_LABEL)
+        frameCache.chat.placed(chat, true)
         act(TELEGRAM_CHAT_SEARCH_LABEL)
         act(TELEGRAM_CHAT_QUERY_LABEL, ScreenInput.Fill("Dinner"))
+        assertEquals(1, store.uiState.value.inChatSearchHits.size)
+        clearWithLateResult(inChat = true)
+        act(CLEAR_SEARCH_LABEL)
         val outgoing = store.uiState.value.messages.first { it.out }
         val staleDraft = requireNotNull(actions.offer(assistant, frameCache.frame(store.uiState.value))).targets
             .single { it.label == TELEGRAM_MESSAGE_FIELD_LABEL }

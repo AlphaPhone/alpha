@@ -1,4 +1,4 @@
-import { type ComponentProps, type ReactNode, type RefCallback, useCallback } from "react";
+import { type ComponentProps, type ReactNode, type RefCallback, useCallback, useId } from "react";
 import { cn } from "../../lib/cn.ts";
 import { pageMark } from "../../lib/pageMark.ts";
 import { Alert } from "../Alert.tsx";
@@ -19,6 +19,8 @@ export type AssistantConversationProps = Omit<ComponentProps<"section">, "childr
   transcript: ReactNode;
   /** The dictation recorder within the open conversation. */
   voicePanel?: ReactNode;
+  /** The persistent destination for prompts, separate from transient draft notices. */
+  inferenceNotice?: ReactNode;
   /** The composer at the foot; its variant follows the detent unless given, as a sheet pulled up from the bar keeps the bar under it. */
   composer: AssistantComposerProps;
   /** How far Ask Alpha is raised: resting on its bar, open as a half-screen sheet, or filling the screen. */
@@ -60,13 +62,15 @@ const ridingHeader = "in-data-alpha-sliding:relative in-data-alpha-sliding:z-10 
  * Keeping the composer mounted in one slot across detents preserves focus and the native keyboard session on tap.
  * @model spec/app/assistant/index.md
  */
-export function AssistantConversation({ header, contextAction, attachmentNotice, transcript, voicePanel, composer, detent = "sheet", onDismiss, barDrag, underlay, className, ref, ...props }: AssistantConversationProps) {
+export function AssistantConversation({ header, contextAction, attachmentNotice, transcript, voicePanel, inferenceNotice, composer, detent = "sheet", onDismiss, barDrag, underlay, className, ref, ...props }: AssistantConversationProps) {
   const resting = detent === "bar";
   const sheet = detent === "sheet";
   const full = detent === "full";
   const dragging = useAssistantBarDrag(barDrag ?? {});
   const sectionRef = useDrawnRef(ref);
   const panel = resting ? undefined : voicePanel;
+  const descriptionId = useId();
+  const describe = inferenceNotice && (panel || composer.voice || (!composer.onShow && (!composer.onType || composer.onTalk)));
   return (
     <>
       {underlay ? (
@@ -100,7 +104,8 @@ export function AssistantConversation({ header, contextAction, attachmentNotice,
           {panel}
           {transcript}
         </div>
-        <AssistantComposer {...composer} voice={panel ? undefined : composer.voice} hidden={Boolean(panel) || composer.hidden} variant={composer.variant ?? (resting ? "bar" : "sheet")} />
+        {describe ? <div id={descriptionId} className="pointer-events-none mx-4 mb-1 shrink-0 self-center empty:hidden">{inferenceNotice}</div> : null}
+        <AssistantComposer {...composer} fieldDescriptionId={describe ? descriptionId : undefined} voice={panel ? undefined : composer.voice} hidden={Boolean(panel) || composer.hidden} variant={composer.variant ?? (resting ? "bar" : "sheet")} />
       </section>
     </>
   );

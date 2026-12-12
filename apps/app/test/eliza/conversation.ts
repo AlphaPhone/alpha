@@ -154,6 +154,25 @@ export interface CoreScreenCard {
   readonly action?: unknown;
 }
 
+/** A turn requiring a review must present its own card before returning any terminal reply. */
+export async function expectCoreReview(host: {
+  readonly replies: readonly CoreScreenReply[];
+  readonly exchanges: readonly Exchange[];
+  readonly card: () => CoreScreenCard | undefined;
+}, id: string) {
+  const terminal = () => host.replies.find((entry) => entry.id === id && entry.kind !== "preview");
+  await onScreen(() => expect(host.card()?.id === id || terminal() !== undefined).toBe(true), 60_000);
+  const turn = host.exchanges.findLastIndex(({ path }) => path.endsWith("/messages/stream"));
+  const stream = host.exchanges[turn];
+  const proposals = host.exchanges.slice(turn + 1).find(({ path }) => path === "/api/client-devices/proposals");
+  const evidence = {
+    id, stream: stream?.status, proposals: proposals?.status,
+    markers: [...new Set(stream?.answered.match(/\b(?:PROPOSE_DEVICE_ACTION|SCREEN_[A-Z_]+|DEVICE_[A-Z_]+|awaitingUserInput|awaitingDeviceExecution|proposalId)\b/gu))],
+  };
+  expect(terminal(), JSON.stringify(evidence)).toBeUndefined();
+  expect(host.card()?.id).toBe(id);
+}
+
 /** Mount `attachCoreScreen` against a real resident conversation with scripted native screen & review hooks. */
 export async function mountCoreScreen(
   mine: Awaited<ReturnType<typeof owned>>,

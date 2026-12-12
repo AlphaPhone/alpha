@@ -72,6 +72,7 @@ import { currentSurface, drawnView } from "../surface.ts";
 
 export interface AssistantProps {
   runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | DockMachine | ShellMachine | CanvasMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | CalendarReviews | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | Documents | AttachmentPicker | Agent | Device | KeyValueStore.KeyValueStore | NoteStore | NotesMachine | Backs | InboxMachine | DraftsMachine | Letters | Mail | Telephony, unknown>;
+  inferenceNotice?: ReactNode;
   messageActions?: MessageActions;
   speech?: Pick<AssistantComposerProps, "onTalk" | "onDictate" | "showUnavailableTalk"> & {
     voicePanel?: (onKeyboard: DictationKeyboard) => ReactNode;
@@ -105,6 +106,14 @@ function waiting(editor: Pick<Writing["editor"], "files" | "mail" | "transcript"
     ...(pageLabel !== undefined ? [{ id: "page", kind: "page", name: pageLabel } as const] : []),
     ...(editor.shown ? [{ id: "shown", kind: "image", name: "Photo" } as const] : []),
   ];
+}
+
+/** A preview may only open an attachment still in the current draft. */
+function previewAttachment(files: readonly Attached[], preview: (file: Attached) => void) {
+  return (id: string) => {
+    const file = files.find((one) => one.id === id);
+    if (file) preview(file);
+  };
 }
 
 const detached = { mail: "Mail", shown: "Shown" } as const;
@@ -440,7 +449,7 @@ function commsDraftText(runtime: AssistantProps["runtime"], subject: string): st
 }
 
 /** @model spec/app/assistant/index.md */
-export function Assistant({ runtime, messageActions, speech, canReadAloud = false, onBack, calendarReview, contactReview, availabilityReview, messagingDrafts, reviewSelectedEmail }: AssistantProps) {
+export function Assistant({ runtime, inferenceNotice, messageActions, speech, canReadAloud = false, onBack, calendarReview, contactReview, availabilityReview, messagingDrafts, reviewSelectedEmail }: AssistantProps) {
   const inLayer = use(LayerAssistantTarget) !== undefined;
   const conversation = useConversation(runtime);
   const attachments = useAttachments(runtime, previewable);
@@ -598,6 +607,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
         data-alpha-dragging={live ? "true" : undefined}
         data-alpha-typing={assistantDetent === "Typing" ? "" : undefined}
         voicePanel={voicePanel}
+        inferenceNotice={talking.ready ? inferenceNotice : undefined}
         detent={live && !onComms ? "sheet" : assistantDetent === "Full" ? "full" : assistantDetent === "Sheet" ? "sheet" : "bar"}
         underlay={underlay && !onComms && !inLayer ? currentView !== undefined && currentView !== "Browser" ? "pill" : "bar" : undefined}
         inert={leaving || undefined}
@@ -655,10 +665,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
           notice: notice === undefined || onComms ? undefined : { status: notice },
           unavailable: !talking.ready ? "away" : talking.context.sensitive ? "sensitive" : undefined,
           attachments: onComms ? contactFiles.map(chip) : waiting(writing, draftFiles, transcriptTitle, pageLabel),
-          onPreviewAttachment: canPreview ? (id) => {
-            const file = (onComms ? contactFiles : draftFiles).find((one) => one.id === id);
-            if (file) preview(file);
-          } : undefined,
+          onPreviewAttachment: canPreview ? previewAttachment(onComms ? contactFiles : draftFiles, preview) : undefined,
           quote: onComms ? undefined : quoted,
           editing: !onComms && writing.editing > 0,
           opener: !open ? grabber : undefined,

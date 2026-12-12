@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { InferenceNotice } from "../src/assistant/InferenceNotice.tsx";
 // spec/app/account/index.md, "Story: Have the agent running"; spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/signIn.md, "Story: Sign in with a code"; spec/app/account/provider.md, "Story: Use my own key"; spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"; spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/codes.md, "Story: Redeem a code"; spec/app/account/google.md, "Story: See my Google accounts"; spec/app/account/access.md, "Story: Decide what the agent may change in Google"; spec/app/account/outside.md, "Story: Keep the agent out of my account"; spec/app/account/records.md, "Story: Restart after a failure that kept records"
 import { type Context, Effect, Exit, Layer, type ManagedRuntime, Schema, Stream } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
@@ -274,7 +275,7 @@ async function onIosAccount(alpha: Alpha, detach: () => void, check: (statusHost
   try {
     if (showStatus) {
       await drawn(() => {
-        statusRoot.render(<AccountStatus alpha={alpha} />);
+        statusRoot.render(<><AccountStatus alpha={alpha} /><InferenceNotice runtime={accountRuntime(alpha)} /></>);
       });
     }
     await drawn(() => alpha.runtime.runPromise(openAccount("Settings")));
@@ -1398,6 +1399,7 @@ describe("Account", () => {
     }
   });
 
+  // spec/app/assistant/context.md, "Story: Know when my words leave the phone"
   it("switches cleanly across iOS API Key, Mac, Cloud modes and collapsible Cartesia Voice without exposing raw URLs, UUIDs, or writing keys to localStorage (spec/app/account/provider.md, \"Story: Use my own key\")", async () => {
     saveIosAgentHostConfig({ mode: "on-device", remoteUrl: "", hasToken: false });
     saveIosPairedMacName("");
@@ -1530,6 +1532,8 @@ describe("Account", () => {
       expect(directLlmCard).not.toBeNull();
       expect(document.getElementById("ios-direct-llm-base-url")).toBeNull();
       expect(directLlmCard.textContent).toContain("gpt-oss-120b");
+      const destination = () => statusHost.querySelector("[data-alpha-inference]")?.textContent;
+      expect(destination()).toBeUndefined();
 
       const llmAdvancedBtn = Array.from(directLlmCard.querySelectorAll("button")).find((btn) => btn.textContent?.includes("Advanced"));
       await drawn(() => { llmAdvancedBtn?.click(); });
@@ -1559,6 +1563,7 @@ describe("Account", () => {
         expect(document.querySelector('[data-testid="ios-active-engine-banner"]')?.textContent).toContain("Cerebras · qwen-3.8-27b");
         expect(statusHost.textContent).toContain("Cerebras · qwen-3.8-27b");
         expect(directLlmCard.textContent).toContain("Saved in Keychain: csk-...9999");
+        expect(destination()).toBe("Prompts and the context you share go to Cerebras using your key.");
       });
       expect(savedLlmPayloads[0]).toMatchObject({
         enabled: true,

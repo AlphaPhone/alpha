@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.ipc.HostedInference
 import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
@@ -169,6 +170,7 @@ private const val VOICE_WAVEFORM_BAR_COUNT = 35
 internal fun AssistantScreen(
     uiState: AssistantUiState,
     connectionState: AgentConnectionState,
+    inferenceProvider: HostedInference?,
     navigation: AssistantScreenNavigation,
     onSelectThread: (String) -> Unit,
     onNewThread: () -> Unit,
@@ -209,7 +211,7 @@ internal fun AssistantScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val activeTurns = uiState.activeThread?.turns.orEmpty()
-    val effectiveModelLabel = connectionState.modelLabel.ifBlank { AlphaBinderContract.DEFAULT_LOCAL_MODEL }
+    val effectiveModelLabel = inferenceProvider?.label ?: connectionState.modelLabel.ifBlank { AlphaBinderContract.DEFAULT_LOCAL_MODEL }
     val navigate: suspend (AssistantNavigationControl) -> Boolean = navigate@{ control ->
         when (control) {
             AssistantNavigationControl.OPEN_THREADS -> drawerState.open()
@@ -489,6 +491,7 @@ internal fun AssistantScreen(
             },
             bottomBar = {
                 AssistantBottomDock(
+                    inferenceProvider = inferenceProvider,
                     navigation = navigation,
                     uiState = uiState,
                     onComposerChange = onComposerChange,
@@ -682,6 +685,7 @@ internal fun AssistantScreen(
     if (voice != null && voiceSheetState != null && voice.mode == VoiceCaptureMode.MANUAL_INPUT_ONLY) {
         key(uiState.voiceVisit) {
             VoiceCaptureBottomSheet(
+                inferenceProvider = inferenceProvider,
                 transcript = voice.transcript,
                 voiceMode = voice.mode,
                 sheetState = voiceSheetState,
@@ -1213,8 +1217,22 @@ private fun receiptIcon(category: ToolReceiptCategory): ImageVector = when (cate
     ToolReceiptCategory.NOTES -> Icons.Outlined.Description
 }
 
+// spec/app/assistant/context.md, "Story: Know when my words leave the phone"
+@Composable
+private fun InferenceDisclosure(provider: HostedInference?) {
+    if (provider != null) {
+        Text(
+            text = provider.disclosure(),
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 @Composable
 private fun AssistantBottomDock(
+    inferenceProvider: HostedInference?,
     navigation: AssistantScreenNavigation,
     uiState: AssistantUiState,
     onComposerChange: (String) -> Unit,
@@ -1246,6 +1264,7 @@ private fun AssistantBottomDock(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (uiState.voiceInput?.mode != VoiceCaptureMode.MANUAL_INPUT_ONLY) InferenceDisclosure(inferenceProvider)
             if (!uiState.isVoiceSheetOpen) {
                 val notice = uiState.attachmentNotice
                 if (!notice.isNullOrBlank()) {
@@ -1726,6 +1745,7 @@ private fun OgVoiceWaveform(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VoiceCaptureBottomSheet(
+    inferenceProvider: HostedInference?,
     transcript: String,
     voiceMode: VoiceCaptureMode,
     sheetState: SheetState,
@@ -1757,6 +1777,7 @@ private fun VoiceCaptureBottomSheet(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            InferenceDisclosure(inferenceProvider)
             Box(
                 modifier = Modifier.padding(horizontal = 16.dp),
                 contentAlignment = Alignment.CenterStart,

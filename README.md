@@ -282,8 +282,10 @@ ALPHA_DEV_MODEL='http://127.0.0.1:18461/v1#qwen2.5-7b-instruct' pnpm cli qa run 
 
 On a disposable API 36 emulator, install matching Core and Clock APKs.
 Select Core as the assistant, enable See screen, and start a fresh chat
-with an on-device model ready. Leave Clock on Alarms with no alarms or
-world cities. Replace the example serial with the emulator's serial.
+with an on-device model ready. Select gesture navigation and enable the
+on-screen keyboard even when the emulator has a hardware keyboard. Leave
+Clock on Alarms with no alarms or world cities. Replace the example serial
+with the emulator's serial.
 
 ```sh
 pnpm cli qa native --only live-clock-city --serial emulator-5594 --timeout 220
@@ -312,6 +314,11 @@ the fill. The draft stays open. The checks never press Save, Start or Allow.
 | `live-contacts-draft` | No contacts yet | New contact with Name set to Kelly |
 | `live-messages-draft` | Messages access off | New conversation with Recipient set to Alex |
 | `live-photos-albums` | Empty Library | Albums shows No albums |
+
+The live journeys save the first typed prompt as `<journey>-typing.png`
+in the report directory. Each turn checks that the focused draft and Send
+sit above the visible Android keyboard. The driver leaves navigation and
+keyboard preferences untouched.
 
 These checks stop if Ask Alpha presents a review or retry. A missing
 control, a successful reply without the expected app state, or an edit

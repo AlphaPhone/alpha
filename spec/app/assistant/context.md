@@ -572,8 +572,9 @@ there is room for a folder. The owner reviews filling **Folder name** or
 pressing **Cancel** on that same draft. A fill confirms only when the
 dialog draws the requested name. The description omits the name. The
 owner selects notes, creates and manages folders, restores notes and
-deletes them. A covered list offers none of its underlying controls. Native Notes, Phone Recents and Contacts, and the
-native Messages list offer their search field while it is fully visible.
+deletes them. A covered list offers none of its underlying controls.
+Native Notes, Phone Recents, Contacts, the Messages list and Telegram's
+chat list and conversation offer their search field while it is fully visible.
 A fill uses the owner's query handler and confirms when the same field
 draws the exact query on the current list. They offer **Clear search**
 when the drawn field holds text and the clear button is fully visible.

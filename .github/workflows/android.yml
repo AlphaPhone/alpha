@@ -84,7 +84,7 @@ jobs:
               run_build=false
             fi
             if ! awk '
-              /^"/ || /^eliza\.lock\.json$/ ||
+              /^"/ || /^eliza\.lock\.json$/ || /^scripts\/ci\/prepare-robolectric-android\.sh$/ ||
               /^apps\/app\/(android\/(alpha-native|alpha-control|alpha-notifications|alpha-ipc|alpha-play-bridge|alpha-theme-bridge)|aosp\/native-suite)\// ||
               /^\.github\/(workflows\/android\.yml|actions\/(setup|native-messages)\/)/ { found = 1 }
               END { exit !found }' <<< "$changed"; then
@@ -138,6 +138,8 @@ jobs:
       - name: Verify AOSP native-suite staging plan
         run: python3 -m unittest apps/app/aosp/native-suite/test_native_suite_plan.py -v
       - uses: ./.github/actions/native-messages
+      - name: Prepare verified Robolectric Android frameworks
+        run: bash scripts/ci/prepare-robolectric-android.sh "${HOME}/.m2/repository"
       - name: Build and test pure-native Alpha suite APKs
         working-directory: apps/app/android/alpha-native
         env:
@@ -287,7 +289,7 @@ jobs:
             apps/app/android/.cache/voice-engine
             apps/app/android/.cache/voice-models
           key: ${{ steps.voice-key.outputs.key }}
-      - name: Prepare verified Robolectric Android 35 framework jar
+      - name: Prepare verified Robolectric Android frameworks
         run: bash scripts/ci/prepare-robolectric-android.sh "${HOME}/.m2/repository"
       - name: Run Alpha native JVM unit tests
         timeout-minutes: 15

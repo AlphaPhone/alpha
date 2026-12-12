@@ -84,7 +84,11 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
  }
 
  AlphaLocalSpeechPlugin(Storage storage) {
-  super(storage.recordingPrefix, storage.playbackPrefix);
+  this(storage, "");
+ }
+
+ AlphaLocalSpeechPlugin(Storage storage, String namespace) {
+  super(namespace + storage.recordingPrefix, namespace + storage.playbackPrefix);
  }
 
  @Override public void load() {

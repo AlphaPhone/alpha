@@ -158,6 +158,8 @@ final class AlphaNativeScreen {
     private static final ComponentName NATIVE_TELEGRAM = new ComponentName("ai.alphacompute.native.telegram",
         "ai.alphacompute.nativeapp.telegram.TelegramActivity");
     private static final String TELEGRAM_CONVERSATION = "telegram-conversation";
+    private static final Control TELEGRAM_SEARCH = new Control("field", "Search Telegram");
+    private static final Control TELEGRAM_CHAT_SEARCH = new Control("field", "Search messages in chat");
     private static final Control TELEGRAM_BACK = new Control("button", "Back to chats");
     private static final Control TELEGRAM_MESSAGE = new Control("field", "Message");
     private static final ComponentName NATIVE_MAPS = new ComponentName("ai.alphacompute.native.maps",
@@ -442,13 +444,13 @@ final class AlphaNativeScreen {
             Map.entry("reminders-editor-alert", withButtons(REMINDERS_EDITOR_PAGE, "No alert", "At due time", "5 minutes before",
                 "15 minutes before", "30 minutes before", "1 hour before")))),
         new App(NATIVE_TELEGRAM, "Telegram", Map.of(
-            "telegram-chats", Set.of(new Control("field", "Search Telegram"), new Control("button", "New chat"),
+            "telegram-chats", Set.of(TELEGRAM_SEARCH, CLEAR_SEARCH, new Control("button", "New chat"),
                 new Control("button", "More Telegram options"), new Control("button", "All"),
                 new Control("button", "Unread"), new Control("button", "Archived")),
             "telegram-menu", Set.of(new Control("button", "Refresh")),
             "telegram-new-chat", Set.of(new Control("field", "Username (e.g. @alex)"), new Control("button", "Cancel")),
-            TELEGRAM_CONVERSATION, Set.of(TELEGRAM_BACK, TELEGRAM_MESSAGE,
-                new Control("button", "Search in chat"), new Control("field", "Search messages in chat")))),
+            TELEGRAM_CONVERSATION, Set.of(TELEGRAM_BACK, TELEGRAM_MESSAGE, TELEGRAM_CHAT_SEARCH, CLEAR_SEARCH,
+                new Control("button", "Search in chat")))),
         new App(NATIVE_MAPS, "Maps", Map.of(
             "maps-main", withButtons(MAPS_SEARCH, "Zoom in", "Zoom out", "Light map", "Dark map"),
             MAPS_RESULTS, withButtons(MAPS_SEARCH, "Close results"),
@@ -802,6 +804,8 @@ final class AlphaNativeScreen {
             }
             if (BROWSER_FIND.equals(layer) && !byControl.keySet().equals(FIND_CONTROLS) && !byControl.keySet().equals(FIND_WITH_STEPS)) return null;
             if (NATIVE_NOTES_OPTIONS.equals(layer) && byControl.containsKey(NOTES_GRID) && byControl.containsKey(NOTES_LIST)) return null;
+            if (NATIVE_TELEGRAM.equals(app.activity()) && byControl.containsKey(CLEAR_SEARCH)
+                && !byControl.containsKey(TELEGRAM_CONVERSATION.equals(layer) ? TELEGRAM_CHAT_SEARCH : TELEGRAM_SEARCH)) return null;
             if (workflowStatusVisible && workflowType != null && WORKFLOW_TABS.contains(workflowType)) return null;
             if (NATIVE_WALLET.equals(app.activity()) && WALLET_SECTIONS.equals(layer)) {
                 var crypto = byControl.remove(WALLET_CRYPTO);

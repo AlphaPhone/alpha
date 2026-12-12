@@ -89,7 +89,7 @@ interface HistoryProps {
   settled: boolean;
   canReadAloud: boolean;
   actions?: MessageActions;
-  onSettings?: () => void;
+  onSettings?: (action: "funding" | "signIn") => void;
   onPreview?: (file: Attached) => void;
   /** Opens Maps on what the newest agent message's Maps card shows, offered while that message's cards have not opened it. */
   onOpenMaps?: (card: MapsCard, message: number) => void;

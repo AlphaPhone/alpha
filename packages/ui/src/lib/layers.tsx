@@ -10,6 +10,8 @@ export interface LayerEntry {
   open: boolean;
   dismiss: () => void;
   active?: () => boolean;
+  /** Grip-bearing panel, so its host can route a drag through this same layer's dismissal. */
+  sheet?: HTMLElement;
 }
 
 /** Receives open and close notifications for floating layers. */
@@ -117,7 +119,8 @@ export function useLayerRef<T extends HTMLElement>(kind: LayerKind, forwarded?: 
     };
     activeRef.current = { node, dismiss, cleanup };
     if (kind === "DialogLayer") drawDialog(node, true);
-    onLayerChange?.({ id, kind, open: true, dismiss, active: () => node.isConnected });
+    const sheet = node.hasAttribute("data-alpha-sheet") ? node : undefined;
+    onLayerChange?.({ id, kind, open: true, dismiss, active: () => node.isConnected, sheet });
   }, [id, kind, onLayerChange, forwarded]);
 }
 

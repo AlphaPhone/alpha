@@ -243,9 +243,9 @@ function crossAreaLayers(getAlpha: () => Alpha) {
     }).pipe(Effect.orElseSucceed(() => false)),
   });
   const accountSections = Layer.succeed(AccountSections, {
-    show: (section) => Effect.tryPromise(async () => {
+    show: (section, card) => Effect.tryPromise(async () => {
       const [{ accountRuntime }, { showSection }] = await Promise.all([import("./account/index.tsx"), import("./account/agent.vibe")]);
-      return accountRuntime(getAlpha()).runPromise(showSection(section));
+      return accountRuntime(getAlpha()).runPromise(showSection(section, card));
     }).pipe(Effect.orElseSucceed(() => false)),
   });
   const agentPages = Layer.succeed(AgentPages, {
