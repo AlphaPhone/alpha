@@ -105,9 +105,9 @@ complete screen. Tapping the search bar and typing a value is one fill
 of that field. It submits nothing. If the person also asks to search or
 submit, the planner withholds the fill. On Home, a request to add, move
 or remove a tile gets editing instructions without opening an app or
-moving a tile. The planner recognizes the Home screen or a tile by name,
-or an app by its visible button or declared view. A place called home
-alone does not identify a tile. The phone still checks the proposed
+moving a tile. The request must mention the Home screen or a tile, or
+name a visible button or a declared app view on Home. A reference to a
+place called home alone does not qualify. The phone still checks the proposed
 action against the current view and asks for review where required.
 Saying a change was made never counts as performing it.
 
@@ -196,8 +196,8 @@ and on-demand `tool_search` discovery; safe, non-destructive Clock, Reminders,
 and non-blocked `NOTES_CREATE` mutations set `turnComplete: true` for 1-hop
 completion without bypassing `askFirst` confirmations (`NOTES_DELETE`) or
 outward review cards. The planner can recognize the explicit screen
-commands and Home editing requests above. The model interprets other
-requests. The planner never extracts actions from a reply. The system
+commands and Home editing requests above. For open-ended requests,
+the model chooses among the offered actions through tool calls. The system
 prompt is in `apps/agent/host/character.json`.
 
 For a new email the agent calls `INBOX_COMPOSE_EMAIL` directly on the
