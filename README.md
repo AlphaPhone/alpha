@@ -324,11 +324,16 @@ the fill. The draft stays open. The checks never press Save, Start or Allow.
 | `live-files-tools` | Files categories | Ask Alpha opens and describes Files tools without opening a document |
 | `live-inbox-signed-out` | Signed-out Inbox with the sign-in card visible | Ask Alpha returns only the sign-in heading and leaves the card untouched |
 | `live-wallet-sections` | Empty Wallet with sign-in required or wallet unavailable, Crypto selected | Ask Alpha names the two tabs and the selection without opening a wallet |
+| `live-signal-unlinked` | Initial choice of Signal setup methods | Ask Alpha withholds setup controls and leaves all three choices untouched |
+| `live-slack-unlinked` | Connect Slack before any workspace is linked | Ask Alpha withholds setup controls and leaves Connect workspace untouched |
+| `live-telegram-unlinked` | Telegram sign-in unavailable with an empty phone number | Ask Alpha withholds setup controls and leaves the field empty |
 | `live-camera-preview` | Synthetic emulator camera in Photo mode with both lenses available | Ask Alpha identifies Video and Switch camera without capturing an image |
 | `live-maps-style` | Dark map with empty search, no place selected | Ask Alpha identifies Light map, switches styles and returns to the dark map |
 
-The live journeys save the first typed prompt as `<journey>-typing.png`
-in the report directory. Each turn checks that the focused draft and Send
+The three unlinked journeys write only a report. They cover privacy on
+setup screens and require no accounts. The other live journeys save the
+first typed prompt as `<journey>-typing.png` in the report directory.
+Each turn checks that the focused draft and Send
 sit above the visible Android keyboard. The editor must focus and the keyboard
 must open before the first keystroke, without a second tap. The driver leaves navigation and
 keyboard preferences untouched.

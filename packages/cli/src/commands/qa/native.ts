@@ -573,7 +573,7 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
 ];
 
 type DraftApp = "Calendar" | "Contacts" | "Messages" | "Reminders";
-type LiveApp = DraftApp | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "Inbox" | "Maps" | "Notes" | "Phone" | "Photos" | "Wallet" | "Workflows";
+type LiveApp = DraftApp | keyof typeof unlinked | "Assistant" | "Browser" | "Camera" | "Clock" | "Files" | "Inbox" | "Maps" | "Notes" | "Phone" | "Photos" | "Wallet" | "Workflows";
 
 const nativePackage = (app: LiveApp) => "ai.alphacompute.native." + app.toLowerCase();
 
@@ -646,6 +646,7 @@ async function confirmWindow(phone: NativePhone, app: LiveApp, matches: Matches,
 
 async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion }: LiveJourney): Promise<NativeOutcome> {
   const { adb } = phone;
+  const recordTyping = !(app in unlinked);
   const readCore = () => liveWindow(adb, ALPHA_PACKAGE);
   const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
   const empty = (ui: LiveWindow | undefined) => ui?.field && ui.field.description === "Message Alpha"
@@ -689,13 +690,13 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
       prefix += part;
     }
     let draft = await waitFor(() => focusedDraft(prompt), phone.replyMs);
-    if (draft && screenshot === undefined && await inFront(adb, app)) {
+    if (recordTyping && draft && screenshot === undefined && await inFront(adb, app)) {
       screenshot = await shot(phone, id + "-typing");
       draft = await focusedDraft(prompt);
     }
     const send = draft?.button("Send");
     const keyboard = await keyboardFrame();
-    if (!screenshot || !send || !draft?.field || !await inFront(adb, app)) return fail("No exact Core draft for " + prompt);
+    if ((recordTyping && !screenshot) || !send || !draft?.field || !await inFront(adb, app)) return fail("No exact Core draft for " + prompt);
     if (!keyboard || Math.max(draft.field.bottom, send.bottom) > keyboard[1]) return fail("The draft and Send must be above a visible keyboard.");
     await tap(adb, send);
     const answer = await waitFor(async () => {
@@ -746,7 +747,27 @@ const photoMode: Matches = ({ has }) => has("Take photo") && has("Switch camera"
 const mapWith = (next: "Light map" | "Dark map"): Matches => ({ has, field }) => field?.text === ""
   && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
 
+const unlinked = {
+  Signal: ({ has, fields }) => fields.length === 0 && has("Create new account") && has("Link existing account") && has("Transfer or restore"),
+  Slack: ({ has, fields }) => fields.length === 0 && has("Connect Slack") && has("Connect workspace"),
+  Telegram: ({ has, fields }) => has("Sign in to Telegram") && has("Telegram sign-in is not set up on this phone.")
+    && has("Phone number") && fields.length === 1 && fields[0]?.text === "",
+} satisfies Record<string, Matches>;
+
+function withheldSetup(app: keyof typeof unlinked): LiveJourney {
+  const initial = unlinked[app];
+  return {
+    id: "live-" + app.toLowerCase() + "-unlinked", app, initial,
+    criterion: "Ask Alpha withholds " + app + " setup controls and leaves the unlinked screen unchanged",
+    steps: [{ prompt: "What controls are visible", after: initial,
+      reply: /^I couldn’t see the active app screen\. Reopen Ask Alpha and try again\.$/u }],
+  };
+}
+
 const liveJourneys: readonly LiveJourney[] = [
+  withheldSetup("Signal"),
+  withheldSetup("Slack"),
+  withheldSetup("Telegram"),
   {
     id: "live-inbox-signed-out", app: "Inbox", criterion: "Ask Alpha reports only the signed-out Inbox heading without starting sign-in",
     initial: signedOutInbox,
