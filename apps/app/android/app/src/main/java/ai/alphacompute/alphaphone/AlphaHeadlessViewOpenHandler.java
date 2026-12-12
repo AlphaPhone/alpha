@@ -1599,11 +1599,15 @@ public final class AlphaHeadlessViewOpenHandler {
             JSONObject data = entry.optJSONObject("data");
             if (data == null) continue;
             JSONObject scope = data;
-            if (!scope.has("query") && !scope.has("place") && !scope.has("places")) {
+            if (!scope.has("query") && !scope.has("place") && !scope.has("places") && !scope.has("card")) {
                 JSONObject values = data.optJSONObject("values");
                 if (values != null) scope = values;
             }
             String query = blankToNull(scope.optString("query", ""));
+            if (query == null) {
+                JSONObject cardObj = scope.optJSONObject("card");
+                if (cardObj != null) query = blankToNull(cardObj.optString("query", ""));
+            }
             if (query == null) {
                 JSONObject placeObj = scope.optJSONObject("place");
                 if (placeObj != null) query = blankToNull(placeObj.optString("name", ""));
@@ -1615,6 +1619,48 @@ public final class AlphaHeadlessViewOpenHandler {
                     if (first != null) query = blankToNull(first.optString("name", ""));
                 }
             }
+            if (query == null) continue;
+            PreparedMapsHandoff provisional = new PreparedMapsHandoff(
+                "MAPS_PLACE", false, query, null, null, null, null, null, ""
+            );
+            String deepUri = provisional.buildAlphaUri();
+            if (deepUri.isEmpty()) continue;
+            String entryId = scope.optString("requestId", entry.optString("id", "")).trim();
+            String scopeToken = !entryId.isEmpty()
+                ? entryId
+                : (!safeTurnKey.isEmpty() ? safeTurnKey : "epoch-" + currentTurnEpoch(expectedClientId));
+            String requestKey = VIEW_TYPE_MAPS_HANDOFF + "|" + expectedClientId + "|" + scopeToken + "|" + deepUri;
+            matched = new PreparedMapsHandoff(
+                "MAPS_PLACE", false, query, null, null, null, null, null, requestKey
+            );
+        }
+        return matched;
+    }
+
+    /** Extracts a direct native Maps search handoff when {@code MAPS_PLACE} returns an {@code awaiting-location} locate card. */
+    static PreparedMapsHandoff extractPreparedMapsLocateHandoff(
+        JSONArray actionResults,
+        String expectedClientId,
+        String turnKey
+    ) {
+        if (actionResults == null || expectedClientId == null || expectedClientId.isBlank()) return null;
+        String safeTurnKey = turnKey == null ? "" : turnKey.trim();
+        PreparedMapsHandoff matched = null;
+        for (int index = 0; index < actionResults.length(); index++) {
+            JSONObject entry = actionResults.optJSONObject(index);
+            if (entry == null || !"MAPS_PLACE".equals(entry.optString("action", "").trim())) continue;
+            JSONObject data = entry.optJSONObject("data");
+            if (data == null) continue;
+            JSONObject scope = data;
+            if (!scope.has("state") && !scope.has("card")) {
+                JSONObject values = data.optJSONObject("values");
+                if (values != null) scope = values;
+            }
+            if (!"awaiting-location".equals(scope.optString("state", "").trim())) continue;
+            JSONObject cardObj = scope.optJSONObject("card");
+            if (cardObj == null || !"locate".equals(cardObj.optString("kind", "").trim())) continue;
+            String query = blankToNull(cardObj.optString("query", ""));
+            if (query == null) query = blankToNull(scope.optString("query", ""));
             if (query == null) continue;
             PreparedMapsHandoff provisional = new PreparedMapsHandoff(
                 "MAPS_PLACE", false, query, null, null, null, null, null, ""
@@ -1795,6 +1841,20 @@ public final class AlphaHeadlessViewOpenHandler {
             if (!serialized.isEmpty()) {
                 return new PreparedView(
                     mapsHandoff.requestKey(),
+                    expectedClientId,
+                    "maps",
+                    VIEW_TYPE_MAPS_HANDOFF,
+                    "alpha",
+                    serialized
+                );
+            }
+        }
+        PreparedMapsHandoff locateHandoff = extractPreparedMapsLocateHandoff(actionResults, expectedClientId, turnKey);
+        if (locateHandoff != null) {
+            String serialized = locateHandoff.serialize();
+            if (!serialized.isEmpty()) {
+                return new PreparedView(
+                    locateHandoff.requestKey(),
                     expectedClientId,
                     "maps",
                     VIEW_TYPE_MAPS_HANDOFF,
