@@ -74,6 +74,48 @@ function answering(world: Phone, operation: string, status: "favorited" | "resto
   };
 }
 
+it.each(["denied", "full"] as const)('Reject duplicate media identities with %s access and retry a corrected page (spec/app/photos/index.md, "Story: Browse the library")', async (scope) => {
+  const world = { ...scene(), phone: true };
+  world.photos.access = { scope, images: scope, videos: "denied" };
+  const camera = world.photos.rows.find((item) => item.owned);
+  if (!camera) throw new Error("The Camera album has no capture");
+  const conflict = { ...camera, name: "Conflicting row.jpg", revision: "different-revision" };
+  world.photos.rows.splice(0, world.photos.rows.length, camera, conflict);
+  const { alpha } = await open(world, only("home", "view:Photos", "notice"));
+  await press("Photos");
+  const runtime = photosArea.runtime(alpha);
+  await until(alpha, runtime, Library, (state) => state.library.status === "Failed");
+  const catalog = await runtime.runPromise(Effect.flatMap(Catalog, (cache) => cache.displayed()));
+  expect(catalog.rows.size).toBe(0);
+  expect(button("Conflicting row.jpg")).toBeUndefined();
+
+  conflict.id = scope === "full" ? "m:a0b1-c2d3:i:2" : "m:external_primary:i:4";
+  conflict.name = "Another photo.jpg";
+  await press("Try again");
+  await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.rows.length === 2);
+  expect(Boolean(button("Camera.jpg")) && Boolean(button("Another photo.jpg"))).toBe(true);
+});
+
+it('Reject duplicate trashed identities before offering recovery (spec/app/photos/trash.md, "Story: See what I deleted")', async () => {
+  const { world, alpha, runtime } = await photosOpen((phone) => {
+    const camera = phone.photos.rows.find((item) => item.owned);
+    if (!camera) throw new Error("The Camera album has no capture");
+    camera.trashed = true;
+    phone.photos.rows.push({ ...camera, name: "Conflicting row.jpg", revision: "different-revision" });
+  });
+  await press("Albums");
+  await press("Recently deleted");
+  await until(alpha, runtime, Trash, (bin) => bin.open && bin.read.status === "Failed" && bin.rows.length === 0);
+  expect(world.photos.preparedTrash.size).toBe(0);
+  const catalog = await runtime.runPromise(Effect.flatMap(Catalog, (cache) => cache.displayed()));
+  expect([...catalog.rows.values()].some(({ item }) => item.id === "m:external_primary:i:2")).toBe(false);
+
+  world.photos.rows.pop();
+  await press("Try again");
+  await until(alpha, runtime, Trash, (bin) => bin.read.status === "Loaded" && bin.rows.length === 1);
+  expect(button("Camera.jpg")).toBeDefined();
+});
+
 it("Allow Photos and browse the library (spec/app/photos/index.md, \"Story: Give Photos access\"; spec/app/photos/index.md, \"Story: Browse the library\"; spec/app/photos/index.md, \"Story: Select photos\"; spec/app/photos/viewer.md, \"Story: Look at a photo or video\"; spec/app/photos/viewer.md, \"Story: Edit a photo or trim a video\")", async () => {
   const world = { ...scene(), phone: true, now: 1795400000000 + 86_400_000 + 240_000 };
   const { alpha } = await open(world, only("home", "view:Photos", "notice"));
