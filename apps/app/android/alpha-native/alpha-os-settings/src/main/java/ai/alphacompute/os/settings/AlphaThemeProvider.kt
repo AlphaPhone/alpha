@@ -29,15 +29,15 @@ class AlphaThemeProvider : ContentProvider() {
     ): Cursor? {
         if (!matchesSupportedPath(uri.path)) return null
         val ctx = context ?: return null
+        val reader = settingsReader(ctx) ?: return null
+        val columns = readableProjection(reader, projection) ?: return null
         val prefs = runCatching { AndroidSettingsPreferenceStore(ctx) }.getOrNull()
         val mode = if (prefs != null) {
             runCatching { resolvePersistedThemeMode(prefs) }.getOrDefault(AlphaThemeMode.Default)
         } else {
             AlphaThemeMode.Default
         }
-        val seeScreenEnabled = resolvePersistedSeeScreenEnabled(prefs)
-
-        val columns = resolveProjection(projection)
+        val seeScreenEnabled = COLUMN_SEE_SCREEN_ENABLED in columns && resolvePersistedSeeScreenEnabled(prefs)
         val row = buildRowValues(columns, mode, seeScreenEnabled)
         return MatrixCursor(columns, 1).apply {
             addRow(row)
@@ -123,6 +123,20 @@ class AlphaThemeProvider : ContentProvider() {
             CURRENT_URI?.let { uri ->
                 runCatching { resolver.notifyChange(uri, null) }
             }
+        }
+
+        internal fun readableProjection(
+            reader: SettingsProviderReader,
+            projection: Array<out String>?,
+        ): Array<String>? = when (reader) {
+            SettingsProviderReader.PROVISION -> null
+            SettingsProviderReader.THEME_CLIENT, SettingsProviderReader.ASSISTANT -> {
+                val theme = AlphaThemeContract.COLUMN_THEME_MODE
+                if (projection.isNullOrEmpty()) arrayOf(theme)
+                else resolveProjection(projection).takeIf { columns -> columns.all { it == theme } }
+            }
+            SettingsProviderReader.CORE, SettingsProviderReader.SETTINGS, SettingsProviderReader.OVERLAY ->
+                resolveProjection(projection)
         }
 
         fun resolveProjection(projection: Array<out String>?): Array<String> =
