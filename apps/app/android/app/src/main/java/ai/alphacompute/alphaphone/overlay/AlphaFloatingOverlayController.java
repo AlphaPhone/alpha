@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.ipc.AlphaVoiceContinuation;
+import ai.alphacompute.alphaphone.overlay.AlphaOverlayDraftStore.Slot;
 import android.os.ResultReceiver;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.BuildConfig;
@@ -558,24 +559,24 @@ public final class AlphaFloatingOverlayController implements
         }
     };
 
-    private record DraftSlot(AlphaAgentService.Session owner, String conversation, String room) {}
-
     private record DraftBinding(AlphaAgentService.Session owner, AlphaOverlayChatClient.DraftRoute route) {
-        DraftSlot slot() {
+        Slot slot() {
             if (!route.handed().isEmpty() || route.forked()) return null;
-            if (route.conversation().isEmpty()) return route.fresh() ? new DraftSlot(owner, "", "") : null;
+            if (route.conversation().isEmpty()) return route.fresh() ? new Slot(owner, "", "") : null;
             return route.room().isEmpty() || route.epoch() != owner.epoch() ? null
-                : new DraftSlot(owner, route.conversation(), route.room());
+                : new Slot(owner, route.conversation(), route.room());
         }
     }
 
     private record ChatOrigin(long generation, Object presentation, long revision, DraftBinding binding) {}
     private static final int HISTORY_LIMIT = 25;
     private static final int SAVED_TEXT_LIMIT = 65_536;
-    private final java.util.Map<DraftSlot, RehostDraft> conversationDrafts = new java.util.HashMap<>();
+    private final java.util.Map<Slot, RehostDraft> conversationDrafts = new java.util.HashMap<>();
     private long pickerGeneration;
 
-    private record RehostDraft(DraftBinding binding, String text, int start, int end) {}
+    private record RehostDraft(DraftBinding binding, String text, int start, int end, AlphaOverlayDraftStore.Copy backup) {}
+    private final AlphaOverlayDraftStore secureDrafts;
+    private AlphaOverlayDraftStore.Copy activeBackup;
 
     private record PendingExpand(
         String initialQuery,
@@ -860,6 +861,7 @@ public final class AlphaFloatingOverlayController implements
         this.appContext = context.getApplicationContext();
         this.servingSession = servingSession != null ? servingSession : () -> AlphaAgentService.servingSession(appContext);
         this.chatClient = new AlphaOverlayChatClient(this.appContext, this);
+        this.secureDrafts = new AlphaOverlayDraftStore(appContext, chatClient);
         this.keyguardHidden = isDeviceLocked();
         this.customPosition = AlphaDockLayoutPolicy.load(this.appContext);
         this.seeScreenEnabled = querySeeScreenEnabled();
@@ -1244,6 +1246,7 @@ public final class AlphaFloatingOverlayController implements
                 applyVisibilityState();
                 return;
             }
+            activeBackup = draft.backup();
             if (draft.start() >= 0 && draft.end() >= 0) field.setSelection(
                 Math.min(field.length(), draft.start()), Math.min(field.length(), draft.end()));
         }
@@ -1651,6 +1654,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void clearResidentState() {
+        activeBackup = null;
         conversationDrafts.clear();
         AlphaAgentBrokerService.clearRecentNativeCaller();
         clearPendingVoiceHandoff();
@@ -1870,7 +1874,7 @@ public final class AlphaFloatingOverlayController implements
             && draftBinding != null && inputField != null && inputField.length() > 0
             && !hasPendingComposerWork() && draftBinding.equals(currentDraftBinding())) {
             var draft = new RehostDraft(draftBinding, inputField.getText().toString(),
-                inputField.getSelectionStart(), inputField.getSelectionEnd());
+                inputField.getSelectionStart(), inputField.getSelectionEnd(), activeBackup);
             restore = new PendingExpand(null, sheetWantsKeyboard ? PillAction.TYPE : PillAction.OPEN, null, null,
                 SystemClock.elapsedRealtime() + PENDING_EXPAND_TTL_MS, interactionGeneration.get(), draft);
         }
@@ -3579,6 +3583,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void detachWindow() {
+        activeBackup = null;
         draftBinding = null;
         capturedScreen = null;
         AlphaAccessibilityService.clearAssistWebUri();
@@ -4839,8 +4844,11 @@ public final class AlphaFloatingOverlayController implements
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
                 if (inputField != input) return;
-                if (s.length() == 0) draftBinding = null;
-                else if (startedEmpty) draftBinding = currentDraftBinding();
+                if (s.length() == 0) {
+                    secureDrafts.remove(activeBackup);
+                    activeBackup = null;
+                    draftBinding = null;
+                } else if (startedEmpty) draftBinding = currentDraftBinding();
                 updateComposerActionButton();
             }
         });
@@ -5535,7 +5543,7 @@ public final class AlphaFloatingOverlayController implements
         if (!canChangeChat()) return;
         DraftBinding binding = origin.binding();
         if (target != null && binding == null) return;
-        DraftSlot from = binding == null ? null : binding.slot();
+        Slot from = binding == null ? null : binding.slot();
         boolean hasText = inputField.length() != 0;
         boolean attached = !pendingAttachments.isEmpty() || !quotedMessageText.isEmpty() || !editingMessageId.isEmpty();
         boolean keep = hasText && !attached && from != null && binding.equals(draftBinding)
@@ -5566,8 +5574,11 @@ public final class AlphaFloatingOverlayController implements
         }
         DraftBinding origin = expected.binding();
         if (keep) {
-            conversationDrafts.put(origin.slot(), new RehostDraft(origin, inputField.getText().toString(),
-                inputField.getSelectionStart(), inputField.getSelectionEnd()));
+            String text = inputField.getText().toString();
+            var backup = secureDrafts.save(origin.slot(), activeBackup, text);
+            activeBackup = null;
+            conversationDrafts.put(origin.slot(), new RehostDraft(origin, text,
+                inputField.getSelectionStart(), inputField.getSelectionEnd(), backup));
         }
         if (target == null) {
             startNewChatFromOverlay();
@@ -5580,22 +5591,34 @@ public final class AlphaFloatingOverlayController implements
             chatClient.activateConversation(target, origin.owner().epoch());
             for (var message : messages) appendMessageEntry(message.user(), message.text(), false, "", List.of());
         }
-        DraftBinding current = currentDraftBinding();
-        if (origin != null && current != null && origin.owner().equals(current.owner())) {
-            DraftSlot slot = current.slot();
-            RehostDraft saved = conversationDrafts.get(slot);
-            if (saved != null) {
-                inputField.setText(saved.text());
-                if (current.equals(draftBinding)) {
-                    if (saved.start() >= 0 && saved.end() >= 0) inputField.setSelection(saved.start(), saved.end());
-                    conversationDrafts.remove(slot);
-                } else {
-                    inputField.setText("");
-                }
-            }
-        }
         updateComposerActionButton();
         updateSheetComposerMode();
+        DraftBinding current = currentDraftBinding();
+        if (origin == null || current == null || !origin.owner().equals(current.owner()) || current.slot() == null) return;
+        Slot slot = current.slot();
+        RehostDraft saved = conversationDrafts.get(slot);
+        if (saved != null) {
+            if (restoreChatDraft(current, saved)) conversationDrafts.remove(slot);
+        } else {
+            ChatOrigin opened = chatOrigin();
+            secureDrafts.read(slot, (backup, text) -> mainHandler.post(() -> {
+                if (opened.equals(chatOrigin())) {
+                    restoreChatDraft(current, new RehostDraft(current, text, text.length(), text.length(), backup));
+                }
+            }));
+        }
+    }
+
+    private boolean restoreChatDraft(DraftBinding current, RehostDraft draft) {
+        if (!canChangeChat() || composerBusy() || !current.equals(currentDraftBinding())) return false;
+        inputField.setText(draft.text());
+        if (!current.equals(draftBinding)) {
+            inputField.setText("");
+            return false;
+        }
+        activeBackup = draft.backup();
+        if (draft.start() >= 0 && draft.end() >= 0) inputField.setSelection(draft.start(), draft.end());
+        return true;
     }
 
     private void clearSheetMessagesForSwitch() {
