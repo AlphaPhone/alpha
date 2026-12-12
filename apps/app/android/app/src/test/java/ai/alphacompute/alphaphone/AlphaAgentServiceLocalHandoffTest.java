@@ -237,8 +237,10 @@ public final class AlphaAgentServiceLocalHandoffTest {
     @Test
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void signingOutInLocalModeRestoresTheRunnerUnlessAnUpdateHoldsIt() {
-        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         var runner = AlphaLocalAgentRunner.shared(app);
+        AlphaAgentService.onCloudSignInSettled(app, "signed-out");
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        assertTrue(runner.isActive());
         AlphaAgentService.stopRuntime(app);
         RuntimeUpdatePause.configureStartAdmission(() -> false);
         AlphaAgentService.onCloudSignInSettled(app, "signed-out");
@@ -559,10 +561,14 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertTrue(runner.isActive());
         signIn(store, "alice", "first");
         AlphaAgentService.stopForOwner(app);
+        AlphaAgentService.resetAutoStartStateForTest();
         AlphaAgentService.ensureAgentStarted(app);
+        assertTrue(AlphaAgentService.isOwnerStopped(app));
         assertFalse(runner.isActive());
+        AlphaAgentService.resetAutoStartStateForTest();
         store.signOut();
         AlphaAgentService.onCloudSignInSettled(app, "signed-out");
+        assertFalse(AlphaAgentService.isOwnerStopped(app));
         assertTrue(runner.isActive());
         assertTrue(runner.matchesOwner(AlphaAgentCredentials.owner(app)));
     }
