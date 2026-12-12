@@ -559,15 +559,17 @@ public final class AlphaFloatingOverlayController implements
                     else endAssist();
                     applyVisibilityState();
                 });
-            } else if (Intent.ACTION_USER_PRESENT.equals(action) || Intent.ACTION_SCREEN_ON.equals(action)) {
-                keyguardHidden = isDeviceLocked();
+            } else if (Intent.ACTION_USER_PRESENT.equals(action) || Intent.ACTION_USER_UNLOCKED.equals(action)
+                    || Intent.ACTION_SCREEN_ON.equals(action)) {
                 mainHandler.post(() -> {
-                    if (Intent.ACTION_USER_PRESENT.equals(action)) chatClient.warmResident();
-                    if (rootView == null && !keyguardHidden) {
-                        ensureWindowAttached();
+                    if (fallbackServiceHost != null && accessibilityHost == null) {
+                        refreshFallbackSurface();
                     } else {
-                        applyVisibilityState();
+                        keyguardHidden = isDeviceLocked();
+                        if (rootView == null && !keyguardHidden) ensureWindowAttached();
+                        else applyVisibilityState();
                     }
+                    if (!keyguardHidden && Intent.ACTION_USER_PRESENT.equals(action)) chatClient.warmResident();
                 });
             }
         }
@@ -949,6 +951,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void refreshFallbackSurface() {
+        keyguardHidden = isDeviceLocked();
         setupHidden = isCurrentSurfaceOnboarding(foregroundPackage, foregroundActivity);
         if (setupHidden) {
             clearPendingVoiceHandoff();
@@ -10361,6 +10364,7 @@ public final class AlphaFloatingOverlayController implements
         filter.addAction(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_SCREEN_ON);
         filter.addAction(Intent.ACTION_USER_PRESENT);
+        filter.addAction(Intent.ACTION_USER_UNLOCKED);
         try {
             appContext.registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
             screenReceiverRegistered = true;

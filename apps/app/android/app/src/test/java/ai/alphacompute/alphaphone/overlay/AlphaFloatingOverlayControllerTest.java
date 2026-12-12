@@ -94,6 +94,50 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/shell/index.md, "Story: Move between Home and the apps"
+    @Test public void fallbackRechecksDeviceStateWhenTheOwnerUnlocksDuringServiceStartup() {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        var users = shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        users.setUserUnlocked(false);
+        var overlay = new AlphaFloatingOverlayController(app, () -> null);
+        var handler = shadowOf(Looper.getMainLooper());
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);
+        try {
+            overlay.attachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertNull(getField(overlay, "rootView"));
+            android.content.BroadcastReceiver receiver = getField(overlay, "screenReceiver");
+            receiver.onReceive(app, new Intent(Intent.ACTION_USER_UNLOCKED));
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertNull(getField(overlay, "rootView"));
+            users.setUserUnlocked(true);
+            assertTrue(AlphaIpcContract.isInteractiveAndUnlocked(app));
+            receiver.onReceive(app, new Intent(Intent.ACTION_USER_UNLOCKED));
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertNotNull(getField(overlay, "rootView"));
+            overlay.detachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertNull(getField(overlay, "rootView"));
+            setField(overlay, "keyguardHidden", true);
+            overlay.attachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertNotNull(getField(overlay, "rootView"));
+            assertFalse(overlay.isSheetExpanded());
+        } finally {
+            users.setUserUnlocked(true);
+            overlay.detachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
+            AlphaOverlayChatClient client = getField(overlay, "chatClient");
+            client.close();
+            ShadowChoreographer.reset();
+        }
+    }
+
     @Test public void browserDraftTicketPreservesExactUnchangedWordsOnceAndNeverStartsATurn() {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);

@@ -48,11 +48,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
         val root = window.decorView
         val bars = WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout()
         val nav = ViewCompat.getRootWindowInsets(root)?.getInsetsIgnoringVisibility(bars)?.bottom ?: 0
-        val density = resources.displayMetrics.density
-        fun dp(value: Int) = (value * density).roundToInt()
-        val dock = maxOf(nav, dp(AlphaIpcContract.DOCK_NAV_MIN_DP)) + dp(AlphaIpcContract.DOCK_BOTTOM_MARGIN_DP) +
-            dp(AlphaIpcContract.DOCK_SHADOW_BOTTOM_DP) + 2 * dp(AlphaIpcContract.DOCK_RING_DP) + dp(AlphaIpcContract.DOCK_BAR_HEIGHT_DP)
-        return minOf(root.height - dock, keyboardViewportBottom()).toFloat()
+        return rowViewportBottomPx(root.height, nav, keyboardViewportBottom(), resources.displayMetrics.density)
     }
 
     private fun retireScreenOffer() {
@@ -173,6 +169,13 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     private companion object {
         const val ALPHA_ASSISTANT_PACKAGE = "ai.alphacompute.alphaphone"
     }
+}
+
+internal fun rowViewportBottomPx(height: Int, nav: Int, keyboardBottom: Int, density: Float): Float {
+    fun dp(value: Int) = (value * density).roundToInt()
+    val dock = maxOf(nav, dp(AlphaIpcContract.DOCK_NAV_MIN_DP)) + dp(AlphaIpcContract.DOCK_BOTTOM_MARGIN_DP) +
+        dp(AlphaIpcContract.DOCK_SHADOW_BOTTOM_DP) + 2 * dp(AlphaIpcContract.DOCK_RING_DP) + dp(AlphaIpcContract.DOCK_BAR_HEIGHT_DP)
+    return minOf(height - dock, keyboardBottom).toFloat()
 }
 
 internal suspend fun resolveDirectActionStatus(
