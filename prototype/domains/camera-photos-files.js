@@ -1016,6 +1016,30 @@ function listedFilesFor(F) {
   return sortFileItems(rows, F.sortBy, F.sortDesc);
 }
 
+P.confirmFilesHandoff = (label, page) => {
+  if (!P.nativeSuite || !page?.isConnected || !page.matches(".phone-main[data-native-suite]")) return false;
+  const files = page.querySelector(':scope > .view-layer[data-proto-id="view-files"]');
+  if (!files || files.querySelector('[data-proto-id="fl-tools-menu"], [data-proto-id="fl-pv-menu"]')) return false;
+  const dialog = [...page.querySelectorAll('[role="dialog"],[role="alertdialog"],[role="menu"]')].at(-1);
+  const preview = files.querySelector('[data-proto-id="files-preview-screen"]');
+  const visible = el => Boolean(el?.getClientRects().length && getComputedStyle(el).visibility === "visible" &&
+    !el.closest('[hidden],[inert],[aria-hidden="true"]'));
+  switch (label) {
+    case "Scan document":
+      return !dialog && visible(files.querySelector('[data-proto-id="files-scanner-screen"] [data-act="sc-capture"]'));
+    case "New folder":
+      return dialog?.dataset.protoId === "files-newfolder-dialog" && files.contains(dialog) &&
+        visible(dialog.querySelector('[data-input="fl-nf-input"]'));
+    case "Rename":
+      return !dialog && visible(preview?.querySelector('[data-input="fl-pv-title-input"]'));
+    case "Delete":
+      return dialog?.dataset.protoId === "fl-pv-del-confirm" && visible(preview) &&
+        visible(dialog.querySelector('[data-act="shell-confirm-ok"]'));
+    default:
+      return false;
+  }
+};
+
 function nativeFilesReady(F) {
   return P.nativeSuite && F.permission === "granted" && F.storageState === "ready" && !F.scanner &&
     !F.trashSelecting && !F.trashItemCardId && !F.renameDialog && !F.newFolderDialog && !F.destPicker && !F.conflictDialog;

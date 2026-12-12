@@ -730,6 +730,7 @@ function bootPrototype(config = {}) {
 
   const signedViews = new Set(["Calendar", "Clock", "Contacts", "Reminders", "Wallet", "Browser", "Camera", "Photos", "Files", "Notes", "Maps", "Workflows", "Signal", "Phone", "Messages", "Slack", "Telegram", "Inbox", "Home", "Settings"]);
   function screenControls() {
+    if (S.view === "Drive") return;
     const native = P.nativeSuite && signedViews.has(S.view);
     const phone = root.querySelector(".phone-main");
     if (!phone || S.shadeOpen || S.sharePanel || S.confirmDialog || S.assistant.composerMode === "sensitive" ||
@@ -820,7 +821,9 @@ function bootPrototype(config = {}) {
         const view = S.view;
         el.click();
         const after = screenControls();
-        if (view === S.view && (!after || before === after.page.innerHTML)) return "I couldn’t confirm that action.";
+        const handoff = seen.native && view === "Files" && S.view === view && !after &&
+          P.confirmFilesHandoff?.(label, root.querySelector(".phone-main"));
+        if (view === S.view && !handoff && (!after || before === after.page.innerHTML)) return "I couldn’t confirm that action.";
         return "Pressed “" + label + "”.";
       }
       const select = el.tagName === "SELECT";
