@@ -1,8 +1,10 @@
 package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.ipc.ForegroundAppBar
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
@@ -43,11 +45,57 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+
+/** Retains the unconsumed launch across rotation. Device drafts cannot claim an owner-bound handoff. */
+internal class PendingMessageLaunch<T : Any>(
+    private val scope: CoroutineScope,
+    private val reject: (T) -> Unit,
+) {
+    var pending by mutableStateOf<T?>(null)
+        private set
+    private var expiry: Job? = null
+    val waitingForOwner get() = pending != null && expiry != null
+
+    fun replace(entry: T?, requiresOwner: Boolean) {
+        if (entry === pending) return
+        rejectHandoff()
+        pending = entry
+        if (entry != null && requiresOwner) {
+            expiry = scope.launch {
+                delay(5_000)
+                if (pending === entry) rejectHandoff()
+            }
+        }
+    }
+
+    fun take(entry: T, owner: String?, residentOwner: String?): Boolean {
+        if (entry !== pending || owner != (residentOwner ?: DEVICE_DRAFTS) ||
+            (waitingForOwner && residentOwner == null)
+        ) return false
+        clear()
+        return true
+    }
+
+    fun rejectHandoff() {
+        val previous = pending ?: return
+        if (expiry == null) return
+        clear()
+        reject(previous)
+    }
+
+    private fun clear() {
+        expiry?.cancel()
+        expiry = null
+        pending = null
+    }
+}
 
 internal class MessagesTask(application: Application) : AndroidViewModel(application) {
     private val broker = AndroidBinderBrokerProbe(application)
@@ -59,7 +107,15 @@ internal class MessagesTask(application: Application) : AndroidViewModel(applica
         replyDraftClient = BinderMessagesReplyDraftClient(probe = broker),
         notificationController = notifications,
     )
-    var pendingIntent by mutableStateOf<Intent?>(null)
+    val launches = PendingMessageLaunch<Intent>(viewModelScope) { AlphaNativeAgentOpenActivity.consumeHandoff(it, null) }
+
+    fun queue(intent: Intent?) {
+        launches.replace(
+            intent,
+            intent?.action == AlphaAgentOpenContract.ACTION_AGENT_OPEN &&
+                intent.hasExtra(AlphaAgentOpenContract.EXTRA_INTERNAL_HANDOFF),
+        )
+    }
 
     init {
         notifications.ensureChannel()
@@ -67,7 +123,7 @@ internal class MessagesTask(application: Application) : AndroidViewModel(applica
 
     override fun onCleared() {
         transport.disconnect()
-        pendingIntent = null
+        launches.rejectHandoff()
     }
 }
 
@@ -106,7 +162,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
 
         contactPhotoLoader = AlphaContactPhotoLoader(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "messages")
-        if (savedInstanceState == null) task.pendingIntent = intent
+        if (savedInstanceState == null) task.queue(intent)
         requestRefresh()
 
         setContent {
@@ -118,7 +174,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                         return@CompositionLocalProvider
                     }
-                    val ready = owner == verifiedOwner
+                    val ready = owner == verifiedOwner && !task.launches.waitingForOwner
                     val contextSnapshot = remember(uiState) { MessagesContextBuilder.fromState(uiState) }
 
                     LaunchedEffect(isActivityResumed, ready, contextSnapshot) {
@@ -152,16 +208,16 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                                 store.loadEarlier()
                                 requestRefresh()
                             },
-                            visible = isActivityResumed && ready && task.pendingIntent == null,
+                            visible = isActivityResumed && ready && task.launches.pending == null,
                             onShown = { ids ->
                                 store.acknowledgeShown(uiState, ids) {
-                                    isActivityResumed && verifiedOwner == owner &&
+                                    isActivityResumed && !task.launches.waitingForOwner && verifiedOwner == owner &&
                                         (transport.ownerSession.value?.ownerScope ?: DEVICE_DRAFTS) == owner
                                 }
                             },
                             onComposerChange = store::updateComposer,
                             canSend = {
-                                isActivityResumed && verifiedOwner == owner &&
+                                isActivityResumed && !task.launches.waitingForOwner && verifiedOwner == owner &&
                                     (transport.ownerSession.value?.ownerScope ?: DEVICE_DRAFTS) == owner &&
                                     store.currentDraft(uiState)
                             },
@@ -214,7 +270,8 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        task.pendingIntent = intent
+        task.queue(intent)
+        if (task.launches.waitingForOwner) contextPublisher.clear()
         requestRefresh()
     }
 
@@ -244,17 +301,17 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
         smsChangeJob?.cancel()
         smsRefreshJob = lifecycleScope.launch {
             for (request in refreshRequests) {
-                val queued = task.pendingIntent
+                val queued = task.launches.pending
                 val notice = MessageNotice.fromEntry(queued?.component?.className, queued?.dataString)
                 if (!store.refreshOffMainThread(target = notice)) {
                     requestRefresh()
                     continue
                 }
                 if (!isActivityResumed || verifiedOwner == null || verifiedOwner != store.uiState.value.draftOwner ||
-                    queued == null || task.pendingIntent !== queued
+                    queued == null || task.launches.pending !== queued
                 ) continue
                 if (notice != null && !store.canReadConversationRows(store.uiState.value)) continue
-                task.pendingIntent = null
+                if (!task.launches.take(queued, verifiedOwner, transport.ownerSession.value?.ownerScope)) continue
                 if (notice != null) store.openNotice(notice) else handleIntent(queued)
             }
         }
@@ -280,6 +337,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     }
 
     override fun onStop() {
+        if (!isChangingConfigurations) task.launches.rejectHandoff()
         smsChangeJob?.cancel()
         smsChangeJob = null
         ownershipJob?.cancel()
@@ -327,7 +385,9 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
 
     override fun currentScreen(): MessagesScreenFrame? {
         val owner = verifiedOwner
-        val state = store.uiState.value.takeIf { owner != null && owner == it.draftOwner && it === renderedState }
+        val state = store.uiState.value.takeIf {
+            !task.launches.waitingForOwner && owner != null && owner == it.draftOwner && it === renderedState
+        }
         return mounts.frame(state).also(::screenRendered)
     }
 
@@ -340,8 +400,16 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        AlphaNativeAgentOpenActivity.consumeHandoff(intent, transport.ownerSession.value)?.let { verified ->
-            MessagesAgentOpenHandler.apply(store, verified)
+        if (intent.action == AlphaAgentOpenContract.ACTION_AGENT_OPEN) {
+            val owner = transport.ownerSession.value
+            val verified = AlphaNativeAgentOpenActivity.consumeHandoff(intent, owner) ?: return
+            if (!AlphaCrossAppIntents.isUnlocked(this) || owner !== transport.ownerSession.value ||
+                owner?.ownerScope != verifiedOwner
+            ) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            } else {
+                MessagesAgentOpenHandler.apply(store, verified)
+            }
             return
         }
         val parsed = SmsIntentParser.parse(

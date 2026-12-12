@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.messages
 
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,6 +12,48 @@ import org.junit.Test
 
 class MessageDraftTest {
     private val phone = "+14155550199"
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun signedLaunchWaitsThroughDeviceFallbackAndOnlyOneMatchingOwnerCanTakeIt() = runTest {
+        val rejected = mutableListOf<Any>()
+        val launches = PendingMessageLaunch<Any>(this) { rejected.add(it) }
+        val signed = Any()
+        launches.replace(signed, requiresOwner = true)
+        testScheduler.advanceTimeBy(1_500)
+        assertFalse(launches.take(signed, DEVICE_DRAFTS, null))
+        assertFalse(launches.take(signed, DEVICE_DRAFTS, "owner"))
+        assertFalse(launches.take(signed, "prior", "owner"))
+        assertTrue(launches.waitingForOwner)
+        assertTrue(launches.take(signed, "owner", "owner"))
+        assertFalse(launches.take(signed, "owner", "owner"))
+        testScheduler.advanceUntilIdle()
+        assertTrue(rejected.isEmpty())
+        assertNull(launches.pending)
+    }
+
+    @Test
+    fun replacedExpiredAndBackgroundedHandoffsAreRejectedWithoutBlockingPublicDrafts() = runTest {
+        val rejected = mutableListOf<Any>()
+        val launches = PendingMessageLaunch<Any>(this) { rejected.add(it) }
+        val first = Any()
+        val next = Any()
+        val expired = Any()
+        val ordinary = Any()
+        launches.replace(first, requiresOwner = true)
+        launches.replace(next, requiresOwner = true)
+        assertFalse(launches.take(first, "owner", "owner"))
+        launches.rejectHandoff()
+        launches.rejectHandoff()
+        launches.replace(expired, requiresOwner = true)
+        testScheduler.advanceUntilIdle()
+        assertFalse(launches.take(expired, "owner", "owner"))
+        launches.replace(ordinary, requiresOwner = false)
+        launches.rejectHandoff()
+        assertFalse(launches.waitingForOwner)
+        assertTrue(launches.take(ordinary, DEVICE_DRAFTS, null))
+        assertEquals(listOf(first, next, expired), rejected)
+    }
 
     @Test
     fun newConversationRetainsAllFieldsAndCancellationRemovesThePayload() {
