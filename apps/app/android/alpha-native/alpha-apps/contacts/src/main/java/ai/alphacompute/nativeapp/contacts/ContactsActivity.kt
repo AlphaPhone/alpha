@@ -77,13 +77,15 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
                         enabled = uiState.pendingDeleteContactId != null ||
                             uiState.pendingDisambiguation != null ||
                             uiState.draft != null ||
-                            uiState.selectedContactId != null,
+                            uiState.selectedContactId != null ||
+                            uiState.searchQuery.isNotEmpty(),
                     ) {
                         when {
                             uiState.pendingDeleteContactId != null -> store.cancelDeleteContact()
                             uiState.pendingDisambiguation != null -> store.dismissDisambiguation()
                             uiState.draft != null -> store.closeDraft()
                             uiState.selectedContactId != null -> store.closeDetail()
+                            uiState.searchQuery.isNotEmpty() -> store.updateSearch("")
                         }
                     }
 

@@ -3,8 +3,11 @@ package ai.alphacompute.nativeapp.messages
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -292,5 +295,66 @@ class MessagesReplyDraftTest {
         assertFalse(pending.await())
         assertEquals("Owner started typing", store.uiState.value.composerText)
         assertFalse(store.uiState.value.isDraftingReply)
+    }
+
+    @Test
+    fun replyDraftRethrowsCancellationAndResetsDraftingStateCleanly() = runTest {
+        val gate = CompletableDeferred<BrokerResponseFrame>()
+        val started = CompletableDeferred<Unit>()
+        val probe = FakeReplyDraftProbe(connected = true) { _ ->
+            started.complete(Unit)
+            gate.await()
+        }
+        val thread = MessageThread(
+            id = "t-cancel",
+            senderName = "Jordan",
+            phoneNumber = "+14155550199",
+            transport = MessageTransportKind.SMS,
+            lastUpdatedEpochSec = 1_765_240_060L,
+            timeLabel = "Now",
+            unreadCount = 1,
+            messages = listOf(
+                MessageBubble(
+                    id = "m1",
+                    fromMe = false,
+                    body = "Still good for dinner?",
+                    timeLabel = "Now",
+                    timestampEpochMs = 1_765_240_060_000L,
+                ),
+            ),
+        )
+        val store = MessagesStore(
+            smsProvider = RecordingSmsProvider(),
+            initialThreads = listOf(thread),
+            replyDraftClient = BinderMessagesReplyDraftClient(probe),
+        )
+        store.openThread("t-cancel")
+
+        val job = launch { store.generateAiReplyDraft() }
+        started.await()
+        assertTrue(store.uiState.value.isDraftingReply)
+
+        job.cancelAndJoin()
+        assertFalse(store.uiState.value.isDraftingReply)
+        assertNull(store.uiState.value.replyDraftStatus)
+
+        val throwingProbe = FakeReplyDraftProbe(connected = true) { _ ->
+            throw CancellationException("caller cancelled")
+        }
+        val throwingStore = MessagesStore(
+            smsProvider = RecordingSmsProvider(),
+            initialThreads = listOf(thread),
+            replyDraftClient = BinderMessagesReplyDraftClient(throwingProbe),
+        )
+        throwingStore.openThread("t-cancel")
+        var caughtCancellation = false
+        try {
+            throwingStore.generateAiReplyDraft()
+        } catch (_: CancellationException) {
+            caughtCancellation = true
+        }
+        assertTrue(caughtCancellation)
+        assertFalse(throwingStore.uiState.value.isDraftingReply)
+        assertNull(throwingStore.uiState.value.replyDraftStatus)
     }
 }
