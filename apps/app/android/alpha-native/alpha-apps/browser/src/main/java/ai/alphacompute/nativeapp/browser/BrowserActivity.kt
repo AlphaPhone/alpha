@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.browser
 
+import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
@@ -14,8 +15,11 @@ import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.Intent
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
@@ -25,9 +29,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -41,9 +42,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     private lateinit var database: AlphaBrowserDatabase
     private lateinit var store: BrowserStore
     private lateinit var webViewPool: BrowserWebViewPool
-    private var isActivityResumed by mutableStateOf(false)
-    private var browserPageShared by mutableStateOf(false)
-    private var shareLookup: Job? = null
+    private var isActivityResumed = false
+    private lateinit var pageSharing: BrowserPageSharing
+    private val shareObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) = pageSharing.choiceChanged()
+    }
     private var pendingAsk: Job? = null
     private var screenOff: AutoCloseable? = null
     private var privateReview: AlertDialog? = null
@@ -63,6 +66,17 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             persistence = SqliteBrowserPersistence(database),
             askAlphaDispatcher = overlayBridge,
             privateBrowsingSupported = BrowserWebViewPool.supportsPrivateTabs(),
+        )
+        pageSharing = BrowserPageSharing(
+            lifecycleScope, transport.ownerSession, store.uiState,
+            readChoice = {
+                withContext(Dispatchers.IO) {
+                    AlphaCrossAppIntents.isUnlocked(applicationContext) &&
+                        AlphaShareChoices.readBrowserPageAllowed(applicationContext)
+                }
+            },
+            publish = contextPublisher::publish,
+            clear = contextPublisher::clear,
         )
         webViewPool = BrowserWebViewPool(
             context = this,
@@ -84,13 +98,6 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 val uiState by store.uiState.collectAsState()
                 val thumbnails by webViewPool.thumbnails.collectAsState()
                 val faviconsByHost by webViewPool.faviconsByHost.collectAsState()
-                val contextSnapshot = remember(uiState, browserPageShared) { BrowserContextBuilder.fromState(uiState, browserPageShared) }
-
-                LaunchedEffect(isActivityResumed, contextSnapshot) {
-                    if (isActivityResumed) {
-                        contextPublisher.publish(contextSnapshot)
-                    }
-                }
 
                 val tabIds = uiState.tabs.map { it.id }.toSet()
                 LaunchedEffect(tabIds) {
@@ -202,11 +209,19 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        screenOff = AlphaCrossAppIntents.onScreenOff(this) { pendingAsk?.cancel() }
+        screenOff = AlphaCrossAppIntents.onScreenOff(this) {
+            pendingAsk?.cancel()
+            pageSharing.pause()
+        }
         webViewPool.onResume()
-        shareLookup?.cancel()
-        shareLookup = lifecycleScope.launch {
-            browserPageShared = withContext(Dispatchers.IO) { AlphaShareChoices.readBrowserPageAllowed(applicationContext) }
+        try {
+            for (key in listOf(AlphaIpcContract.KEY_PREFERENCES, AlphaIpcContract.KEY_LEGACY_PREFERENCES)) {
+                contentResolver.registerContentObserver(AlphaIpcContract.preferenceKeyUri(key), false, shareObserver)
+            }
+            pageSharing.resume()
+        } catch (_: RuntimeException) {
+            pageSharing.pause()
+            runCatching { contentResolver.unregisterContentObserver(shareObserver) }
         }
     }
 
@@ -216,9 +231,8 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         screenOff?.close()
         screenOff = null
         privateReview?.dismiss()
-        shareLookup?.cancel()
-        browserPageShared = false
-        contextPublisher.clear()
+        pageSharing.pause()
+        runCatching { contentResolver.unregisterContentObserver(shareObserver) }
         webViewPool.onPause()
         super.onPause()
     }

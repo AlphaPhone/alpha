@@ -6,6 +6,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
@@ -15,9 +16,11 @@ import android.view.View
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -656,6 +659,92 @@ class BrowserLogicTest {
         listOf("code=", "4/0AeanS0Z", "state=", "access_token", "ya29", "token=", "sig=").forEach {
             assertFalse(it, json.contains(it))
         }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aNewSharingChoiceClearsThePageBeforeAnyReadAndRevokesOldCallbacksOnPause() = runTest {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://reader.example.org/"
+        store.onWebPageFinished(id, url, "Story", false, false)
+        store.onWebPageTextExtracted(id, url, "article")
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        val reads = mutableListOf<CompletableDeferred<Boolean>>()
+        var shown: ForegroundContextSnapshot? = null
+        val sharing = BrowserPageSharing(
+            backgroundScope, sessions, store.uiState,
+            readChoice = { CompletableDeferred<Boolean>().also { reads += it }.await() },
+            publish = { shown = it }, clear = { shown = null },
+        )
+        sharing.resume()
+        sharing.resume()
+        runCurrent()
+        reads.single().complete(true)
+        runCurrent()
+        assertNotNull(shown?.browserPage)
+        sharing.choiceChanged()
+        assertNull(shown)
+        runCurrent()
+        sharing.choiceChanged()
+        runCurrent()
+        reads[2].complete(false)
+        reads[1].complete(true)
+        runCurrent()
+        assertNull(shown)
+        sharing.choiceChanged()
+        runCurrent()
+        sharing.pause()
+        sharing.choiceChanged()
+        reads[3].complete(true)
+        runCurrent()
+        assertNull(shown)
+        assertEquals(4, reads.size)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun ownerChangeWithdrawsEveryPriorTabUntilAFreshCheckAndSameOwnerReconnectReadsConsentAgain() = runTest {
+        val store = createStore()
+        val first = store.uiState.value.activeTabId
+        val url = "https://reader.example.org/"
+        store.onWebPageFinished(first, url, "Story", false, false)
+        store.onWebPageTextExtracted(first, url, "story")
+        val second = requireNotNull(store.openNewTab())
+        store.onWebPageFinished(second, url, "Article", false, false)
+        store.onWebPageTextExtracted(second, url, "article")
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        var reads = 0
+        var shown: ForegroundContextSnapshot? = null
+        val sharing = BrowserPageSharing(
+            backgroundScope, sessions, store.uiState,
+            readChoice = { reads++; true },
+            publish = { shown = it }, clear = { shown = null },
+        )
+        sharing.resume()
+        runCurrent()
+        assertEquals(second, shown?.browserPage?.tabId)
+        sessions.value = null
+        runCurrent()
+        assertNull(shown)
+        sessions.value = session(2)
+        runCurrent()
+        assertEquals(second, shown?.browserPage?.tabId)
+        assertEquals(2, reads)
+        sessions.value = session(3, "b")
+        runCurrent()
+        assertNull(shown?.browserPage)
+        store.selectTab(first)
+        runCurrent()
+        assertNull(shown?.browserPage)
+        store.onWebPageStarted(first, url)
+        store.onWebPageFinished(first, url, "New story", false, false)
+        store.onWebPageTextExtracted(first, url, "fresh")
+        runCurrent()
+        assertEquals(first, shown?.browserPage?.tabId)
+        assertTrue(requireNotNull(shown?.browserPage).text.contains("fresh"))
+        sharing.pause()
+        assertNull(shown)
     }
 
     @Test
