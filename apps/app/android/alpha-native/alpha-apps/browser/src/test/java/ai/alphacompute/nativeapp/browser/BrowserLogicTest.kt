@@ -990,10 +990,13 @@ class BrowserLogicTest {
         act("Tabs")
         val card = "Open tab in position 3"
         fun target(label: String) = requireNotNull(offer()).targets.single { it.label == label }.id
-        val scrolled = target(card)
+        // spec/app/browser/index.md, "Picking another open tab shows it and uncovers the page"
+        val covered = target(card)
         visible.remove(other)
-        assertEquals(false, actions.perform(assistant, frames.capture(store.uiState.value), scrolled, ScreenInput.Press))
+        assertEquals(false, actions.perform(assistant, frames.capture(store.uiState.value), covered, ScreenInput.Press))
+        assertFalse(requireNotNull(offer()).targets.any { it.label == card })
         visible.add(other)
+        assertEquals(false, actions.perform(assistant, frames.capture(store.uiState.value), covered, ScreenInput.Press))
         val replaced = target(card)
         val page = requireNotNull(retained[other]).copy(navigation = 2)
         retained[other] = page

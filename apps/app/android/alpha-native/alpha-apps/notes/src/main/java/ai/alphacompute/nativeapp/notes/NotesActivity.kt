@@ -411,10 +411,10 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             placed.visit === state.editor?.visit && placed.coordinates.isAttached && when (control) {
                 is NotesScreenControl.SavedCard ->
                     viewport != null && placed.coordinates.drawnInside(viewport, rowBottom, listObstructions)
+                is NotesScreenControl.ChecklistField, is NotesScreenControl.ChecklistToggle ->
+                    placed.coordinates.fullyDrawnBounds()?.let { it.bottom <= rowBottom } == true
                 else -> if (placed.visit == null) {
-                    val bounds = placed.coordinates.visibleWindowBounds()
-                    bounds != null && bounds.width + 1 >= placed.coordinates.size.width &&
-                        bounds.height + 1 >= placed.coordinates.size.height
+                    placed.coordinates.fullyDrawnBounds() != null
                 } else !placed.coordinates.boundsInRoot().isEmpty
             }
         }.keys
@@ -545,10 +545,12 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private fun LayoutCoordinates.visibleWindowBounds(): Rect? =
         if (isAttached) boundsInWindow().takeUnless { it.isEmpty } else null
 
+    private fun LayoutCoordinates.fullyDrawnBounds(): Rect? =
+        visibleWindowBounds()?.takeIf { it.width + 1 >= size.width && it.height + 1 >= size.height }
+
     private fun LayoutCoordinates.drawnInside(viewport: Rect, rowBottom: Float, obstructions: List<Rect>): Boolean {
-        val bounds = visibleWindowBounds() ?: return false
-        return bounds.width + 1 >= size.width && bounds.height + 1 >= size.height &&
-            viewport.containsScreenRow(bounds, rowBottom) && obstructions.none(bounds::overlaps)
+        val bounds = fullyDrawnBounds() ?: return false
+        return viewport.containsScreenRow(bounds, rowBottom) && obstructions.none(bounds::overlaps)
     }
 
     private fun controlPlaced(control: NotesScreenControl, visit: NotesEditorVisit?, coordinates: LayoutCoordinates) {

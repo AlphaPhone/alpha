@@ -276,10 +276,12 @@ public final class AlphaOverlayMapsNavigationRelayTest {
         assertTrue(channel.open(1, "timeout-token", Path.of("/tmp/overlay-timeout.sock")));
 
         AtomicReference<AlphaMapsNavigationRelay.Session> openedSession = new AtomicReference<>();
+        var failures = new CopyOnWriteArrayList<AlphaOverlayChatClient.TurnError>();
         try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, new AlphaOverlayChatClient.Listener() {
             @Override public void onAssistantDelta(String text) {}
             @Override public void onAssistantDone(String text, boolean spoken) {}
             @Override public void onAssistantError(String message) {}
+            @Override public void onAssistantError(AlphaOverlayChatClient.TurnError error) { failures.add(error); }
             @Override public void onVoiceState(boolean listening, String status) {}
             @Override public void onControlState(boolean active, String pkg, String label, int used, int max) {}
         })) {
@@ -312,6 +314,9 @@ public final class AlphaOverlayMapsNavigationRelayTest {
 
             assertTrue(retireReceived.await(5, TimeUnit.SECONDS));
             assertFalse(openedSession.get().isActive());
+            assertEquals(List.of(new AlphaOverlayChatClient.TurnError(
+                "Alpha couldn’t confirm the result. Check the conversation before sending again.",
+                false, AlphaOverlayChatClient.ErrorAction.NONE)), failures);
         } finally {
             channel.retire(1);
         }

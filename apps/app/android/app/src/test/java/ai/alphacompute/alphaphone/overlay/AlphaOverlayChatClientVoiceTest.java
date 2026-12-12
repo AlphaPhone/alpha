@@ -783,7 +783,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertTrue(policy.recent().stream().anyMatch(out -> out instanceof ChannelPolicy.Settled settled
                 && settled.outcome().kind() == ChannelPolicy.OutcomeKind.ABORTED));
             assertEquals(partial.isEmpty() ? List.of() : List.of(partial), listener.assistantUpdates);
-            String failure = "Alpha could not complete that turn.";
+            String failure = "Alpha couldn’t confirm the result. Check the conversation before sending again.";
             assertEquals(List.of(partial.isEmpty() ? failure : partial + "\n\n" + failure), listener.assistantErrors);
             assertTrue(listener.assistantReplies.isEmpty());
         }
