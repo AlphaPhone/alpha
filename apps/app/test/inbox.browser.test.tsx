@@ -11,7 +11,7 @@ import { closeAll, coverLifted, later, only, open, until } from "./alpha.tsx";
 import { countClockSheets } from "./bombadil/clock-sheets.ts";
 import { scene } from "./fakes/scene.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
-import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
+import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, reviewProposal, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
 afterEach(closeAll);
@@ -117,12 +117,24 @@ it('Keep a Files hand-off with its owner (spec/app/inbox/adding.md, "Story: Add 
   await until(alpha, mail, Writing, (state) => state.stored && flushed(state));
   await send("Press Send", () => []);
   await expect.element(confirmation).not.toBeInTheDocument();
+  expect(world.ask.metadata).toHaveLength(requests);
   const address = "reader@example.test";
   const to = draft.getByRole("textbox", { name: "To", exact: true });
   await to.fill(address);
   await userEvent.keyboard("{Enter}");
   await later(alpha, 2000);
   await until(alpha, mail, Writing, (state) => state.letter.recipients === 1 && state.stored && flushed(state));
+  // spec/app/assistant/cards.md, "A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn"
+  await send("Suggest a shorter subject", () => {
+    alsoPending(review, "shorten-subject", { type: "screen_fill", label: "Subject", value: "Visit" });
+    return [reviewProposal("shorten-subject")];
+  });
+  const approve = dock.getByRole("button", { name: "Approve", exact: true });
+  await expect.element(approve).toBeVisible();
+  await send("Press Send", () => []);
+  await expect.element(approve).not.toBeInTheDocument();
+  await expect.element(confirmation).not.toBeInTheDocument();
+  await expect.element(subject).toHaveValue(title);
   await dock.getByRole("textbox", { name: "Message Alpha" }).fill("Press Send");
   await dock.getByRole("button", { name: "Send", exact: true }).click();
   await expect.element(confirmation).toBeVisible();
@@ -136,7 +148,7 @@ it('Keep a Files hand-off with its owner (spec/app/inbox/adding.md, "Story: Add 
   await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
   await until(alpha, mail, Changes, (state) => !state.review.showing && state.confirmations === 0 && state.requests === 0);
   await expect.element(subject).toHaveValue(title);
-  expect([world.ask.metadata.length, world.inbox.changes, world.inbox.drafts.size]).toEqual([requests, [], 0]);
+  expect([world.ask.metadata.length, world.inbox.changes, world.inbox.drafts.size]).toEqual([requests + 1, [], 0]);
 }, 30_000);
 
 // spec/app/shell/keyboard.md, "Story: Read everything at the text size I chose"; spec/app/inbox/message.md, "Story: Read a message"

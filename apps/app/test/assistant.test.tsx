@@ -2865,7 +2865,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     expect(onOverview.observation).toMatchObject({ view: "settings", sensitive: false, selectedObject: { kind: "settings", id: "settings-account-overview" } });
     expect(onOverview.voiceUi?.uiViews).toEqual(expect.arrayContaining(["settings", "general", "display", "sound", "notifications", "battery", "privacy", "permissions"]));
 
-    const pickAccountTab = async (name: "overview" | "google") => {
+    const pickAccountTab = async (name: "overview" | "google" | "provider") => {
       const tab = document.querySelector<HTMLElement>(`[role=tab][data-tab='${name}']`);
       if (!tab) throw new Error(`missing tab ${name}`);
       await drawn(() => {
@@ -2879,6 +2879,31 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     await sendTurn({ alpha, runtime, close }, "Which Account tab is open?");
     const onGoogle = world.ask.metadata.at(-1) as { observation?: { selectedObject?: { kind?: string; id?: string } } };
     expect(onGoogle.observation?.selectedObject).toEqual({ kind: "settings", id: "settings-account-google" });
+
+    // spec/app/account/provider.md, "Story: Choose Cloud or my key"; spec/app/account/provider.md, "A confirmed change to what the agent runs on waits for a reply in flight, then holds the agent; a voice key, or a text key saved beside Cloud, is used at once"
+    const shelf = await alpha.runtime.runPromise(AccountShelf);
+    const reply = Promise.withResolvers<void>();
+    world.ask.nextReplyChunks = ["Your account is open."];
+    world.ask.holdReady = reply.promise;
+    world.ask.holdDoneAfterReady = reply.promise;
+    const local = "On-Device (Gemma 4)";
+    try {
+      write("What can I change here?");
+      await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
+      await press("Send");
+      await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Streaming");
+      await pickAccountTab("provider");
+      expect([button(local)?.disabled, button("Alpha Cloud")?.disabled]).toEqual([true, true]);
+      await press(local);
+      expect(shelf.snapshot().aiMode).toBe("cloud");
+    } finally {
+      reply.resolve();
+    }
+    await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Complete");
+    await vi.waitFor(() => expect(button(local)?.disabled).toBe(false));
+    expect(shelf.snapshot().aiMode).toBe("cloud");
+    await press(local);
+    await vi.waitFor(() => expect(shelf.snapshot().aiMode).toBe("local"));
 
     world.ask.nextReplyChunks = ["You said: Open display settings"];
     world.ask.nextActions = (metadata) => [prepared(String((metadata as { viewClientId?: unknown }).viewClientId), "display", false)];

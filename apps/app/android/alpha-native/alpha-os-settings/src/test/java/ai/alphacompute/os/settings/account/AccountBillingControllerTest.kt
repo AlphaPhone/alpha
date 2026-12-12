@@ -1358,6 +1358,8 @@ class AccountBillingControllerTest {
         var quote = validQuote
         val receipt = """{"status":"succeeded","commandId":"cmd_416c8219b65f76fe23792a2d5cba5832","kind":"cancel","subscriptionId":"sub-1","expectedRevision":3,"resultRevision":4,"createdAt":1000}"""
         var answer = receipt
+        var status = 200
+        val recheck = CompletableDeferred<Unit>()
         var switchOnQuote = false
         var posted = 0
         var reads = 0
@@ -1365,6 +1367,7 @@ class AccountBillingControllerTest {
             when (path) {
                 AccountBillingController.PATH_BILLING_LIMITS -> {
                     reads++
+                    if (posted == 1) recheck.await()
                     val reply = original(method, path, query, headers, body)
                     val ending = control.contains("undo")
                     reply.copy(body = reply.body.replace("\"cancelAtPeriodEnd\":false", "\"cancelAtPeriodEnd\":$ending,\"control\":$control"))
@@ -1377,7 +1380,14 @@ class AccountBillingControllerTest {
                 }
                 AccountBillingController.PATH_SUBSCRIPTION_CANCEL, AccountBillingController.PATH_SUBSCRIPTION_CANCEL_UNDO -> {
                     posted++
-                    SettingsBrokerReply(status = 200, body = answer)
+                    if (posted == 1) {
+                        val available = bridge.signInHandler
+                        bridge.signInHandler = { _, _ ->
+                            bridge.signInHandler = available
+                            null
+                        }
+                    }
+                    SettingsBrokerReply(status = status, body = answer)
                 }
                 else -> original(method, path, query, headers, body)
             }
@@ -1400,6 +1410,23 @@ class AccountBillingControllerTest {
         control = validControl
         controller.refresh()
         advanceUntilIdle()
+        val beforeRecheck = reads
+        controller.cancelSubscription()
+        runCurrent()
+        assertEquals(beforeRecheck + 1, reads)
+        assertNull(controller.state.value.statusMessage)
+        controller.cancelSubscription()
+        runCurrent()
+        assertEquals(1, posted)
+        recheck.complete(Unit)
+        advanceUntilIdle()
+        status = 429
+        controller.cancelSubscription()
+        advanceUntilIdle()
+        assertEquals(2, posted)
+        assertEquals(beforeRecheck + 2, reads)
+        assertTrue(controller.state.value.billingManagementNotice.orEmpty().startsWith("Could not confirm"))
+        status = 200
         for (bad in listOf(
             "{}", receipt.replace("cmd_41", "cmd_42"), receipt.replace("cancel", "undo"), receipt.replace("sub-1", "sub-2"),
             receipt.replace(":3", ":2"), receipt.replace(":4", ":3"), receipt.replace(":4", ":4.1"), receipt.replace("succeeded", "unknown"),
@@ -1550,6 +1577,7 @@ class AccountBillingControllerTest {
     fun invoiceRequiresTheReviewedAccountForBothBrowserPaths() = runTest {
         val invoice = "https://invoice.stripe.com/i/acct_alpha/live_101"
         for (throughPortal in listOf(true, false)) {
+            var now = 1000L
             val bridge = populatedAccountBridge()
             val cloud = bridge.cloudHandler
             bridge.cloudHandler = { method, path, query, headers, body ->
@@ -1558,11 +1586,15 @@ class AccountBillingControllerTest {
                         status = 200,
                         body = """{"invoices":[{"id":"inv-1","hostedInvoiceUrl":"$invoice"}]}""",
                     )
+                    "/api/v1/subscriptions/checkout" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"status":"open","commandId":"cmd","sessionId":"cs_1","checkoutUrl":"https://checkout.stripe.com/c/pay/cs_1","expiresAt":2000}""",
+                    )
                     "/api/v1/subscriptions/portal" -> SettingsBrokerReply(errorCode = "not-listed")
                     else -> cloud(method, path, query, headers, body)
                 }
             }
-            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), clockMs = { now })
             controller.start()
             advanceUntilIdle()
             val reviewed = controller.state.value
@@ -1570,6 +1602,13 @@ class AccountBillingControllerTest {
             fun open() {
                 if (throughPortal) controller.openBillingPortal(reviewed) else controller.openInvoice(invoice, reviewed)
             }
+            controller.startPlanCheckout("pro_monthly", reviewed)
+            advanceUntilIdle()
+            open()
+            advanceUntilIdle()
+            assertEquals(listOf("https://checkout.stripe.com/c/pay/cs_1"), bridge.openedUrls)
+            bridge.openedUrls.clear()
+            now = 2000L
             open()
             advanceUntilIdle()
             assertEquals(listOf(invoice), bridge.openedUrls)
@@ -1945,12 +1984,18 @@ class AccountBillingControllerTest {
         val hosted = """{"status":"open","commandId":"cmd","sessionId":"cs_123","checkoutUrl":"https://checkout.stripe.com/c/pay/cs_123","expiresAt":2000}"""
         val completed = """{"status":"completed","commandId":"cmd"}"""
         var start = hosted
+        var startFailure: SettingsBrokerReply? = null
+        val starts = mutableListOf<String>()
+        var userUnavailable = false
         var confirmed = completed
         var confirms = 0
         var planReads = 0
         bridge.cloudHandler = { method, path, query, headers, body ->
             when (path) {
-                "/api/v1/subscriptions/checkout" -> SettingsBrokerReply(status = 200, body = start)
+                "/api/v1/subscriptions/checkout" -> {
+                    starts.add(requireNotNull(SettingsJson.parseObject(body)?.str("planKey")))
+                    startFailure ?: SettingsBrokerReply(status = 200, body = start)
+                }
                 "/api/v1/subscriptions/checkout/confirm" -> {
                     assertEquals("""{"sessionId":"cs_123"}""", body)
                     confirms++
@@ -1958,7 +2003,8 @@ class AccountBillingControllerTest {
                 }
                 else -> {
                     if (path == "/api/v1/billing/limits") planReads++
-                    cloud(method, path, query, headers, body)
+                    if (userUnavailable && path == AccountBillingController.PATH_USER) SettingsBrokerReply(errorCode = "sign-in-required")
+                    else cloud(method, path, query, headers, body)
                 }
             }
         }
@@ -1967,6 +2013,7 @@ class AccountBillingControllerTest {
         advanceUntilIdle()
         for (answer in listOf(
             completed, hosted.replace("2000", "1000"), hosted.replace("2000", "2000.5"),
+            hosted.replace("2000", "-1"), hosted.replace("2000", "9007199254740992"),
             hosted.replace("checkout.stripe.com", "billing.stripe.com"),
             hosted.replace("checkout.stripe.com", "checkout.stripe.com.example"),
             hosted.replace("commandId", "id"), hosted.replace("cs_123", "invalid"),
@@ -1981,8 +2028,61 @@ class AccountBillingControllerTest {
             assertEquals(before + 1, planReads)
             assertEquals("plus_monthly", controller.state.value.plan?.planKey)
             assertFalse(controller.state.value.statusMessage.orEmpty().contains("Subscription confirmed"))
+            if (answer != completed && answer != hosted.replace("2000", "1000")) {
+                val previous = starts.toList()
+                controller.startPlanCheckout("plus_monthly")
+                controller.onActivityResumed()
+                advanceUntilIdle()
+                assertEquals(previous, starts)
+                assertEquals(0, confirms)
+                now += 86_400_000L
+                controller.onActivityResumed()
+                advanceUntilIdle()
+                now = 1000L
+            }
         }
         start = hosted
+        for (failure in listOf(
+            SettingsBrokerReply(status = 503), SettingsBrokerReply(status = 429),
+            SettingsBrokerReply(errorCode = "timeout"), SettingsBrokerReply(errorCode = "sign-in-required"),
+        )) {
+            val previous = starts.toList()
+            val before = planReads
+            startFailure = failure
+            controller.startPlanCheckout("pro_monthly")
+            advanceUntilIdle()
+            assertEquals(before + 1, planReads)
+            startFailure = null
+            if (failure.errorCode == "sign-in-required") {
+                userUnavailable = true
+                controller.onActivityResumed()
+                advanceUntilIdle()
+                assertNull(controller.state.value.plan)
+                userUnavailable = false
+                val status = bridge.signInHandler
+                bridge.signInHandler = { _, _ -> """{"signedIn":true}""" }
+                controller.refresh()
+                advanceUntilIdle()
+                assertNull(controller.state.value.plan)
+                bridge.signInHandler = status
+            }
+            controller.onActivityResumed()
+            advanceUntilIdle()
+            assertNotNull(controller.state.value.plan)
+            controller.startPlanCheckout("plus_monthly")
+            advanceUntilIdle()
+            assertEquals(previous + "pro_monthly", starts)
+            assertEquals(0, confirms)
+            assertTrue(bridge.openedUrls.isEmpty())
+            now += 86_400_000L
+            controller.onActivityResumed()
+            advanceUntilIdle()
+            now = 1000L
+        }
+        startFailure = SettingsBrokerReply(status = 403)
+        controller.startPlanCheckout("pro_monthly")
+        advanceUntilIdle()
+        startFailure = null
         controller.startPlanCheckout("pro_monthly")
         advanceUntilIdle()
         assertEquals(1, bridge.openedUrls.size)

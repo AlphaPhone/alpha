@@ -539,6 +539,7 @@ class AlphaContextPublisher(
     private var foreground = false
     private var clientRegistered = false
     private var pending: EncodedSnapshot? = null
+    private var clearPending = false
     private var lastDelivered: EncodedSnapshot? = null
 
     fun connect() {
@@ -582,20 +583,14 @@ class AlphaContextPublisher(
     }
 
     fun clear() {
-        val shouldClear = synchronized(lock) {
-            val wasActive = foreground || lastDelivered != null || pending != null
+        synchronized(lock) {
+            if (!foreground && lastDelivered == null && pending == null) return
             foreground = false
             pending = null
             lastDelivered = null
-            wasActive
+            clearPending = true
         }
-        if (shouldClear) {
-            dispatch {
-                if (channel.isConnected) {
-                    runCatching { channel.clearContext(view) }
-                }
-            }
-        }
+        dispatch { flushPendingLocked() }
     }
 
     fun disconnect() {
@@ -619,7 +614,9 @@ class AlphaContextPublisher(
     }
 
     private fun flushPendingLocked() {
+        val clear = synchronized(lock) { clearPending.also { clearPending = false } }
         if (!channel.isConnected) return
+        if (clear) runCatching { channel.clearContext(view) }
         val needsRegister = synchronized(lock) {
             if (!connectionWanted || (!foreground && !channel.registerOnConnect)) return
             !clientRegistered
@@ -633,7 +630,7 @@ class AlphaContextPublisher(
             }
         }
         val next = synchronized(lock) {
-            if (!foreground || !connectionWanted) return
+            if (clearPending || !foreground || !connectionWanted) return
             val candidate = pending ?: return
             if (candidate == lastDelivered) return
             candidate
@@ -649,7 +646,7 @@ class AlphaContextPublisher(
         }.getOrDefault(false)
         if (ok) {
             synchronized(lock) {
-                if (foreground && pending == next) {
+                if (!clearPending && foreground && pending == next) {
                     lastDelivered = next
                 }
             }
