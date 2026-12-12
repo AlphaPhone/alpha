@@ -783,7 +783,7 @@ private fun SlackChannelsListScreen(
             items(uiState.openDrafts, key = { "draft-${it.id}" }) { draft ->
                 PendingProposalCard(
                     heading = "Draft for ${draft.teamName}",
-                    recipientLabel = draft.destination,
+                    recipientLabel = SlackTextFormatter.knownSystemUserName(draft.destination) ?: draft.destination,
                     messageText = SlackTextFormatter.formatMessageText(draft.text, uiState.directory, uiState.unknownMembers),
                     busy = uiState.draftBusy,
                     onApprove = { onApproveDraft(draft) },

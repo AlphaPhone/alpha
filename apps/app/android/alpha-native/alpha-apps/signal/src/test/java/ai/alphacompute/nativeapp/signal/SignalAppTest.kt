@@ -2424,4 +2424,39 @@ class SignalAppTest {
         store.refreshStatusAndData(isBackgroundPoll = true)
         assertEquals("Recipient session unavailable.", store.uiState.value.errorBanner)
     }
+
+    @Test
+    fun parseProposalAllowsEmptyChatOnlyForDeviceAndPolicyOps() {
+        val linkProposal = SignalApiClient.parseProposal(
+            JsonParser.parseObjectOrNull("""{"id":31,"opKind":"LinkCompanion","chat":"","title":"","targetMsg":0,"text":"sgnl://linkdevice","revision":1}""")!!,
+        )
+        assertNotNull(linkProposal)
+        assertEquals("", linkProposal!!.chatId)
+        assertEquals("Signal devices", linkProposal.chatTitle)
+
+        val unlinkProposal = SignalApiClient.parseProposal(
+            JsonParser.parseObjectOrNull("""{"id":32,"opKind":"UnlinkDevice","chat":"","title":"","targetMsg":3,"text":"unlink","revision":1}""")!!,
+        )
+        assertNotNull(unlinkProposal)
+        assertEquals("", unlinkProposal!!.chatId)
+        assertEquals("Signal devices", unlinkProposal.chatTitle)
+
+        val policyProposal = SignalApiClient.parseProposal(
+            JsonParser.parseObjectOrNull("""{"id":33,"opKind":"ChangePolicy","chat":"","title":"","targetMsg":0,"text":"","revision":1}""")!!,
+        )
+        assertNotNull(policyProposal)
+        assertEquals("", policyProposal!!.chatId)
+        assertEquals("Signal settings", policyProposal.chatTitle)
+
+        assertNull(
+            SignalApiClient.parseProposal(
+                JsonParser.parseObjectOrNull("""{"id":34,"opKind":"SendText","chat":"","title":"","targetMsg":0,"text":"hello","revision":1}""")!!,
+            ),
+        )
+        assertNull(
+            SignalApiClient.parseProposal(
+                JsonParser.parseObjectOrNull("""{"id":35,"opKind":"DeleteMsg","chat":"","title":"","targetMsg":10,"text":"me","revision":1}""")!!,
+            ),
+        )
+    }
 }
