@@ -1110,4 +1110,39 @@ class MessagesLogicTest {
         assertNull(resolver.resolve(ContactPhotoQuery(phoneNumber = "")))
         assertEquals(1, fetchCalls)
     }
+
+    @Test
+    fun newChatDialogCarrierFailureToExistingThreadKeepsSendErrorVisible() {
+        val provider = FakeSmsSystemProvider(
+            perms = SmsPermissionsSnapshot(readSms = true, sendSms = true, readContacts = true),
+            systemThreads = listOf(
+                MessageThread(
+                    id = "t-existing",
+                    senderName = "Alex",
+                    phoneNumber = "+14155550199",
+                    transport = MessageTransportKind.SMS,
+                    lastUpdatedEpochSec = 100L,
+                    timeLabel = "10:00 AM",
+                    unreadCount = 0,
+                    messages = emptyList(),
+                ),
+            ),
+            forceCarrierError = true,
+        )
+        val store = MessagesStore(smsProvider = provider)
+        store.refreshFromSystemTelephony()
+        store.setNewChatDialogOpen(true)
+        store.updateNewChatDraft(NewChatField.RECIPIENT, "+14155550199")
+        store.updateNewChatDraft(NewChatField.MESSAGE, "Hello again")
+        store.startOrOpenChat(
+            recipientName = "+14155550199",
+            phoneNumber = "+14155550199",
+            initialMessage = "Hello again",
+            userInitiatedSend = true,
+        )
+        assertNull(store.uiState.value.newChatDraft)
+        assertEquals("t-existing", store.uiState.value.activeThreadId)
+        assertNotNull(store.uiState.value.lastSendError)
+        assertEquals("Hello again", store.uiState.value.composerText)
+    }
 }

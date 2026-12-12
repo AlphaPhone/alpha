@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.maps
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
@@ -1090,5 +1091,17 @@ class MapsLogicTest {
         assertEquals(austinIndoorFix, observedNear.single())
         assertEquals(austinIndoorFix, store.uiState.value.userLocation)
         assertEquals("Houndstooth Coffee", store.uiState.value.searchResults.single().name)
+
+        var malformedError: String? = null
+        val malformedUri = VerifiedAgentOpen(
+            uri = "alpha://maps/search?q=coffee&lat=abc&lng=def",
+            claimId = "m-bad-1",
+            ticket = 2,
+            nonce = "nm-bad-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, _, err -> malformedError = err },
+        )
+        assertFalse(MapsAgentOpenHandler.apply(store, malformedUri) { error("must not fall back to device location") })
+        assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, malformedError)
     }
 }

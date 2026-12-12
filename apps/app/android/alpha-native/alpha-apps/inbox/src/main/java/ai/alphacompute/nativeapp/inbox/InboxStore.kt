@@ -141,8 +141,6 @@ class InboxStore(
                         ?.takeIf { id -> connected.any { it.connectionId == id } }
                         ?: connected.first().connectionId
                     val previous = _uiState.value
-                    // A compose handoff can arrive on cold start before the first account list.
-                    // Never reassign a draft which already has a sender.
                     val initialSender = if (previous.composeDraft != null && previous.activeAccountId == null) {
                         connected.singleOrNull()?.connectionId
                     } else null
@@ -167,9 +165,13 @@ class InboxStore(
             }
             is CloudCallResult.Offline -> {
                 val cachedAccounts = cache.loadAccounts()
-                val chosenId = _uiState.value.activeAccountId ?: cachedAccounts.firstOrNull()?.connectionId
+                val previous = _uiState.value
+                val chosenId = previous.activeAccountId ?: cachedAccounts.firstOrNull()?.connectionId
+                val initialSender = if (previous.composeDraft != null && previous.activeAccountId == null) {
+                    cachedAccounts.singleOrNull()?.connectionId
+                } else null
                 val cachedList = if (chosenId != null) {
-                    cache.loadFolderMessages(chosenId, _uiState.value.folder)
+                    cache.loadFolderMessages(chosenId, previous.folder)
                 } else {
                     emptyList()
                 }
@@ -182,6 +184,7 @@ class InboxStore(
                         },
                         accounts = cachedAccounts,
                         activeAccountId = chosenId,
+                        composeAccountId = it.composeAccountId ?: initialSender,
                         messages = if (it.messages.isEmpty()) cachedList else it.messages,
                         isLoadingList = false,
                     )
@@ -218,9 +221,11 @@ class InboxStore(
 
     suspend fun selectAccount(connectionId: String) {
         val state = _uiState.value
-        if (state.activeAccountId == connectionId || state.accounts.none { it.connectionId == connectionId }) return
-        _uiState.value = state.forAccount(connectionId)
-        refreshFolderList()
+        val bindUnassignedCompose = state.composeDraft != null && state.composeAccountId == null && !state.isSending
+        if ((state.activeAccountId == connectionId && !bindUnassignedCompose) || state.accounts.none { it.connectionId == connectionId }) return
+        val next = if (state.activeAccountId == connectionId) state else state.forAccount(connectionId)
+        _uiState.value = if (bindUnassignedCompose) next.copy(composeAccountId = connectionId, statusNotice = null) else next
+        if (state.activeAccountId != connectionId) refreshFolderList()
     }
 
     suspend fun selectFolder(folder: MailFolder): Boolean {
@@ -968,7 +973,7 @@ class InboxStore(
         _uiState.update { if (it.isSending) it else it.copy(composeDraft = null, composeAccountId = null, pendingComposeDraft = null) }
     }
 
-    // A request to open the list or search is not consent to discard a draft.
+    /** Rejects navigation away from compose when unsaved content or a send is active. */
     internal fun leaveEmptyComposer(): Boolean {
         while (true) {
             val state = _uiState.value
@@ -1014,7 +1019,7 @@ class InboxStore(
                 expectedDigest = draft.expectedDigest,
                 forwardAttachments = draft.forwardAttachments,
             )
-        } catch (e: CancellationException) {
+        } catch (e: Throwable) {
             _uiState.update { it.copy(isSending = false) }
             throw e
         }

@@ -723,6 +723,7 @@ class MessagesStore(
 
         if (existing != null) {
             openThread(existing.id)
+            setNewChatDialogOpen(false)
             if (initialMessage.isNotBlank()) {
                 if (userInitiatedSend) {
                     sendMessage(explicitBody = initialMessage, userInitiatedTap = true)
@@ -730,7 +731,6 @@ class MessagesStore(
                     updateComposer(initialMessage.trim())
                 }
             }
-            setNewChatDialogOpen(false)
             return
         }
 

@@ -1316,7 +1316,6 @@ class CalendarStore(
 
         val merged = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
         updateScreen { state ->
-            // The save succeeded, but only the unchanged draft that started it may be dismissed.
             if (state.draft != current) return@updateScreen state.copy(events = merged)
             state.copy(
                 events = merged,

@@ -804,8 +804,10 @@ object MapsAgentOpenHandler {
             return false
         }
         val segment = target.firstSegment()?.lowercase(Locale.ROOT)
-        val lat = target.queryOrPayload("lat", "latitude")?.toDoubleOrNull()
-        val lng = target.queryOrPayload("lng", "lon", "longitude")?.toDoubleOrNull()
+        val latRaw = target.queryOrPayload("lat", "latitude")
+        val lngRaw = target.queryOrPayload("lng", "lon", "longitude")
+        val lat = latRaw?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        val lng = lngRaw?.toDoubleOrNull()?.takeIf { it.isFinite() }
         val query = target.queryOrPayload("q", "query", "search")
         val name = target.queryOrPayload("name", "label")
         val address = target.queryOrPayload("address", "formattedAddress")
@@ -824,8 +826,8 @@ object MapsAgentOpenHandler {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return false
                 }
-                // A named landmark biases this search only. It is never the phone's location.
-                val searchCenter = if (lat == null && lng == null) {
+                val hasRawCoord = !latRaw.isNullOrBlank() || !lngRaw.isNullOrBlank()
+                val searchCenter = if (!hasRawCoord) {
                     ensureInitialLocation(store, awaitLocation)
                     null
                 } else if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {

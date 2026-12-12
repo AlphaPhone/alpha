@@ -135,6 +135,13 @@ public final class AlphaHeadlessMapsPlaceForwardingTest {
 
         card.put("near", new JSONObject().put("latitude", 91.0).put("longitude", 0.0));
         assertNull(AlphaHeadlessViewOpenHandler.extractPreparedMapsPlaceSearch(actions, "client", "turn"));
+        card.put("near", new JSONObject().put("name", "SoMa").put("latitude", "bad"));
+        assertNull(AlphaHeadlessViewOpenHandler.extractPreparedMapsPlaceSearch(actions, "client", "turn"));
+        card.put("near", new JSONObject().put("name", "SoMa"));
+        AlphaHeadlessViewOpenHandler.PreparedMapsHandoff namedNear =
+            AlphaHeadlessViewOpenHandler.extractPreparedMapsPlaceSearch(actions, "client", "turn");
+        assertNotNull(namedNear);
+        assertEquals("alpha://maps/search?q=coffee", namedNear.buildAlphaUri());
         card.remove("near");
         AlphaHeadlessViewOpenHandler.PreparedMapsHandoff nearby =
             AlphaHeadlessViewOpenHandler.extractPreparedMapsPlaceSearch(actions, "client", "turn");

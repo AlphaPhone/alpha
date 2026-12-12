@@ -181,7 +181,7 @@ data class InboxUiState(
     val lastSyncedAtMs: Long? = null,
     val loadRemoteImages: Boolean = false,
     val shownImageMessageIds: Set<String> = emptySet(),
-    // A proposed replacement stays with the same sender until explicitly accepted or dismissed.
+    /** Proposed replacement stays with the same sender until explicitly accepted or dismissed. */
     val composeAccountId: String? = null,
 ) {
     val showsSearch: Boolean get() = searchOpen || searchQuery.isNotBlank()

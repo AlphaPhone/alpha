@@ -1610,15 +1610,17 @@ public final class AlphaHeadlessViewOpenHandler {
             JSONObject card = scope.optJSONObject("card");
             String query = blankToNull(scope.optString("query", ""));
             if (query == null && card != null) query = blankToNull(card.optString("query", ""));
-            // Only the named search anchor is a center. The returned places are results.
             Double lat = null;
             Double lng = null;
             if (card != null && "places".equals(card.optString("kind")) && !card.isNull("near")) {
                 JSONObject near = card.optJSONObject("near");
-                lat = extractCoordinate(near, true);
-                lng = extractCoordinate(near, false);
-                if (lat == null || lng == null || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
-                    continue;
+                if (near == null) continue;
+                if (hasCoordinateKeys(near)) {
+                    lat = extractCoordinate(near, true);
+                    lng = extractCoordinate(near, false);
+                    if (lat == null || lng == null || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+                        continue;
+                    }
                 }
             }
             if (query == null) {
@@ -2748,6 +2750,16 @@ public final class AlphaHeadlessViewOpenHandler {
         if (raw == null) return null;
         String trimmed = raw.trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static boolean hasCoordinateKeys(JSONObject placeObj) {
+        if (placeObj == null) return false;
+        if (placeObj.has("coordinates") && !placeObj.isNull("coordinates")) return true;
+        String[] keys = new String[] { "latitude", "lat", "longitude", "lng", "lon" };
+        for (String key : keys) {
+            if (placeObj.has(key) && !placeObj.isNull(key)) return true;
+        }
+        return false;
     }
 
     private static Double extractCoordinate(JSONObject placeObj, boolean latitude) {

@@ -779,4 +779,45 @@ class InboxLogicTest {
         assertEquals("carol@example.com", store.uiState.value.composeDraft?.toText)
         assertNull(store.uiState.value.pendingComposeDraft)
     }
+
+    @Test
+    fun coldStartComposeBindsOfflineSingleAccountAllowsMultiAccountChoiceAndClearsSendingOnFailure() = runTest {
+        val offlineCache = InMemoryInboxCachePersistence()
+        val offlineStore = InboxStore(
+            InboxCloudClient(FakeCloudProbe(isConnected = false) { null }),
+            offlineCache,
+        )
+        assertTrue(offlineStore.openCompose(ComposeDraft(toText = "a@example.test", bodyText = "Offline")))
+        assertNull(offlineStore.uiState.value.composeAccountId)
+        offlineCache.saveAccounts(listOf(GoogleMailAccount("solo", "solo@example.test", true, emptyList())))
+        assertFalse(offlineStore.refreshAll())
+        assertEquals("solo", offlineStore.uiState.value.composeAccountId)
+        assertEquals("solo", offlineStore.uiState.value.composeAccount?.connectionId)
+
+        val multiCache = InMemoryInboxCachePersistence()
+        val throwingProbe = FakeCloudProbe { frame ->
+            when (frame.path) {
+                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
+                    CloudResponseFrame(
+                        frame.callId,
+                        200,
+                        """[{"connected":true,"connectionId":"a","identity":{"email":"a@example.test"},"grantedCapabilities":["google.gmail.triage"]},{"connected":true,"connectionId":"b","identity":{"email":"b@example.test"},"grantedCapabilities":["google.gmail.triage"]}]""",
+                    )
+                AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> CloudResponseFrame(frame.callId, 200, """{"messages":[]}""")
+                AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS -> throw IllegalStateException("transport boom")
+                else -> error("Unexpected operation")
+            }
+        }
+        val multiStore = InboxStore(InboxCloudClient(throwingProbe), multiCache)
+        assertTrue(multiStore.openCompose(ComposeDraft(toText = "dest@example.test", bodyText = "Pick sender")))
+        assertTrue(multiStore.refreshAll())
+        assertNull(multiStore.uiState.value.composeAccountId)
+        assertNull(multiStore.uiState.value.composeAccount)
+        multiStore.selectAccount("a")
+        assertEquals("a", multiStore.uiState.value.composeAccountId)
+        assertEquals("a", multiStore.uiState.value.composeAccount?.connectionId)
+        val failure = runCatching { multiStore.sendCurrentDraft() }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException)
+        assertFalse(multiStore.uiState.value.isSending)
+    }
 }
